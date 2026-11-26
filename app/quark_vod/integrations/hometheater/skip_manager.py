@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from quark_vod import config
@@ -36,6 +37,11 @@ def disabled_result():
             "tagged": 0, "total": 0, "server": SERVER}
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        return None
+
+
 def _api(method, path, payload=None):
     if method.upper() not in {"GET", "HEAD"} and not writes_enabled():
         raise PermissionError("Intro Skipper writes are disabled")
@@ -46,11 +52,15 @@ def _api(method, path, payload=None):
         data=json.dumps(payload).encode() if payload is not None else None,
         method=method, headers={"Authorization": 'MediaBrowser Token="' + key + '"',
                                 "Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=10) as response:
-        body = response.read(4 * 1024**2 + 1)
-        if len(body) > 4 * 1024**2:
-            raise ValueError("oversized Jellyfin API response")
-        return json.loads(body) if body else {}
+    try:
+        with urllib.request.build_opener(_NoRedirect()).open(request, timeout=10) as response:
+            body = response.read(4 * 1024**2 + 1)
+            if len(body) > 4 * 1024**2:
+                raise ValueError("oversized Jellyfin API response")
+            return json.loads(body) if body else {}
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise
 
 
 def episode_items(series_name=None, season=None):

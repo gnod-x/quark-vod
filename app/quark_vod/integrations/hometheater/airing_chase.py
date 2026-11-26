@@ -15,7 +15,7 @@ def main():
     try:
         try:
             result = airing_chase()
-            failed = bool(result['errors'])
+            failed = bool(result.get('errors') or result.get('partial'))
         finally:
             db.close()
     except Exception as exc:

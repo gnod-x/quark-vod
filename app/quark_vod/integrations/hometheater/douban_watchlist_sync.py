@@ -47,7 +47,8 @@ def parse_wishlist(content):
 
 
 def run_sync():
-    raw = host_config._value('DOUBAN_WATCHLIST_RSS', '').strip()
+    from quark_vod.workbench_settings import effective_value
+    raw = effective_value('DOUBAN_WATCHLIST_RSS', '').strip()
     if not raw:
         return {'configured': False, 'imported': 0, 'errors': 0}
     urls = json.loads(raw) if raw.startswith('[') else [s.strip() for s in raw.split(',') if s.strip()]

@@ -22,7 +22,14 @@ def main():
     assert Path(quark_vod.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
     resources = files("quark_vod")
     page = resources.joinpath("static/admin.html").read_text()
-    assert "api/admin/cinema" in page and "api/admin/automation" in page
+    manifest = json.loads(resources.joinpath("static/admin-manifest.json").read_text())
+    assert manifest["version"] == 1 and manifest["entry"] == "admin.html"
+    from quark_vod.admin_assets import manifest as validate_manifest
+    assert validate_manifest()["assets"] == tuple(manifest["assets"])
+    scripts = "\n".join(resources.joinpath("static/" + name).read_text() for name in manifest["assets"] if name.endswith(".js"))
+    assert "api/admin/cinema" in scripts and "api/admin/automation" in scripts
+    assert "api/admin/workbench" in scripts
+    assert "admin-assets/" in page
     assert not resources.joinpath("integrations/hometheater/category_governor.py").is_file()
 
     # Never inherit operator account, service, library or AI settings.
@@ -99,10 +106,16 @@ def main():
                             raise AssertionError("Installed HTTP process did not become healthy")
                         time.sleep(0.1)
                 assert request("/admin", auth=False)[0] == 200
+                for name in manifest["assets"]:
+                    assert request("/admin-assets/" + name, auth=False)[0] == 200
+                assert request("/admin-assets/admin-manifest.json", auth=False)[0] == 404
                 for endpoint in ("/api/admin/automation", "/api/admin/automation/jobs",
-                                 "/api/admin/automation/runs", "/api/admin/cinema/discovery"):
+                                 "/api/admin/automation/runs", "/api/admin/cinema/discovery",
+                                 "/api/admin/workbench/features", "/api/admin/workbench/works"):
                     assert request(endpoint, auth=False)[0] == 401
                 assert len(request("/api/admin/automation/jobs")[1]["jobs"]) == 9
+                assert len(request("/api/admin/workbench/features")[1]["features"]) >= 27
+                assert request("/api/admin/workbench/works")[1]["items"] == []
                 status, discovery = request("/api/admin/cinema/discovery")
                 assert status == 200 and discovery["code"] == 0
                 checks.extend(["http_health", "bearer_auth", "cinema_empty_library"])

@@ -2,6 +2,9 @@
 from contextlib import contextmanager
 from datetime import datetime
 import fcntl
+import hashlib
+import json
+import re
 import os
 import signal
 import subprocess
@@ -11,13 +14,15 @@ import time
 import uuid
 from zoneinfo import ZoneInfo
 
-from . import automation_settings as settings
+from . import automation_settings as settings, automation_events as events
 
 STATE_FILE = 'automation-runs.json'
 MAX_RUNS = 32
 MAX_QUEUE = 16
 MAX_ACTIVE = 2
-FINAL = {'complete','partial','failed','busy','timeout','interrupted','dry_run'}
+OPERATION_TASK = 'workbench_operation'
+RETIRED = {'auto_sync'}
+FINAL = {'complete','partial','failed','busy','timeout','interrupted','dry_run','cancelled','unknown'}
 _TERMINATE_GRACE = 3
 
 
@@ -35,7 +40,7 @@ def _state(directory):
             or set(value['slots']) - set(settings.TASKS) or type(value['worker']) is not dict):
         raise settings.AutomationError('automation_state_invalid')
     for row in value['runs']:
-        if (type(row) is not dict or row.get('task') not in settings.TASKS
+        if (type(row) is not dict or row.get('task') not in {*settings.TASKS, OPERATION_TASK}
                 or row.get('status') not in FINAL | {'queued','running'}
                 or type(row.get('id')) is not str or len(row['id']) != 32
                 or any(c not in '0123456789abcdef' for c in row['id'])):
@@ -45,12 +50,20 @@ def _state(directory):
 
 def _save(directory, state):
     # Only discard completed history; pending/running jobs are never evicted.
+    evicted = []
     while len(state['runs']) > MAX_RUNS:
         index = next((i for i,r in enumerate(state['runs']) if r['status'] in FINAL), None)
         if index is None:
             raise settings.AutomationError('automation_queue_full', 409)
-        state['runs'].pop(index)
+        old = state['runs'].pop(index)
+        evicted.append(old['id'])
     settings.write_json(directory, STATE_FILE, state)
+    # Clean sidecars only after the state commit succeeded. Cleanup failure must
+    # not make callers delete a new payload whose queued row is now durable.
+    for identifier in evicted:
+        for name in (events.filename(identifier), _payload_name(identifier)):
+            try: os.unlink(name, dir_fd=directory)
+            except OSError: pass
 
 
 def runs():
@@ -59,16 +72,18 @@ def runs():
         return {'runs':list(reversed(value['runs'])), 'worker':value['worker'], 'max_active':MAX_ACTIVE}
 
 
-def _enqueue(state, task, config, source, dry_run, slot=''):
+def _enqueue(state, task, config, source, dry_run, slot='', manual_run=False):
     if task not in settings.TASKS:
         raise settings.AutomationError('automation_unknown_task', 404)
-    if not config['tasks'][task]['enabled']:
+    if task in RETIRED:
+        raise settings.AutomationError('automation_task_retired', 409)
+    if not config['tasks'][task]['enabled'] and not manual_run:
         raise settings.AutomationError('automation_task_disabled', 409)
     if any(r['task'] == task and r['status'] in {'queued','running'} for r in state['runs']):
         raise settings.AutomationError('automation_task_busy', 409)
     if sum(r['status'] == 'queued' for r in state['runs']) >= MAX_QUEUE:
         raise settings.AutomationError('automation_queue_full', 409)
-    row = {'id':uuid.uuid4().hex, 'task':task, 'status':'queued', 'source':source,
+    row = {'id':uuid.uuid4().hex, 'task':task, 'status':'queued', 'source':source, 'manual_run':manual_run,
            'dry_run':dry_run, 'queued_at':now(), 'started_at':None, 'finished_at':None,
            'exit_code':None, 'error':None,
            'settings_revision':config['revision'], 'timeout_seconds':config['tasks'][task]['timeout_seconds']}
@@ -78,17 +93,131 @@ def _enqueue(state, task, config, source, dry_run, slot=''):
     return row
 
 
-def enqueue(task, revision, dry_run=True):
-    if not settings.revision_valid(revision) or type(dry_run) is not bool:
+def enqueue(task, revision, dry_run=True, manual_run=False):
+    if not settings.revision_valid(revision) or type(dry_run) is not bool or type(manual_run) is not bool:
         settings.invalid()
     with settings.locked() as directory:
         config = settings.load_locked(directory)
         if revision != config['revision']:
             raise settings.AutomationError('automation_revision_conflict', 409)
         state = _state(directory)
-        row = _enqueue(state, task, config, 'manual', dry_run)
+        row = _enqueue(state, task, config, 'manual', dry_run, manual_run=manual_run)
         _save(directory, state)
         return {'run_id':row['id'], 'status':'queued', 'dry_run':dry_run}
+
+
+def _payload_name(run_id):
+    events.filename(run_id)
+    return 'automation-payload-'+run_id+'.json'
+
+
+def _operation_spec(operation_id):
+    if type(operation_id) is not str or not re.fullmatch(r'[a-z][a-z0-9_]{0,63}',operation_id):
+        raise settings.AutomationError('automation_unknown_operation',404)
+    from .workbench_operations import operation_spec
+    from .workbench_library import WorkbenchError
+    try: spec = operation_spec(operation_id)
+    except WorkbenchError as exc:
+        raise settings.AutomationError(exc.code,exc.status) from None
+    if type(spec) is not dict or type(spec.get('cancellable')) is not bool:
+        raise settings.AutomationError('automation_operation_invalid')
+    timeout = spec.get('timeout_seconds',300)
+    if type(timeout) is not int or not 10 <= timeout <= 21600:
+        raise settings.AutomationError('automation_operation_invalid')
+    return {**spec,'timeout_seconds':timeout}
+
+
+def enqueue_operation(operation_id, scope, parameters, revision, *, preview_id='', idempotency_key='', dry_run=False):
+    spec = _operation_spec(operation_id)
+    global_scope = type(scope) is dict and scope == {'kind':'global'} and 'global' in spec.get('scopes',[])
+    work_scope = (type(scope) is dict and not set(scope)-{'work_key','season','episode'}
+                  and type(scope.get('work_key')) is str and re.fullmatch(r'[A-Za-z0-9_:-]{1,160}',scope['work_key'])
+                  and all(type(scope[k]) is int and 0 <= scope[k] <= 99999 for k in ('season','episode') if k in scope)
+                  and 'global' not in spec.get('scopes',[]))
+    if (not settings.revision_valid(revision) or type(dry_run) is not bool
+            or not (global_scope or work_scope)
+            or type(parameters) is not dict or type(preview_id) is not str
+            or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',preview_id)
+            or type(idempotency_key) is not str or not re.fullmatch(r'[A-Za-z0-9_.:-]{8,128}',idempotency_key)):
+        settings.invalid()
+    try:
+        raw = json.dumps([operation_id,scope,parameters,revision,preview_id,dry_run],sort_keys=True,allow_nan=False)
+        if len(raw.encode()) > settings.MAX_BYTES: settings.invalid()
+    except (TypeError,ValueError,RecursionError):
+        settings.invalid()
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    key = hashlib.sha256(idempotency_key.encode()).hexdigest()
+    with settings.locked() as directory:
+        config = settings.load_locked(directory)
+        state = _state(directory)
+        previous = next((r for r in state['runs'] if r.get('idempotency_hash') == key),None)
+        if previous:
+            if previous.get('request_hash') != digest:
+                raise settings.AutomationError('automation_idempotency_conflict',409)
+            return {'run_id':previous['id'],'status':previous['status'],'dry_run':previous['dry_run']}
+        if config['revision'] != revision:
+            raise settings.AutomationError('automation_revision_conflict',409)
+        if any(r['status'] in {'queued','running'} and r.get('task') == OPERATION_TASK
+               and (global_scope or r.get('work_key') == '__global__' or r.get('work_key') == scope['work_key']) for r in state['runs']):
+            raise settings.AutomationError('automation_task_busy',409)
+        if sum(r['status']=='queued' for r in state['runs']) >= MAX_QUEUE:
+            raise settings.AutomationError('automation_queue_full',409)
+        row = {'id':uuid.uuid4().hex,'task':OPERATION_TASK,'operation_id':operation_id,
+               'work_key':('__global__' if global_scope else scope['work_key']),'status':'queued','source':'manual','manual_run':True,
+               'dry_run':dry_run,'queued_at':now(),'started_at':None,'finished_at':None,
+               'exit_code':None,'error':None,'settings_revision':revision,
+               'timeout_seconds':spec['timeout_seconds'],'cancellable':spec['cancellable'],
+               'preview_id':preview_id,'idempotency_hash':key,'request_hash':digest}
+        payload = {'operation_id':operation_id,'scope':scope,'parameters':parameters,'config':config}
+        settings.write_json(directory,_payload_name(row['id']),payload)
+        state['runs'].append(row)
+        try: _save(directory,state)
+        except Exception:
+            os.unlink(_payload_name(row['id']),dir_fd=directory)
+            raise
+        return {'run_id':row['id'],'status':'queued','dry_run':dry_run}
+
+
+def _find(state, run_id):
+    events.filename(run_id)
+    row = next((r for r in state['runs'] if r['id'] == run_id),None)
+    if row is None: raise settings.AutomationError('automation_unknown_run',404)
+    return row
+
+
+def run_detail(run_id):
+    with settings.locked() as directory:
+        row = dict(_find(_state(directory),run_id))
+        telemetry = events.read(directory,run_id)
+        result = next((e.get('result') for e in reversed(telemetry['events']) if 'result' in e),None)
+        return {'run':row,'result':result, 'progress':next((e.get('progress') for e in reversed(telemetry['events']) if 'progress' in e),None), 'cancellable':row['status']=='queued' or (row['status']=='running' and bool(row.get('cancellable'))), 'cancel_requested':row.get('cancel_requested',False),'events':telemetry['events'],'next_cursor':telemetry['next_cursor'],
+                'truncated':telemetry['truncated']}
+
+
+def run_events(run_id, after=0):
+    with settings.locked() as directory:
+        _find(_state(directory),run_id)
+        return events.read(directory,run_id,after)
+
+
+def cancel(run_id):
+    with settings.locked() as directory:
+        state = _state(directory)
+        row = _find(state,run_id)
+        if row['status'] == 'queued':
+            row.update(status='cancelled',finished_at=now(),cancel_requested=True)
+        elif row['status'] == 'running':
+            if row['task'] != OPERATION_TASK or not row.get('cancellable'):
+                raise settings.AutomationError('automation_cancel_unsafe',409)
+            row['cancel_requested'] = True
+        _save(directory,state)
+        return {'run_id':run_id,'status':row['status'],'cancel_requested':row.get('cancel_requested',False)}
+
+
+def _accept_event(run_id, event):
+    with settings.locked() as directory:
+        row = _find(_state(directory),run_id)
+        if row['status'] == 'running': events.append(directory,run_id,event)
 
 
 def due(expression, stamp):
@@ -117,7 +246,7 @@ def tick(stamp=None, dry_run=True):
         state = _state(directory)
         queued = []
         for task, spec in config['tasks'].items():
-            if (not spec['enabled'] or state['slots'].get(task) == slot
+            if (task in RETIRED or not spec['enabled'] or state['slots'].get(task) == slot
                     or not any(due(expression, stamp) for expression in spec['schedules'])):
                 continue
             try:
@@ -137,6 +266,7 @@ def _finish(run_id, status, exit_code=None, error=None, output_bytes=0):
             if row['id'] == run_id:
                 row.update(status=status, finished_at=now(), exit_code=exit_code, error=error,
                            output_bytes=output_bytes)
+                events.append(directory,run_id,{'stage':'finished','status':status,'error':error})
                 break
         _save(directory, state)
 
@@ -288,27 +418,36 @@ def run_next(stop_event=None, run_id=None):
         if row is None:
             return None
         config = settings.load_locked(directory)
+        if row['task'] == OPERATION_TASK:
+            payload = settings.read_json(directory,_payload_name(row['id']))
+            if type(payload) is not dict:
+                raise settings.AutomationError('automation_payload_missing')
+            config = payload['config']
         # Changes to task enablement apply before execution; never run disabled queued work.
-        if not config['tasks'][row['task']]['enabled']:
+        if row['task'] in RETIRED or (row['task'] != OPERATION_TASK and not row.get('manual_run') and not config['tasks'][row['task']]['enabled']):
             row.update(status='interrupted', finished_at=now(), error='task_disabled')
             _save(directory, state)
             return dict(row)
         row.update(**execution_context())
         row.update(status='running', started_at=now(), owner_pid=os.getpid(),
                    owner_identity=_identity(os.getpid()), settings_revision=config['revision'],
-                   timeout_seconds=config['tasks'][row['task']]['timeout_seconds'])
+                   timeout_seconds=(row['timeout_seconds'] if row['task'] == OPERATION_TASK else config['tasks'][row['task']]['timeout_seconds']))
         _save(directory, state)
+        events.append(directory,row['id'],{'stage':'starting','status':'running'})
         row = dict(row)
     if row['dry_run']:
         _finish(row['id'], 'dry_run')
         return {**row, 'status':'dry_run'}
     process = None
     try:
+        from .workbench_settings import execution_snapshot
+        web_snapshot = execution_snapshot()
         # Fixed module and allowlisted task only: no caller-provided commands, paths or arguments.
         process = subprocess.Popen(
-            [sys.executable, '-m', 'quark_vod.automation_child', row['task']],
+            [sys.executable, '-m', ('quark_vod.workbench_child' if row['task'] == OPERATION_TASK else 'quark_vod.automation_child'), row['task']],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
             env={**os.environ, 'VOD_AUTOMATION_RUN_ID':row['id'],
+                 'VOD_WORKBENCH_SETTINGS_SNAPSHOT':json.dumps(web_snapshot),
                  'VOD_AUTOMATION_AI_SNAPSHOT':__import__('json').dumps(config['ai']),
                  'VOD_AUTOMATION_SETTINGS_REVISION':str(config['revision']),
                  'TZ':config['timezone'],
@@ -322,12 +461,27 @@ def run_next(stop_event=None, run_id=None):
             _save(directory,state)
         size = [0]
         def drain():
-            # Job output can contain upstream secrets. Count and discard it; only fixed status is persisted.
+            # Bounded lines: discard all unframed stdout, including oversized lines.
+            pending = b''
+            oversized = False
             while True:
-                chunk = process.stdout.read(8192)
-                if not chunk:
-                    break
-                size[0] = min(size[0] + len(chunk), 2**53 - 1)
+                chunk = process.stdout.read1(8192)
+                if not chunk: break
+                size[0] = min(size[0]+len(chunk),2**53-1)
+                for part in chunk.splitlines(keepends=True):
+                    if not oversized:
+                        pending += part
+                        if len(pending) > events.MAX_LINE:
+                            pending = b''
+                            oversized = True
+                    if part.endswith(b'\n'):
+                        if not oversized and row['task'] == OPERATION_TASK and pending.startswith(events.PREFIX):
+                            try:
+                                event = settings.parse_request(pending[len(events.PREFIX):])
+                                _accept_event(row['id'],event)
+                            except (settings.AutomationError,ValueError): pass
+                        pending = b''
+                        oversized = False
         reader = threading.Thread(target=drain, daemon=True)
         reader.start()
         deadline = time.monotonic() + row['timeout_seconds']
@@ -344,11 +498,12 @@ def run_next(stop_event=None, run_id=None):
             time.sleep(.1)
         if status is None and _group_alive(process.pid):
             status, error = 'failed', 'task_descendants_left_running'
-        _stop_group(process.pid)
+        if row['task'] != OPERATION_TASK or _group_alive(process.pid):
+            _stop_group(process.pid)
         reader.join(timeout=2)
         process.stdout.close()
         code = process.returncode
-        status = status or ('complete' if code == 0 else 'busy' if code == 75 else 'partial' if code == 1 else 'failed')
+        status = status or ('unknown' if code == 77 and row['task'] == OPERATION_TASK else 'cancelled' if code == 76 and row['task'] == OPERATION_TASK else 'complete' if code == 0 else 'busy' if code == 75 else 'partial' if code == 1 else 'failed')
         _finish(row['id'], status, code, error, size[0])
         return {**row, 'status':status, 'exit_code':code}
     except Exception:

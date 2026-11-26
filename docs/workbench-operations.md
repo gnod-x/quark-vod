@@ -1,0 +1,71 @@
+# 作品维护、字幕与图片清理 Web 契约
+
+本文件描述 `workbench_api/library/operations/media/metadata` 的实际实现，配套人工全库阶段见 `workbench-manual-stages.md`。所有写操作都使用管理员 Bearer，预检与执行分离；预检不调用 AI、不保存/删除云文件、不启动调度。功能目录每个 operation 各自给出状态、范围和参数 JSON Schema。关闭的功能仍能读取预检原因，执行按钮服从 `preview.executable`。
+
+## 已实现操作矩阵
+
+| operation_id | 作用范围 | 真实行为 | 外部依赖与默认状态 |
+|---|---|---|---|
+| `work_audit` | 作品/季/单集 | 映射与普通文件检查；NFO格式、季集、剧情/标签、字幕/图片计数；STRM入口状态；报告预取保护策略 | 只读；无需打开维护开关，不请求媒体URL或Jellyfin会话 |
+| `nfo_identity` | 作品/季/单集 | 以已核实STRM映射校准现有episode NFO季集；保留剧情/演职员等其他节点，展示字段前后值 | 默认维护写关闭；不猜TMDB，不新建缺失NFO，不覆盖未知XML根 |
+| `subtitle_clean` | 作品/季/单集 | 复用权威高置信度广告规则；SRT/VTT只清对白并保留时间轴，ASS/SSA保留事件结构 | 不走AI分支；预检列明变更行和脱敏对白摘要，单文件最多200条并给截断标志 |
+| `subtitle_convert` | 作品/季/单集 | ASS/SSA生成同名SRT侧车，不覆盖已有SRT | 仅时间轴和文字；样式、矢量绘图不进入SRT；不会删除ASS |
+| `subtitle_extract` | 单集 | 精确STRM->配置OpenList源->显式宿主只读挂载，复用既有EBML/Cues解析和字幕组装；受界限精确Range读 | `VOD_WORKBENCH_MKV_ENABLED=1`才启用；默认关；不执行原引擎生成的curl配置，不扫描media树 |
+| `skip_rule` | 作品/季/单集 | 官方Jellyfin只读DB精确Path->ID；API核对季集、时长、已有片段；通过Intro Skipper API写入并确认 | `INTRO_SKIPPER_WRITE_ENABLED=1`才启用；默认关；不直接写Jellyfin数据库或观看状态 |
+| `skip_aniskip` | 单季/单集 | 管理员确认此季MAL编号；固定AniSkip源有界只读查询，冻结片段，再走相同插件写入保护 | 额外需要 `VOD_WORKBENCH_ANISKIP_ENABLED=1`，默认关；不猜标题或跨季映射 |
+| `calendar_backfill` | 全库，单次最多20季 | 从现有已核实STRM和tvshow.nfo精确TMDB身份，只读官方API冻结播出信息；SQLite事务仅INSERT缺失日历，冲突DO NOTHING | 需TMDB显式凭据；不依赖维护写开关；is_user_watching=0，不pin、不预热、不触发chase；保留既有订阅/日历 |
+| `metadata_orphan_cleanup` | 全库metadata/library | 复用现有完整引用审计；冻结精确候选及内容/身份/属性；每次删除前重核引用与扫描状态；只删预检候选 | `VOD_WORKBENCH_METADATA_CLEANUP_ENABLED=1`，默认关；至少100个引用样本、显式library/People外部根、RefreshLibrary Completed+Idle |
+
+图片清理只删除显式 `JELLYFIN_METADATA_LIBRARY_DIR` 内不被引用的文件。`People` 等命名空间由 `JELLYFIN_METADATA_EXTERNAL_ROOTS` 明确映射、核验外部引用，**不会删除People磁盘目录、Person实体或缩略图缓存**。人物API治理有独立操作；不能把人物API治理与People文件清理混为一项。缺失图片补全和AI内容增强由明确的全库阶段提供，不能将只读审计结果称为已补图。
+
+## 身份和范围
+
+浏览器只能提交服务端作品 `work_key`，不能提交文件路径、媒体URL或命令。key由分类、含年份作品名、版本组成；映射必须严格匹配 `CINEMA2_DIR` 下现有约定STRM路径。每个根/目录组件和文件均拒符号链接。作品列表采用SQLite `mode=ro`，不调用会创建/迁移业务库的连接助手。
+
+- 作品：`{"work_key":"服务端key"}`。
+- 季：`{"work_key":"服务端key","season":1}`。
+- 集：`{"work_key":"服务端key","season":1,"episode":2}`。
+- 全库：仅声明global的固定白名单操作可用 `{"kind":"global"}`。
+- 版本在work_key中固定，不接受另传variant改变身份。
+
+除 `skip_rule` / `skip_aniskip` / `calendar_backfill` 外本文件列举操作的parameters严格为空对象。`skip_rule` 精确字段为 `revision`、`intro_start`、`intro_end`、`outro_duration`，时间单位秒、0..3600。`calendar_backfill`参数为 `{"limit":10}`，严格整数1..20。`skip_aniskip` 精确字段为 `revision` 和 `mal_id`，且必须指定season；不会自动搜索模糊片名。
+
+## 预检与执行
+
+`GET /api/admin/workbench/features`、`GET /works`、`GET /works/{key}` 无业务写、外部写探针或AI。作品列表最多返回200项；映射查询有20000条预算，单次范围最多500映射/2000相关文件；文本单文件8MiB。只操作映射STRM和同stem侧车，不扫描实际视频库。无法确定身份、缺库、坏XML、软链接、未知保护结果均返回明确错误。
+
+`POST /preview` 接收 operation_id/scope/parameters，保存0600、随机ID、15分钟TTL、单条至多4MiB的服务端冻结记录，目录0700、至多256条未过期记录；预检给出summary/changes/warnings/executable，文件绝对路径和媒体URL不返回。预检前后核对文件集合/内容与属性，拒绝预检中的并发变化。
+
+`POST /run` 仅接收 preview_id、revision、idempotency_key，将服务端冻结参数交给共享automation队列。业务执行再次检查TTL、作品身份、文件快照及配置。写操作进入共享维护窗口和作品锁，核对播放会话、收藏/置顶/未完播及未决保存intent。NFO/字幕复用现有原子替换，保留owner/group/mode及ACL/xattr；新侧车无覆盖发布。取消在文件原子提交边界响应，已经完成的部分写入不会伪装回滚。
+
+图片清理不调用会重新扩大候选的全库apply，而复用原有plan/references并只处理冻结清单；每次删除采用目录描述符和NOFOLLOW，避免目录软链替换逃逸。预检后新出现的孤儿不会被本次执行删除。扫描或引用改变立即停止，部分已删数量如实报告。
+
+## 跳过规则revision与未知写结果
+
+`GET /api/admin/workbench/skip-rules` 返回 `{revision,rules,intents}`。全局规则revision防止并发旧表单覆盖；插件写入前持久化intent，成功确认并保存规则revision后才删除intent。超时、确认失败等返回unknown，intent阻止自动或人工原请求盲目重试。
+
+管理员可调用 `POST /api/admin/workbench/skip-rules/reconcile`，body精确为 `{work_key,revision}`。此操作只GET核对原intent全部目标片段已完整投影，再更新本地规则revision并清intent，**不发送第二次插件写**。尚未完整投影的unknown/partial继续409拒绝确认，需在插件侧核实处理；不会为了按钮恢复而清掉保护记录。
+
+## 离线验证
+
+在开发虚拟环境内：
+
+```sh
+.venv/bin/python -BI tests/test_workbench.py
+.venv/bin/python -BI tests/test_workbench_media.py
+.venv/bin/python -BI tests/test_workbench_metadata.py
+.venv/bin/python -BI tests/test_workbench_calendar.py
+```
+
+核心14个测试；media测试继承核心14个并新增12个，涵盖真实合成EBML/Cues文件生成中文字幕、插件API只读预览/真实结构写入与确认、AniSkip冻结片段、未知写结果持久化和无重写核实恢复；metadata新增8个真实SQLite/图片文件测试，涵盖100引用样本、People外部映射、Completed+Idle、引用/候选变化、取消和不扩围删除。未使用真实账号、真实媒体挂载、真实AI或真实Jellyfin写入。calendar另新增10个测试（继承14个核心合计脚本24项）：官方数据只读预检、SQLite真实新增、已有watching/metadata保留、并发CAS拒覆写、身份变化、未配置零请求、独立失败partial和canonical年份目录身份。所有新测试优先导入当前解压source/app，避免sdist误用editable安装。生产/真实设备验证状态仍为未执行，目录last_verified保持null。
+
+
+## 独立复审发现与修复（2026-11-27）
+
+- MKV原固定651字节Range截断较长对白：改为按完整EBML Block/BlockGroup声明读取并核验，每元素至多1MiB、总字幕块至多64MiB；不支持的lacing明确拒绝。真实长对白fixture核对完整末尾标记，不能以部分字幕伪报complete。
+- 原EBML parser会按恶意Tracks字段声明大分配：Web适配给精确源文件安装bounded reader，单次read至多1MiB、累计32MiB/20万操作、禁止越界seek；真实1GiB Codec声明fixture在读取前拒绝、无字幕发布。
+- 旧宿主JELLYFIN_API_BASE可能覆盖到另一实例：所有本轮skip/扫描检查/intent核实先验证旧模块base与配置JELLYFIN2_API严格一致，错配409且零请求，不把Jellyfin2凭据发送到旧实例。原宿主CLI兼容默认不受全局改写。
+- Legacy裸作品名只在映射唯一落到同名的明确年份目录时接受；多个翻拍年份冲突拒绝。日历新增使用已核实canonical含年份标题，不能在未来追更时据裸名创建重复目录。
+- People磁盘的额外独立适配由 `workbench_people_images.py` 提供：显式People roots、活跃姓名及完整图片引用样本、扫描/引用/文件冻结保护；仅处理有确定身份的未引用头像与人物元数据文件，未知姓名保留。此项不同于本文件的library孤儿图片清理，也不同于人物API治理。详见主功能矩阵。
+
+- 鉴权网络边界：人员、Intro Skipper与TMDB日历调用均拒绝HTTP重定向。真实双本地HTTP fixture验证跳转目的地零请求，避免鉴权header或TMDB query key外传；异常响应显式关闭，不泄露query中的key。

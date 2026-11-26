@@ -382,6 +382,7 @@ def airing_chase(limit=20):
             with file_lock('work:' + repr((row['cat'], row['title'].casefold(), 0)), timeout=2):
                 result = publish_staged(staged, only_season=latest)
             stats['added'] += result['published']
+            stats['errors'] += int(bool(result.get('partial')))
             if result['published']:
                 refresh_series(row['tmdb_id'], row['title'])
                 if row.get('is_user_watching'):
@@ -390,12 +391,16 @@ def airing_chase(limit=20):
                         (row['cat'], row['title'], row['season'])).fetchone()
                     if audits:
                         resolve_playback(Work(row['cat'], row['title'], row['season'], audits['episode']))
+            if result.get('partial'):
+                # Keep this due row retryable; an incomplete source/save result is not completion.
+                continue
             next_ep = detail.get('next_episode_to_air') or {}
             db.update_airing_calendar(row['tmdb_id'], row['season'],
                 next_air_date=next_ep.get('air_date') or (dt.date.today() + dt.timedelta(days=1)).isoformat(),
                 metadata={'item': item, 'detail': detail})
         except Exception:
             stats['errors'] += 1
+    stats['partial'] = bool(stats['errors'])
     if stats['errors']:
         notify('airing_partial', '追更有未确认条目', '本轮追更存在失败，请查看调度日志。')
     return stats
@@ -509,10 +514,10 @@ def main():
             else:
                 result = {'staging': run_staging, 'ghosts': retire_ghosts,
                           'airing': airing_chase, 'upgrade': quality_upgrade}[args.task]()
-            if result.get('errors'):
+            if result.get('errors') or result.get('partial'):
                 notify('automation_partial', '影院调度未完成', args.task + ' 有条目未确认，将在下一轮重试。')
             print(json.dumps(result, ensure_ascii=False))
-            return int(bool(result.get('errors')))
+            return int(bool(result.get('errors') or result.get('partial')))
     finally:
         db.close()
 

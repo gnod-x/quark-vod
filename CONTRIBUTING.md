@@ -9,6 +9,7 @@ Use Python 3.11 or newer. The CI matrix currently checks Python 3.11, 3.12 and 3
 ```sh
 python -m pip install -e '.[test]'
 make test
+make web-test web-check web-build
 python -m build --sdist --wheel
 ```
 
@@ -69,3 +70,19 @@ run its Python outside the checkout with `-BI /absolute/path/tests/verify_instal
 This verifies the installed CLI, HTTP authentication, model settings, shared
 API/worker state, nine disabled task defaults, package-local imports and wrapper
 export with temporary state. CI and release checks use this same verifier.
+
+## Frontend and controlled maintenance
+
+`web/src/` is authoritative. Commit deterministic generated `static/admin*`
+together with source; never hand-edit generated bundles. Node is not required at
+runtime. New operations register fixed IDs/scopes/schema and implement read-only
+prepare, frozen validation and protected execute. Keep every new destructive
+adapter disabled by default. Never accept arbitrary paths/URLs/commands from the
+browser or turn a preview into an external write probe.
+
+Run `tests/verify_workbench_ui.py` for desktop/mobile and dark/light fixtures,
+and `tests/verify_workbench_live.py` for real API/independent-worker/synthetic-file
+integration. `--runtime-python /path/to/installed/venv/bin/python` verifies a
+noneditable distribution. Do not use production credentials or media for these
+checks. The current acceptance, host-proxy requirements and deployment/rollback
+boundaries are in `docs/jellyfin2-web-acceptance.md`.

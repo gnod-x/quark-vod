@@ -47,7 +47,8 @@ def _telegram(method, data, token):
 
 def poll_telegram():
     token = config._secret('TELEGRAM_BOT_TOKEN')
-    allowed = {x.strip() for x in config._value('TELEGRAM_ALLOWED_CHAT_IDS').split(',') if x.strip()}
+    from quark_vod.workbench_settings import effective_value
+    allowed = {x.strip() for x in effective_value('TELEGRAM_ALLOWED_CHAT_IDS').split(',') if x.strip()}
     if not token or not allowed:
         return {'configured': False, 'processed': 0, 'errors': 0}
     path = Path(config.DATA_DIR) / 'telegram_wishlist_offset.json'
@@ -105,7 +106,8 @@ class WecomCallback:
     def __init__(self, token=None, aes_key=None, corp_id=None, clock=time.time):
         self.token = token if token is not None else config._secret('WECHAT_CALLBACK_TOKEN')
         self.aes_key = aes_key if aes_key is not None else config._secret('WECHAT_ENCODING_AES_KEY')
-        self.corp_id = corp_id if corp_id is not None else config._value('WECHAT_CORP_ID')
+        from quark_vod.workbench_settings import effective_value
+        self.corp_id = corp_id if corp_id is not None else effective_value('WECHAT_CORP_ID')
         self.clock = clock
 
     @property

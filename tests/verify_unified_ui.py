@@ -23,6 +23,9 @@ with sync_playwright() as p:
             if path=='/services/vod/admin':return r.fulfill(status=200,body=HTML,content_type='text/html')
             assert path.startswith('/services/vod/'),path
             suffix=path[len('/services/vod'):]
+            if suffix.startswith('/admin-assets/'):
+                asset=ROOT/'app/quark_vod/static'/suffix.rsplit('/',1)[-1]
+                return r.fulfill(body=asset.read_text(),content_type='text/css' if asset.suffix=='.css' else 'text/javascript')
             if suffix=='/health':return r.fulfill(json={'version':'isolated-fixture'})
             assert req.headers.get('authorization')=='Bearer '+TOKEN,(path,req.headers)
             assert TOKEN not in req.url
@@ -61,7 +64,7 @@ with sync_playwright() as p:
         assert page.locator('#tab-cinema').get_attribute('aria-selected')=='true'
         assert page.locator('#panel-cinema').is_visible()
         assert TOKEN not in page.url
-        page.locator('#tab-automation').click();page.wait_for_function("document.querySelector('#automationFields').disabled===false")
+        page.locator('[data-group=tasks]').click();page.wait_for_function("document.querySelector('#automationFields').disabled===false")
         assert not page.locator('#schedulerEnabled').is_checked()
         assert page.locator('#automationPrimary').input_value()==''
         page.locator('#automationPrimary').fill('fixture-model');page.locator('#automationBaseUrl').fill('https://ai.invalid/v1');page.locator('#automationFallback').fill('fallback-one\nfallback-two')
@@ -71,9 +74,9 @@ with sync_playwright() as p:
         assert not saved[-1]['enabled'] and not saved[-1]['ai']['enabled']
         conflict[0]=True;page.locator('#automationPrimary').fill('unsaved-model');page.locator('#automationSave').click();page.wait_for_function("document.querySelector('#automationMessage').textContent.includes('已保留')")
         assert page.locator('#automationPrimary').input_value()=='unsaved-model'
-        page.locator('#tab-cinema').click();page.locator('#tab-automation').click();assert page.locator('#automationPrimary').input_value()=='unsaved-model'
+        page.locator('[data-group=cinema]').click();page.locator('[data-group=tasks]').click();assert page.locator('#automationPrimary').input_value()=='unsaved-model'
         page.screenshot(path=str(OUT/f'automation-{width}.png'),full_page=True)
-        page.locator('#tab-cinema').click();page.wait_for_function("document.querySelector('#cinemaMessage').textContent.includes('选择作品')")
+        page.locator('[data-group=cinema]').click();page.wait_for_function("document.querySelector('#cinemaMessage').textContent.includes('选择作品')")
         page.locator('#cinemaKeyword').fill('测试');page.locator('#cinemaSearch button').click();page.locator('.cinema-poster').first.click();page.locator('#cinemaTitle').wait_for(state='visible')
         page.wait_for_function("document.querySelector('#cinemaSeason').options.length===2")
         page.locator('#cinemaSeason').select_option('2');page.wait_for_timeout(100)

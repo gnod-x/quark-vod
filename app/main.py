@@ -24,12 +24,14 @@ from starlette.concurrency import run_in_threadpool
 from quark_vod import __version__, cleaner, cleanup, config, db, search as search_mod, selfheal, server as legacy_srv, strm_manager
 from quark_vod.transfer import QuarkTransfer
 from quark_vod import coordination
-from quark_vod import media_cache
+from quark_vod import media_cache, admin_assets
 from quark_vod import search_plugins
 from quark_vod import download_http, prefetch, notifier, notification_settings
 from quark_vod.admin_auth import require_admin
 from quark_vod.automation_api import router as automation_router
 from quark_vod.cinema_api import create_router as create_cinema_router
+from quark_vod.workbench_api import create_router as create_workbench_router
+from quark_vod.workbench_settings_api import create_router as create_workbench_settings_router
 
 
 class MediaResponse(StreamingResponse):
@@ -145,11 +147,16 @@ app = FastAPI(
 
 app.include_router(automation_router)
 app.include_router(create_cinema_router(require_admin))
+app.include_router(create_workbench_router(require_admin))
+app.include_router(create_workbench_settings_router(require_admin))
 
 
 @app.middleware("http")
 async def admin_auth(request: Request, call_next):
-    path = request.url.path
+    path = request.scope.get("path", request.url.path)
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    if root_path and path.startswith(root_path + "/"):
+        path = path[len(root_path):]
     protected = path.startswith("/api/admin/") or path in {"/stats", "/capability", "/preheat"}
     if protected:
         token = config.get_admin_token()
@@ -448,15 +455,17 @@ class CookieUpdateReq(BaseModel):
 
 @app.get("/", include_in_schema=False)
 def root_redirect():
-    return RedirectResponse(url="/admin")
+    return RedirectResponse(url="admin")
 
 
-@app.get("/admin", response_class=HTMLResponse, tags=["Whitebox Admin"])
+@app.api_route("/admin", methods=["GET", "HEAD"], response_class=HTMLResponse, tags=["Whitebox Admin"])
 def admin_page():
-    html_path = os.path.join(os.path.dirname(search_plugins.__file__), "static", "admin.html")
-    if os.path.exists(html_path):
-        return FileResponse(html_path, media_type="text/html; charset=utf-8")
-    return HTMLResponse("<h1>Admin UI not found</h1>", status_code=404)
+    return admin_assets.page_response()
+
+
+@app.api_route("/admin-assets/{name}", methods=["GET", "HEAD"], include_in_schema=False)
+def admin_asset(name: str):
+    return admin_assets.asset_response(name)
 
 
 @app.get("/api/admin/overview", tags=["Whitebox Admin"])

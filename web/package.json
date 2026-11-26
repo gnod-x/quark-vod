@@ -1,0 +1,10 @@
+{
+  "name": "jellyfin2-workbench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "node build.mjs --check"
+  }
+}

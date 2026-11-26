@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: install test test-offline package build up down restart logs status
+.PHONY: install test test-offline web-build web-test web-check package build up down restart logs status
 
 install:
 	$(PYTHON) -m pip install -e '.[test]'
@@ -12,6 +12,15 @@ test-offline:
 	  case "$$file" in tests/test_portal_vod.py|tests/test_probe_wrapper.py) continue ;; esac; \
 	  $(PYTHON) -BI "$$file"; \
 	done
+
+web-build:
+	cd web && npm run build
+
+web-check:
+	cd web && npm run check
+
+web-test:
+	cd web && npm test
 
 package:
 	$(PYTHON) -m build

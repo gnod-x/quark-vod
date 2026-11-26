@@ -12,7 +12,8 @@ worker，也不会自动把旧宿主 cron 迁入新调度器。
   文件配置；网页不接受、保存或显示 API key。
 - CLI 和手动 API 默认演练。演练只记录 `dry_run`，不启动业务子进程，
   不证明搜源、转存、清理、模型或播放器可用。
-- 启用某项任务后，可在总调度关闭时手动运行。总开关只控制按时间表入队。
+- 总开关只控制按时间表入队。明确提交 `manual_run:true` 可在单项/总计划关闭时只运行一次，不修改计划设置；旧客户端未提交此字段时保留原有禁用拒绝行为。
+- `auto_sync` 已退役，始终禁用，不能重新启用或人工执行。夜间任务不会因使用工作台被自动恢复。
 
 任务仍遵守各自的 Jellyfin、维护、会话、身份与云写保护开关。开启任务不会绕过
 这些保护，清理也不会处理夸克回收站。
@@ -73,7 +74,7 @@ GET 还返回只读 `version: 1` 与 `source: defaults|server`；PUT 不提交�
 | --- | --- | --- |
 | ai_night_worker | 0 23 * * * | 16200 |
 | rss_subscriber | 0 3,15 * * * | 1800 |
-| auto_sync | 0 4 * * * | 3600 |
+| auto_sync（退役，不执行） | 旧时间表仅兼容读取 | 3600 |
 | daily_update_and_prune | 0 5 * * * | 10800 |
 | airing_chase | 30 0,12,18 * * *；0 20,22 * * * | 1800 |
 | digest | 0 8 * * * | 300 |
@@ -93,10 +94,13 @@ GET 还返回只读 `version: 1` 与 `source: defaults|server`；PUT 不提交�
 | GET /api/admin/automation/jobs | 返回固定任务目录 |
 | GET /api/admin/automation/runs | 返回最近运行、worker 心跳和 max_active |
 | POST /api/admin/automation/tasks/{id}/run | 排队手动任务 |
+| GET /api/admin/automation/runs/{id} | 运行详情、结果、进度与取消能力 |
+| GET /api/admin/automation/runs/{id}/events?after=0 | 有界脱敏阶段事件与next_cursor |
+| POST /api/admin/automation/runs/{id}/cancel | 排队取消，或声明安全操作的合作取消 |
 
-POST JSON 为 `{"revision": 1, "dry_run": true}`；省略 `dry_run` 仍为演练。
+POST JSON 为 `{"revision": 1, "dry_run": true, "manual_run": true}`；省略 `dry_run` 仍为演练。
 显式 `false` 才排队真实执行。成功为 202，返回 `run_id/status/dry_run`。
-禁用任务、相同任务已排队或运行、队列满、版本冲突返回 409；未知任务返回 404。
+无manual_run的禁用任务、相同任务已排队或运行、队列满、版本冲突返回409；退役任务始终拒绝，未知任务返回404。
 此接口只入队，需要独立 worker 消费，不在 HTTP 请求里执行维护。
 
 ## CLI 与 worker
@@ -138,10 +142,12 @@ quark-vod jobs --env /path/to/private.env worker --once
 | --- | --- |
 | queued / running | 已排队 / 子进程开始执行 |
 | dry_run | 演练结束，未执行业务 |
-| complete | 任务进程返回 0；不等于真实播放验收 |
+| complete | 确认结构化完成；原任务成功退出，不等于真实播放验收 |
 | partial | 返回 1，任务未完整完成 |
 | busy | 返回 75，保护/锁冲突等暂缓 |
 | failed | 其他非零退出、启动异常或遗留子孙进程 |
+| cancelled | 合作取消或执行前排队取消；不承诺回滚已完成写入 |
+| unknown | 远端写入尚未确认，保留收据，禁止盲目重试 |
 | timeout | 超时，已回收所属进程组 |
 | interrupted | worker 停止、执行前任务关闭或失主已安全恢复 |
 
@@ -174,3 +180,13 @@ PID 被复用、进程归属无法确认或状态文件损坏时停止恢复，�
 旧 cron 与新 worker 不应同时调度同一任务。切换必须先完成隔离验证并停用旧入口，
 确认共享锁、任务配置、数据路径与资源预算后再启用新 worker。文件和代码整合本身
 不表示生产已切换，也不表示通知接收、模型、云保存或用户设备播放已经验收。
+
+## 工作台操作
+
+固定操作通过 `/api/admin/workbench/preview` 和 `/run` 进入同一队列。
+范围/参数仅由注册表允许，服务端保存冻结计划；预检与dry_run演练含义不同。
+全局操作与所有工作台操作互斥，同作品操作互斥；原有library/work锁仍须持有。
+阶段事件仅保留协议白名单和脱敏结果，原始stdout/stderr仍只计数后丢弃。
+排队可取消；运行取消仅为安全边界合作请求，旧全库任务拒绝网页强杀。
+超时/异常恢复仍遵守原PID/boot/namespace和进程组身份保护。
+详见[手动阶段与任务协议](workbench-manual-stages.md)。

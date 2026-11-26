@@ -21,7 +21,8 @@ import time
 import tempfile
 from quark_vod.coordination import file_lock, Busy
 
-RSS_URL = host_config._value("VOD_HOST_RSS_URL", "")
+from quark_vod.workbench_settings import effective_value
+RSS_URL = effective_value("VOD_HOST_RSS_URL", "")
 OUTPUT_DIR = paths.RSS_OUTPUT_DIR
 DATA_FILE = os.path.join(OUTPUT_DIR, "daily_hot.json")
 HTML_FILE = os.path.join(OUTPUT_DIR, "daily_hot.html")

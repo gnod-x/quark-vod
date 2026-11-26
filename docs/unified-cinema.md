@@ -1,78 +1,90 @@
-# Unified cinema architecture
+# Unified Jellyfin2 Web architecture
 
-Quark-VOD 3.2 is an alpha candidate integrating the project-owned cinema code.
-The package now owns playback, the authenticated cinema page, task execution,
-AI routing settings and optional Jellyfin wrappers. Jellyfin, OpenList, FFmpeg,
-search providers, TMDB and Quark remain independent components.
+This is the isolated **3.3.0a1** candidate; SQLite state schema remains **3**.
+The package owns playback coordination, cinema management, controlled maintenance,
+task execution and frontend assets. Jellyfin2, OpenList, FFmpeg, TMDB, Quark and
+search services remain independent components. Hub owns the home-server entry point.
 
-## Code and process ownership
+## Repository and runtime
 
-| Code | Owner and runtime |
+| Source | Responsibility |
 | --- | --- |
-| `app/main.py`, `app/quark_vod/server.py` | Single-worker HTTP API and immediate playback coordination |
-| `static/admin.html`, `cinema_api.py` | Cinema, source inspection, subscriptions and management in one administration page |
-| `automation_settings.py`, `automation_api.py` | Authenticated, revisioned task and AI configuration |
-| `automation_runner.py` | Independent scheduler/worker and durable bounded task history |
-| `integrations/hometheater` | Packaged, optional library discovery, sync, maintenance and AI jobs |
-| `integrations/jellyfin/scripts` | Project-owned FFmpeg/ffprobe shell wrappers; no third-party binaries |
+| `web/src/` and `web/build.mjs` | Authoritative HTML/CSS/native ES modules; independent deterministic build/tests |
+| `static/admin*` and `admin_assets.py` | Packaged same-origin page and manifest/hash allowlisted resources |
+| `app/main.py`, `cinema_api.py` | Single-worker HTTP API, cinema discovery, exact-file selection and playback |
+| `workbench_api/library/operations` | Verified work keys, read-only previews, immutable execution plans and local operations |
+| `workbench_media/metadata/calendar/people_images/legacy` | Fixed adapters for existing engines; each has independent gates and validation |
+| `workbench_settings/memory*_api` | Revisioned non-secret preferences and future-only recognition overrides |
+| `automation_*.py`, `workbench_child.py` | Shared queue, independent worker/children, bounded private history/events and cancellation |
+| `integrations/hometheater` | Packaged source authority for optional cinema jobs |
+| `integrations/jellyfin/scripts` | Project wrappers only; upstream FFmpeg/ffprobe are installed separately |
 
-The web process does not start scheduled jobs. It queues explicit requests for
-the independent worker. Playback resolvers and cinema add operations retain
-their bounded immediate-operation pools. Workers and the API share the same
-data directory, settings, state schema and cross-process library/work locks.
-Do not run old and new schedulers for the same library.
+The frontend and backend are separate directories/builds in one repository.
+There is no second repository or production Node server. One HTTP process and
+one optional independent worker share an installed version/data directory/config.
+The worker has at most two execution slots; workbench operations share its
+existing queue rather than creating another scheduler. API startup does not start jobs.
 
-## Playback
+## Workbench flow
 
-```mermaid
-flowchart LR
-    Player[Jellyfin client] --> Jellyfin[Jellyfin server]
-    Jellyfin --> STRM[Configured STRM library]
-    STRM --> API[Quark-VOD /pending or /play]
-    API --> Saved{Saved object exists?}
-    Saved -->|yes| OpenList[OpenList]
-    Saved -->|no| Search[Search and exact identity matching]
-    Search --> Save[Quark save and durable intent]
-    Save --> OpenList
-    OpenList --> Media[Direct link or bounded media adapter]
-    Media --> Decode[Jellyfin direct stream / FFmpeg]
-    Decode --> Player
-```
+Browser capability discovery and work reads do not launch AI or cloud writes.
+A server-generated work key fixes category, canonical title/year and variant.
+Only mapped STRM files and associated sidecars are eligible; arbitrary browser
+paths, media URLs and commands are rejected. Explicit global operations use
+exactly `{"kind":"global"}`.
 
-The optional wrapper resolves STRM redirects and adjusts network/probe options,
-then invokes an independently installed upstream FFmpeg/ffprobe binary. Quark-VOD
-does not implement video codecs. MP4 cache blocks and header correction remain
-bounded and use the configured OpenList starting point.
+The user chooses scope/parameters, requests a read-only preview and reviews its
+changes. The server stores a private 15-minute frozen plan; run accepts that ID,
+settings revision and an idempotency key. The worker rechecks identity, files,
+permissions, configuration, library/work locks, Jellyfin protection and unresolved
+write intents before each supported mutation. Unknown remote results retain
+receipts and block blind retries. Read-only reconciliation never resends writes.
 
-## Integration boundaries
+NFO/subtitle writes use existing atomic owner/mode/ACL/xattr-preserving helpers.
+Metadata/People disk cleanup uses frozen exact candidates and descriptor-relative
+unlink; Person API cleanup is a distinct operation. Calendar backfill only inserts
+missing rows and does not change explicit subscriptions, pinning or preheat.
+Details and limits are in [operations](workbench-operations.md) and
+[manual stages](workbench-manual-stages.md).
 
-TV/IPTV aggregation and the general Homelab Hub are not moved into this package.
-A dashboard may embed or link to the unified administration page. Legacy
-traditional-library sync is available as an explicit optional integration; it
-requires its own library paths, credentials and host tools. No host filesystem
-layout, private model ID, search site or account is implied.
+## Playback and ownership
 
-Jellyfin protection, save-intent recovery, precise-file selection, atomic metadata
-replacement, work locks and playback leases continue to gate mutations. Missing
-protection data stops cleanup. External online SQLite is read-only, including WAL.
-Quark recycle-bin cleanup is outside this integration.
+Jellyfin2 clients play configured STRM entries through Quark-VOD `/play` or
+`/pending`, exact identity/save-intent coordination, OpenList and the bounded
+media path. Jellyfin2 and separately installed FFmpeg perform media decoding.
+The Web workbench does not replace the player, codecs, track selection or watch state.
+The wrapper is source-only; no upstream FFmpeg/jq binaries are bundled.
 
-## API and access
+IPTV/TVBox/EPG and danmaku are independent host/third-party integrations.
+The workbench exposes configured same-origin entry points and explains missing
+configuration; it cannot claim those external services/devices were verified.
+The former Jellyfin traditional-library `auto_sync` is retired at settings,
+API, enqueue and worker boundaries. It is not a supported optional runtime.
 
-Cinema uses `/api/admin/cinema/*`; tasks use `/api/admin/automation*`. Both require
-the configured Bearer administrator token. The browser retains the token in
-memory only, uses authenticated fetch/polling and never puts it in a URL or
-EventSource query. Management settings are private data, not source files.
+## Authentication, proxy and frontend
 
-The packaged UI accepts a reverse-proxy root prefix. The Jellyfin deep link is
-shown only with explicit `VOD_JELLYFIN_PUBLIC_URL`. It must be reachable by the
-actual client. Health, configuration and fixture success do not prove playback
-or access from the user's device.
+All management APIs use the shared Bearer dependency. The page keeps the token
+only in memory and never places it in URLs, localStorage or iframe messages.
+A refresh requires authenticating again, then `#tasks/<run-id>` can restore detail.
+Existing tab hashes remain compatible. Five navigation groups cover cinema,
+enhancement, tasks, storage/protection and settings/diagnostics.
 
-## Direct management links
+Assets use content-addressed filenames and a manifest allowlist; the API verifies
+the file hash, MIME and regular-file identity. HTML is no-store, assets immutable.
+The same origin and reverse-proxy prefix are retained, including authentication.
+A host proxy must explicitly forward `/admin-assets/admin-<hash>.js|css`.
+The isolated host compatibility patch must be reviewed/applied before a future
+host deployment. Never expose manifest/source paths through a generic proxy.
 
-Use `/admin#cinema` or `/admin#automation` (with an existing reverse-proxy prefix
-when applicable) to select a management tab after authentication. Only fixed
-tab names are accepted. Enter the Bearer token on the page: the token stays in
-page memory and must never be included in a link, browser storage or iframe
-message. Changing the tab fragment does not authenticate the session.
+## Deployment and verification boundary
+
+Upgrade API and worker together after stopping old writers and verifying backups.
+No new scheduler/cron should overlap the existing owner. New write adapters are
+opt-in and have separate gates; manually running once does not enable a schedule.
+Schema remains 3; credentials, private databases, media and deployment paths stay
+outside the public repository. Older binaries must not write state concurrently.
+
+This candidate was built on one using synthetic files, databases and credentials.
+See [acceptance](jellyfin2-web-acceptance.md) for exact evidence. Health, fixture
+success and UI visibility do not establish real playback, AI, cloud writes,
+public routing or production deployment.

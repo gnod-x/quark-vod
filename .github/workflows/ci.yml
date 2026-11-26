@@ -9,6 +9,20 @@ permissions:
   contents: read
 
 jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: make web-test web-check
+      - name: Rebuild the packaged frontend deterministically
+        run: |
+          make web-build
+          git diff --exit-code -- app/quark_vod/static
+          test -z "$(git ls-files --others --exclude-standard app/quark_vod/static)"
+
   python:
     runs-on: ubuntu-latest
     strategy:

@@ -278,6 +278,8 @@ def get_settings():
 
 def update_settings(value):
     value = copy.deepcopy(validate(value))
+    if value['tasks']['auto_sync']['enabled']:
+        raise AutomationError('automation_task_retired',409)
     with locked() as directory:
         old = load_locked(directory)
         if value['revision'] != old['revision']:
@@ -310,5 +312,5 @@ def ai_models(snapshot=None):
 
 
 def catalog():
-    return [{'id': key, 'label': label, 'description': label}
+    return [{'id': key, 'label': label, 'description': label, 'retired': key == 'auto_sync', 'cancellable': False}
             for key, (label, _, _) in TASKS.items()]

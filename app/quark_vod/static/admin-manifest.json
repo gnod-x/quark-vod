@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "entry": "admin.html",
+  "assets": [
+    "admin-2fc22fc0cbe3.js",
+    "admin-3682545e9ce6.js",
+    "admin-9254296576e8.js",
+    "admin-99857f4052f7.js",
+    "admin-aeb493f1f532.css"
+  ]
+}

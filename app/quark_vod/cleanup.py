@@ -710,18 +710,21 @@ class MetadataCleanupError(RuntimeError):
             f' {name}={count}' for name, count in sorted(counts.items())))
 
 
-def _plan_orphan_metadata(lib_dir):
+def _plan_orphan_metadata(lib_dir, *, library_prefix=None, external_roots=None, database=None):
     """Read the complete reference set and tree before allowing any deletion."""
     from contextlib import closing
     import stat
-    if not os.path.exists(JF_DB) or not os.path.isdir(lib_dir):
+    database = JF_DB if database is None else database
+    mapping = {key: value for key, value in {"library_prefix": library_prefix, "external_roots": external_roots}.items() if value is not None}
+    if not os.path.exists(database) or not os.path.isdir(lib_dir):
         raise MetadataCleanupError('source_missing')
     if os.path.realpath(lib_dir) != lib_dir:
         raise MetadataCleanupError('unsafe_symlink')
 
     try:
-        with closing(sqlite3.connect(f"file:{JF_DB}?mode=ro", uri=True, timeout=2)) as con:
-            referenced = _metadata_references(con, lib_dir)
+        from urllib.parse import quote
+        with closing(sqlite3.connect("file:" + quote(str(database), safe="/") + "?mode=ro", uri=True, timeout=2)) as con:
+            referenced = _metadata_references(con, lib_dir, **mapping)
     except sqlite3.Error as exc:
         raise MetadataCleanupError('references_unavailable') from exc
 
@@ -768,7 +771,7 @@ def _plan_orphan_metadata(lib_dir):
 
 
 
-def _metadata_external_roots(lib_dir, library_prefix):
+def _metadata_external_roots(lib_dir, library_prefix, *, external_roots=None):
     """Validate explicit mappings before excluding any non-library reference."""
     import json
     from pathlib import Path
@@ -784,7 +787,7 @@ def _metadata_external_roots(lib_dir, library_prefix):
         return a == b or a.startswith(b + "/") or b.startswith(a + "/")
 
     try:
-        raw = config.JELLYFIN_METADATA_EXTERNAL_ROOTS
+        raw = config.JELLYFIN_METADATA_EXTERNAL_ROOTS if external_roots is None else external_roots
         if len(raw) > 32768:
             raise ValueError("oversized roots")
         def unique_fields(pairs):
@@ -820,13 +823,13 @@ def _metadata_external_roots(lib_dir, library_prefix):
     except (ValueError, TypeError, OSError, RuntimeError) as exc:
         raise MetadataCleanupError("invalid_external_reference_mapping") from exc
 
-def _metadata_references(connection, lib_dir):
+def _metadata_references(connection, lib_dir, *, library_prefix=None, external_roots=None):
     from urllib.parse import urlsplit
     referenced = set()
-    prefix = config.JELLYFIN_METADATA_LIBRARY_PREFIX.rstrip("/") + "/"
+    prefix = (config.JELLYFIN_METADATA_LIBRARY_PREFIX if library_prefix is None else library_prefix).rstrip("/") + "/"
     if prefix == "/" or not prefix.startswith("/") or ".." in prefix.split("/"):
         raise MetadataCleanupError("reference_mapping_unconfigured")
-    external = _metadata_external_roots(lib_dir, prefix)
+    external = _metadata_external_roots(lib_dir, prefix, **({"external_roots": external_roots} if external_roots is not None else {}))
     for (path,) in connection.execute("SELECT Path FROM BaseItemImageInfos"):
         if not isinstance(path, str) or not path or chr(0) in path:
             raise MetadataCleanupError("invalid_reference_path")
@@ -896,7 +899,8 @@ def prune_jellyfin2_orphan_metadata(dry_run=False, verbose=True, strict=False):
     removed_files = 0
     removed_bytes = 0
     try:
-        with closing(sqlite3.connect(f"file:{JF_DB}?mode=ro", uri=True, timeout=2)) as con:
+        from urllib.parse import quote
+        with closing(sqlite3.connect("file:" + quote(str(JF_DB), safe="/") + "?mode=ro", uri=True, timeout=2)) as con:
             referenced = _metadata_references(con, lib_dir)
             for path, size in candidates:
                 # The library lease excludes our own mutations; this second check

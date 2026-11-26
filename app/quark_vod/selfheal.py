@@ -204,7 +204,7 @@ def heal_loop(stop_event=None, verbose=True):
     while stop_event is None or not stop_event.is_set():
         interval=config.SELFHEAL_INTERVAL
         try:
-            if config.MAINTENANCE_ENABLED:
+            if config.VOD_MAINTENANCE_ENABLED:
                 from .subtitles import schedule_pending
                 schedule_pending()
                 _,_,_,skipped=scan_and_heal(verbose=verbose)

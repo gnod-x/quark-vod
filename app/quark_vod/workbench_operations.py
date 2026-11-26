@@ -1,0 +1,261 @@
+"""Fixed workbench operations with immutable previews and cooperative cancellation."""
+from contextlib import nullcontext
+from datetime import datetime, timezone
+import hashlib
+import importlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import time
+import xml.etree.ElementTree as ET
+from . import config
+from .coordination import maintenance_window, file_lock, Busy
+from .workbench_library import WorkbenchError, selection, associated, checked, content, fingerprint, diagnostics, metadata
+
+SPECS={
+ 'work_audit':{'title':'元数据、字幕、图片与播放保护检查','cancellable':True,'timeout_seconds':300},
+ 'nfo_identity':{'title':'校准现有NFO季集身份','cancellable':True,'timeout_seconds':300},
+ 'subtitle_clean':{'title':'清理字幕明确导流广告（不调用AI）','cancellable':True,'timeout_seconds':300},
+ 'subtitle_convert':{'title':'ASS/SSA转换为SRT侧车','cancellable':True,'timeout_seconds':300},
+}
+
+EXTENSION_MODULES=('quark_vod.workbench_calendar','quark_vod.workbench_media','quark_vod.workbench_metadata','quark_vod.workbench_people_images','quark_vod.workbench_legacy')
+
+def extensions():
+    result=[]
+    for name in EXTENSION_MODULES:
+        try:result.append(importlib.import_module(name))
+        except ModuleNotFoundError as exc:
+            if exc.name!=name:raise
+    return result
+
+def all_specs():
+    result={key:dict(value,status='available' if key=='work_audit' or config.VOD_MAINTENANCE_ENABLED and config.VOD_JELLYFIN_ENABLED else 'disabled',reason='' if key=='work_audit' else '执行需启用维护与Jellyfin保护，并核验会话/收藏/未完播/保存intent') for key,value in SPECS.items()}
+    for module in extensions():
+        for key,value in module.SPECS.items():
+            if key in result:raise RuntimeError('duplicate operation')
+            result[key]=dict(value,**(module.capability(key) if hasattr(module,'capability') else {}))
+    return result
+
+def extension(operation_id):
+    return next((module for module in extensions() if operation_id in module.SPECS),None)
+
+def operation_spec(operation_id):
+    specs=all_specs()
+    if operation_id not in specs:raise WorkbenchError('workbench_unknown_operation')
+    return dict(specs[operation_id])
+
+def _found(operation_id,scope):
+    spec=operation_spec(operation_id)
+    if spec.get('scopes')==['global']:
+        if scope!={'kind':'global'}:raise WorkbenchError('workbench_invalid_scope')
+        return []
+    return selection(scope)
+
+def _srt_time(value):
+    match=re.fullmatch(r'(\d+):(\d{2}):(\d{2})[.](\d{1,2})',value.strip())
+    if not match:raise WorkbenchError('workbench_subtitle_invalid',409)
+    h,m,s,cs=match.groups()
+    if int(m)>59 or int(s)>59:raise WorkbenchError('workbench_subtitle_invalid',409)
+    return f'{int(h):02d}:{m}:{s},{int(cs.ljust(2,"0"))*10:03d}'
+
+def convert_ass(text):
+    events=False;fields=[];cues=[]
+    for line in text.splitlines():
+        stripped=line.strip()
+        if stripped.startswith('['):events=stripped.lower()=='[events]'
+        elif events and stripped.lower().startswith('format:'):fields=[x.strip().lower() for x in stripped.split(':',1)[1].split(',')]
+        elif events and stripped.lower().startswith('dialogue:'):
+            if not fields or fields[-1]!='text' or not all(x in fields for x in ('start','end')):raise WorkbenchError('workbench_subtitle_invalid',409)
+            parts=stripped.split(':',1)[1].split(',',len(fields)-1)
+            if len(parts)!=len(fields):raise WorkbenchError('workbench_subtitle_invalid',409)
+            row=dict(zip(fields,parts))
+            # Drawing-mode dialogue cannot be faithfully converted to text.
+            if re.search(r'\\p[1-9]',row['text']):continue
+            dialogue=re.sub(r'\{[^}]*\}','',row['text']).replace(r'\N','\n').replace(r'\n','\n').replace(r'\h',' ')
+            if dialogue.strip():cues.append(f'{len(cues)+1}\n{_srt_time(row["start"])} --> {_srt_time(row["end"])}\n{dialogue}\n')
+    if not cues:raise WorkbenchError('workbench_subtitle_empty',409)
+    return '\n'.join(cues)+'\n'
+
+def clean_subtitle(text,suffix):
+    # Reuse the authority's exact high-confidence rules, never its AI path.
+    from .integrations.hometheater.subtitle_ad_cleaner import DEFINITE_AD_PATTERNS
+    patterns=[re.compile(p) for p in DEFINITE_AD_PATTERNS]
+    lines=text.splitlines(keepends=True);changed=0;in_cue=False;events=False;fields=[]
+    for i,line in enumerate(lines):
+        stripped=line.strip();dialogue=None;prefix=''
+        if suffix in ('.ass','.ssa'):
+            if stripped.startswith('['):events=stripped.lower()=='[events]'
+            elif events and stripped.lower().startswith('format:'):fields=[x.strip().lower() for x in stripped.split(':',1)[1].split(',')]
+            elif events and stripped.lower().startswith('dialogue:') and fields and fields[-1]=='text':
+                parts=line.rstrip('\r\n').split(':',1)[1].split(',',len(fields)-1)
+                if len(parts)==len(fields):dialogue=parts[-1];prefix=line.rstrip('\r\n')[:-len(dialogue)] if dialogue else line.rstrip('\r\n')
+        else:
+            if not stripped:in_cue=False
+            elif re.match(r'^\s*(?:\d+:)?\d{2}:\d{2}[,.]\d{3}\s+-->\s+',line):in_cue=True
+            elif in_cue:dialogue=stripped
+        if dialogue and any(p.search(dialogue) for p in patterns):
+            ending='\r\n' if line.endswith('\r\n') else '\n' if line.endswith('\n') else ''
+            lines[i]=prefix+('\u200b' if not prefix else '')+ending;changed+=1
+    return ''.join(lines),changed
+
+def _plans(operation_id,scope,parameters):
+    module=extension(operation_id)
+    if module:
+        found=_found(operation_id,scope)
+        value=module.prepare(operation_id,scope,parameters,found)
+        return found,[],{'_extension':value}
+    operation_spec(operation_id)
+    if parameters!={}:raise WorkbenchError('workbench_invalid_parameters')
+    found=selection(scope);files=associated(found);plans=[]
+    initial={name:fingerprint(name) for name in files}
+    for name,(kind,row) in sorted(files.items()):
+        path=Path(name);data=None;count=0;target=path;diff=[]
+        if operation_id=='nfo_identity' and kind=='nfo':
+            try:tree=ET.fromstring(content(path),parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+            except ET.ParseError:raise WorkbenchError('workbench_nfo_invalid',409) from None
+            expected={'season':str(row['season']),'episode':str(row['episode'])} if row['episode'] else {}
+            expected_root='episodedetails' if row['episode'] else 'movie'
+            if tree.tag!=expected_root:raise WorkbenchError('workbench_nfo_identity_conflict',409)
+            for tag,value in expected.items():
+                nodes=tree.findall(tag)
+                if len(nodes)>1:raise WorkbenchError('workbench_nfo_identity_conflict',409)
+                node=nodes[0] if nodes else ET.SubElement(tree,tag)
+                if node.text!=value:
+                    diff.append({'field':tag,'before':node.text if node.text is None or node.text.isdecimal() and len(node.text)<16 else '[invalid]','after':value})
+                    node.text=value;count+=1
+            if count:data=ET.tostring(tree,encoding='unicode')+'\n'
+        elif operation_id=='subtitle_clean' and kind=='subtitle':
+            try:text=content(path).decode('utf-8-sig')
+            except UnicodeError:raise WorkbenchError('workbench_subtitle_encoding',409) from None
+            data,count=clean_subtitle(text,path.suffix.lower())
+            from .automation_events import clean
+            diff=[{'line':index+1,'before':clean(before),'action':'blank_ad_dialogue'} for index,(before,after) in enumerate(zip(text.splitlines(),data.splitlines())) if before!=after][:200]
+        elif operation_id=='subtitle_convert' and kind=='subtitle' and path.suffix.lower() in ('.ass','.ssa'):
+            target=checked(path.with_suffix('.srt'),missing=True)
+            if target.exists():continue
+            try:data=convert_ass(content(path).decode('utf-8-sig'))
+            except UnicodeError:raise WorkbenchError('workbench_subtitle_encoding',409) from None
+            count=1
+        if data is not None and count:
+            plans.append({'source':str(path),'target':str(target),'text':data,'count':count,'kind':kind,'diff':diff})
+    frozen={str(checked(name)):fingerprint(name) for name in files}
+    if frozen!=initial or set(associated(found))!=set(files):raise WorkbenchError('workbench_preview_changed',409)
+    for plan in plans:
+        if plan['source']!=plan['target'] and Path(plan['target']).exists():raise WorkbenchError('workbench_preview_changed',409)
+        frozen[plan['target']]=fingerprint(plan['target'])
+    return found,plans,frozen
+
+def _directory():
+    path=Path(config.DATA_DIR)/'workbench-previews'
+    if any(item.is_symlink() for item in (path,*path.parents)):raise WorkbenchError('workbench_preview_unavailable',503)
+    return path
+
+def _private_store(record):
+    encoded=json.dumps(record,ensure_ascii=False,allow_nan=False)
+    if len(encoded.encode())>4*1024**2:raise WorkbenchError('workbench_preview_limit',413)
+    directory=_directory();directory.mkdir(parents=True,exist_ok=True,mode=0o700)
+    if directory.stat().st_uid!=os.geteuid() or stat.S_IMODE(directory.stat().st_mode)&0o077:raise WorkbenchError('workbench_preview_permissions',503)
+    # Keep at most 256 outstanding previews; delete only expired owned records.
+    existing=list(directory.glob('*.json'))
+    for path in existing:
+        if not path.is_symlink() and time.time()-path.stat().st_mtime>3600:path.unlink()
+    if len(list(directory.glob('*.json')))>=256:raise WorkbenchError('workbench_preview_limit',429)
+    token=secrets.token_hex(24);target=directory/(token+'.json')
+    descriptor=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(descriptor,'w') as stream:stream.write(encoded);stream.flush();os.fsync(stream.fileno())
+    return token
+
+def preview(operation_id,scope,parameters):
+    found,plans,frozen=_plans(operation_id,scope,parameters)
+    ext=frozen.get('_extension')
+    warnings=list(ext.get('warnings',[])) if ext else []
+    if operation_id=='subtitle_convert':warnings.append('SRT保留时间轴与文本，ASS样式和矢量绘图不会进入转换结果')
+    if operation_id!='work_audit' and operation_spec(operation_id).get('requires_maintenance',True) and not config.VOD_MAINTENANCE_ENABLED:warnings.append('维护写入开关关闭；执行时将拒绝，预览不改变开关')
+    record={'version':1,'operation_id':operation_id,'scope':scope,'parameters':parameters,'files':frozen,'expires':int(time.time())+900}
+    token=_private_store(record)
+    return {'preview_id':token,'operation_id':operation_id,'scope':scope,'summary':{'work':metadata(found) if found else None,'files_checked':len(frozen) if not ext else ext.get('files_checked',0),'files_changed':len(plans) if not ext else len(ext.get('changes',[])),'diagnostics':diagnostics(found) if found else {}},'changes':ext.get('changes',[]) if ext else [{'file':Path(p['target']).name,'kind':p['kind'],'changes':p['count'],'diff':p['diff'],'diff_truncated':p['kind']=='subtitle' and bool(p['diff']) and p['count']>len(p['diff']),'action':'update' if p['source']==p['target'] else 'create'} for p in plans],'warnings':warnings,'executable':ext.get('executable',False) if ext else operation_id=='work_audit' or bool(plans) and config.VOD_MAINTENANCE_ENABLED and config.VOD_JELLYFIN_ENABLED,'expires_at':datetime.fromtimestamp(record['expires'],timezone.utc).isoformat()}
+
+def load_preview(token):
+    if not isinstance(token,str) or not re.fullmatch('[0-9a-f]{48}',token):raise WorkbenchError('workbench_invalid_preview')
+    path=_directory()/(token+'.json')
+    try:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+        with os.fdopen(fd) as stream:
+            st=os.fstat(stream.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or stat.S_IMODE(st.st_mode)&0o077 or st.st_size>4*1024**2:raise WorkbenchError('workbench_preview_unavailable',409)
+            record=json.load(stream)
+    except FileNotFoundError:raise WorkbenchError('workbench_preview_not_found',404) from None
+    except (OSError,ValueError):raise WorkbenchError('workbench_preview_unavailable',409) from None
+    if record['expires']<time.time():raise WorkbenchError('workbench_preview_expired',409)
+    return record
+
+def validate_frozen(record):
+    module=extension(record['operation_id'])
+    if module:
+        found=_found(record['operation_id'],record['scope'])
+        module.validate(record['operation_id'],record['scope'],record['parameters'],found,record['files']['_extension']['snapshot'])
+        return found,[]
+    for name,expected in record['files'].items():
+        if fingerprint(name)!=expected:raise WorkbenchError('workbench_preview_changed',409)
+    found,plans,current=_plans(record['operation_id'],record['scope'],record['parameters'])
+    if current!=record['files']:raise WorkbenchError('workbench_preview_changed',409)
+    return found,plans
+
+def queued_payload(token):
+    record=load_preview(token);validate_frozen(record)
+    if extension(record['operation_id']) and not record['files']['_extension'].get('executable'):raise WorkbenchError('workbench_operation_disabled',409)
+    if record['operation_id']!='work_audit' and operation_spec(record['operation_id']).get('requires_maintenance',True) and not (config.VOD_MAINTENANCE_ENABLED and config.VOD_JELLYFIN_ENABLED):raise WorkbenchError('workbench_maintenance_disabled',409)
+    return record['operation_id'],record['scope'],{'_preview_id':token}
+
+def _protected(found):
+    # No business DB helper here: those would initialize/migrate on a read.
+    from .workbench_library import readonly
+    con=readonly()
+    try:
+        for row in found:
+            pending=con.execute("SELECT 1 FROM transfers WHERE cat=? AND title=? AND season=? AND episode=? AND variant=? AND (status IN ('saving','searching') OR save_target IS NOT NULL OR save_task_id IS NOT NULL OR save_started_at IS NOT NULL) LIMIT 1",(row['cat'],row['title'],row['season'],row['episode'],row['variant'])).fetchone()
+            if pending:raise Busy('该作品存在未决保存意图，暂缓维护')
+    finally:con.close()
+    from .cleanup import get_protected_titles, protected_title
+    protected=get_protected_titles()
+    if any(protected_title(r['title'],protected) for r in found):raise Busy('该作品受到收藏、置顶或未完播保护')
+
+def execute_operation(operation_id,scope,parameters,*,emit,cancelled):
+    operation_spec(operation_id)
+    if type(parameters) is not dict or set(parameters)!={'_preview_id'}:raise WorkbenchError('workbench_invalid_frozen_payload')
+    record=load_preview(parameters['_preview_id'])
+    if record['operation_id']!=operation_id or record['scope']!=scope:raise WorkbenchError('workbench_preview_conflict',409)
+    module=extension(operation_id)
+    if module:
+        found,_=validate_frozen(record)
+        return module.execute(operation_id,scope,record['parameters'],found,record['files']['_extension']['snapshot'],emit=emit,cancelled=cancelled)
+    emit({'stage':'verify','message':'重新核验作品身份与预览文件快照'})
+    writing=operation_id!='work_audit'
+    completed=0
+    with maintenance_window() if writing else nullcontext():
+        with file_lock('workbench:'+scope['work_key']):
+            found,plans=validate_frozen(record)
+            if writing:_protected(found)
+            if cancelled():return {'status':'cancelled','changed':0}
+            if not writing:
+                report=diagnostics(found)
+                result={'status':'complete','diagnostics':report,'count':len(record['files']),'result':{'checks':[{'name':str(key),'count':value} for key,value in report['counts'].items()]+[{'name':'missing_nfo','count':report['missing_nfo']}]}}
+                emit({'stage':'complete','progress':1,'message':'作品检查完成'})
+                return result
+            from .integrations.hometheater.host_atomic import atomic_write_text
+            for index,plan in enumerate(plans):
+                if cancelled():return {'status':'cancelled','changed':completed,'total':len(plans)}
+                # Re-check *all* frozen files before each atomic commit. Own earlier
+                # writes are reflected in this invocation's snapshot only.
+                for name,expected in record['files'].items():
+                    if fingerprint(name)!=expected:raise WorkbenchError('workbench_preview_changed',409)
+                checked(plan['target'],missing=True)
+                atomic_write_text(plan['target'],plan['text'])
+                record['files'][plan['target']]=fingerprint(plan['target'])
+                completed+=1
+                emit({'stage':'write','count':completed,'progress':(index+1)/max(len(plans),1),'message':'已原子保存一个本地元数据文件'})
+            return {'status':'complete','changed':completed,'total':len(plans)}

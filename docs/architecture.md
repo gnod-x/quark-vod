@@ -2,7 +2,8 @@
 
 Quark-VOD provides a single-worker FastAPI service for discovering Quark shares,
 saving selected media, and resolving playback. An optional independent automation
-worker executes packaged cinema/library tasks; it is not started by the API. Search providers are configurable;
+worker executes packaged cinema/library and Web workbench tasks with a shared
+queue and at most two execution slots; it is not started by the API. Search providers are configurable;
 Quark authorization and save-task handling remain part of the core. OpenList is
 the current adapter for remote storage and playback URLs.
 
@@ -274,3 +275,21 @@ grant filesystem permissions or mount directories; operators must verify the
 database paths, actual mounts and file visibility for the executing process.
 Unknown namespaces remain fail-closed. No provider-specific People/Studio paths
 are built in. Remote HTTP(S) image references retain their existing handling.
+
+## Same-origin Web workbench (3.3 candidate)
+
+Authoritative frontend source is `web/`, built independently to hash-addressed
+packaged ES modules/CSS and a manifest. Node is a build tool only. The Python API
+serves allowlisted verified resources and authenticated management endpoints.
+Workbench operations freeze server-resolved work/global scopes and read-only
+previews, then enqueue fixed operation IDs on the existing worker. Per-operation
+opt-ins, read-only WAL-aware external databases, shared maintenance/work locks,
+atomic metadata writes and unknown-intent protection preserve the core boundaries.
+There is no arbitrary command/path/URL executor and no direct Jellyfin SQL writer.
+
+The Web settings and recognition-memory stores are separate from SQLite state
+schema migrations; schema remains 3. Recognition edits apply to future recognition,
+not existing library synchronization. The old `auto_sync` entry is retired.
+See [unified ownership](unified-cinema.md), [coverage](workbench-coverage.md),
+[operations](workbench-operations.md) and [preferences](workbench-preferences.md)
+for the current implementation and verification boundaries.

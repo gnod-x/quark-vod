@@ -38,6 +38,7 @@ class AdminPageParser(HTMLParser):
         self.footer_version = False
         self.footer_text = []
         self.scripts = []
+        self.script_sources = []
         self._inside_footer_version = False
         self._inside_script = False
 
@@ -45,6 +46,8 @@ class AdminPageParser(HTMLParser):
         attrs = dict(attrs)
         self._inside_footer_version = tag == "span" and attrs.get("id") == "footerVersion"
         self._inside_script = tag == "script"
+        if tag == "script" and attrs.get("src"):
+            self.script_sources.append(attrs["src"])
         self.footer_version |= self._inside_footer_version
 
     def handle_endtag(self, tag):
@@ -77,7 +80,11 @@ class VersionConsistency(unittest.TestCase):
         self.assertTrue(page.footer_version, "admin page should provide a footer version target")
         self.assertEqual("".join(page.footer_text), "Quark VOD")
         self.assertNotRegex(response.text, r"Quark VOD\s+\d+\.\d+\.\d+")
-        script = "\n".join(page.scripts)
+        from quark_vod import admin_assets
+        manifest = admin_assets.manifest()
+        self.assertTrue(page.script_sources, "admin controller must be built separately")
+        self.assertTrue(all(source.startswith("admin-assets/") and source.split("/")[-1] in manifest["assets"] for source in page.script_sources))
+        script = "\n".join((admin_assets.STATIC_DIR / name).read_text() for name in manifest["assets"] if name.endswith(".js"))
         self.assertIn("fetch(BASE+'/health'", script)
         self.assertIn("$('footerVersion').textContent='Quark VOD '+(data.version||'')", script)
         self.assertEqual(health_version, __version__)

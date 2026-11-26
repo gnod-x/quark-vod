@@ -55,13 +55,30 @@ def create_router(require_admin=None):
         except settings.AutomationError as exc:
             return _error(exc)
 
+    @router.get('/runs/{run_id}')
+    def detail(run_id: str):
+        try: return runner.run_detail(run_id)
+        except settings.AutomationError as exc: return _error(exc)
+
+    @router.get('/runs/{run_id}/events')
+    def events(run_id: str, after: int = 0):
+        try: return runner.run_events(run_id,after)
+        except settings.AutomationError as exc: return _error(exc)
+
+    @router.post('/runs/{run_id}/cancel')
+    async def cancel(run_id: str, request: Request):
+        try:
+            if await _body(request): settings.invalid()
+            return await run_in_threadpool(runner.cancel,run_id)
+        except settings.AutomationError as exc: return _error(exc)
+
     @router.post('/tasks/{task}/run', status_code=202)
     async def run(task: str, request: Request):
         try:
             body = await _body(request)
-            if set(body)-{'revision','dry_run'} or 'revision' not in body:
+            if set(body)-{'revision','dry_run','manual_run'} or 'revision' not in body:
                 settings.invalid()
-            value = await run_in_threadpool(runner.enqueue,task,body['revision'],body.get('dry_run',True))
+            value = await run_in_threadpool(runner.enqueue,task,body['revision'],body.get('dry_run',True),body.get('manual_run',False))
             return JSONResponse(status_code=202,content=value,headers={'Cache-Control':'no-store'})
         except settings.AutomationError as exc:
             return _error(exc)

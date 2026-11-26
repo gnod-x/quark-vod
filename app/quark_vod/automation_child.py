@@ -5,9 +5,7 @@ import time
 from . import automation_runner as runner, automation_settings as settings
 
 
-def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in settings.TASKS:
-        return 64
+def launch_gate():
     run_id = os.environ.get('VOD_AUTOMATION_RUN_ID','')
     if len(run_id) != 32:
         return 64
@@ -26,10 +24,18 @@ def main():
             owner = row.get('owner_pid')
             if not owner or runner._identity(owner) != row.get('owner_identity'):
                 return 74
-            os.execv(sys.executable,[sys.executable,'-m',
-                                    'quark_vod.integrations.hometheater.execute',sys.argv[1]])
+            return 0
         time.sleep(.02)
     return 74
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in settings.TASKS or sys.argv[1] in runner.RETIRED:
+        return 64
+    code = launch_gate()
+    if code: return code
+    os.execv(sys.executable,[sys.executable,'-m',
+                            'quark_vod.integrations.hometheater.execute',sys.argv[1]])
 
 
 if __name__ == '__main__':

@@ -47,7 +47,7 @@ where = ["app"]
 include = ["quark_vod", "quark_vod.*"]
 
 [tool.setuptools.package-data]
-quark_vod = ["static/*.html", "static/*.js", "static/*.css", "integrations/hometheater/*.json", "integrations/jellyfin/scripts/*"]
+quark_vod = ["static/*.html", "static/*.js", "static/*.css", "static/*.json", "integrations/hometheater/*.json", "integrations/jellyfin/scripts/*"]
 
 [tool.setuptools.dynamic]
 version = {attr = "quark_vod.__version__"}
