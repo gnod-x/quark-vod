@@ -27,7 +27,7 @@ class SkipWriteGateTests(unittest.TestCase):
     def test_disabled_auto_tag_cli_completes_without_plugin(self):
         with patch.dict(os.environ, INTRO_SKIPPER_WRITE_ENABLED='0'), \
                 patch.object(skip, 'episode_items', side_effect=AssertionError('plugin absent')):
-            self.assertEqual(skip.main(['--server', 'jellyfin', 'auto-tag']), 0)
+            self.assertEqual(skip.main(['--server', 'jellyfin2', 'auto-tag']), 0)
 
 
 if __name__ == '__main__':

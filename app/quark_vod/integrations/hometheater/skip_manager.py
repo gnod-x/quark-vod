@@ -20,7 +20,7 @@ from quark_vod import config
 
 BASE_DIR = paths.BASE_DIR
 PRESETS_FILE = paths.SKIP_PRESETS_FILE
-JELLYFIN_API_BASE = host_config._value("JELLYFIN_API_BASE", config.JELLYFIN2_API)
+JELLYFIN_API_BASE = config.JELLYFIN2_API
 SERVER = "jellyfin2"
 HOST_CHAPS_DIR = os.path.join(paths.JELLYFIN2_METADATA_DIR, "chapters")
 CONTAINER_CHAPS_DIR = "/config/metadata/chapters"
@@ -45,7 +45,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def _api(method, path, payload=None):
     if method.upper() not in {"GET", "HEAD"} and not writes_enabled():
         raise PermissionError("Intro Skipper writes are disabled")
-    key = config.get_jellyfin2_key() if SERVER == "jellyfin2" else host_config._secret("JELLYFIN_KEY")
+    if SERVER != "jellyfin2" or JELLYFIN_API_BASE.rstrip("/") != config.JELLYFIN2_API.rstrip("/"):
+        raise RuntimeError("skip integration requires the configured Jellyfin2 endpoint")
+    key = config.get_jellyfin2_key()
     if not key:
         raise RuntimeError("Jellyfin skip integration has no credential")
     request = urllib.request.Request(JELLYFIN_API_BASE + path,
@@ -86,8 +88,7 @@ def episode_items(series_name=None, season=None):
 def read_strm_url(strm_path):
     if not strm_path:
         return None
-    roots = ((config.JELLYFIN_LIBRARY_ROOT.rstrip("/") + "/", config.CINEMA2_DIR),
-             (host_config._value("VOD_HOST_JELLYFIN_LIBRARY_ROOT", "/cinema").rstrip("/") + "/", paths.CINEMA_DIR))
+    roots = ((config.JELLYFIN_LIBRARY_ROOT.rstrip("/") + "/", config.CINEMA2_DIR),)
     for prefix, host_root in roots:
         if strm_path.startswith(prefix):
             strm_path = os.path.join(host_root, strm_path[len(prefix):])
@@ -381,7 +382,7 @@ def find_episode_subtitle(ep_path, cinema_base=None):
 def main(argv=None):
     global SERVER, JELLYFIN_API_BASE, HOST_CHAPS_DIR
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--server", choices=["jellyfin", "jellyfin2"], default="jellyfin2")
+    parser.add_argument("--server", choices=["jellyfin2"], default="jellyfin2")
     commands = parser.add_subparsers(dest="command")
     for name in ["status", "auto-tag", "apply-presets"]:
         commands.add_parser(name)
@@ -395,8 +396,8 @@ def main(argv=None):
     manual.add_argument("--save-preset", action="store_true")
     args = parser.parse_args(argv)
     SERVER = args.server
-    JELLYFIN_API_BASE = config.JELLYFIN2_API if SERVER == "jellyfin2" else host_config._value("JELLYFIN_API_BASE", paths.TRADITIONAL_API)
-    HOST_CHAPS_DIR = os.path.join(paths.JELLYFIN2_METADATA_DIR if SERVER == "jellyfin2" else os.path.join(paths.JELLYFIN_CONFIG, "metadata"), "chapters")
+    JELLYFIN_API_BASE = config.JELLYFIN2_API
+    HOST_CHAPS_DIR = os.path.join(paths.JELLYFIN2_METADATA_DIR, "chapters")
     if args.command == "set":
         rule = {key: getattr(args, key) for key in ["season", "op_start", "op_end", "ed_duration", "ed_start"]}
         result = apply_series_rule(args.name, **rule)

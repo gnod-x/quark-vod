@@ -66,10 +66,83 @@ def _save(directory, state):
             except OSError: pass
 
 
+def _scope_label(scope):
+    if scope == {'kind': 'global'}:
+        return '全库'
+    if not isinstance(scope, dict):
+        return '全局任务'
+    key = scope.get('work_key', '')
+    if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_:-]{1,160}', key):
+        return '范围待核验'
+    parts = ['已登记作品']
+    for field, label in (('season', '季'), ('episode', '集')):
+        value = scope.get(field)
+        if type(value) is int and 0 <= value <= 99999:
+            parts.append('第 ' + str(value) + ' ' + label)
+    return ' · '.join(parts)
+
+
+def _work_titles():
+    """Resolve display names once per response, using only the read-only mapping."""
+    from . import workbench_library as library
+    titles = {}
+    try:
+        for item in library.rows():
+            key = library.work_key(item)
+            title, _ = library.split_title(item['title'])
+            # A malformed title must never turn a display summary into a path,
+            # URL or credential channel. No browser-supplied scope is resolved.
+            clean = events.clean(title)
+            if (isinstance(clean, str) and clean.strip() and '[redacted' not in clean
+                    and '/' not in clean and '\\' not in clean):
+                titles[key] = clean.strip()[:120]
+    except (library.WorkbenchError, OSError, ValueError, TypeError):
+        return {}
+    return titles
+
+
+def _public_run(row, work_titles=None):
+    """Attach presentation-only fields without changing persisted run records."""
+    result = dict(row)
+    if row.get('task') == OPERATION_TASK:
+        from .workbench_operations import all_specs
+        operation = row.get('operation_id', '')
+        spec = all_specs().get(operation, {})
+        result['operation_title'] = spec.get('title') or (
+            operation if isinstance(operation, str) and re.fullmatch(r'[a-z][a-z0-9_]{0,63}', operation)
+            else '作品维护操作'
+        )
+        key = row.get('work_key')
+        scope = {'kind': 'global'} if key == '__global__' else {'work_key': key}
+        # Old schema-3 rows retain selected season/episode in this bounded label.
+        # Extract only numeric scope fields, never reuse its free-form prefix.
+        old_label = row.get('scope_label', '')
+        if key != '__global__' and isinstance(old_label, str):
+            for field, unit in (('season', '季'), ('episode', '集')):
+                match = re.search(r'(?:^| · )第 (\d{1,5}) ' + unit + r'(?: · |$)', old_label)
+                if match:
+                    scope[field] = int(match[1])
+        summary = _scope_label(scope)
+        if isinstance(key, str) and re.fullmatch(r'[0-9a-f]{32}', key):
+            titles = _work_titles() if work_titles is None else work_titles
+            if key in titles:
+                summary = summary.replace('已登记作品', titles[key], 1)
+        result['scope_summary'] = summary
+        result['scope_label'] = summary
+    else:
+        task = row.get('task')
+        result['operation_title'] = settings.TASKS.get(task, ('计划任务',))[0]
+        result['scope_summary'] = '全局任务'
+        result['scope_label'] = '全局任务'
+    return result
+
+
 def runs():
     with settings.locked() as directory:
         value = _state(directory)
-        return {'runs':list(reversed(value['runs'])), 'worker':value['worker'], 'max_active':MAX_ACTIVE}
+    titles = _work_titles()
+    return {'runs': [_public_run(row, titles) for row in reversed(value['runs'])],
+            'worker': value['worker'], 'max_active': MAX_ACTIVE}
 
 
 def _enqueue(state, task, config, source, dry_run, slot='', manual_run=False):
@@ -163,7 +236,8 @@ def enqueue_operation(operation_id, scope, parameters, revision, *, preview_id='
         if sum(r['status']=='queued' for r in state['runs']) >= MAX_QUEUE:
             raise settings.AutomationError('automation_queue_full',409)
         row = {'id':uuid.uuid4().hex,'task':OPERATION_TASK,'operation_id':operation_id,
-               'work_key':('__global__' if global_scope else scope['work_key']),'status':'queued','source':'manual','manual_run':True,
+               'work_key':('__global__' if global_scope else scope['work_key']),
+               'scope_label':_scope_label(scope),'status':'queued','source':'manual','manual_run':True,
                'dry_run':dry_run,'queued_at':now(),'started_at':None,'finished_at':None,
                'exit_code':None,'error':None,'settings_revision':revision,
                'timeout_seconds':spec['timeout_seconds'],'cancellable':spec['cancellable'],
@@ -187,11 +261,15 @@ def _find(state, run_id):
 
 def run_detail(run_id):
     with settings.locked() as directory:
-        row = dict(_find(_state(directory),run_id))
-        telemetry = events.read(directory,run_id)
-        result = next((e.get('result') for e in reversed(telemetry['events']) if 'result' in e),None)
-        return {'run':row,'result':result, 'progress':next((e.get('progress') for e in reversed(telemetry['events']) if 'progress' in e),None), 'cancellable':row['status']=='queued' or (row['status']=='running' and bool(row.get('cancellable'))), 'cancel_requested':row.get('cancel_requested',False),'events':telemetry['events'],'next_cursor':telemetry['next_cursor'],
-                'truncated':telemetry['truncated']}
+        original = _find(_state(directory), run_id)
+        telemetry = events.read(directory, run_id)
+    row = _public_run(original)
+    result = next((event.get('result') for event in reversed(telemetry['events']) if 'result' in event), None)
+    return {'run': row, 'result': result,
+            'progress': next((event.get('progress') for event in reversed(telemetry['events']) if 'progress' in event), None),
+            'cancellable': row['status'] == 'queued' or (row['status'] == 'running' and bool(row.get('cancellable'))),
+            'cancel_requested': row.get('cancel_requested', False), 'events': telemetry['events'],
+            'next_cursor': telemetry['next_cursor'], 'truncated': telemetry['truncated']}
 
 
 def run_events(run_id, after=0):

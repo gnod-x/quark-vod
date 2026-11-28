@@ -1,4 +1,4 @@
-include README.md CLAUDE.md LICENSE NOTICE SECURITY.md CONTRIBUTING.md pyproject.toml requirements.txt Makefile Dockerfile docker-compose.yml .env.example .dockerignore .gitignore
+include README.md CLAUDE.md PRODUCT.md DESIGN.md LICENSE NOTICE SECURITY.md CONTRIBUTING.md pyproject.toml requirements.txt Makefile Dockerfile docker-compose.yml .env.example .dockerignore .gitignore
 recursive-include app/quark_vod *.py *.html *.js *.css *.json
 recursive-include app/quark_vod/integrations/jellyfin/scripts *
 include app/main.py
@@ -9,8 +9,10 @@ recursive-include tests *.py *.js *.sql *.json
 include tests/check_sync.py
 recursive-include tests/fixtures *.sql
 recursive-include docs *.md
-recursive-include web *.html *.js *.mjs *.css *.json *.md
+recursive-include web *.html *.js *.mjs *.ts *.tsx *.css *.json *.md
 prune web/node_modules
+prune web/.build-tmp
+prune web/dist
 exclude Makefile.homelab
 exclude tests/test_portal_vod.py tests/test_probe_wrapper.py
 exclude docs/agent-architecture.md
@@ -20,3 +22,5 @@ prune data
 prune var
 prune logs
 global-exclude *.py[cod] *.db *.db-wal *.db-shm *.sqlite *.dump .env
+include .impeccable/design.json
+include .impeccable/surfaces/web-src-index-html.md

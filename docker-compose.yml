@@ -3,9 +3,9 @@ services:
     build:
       context: .
       args:
-        VOD_VERSION: "${QUARK_VOD_IMAGE_VERSION:-3.3.0a1}"
+        VOD_VERSION: "${QUARK_VOD_IMAGE_VERSION:-3.4.0a2}"
         VCS_REF: "${QUARK_VOD_IMAGE_REVISION:-unknown}"
-    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-3.3.0a1}
+    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-3.4.0a2}
     restart: unless-stopped
     env_file:
       - .env
@@ -46,7 +46,7 @@ services:
   # Configure tasks in the management page before enabling any schedule.
   quark-vod-worker:
     profiles: ["automation"]
-    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-3.3.0a1}
+    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-3.4.0a2}
     command: ["jobs", "worker", "--execute"]
     restart: unless-stopped
     depends_on:

@@ -1,0 +1,55 @@
+@layer shell {
+  .skip-link { position: fixed; left: 16px; top: -100px; z-index: 100;
+    padding: 12px 18px; background: var(--bg-surface); border: 2px solid var(--accent); }
+  .skip-link:focus { top: 8px; }
+  .topbar { min-height: 80px; display: flex; align-items: center; justify-content: space-between;
+    gap: 24px; padding: 12px 32px; border-bottom: 1px solid var(--line); background: var(--bg-surface); }
+  .brand-area, .top-actions, .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-area { min-width: 0; }
+  .brand { text-decoration: none; color: var(--ink); line-height: 1.2; font-size: 21px; letter-spacing: -.025em; }
+  .brand small { display: block; font-size: 11px; font-weight: 450; color: var(--ink-muted); letter-spacing: .06em; margin-top: 4px; }
+  .brand-mark { display: grid; place-items: center; width: 40px; height: 44px; color: var(--accent); }
+  .brand-mark svg { width: 33px; height: 33px; }
+  .top-actions { gap: 8px; flex: 0 0 auto; }
+  .health { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-muted); padding-right: 12px; }
+  .health i { width: 7px; height: 7px; background: var(--ink-subtle); border-radius: 50%; }
+  .health.online i { background: var(--good); }
+  .theme-toggle { border-color: transparent; }
+  .workspace { display: grid; grid-template-columns: var(--rail-width) minmax(0, 1fr); min-height: calc(100vh - 148px); }
+  .workspace-rail { position: sticky; top: 0; align-self: start; min-height: calc(100vh - 80px);
+    background: var(--bg-rail); color: var(--rail-text); padding: 24px 16px; }
+  .rail-heading { display: flex; justify-content: space-between; align-items: center; padding: 0 12px 20px;
+    color: var(--rail-text); font-size: 12px; }
+  #mobileNavClose, .mobile-nav-toggle { display: none; }
+  #workbenchNav { display: grid; gap: 7px; }
+  #workbenchNav button { width: 100%; justify-content: flex-start; min-height: 50px; padding-inline: 14px;
+    border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--rail-text);
+    font-size: 14px; position: relative; }
+  #workbenchNav button[aria-current="page"] { background: var(--rail-active); color: #fff; }
+  #workbenchNav button[aria-current="page"]::before { content: ""; position: absolute; inset: 12px auto 12px 0;
+    width: 3px; background: var(--rail-indicator); }
+  #workbenchNav svg { width: 21px; height: 21px; margin-right: 3px; }
+  .rail-note { margin: 44px 12px 0; max-width: 24ch; color: var(--rail-text); font-size: 12px; opacity: .85; line-height: 1.8; }
+  .workspace-content { min-width: 0; width: 100%; max-width: 1640px; padding: 32px 40px 56px; }
+  .workspace-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+  .workspace-heading p { margin: 0; color: var(--ink-muted); font-size: 13px; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 24px 0 28px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+  .tabs button { border-color: transparent; background: transparent; font-size: 13px; }
+  .tabs button[aria-current="page"] { background: var(--accent-soft); color: var(--accent); font-weight: 650; }
+  .dirty-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--danger); flex: 0 0 auto; }
+  .foot { display: flex; flex-wrap: wrap; gap: 12px 24px; padding: 20px 32px;
+    border-top: 1px solid var(--line); color: var(--ink-muted); background: var(--bg-surface); font-size: 12px; }
+  .foot a { color: var(--ink-muted); }
+  .foot span:last-child { margin-left: auto; }
+  .connect-panel { width: min(480px, calc(100% - 32px)); margin: clamp(32px, 10vh, 100px) auto;
+    padding: 32px; border: 1px solid var(--line); border-radius: var(--radius-surface); background: var(--bg-surface); }
+  .connection-symbol { color: var(--accent); margin-bottom: 24px; }
+  .connection-symbol svg { width: 36px; height: 36px; }
+  .connect-panel h1 { font-size: 25px; }
+  .connect-panel > p { color: var(--ink-muted); }
+  #connect { display: grid; gap: 12px; margin-top: 28px; }
+  #connect button { justify-content: space-between; margin-top: 4px; }
+  #connectionTokenHelp { margin: 16px 0 0; font-size: 12px; }
+  .background-job { display: flex; justify-content: space-between; align-items: center; gap: 16px;
+    padding: 12px 16px; margin-bottom: 24px; background: var(--bg-subtle); border: 1px solid var(--line); }
+}

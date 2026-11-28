@@ -1,0 +1,82 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { ConfirmDialog } from '../src/components/ConfirmDialog';
+import { confirmDialog, cancelDialogs } from '../src/state/dialog';
+import { ObiStrip } from '../src/components/ObiStrip';
+import { CalibratedGauge } from '../src/components/CalibratedGauge';
+import { ReportViewer } from '../src/components/ReportViewer';
+import { ResponsiveTable } from '../src/components/ResponsiveTable';
+import { notify, notices, clearNotifications } from '../src/state/feedback';
+import { connectSession, disconnect } from '../src/state/session';
+
+afterEach(() => { cancelDialogs(); clearNotifications(); vi.useRealTimers(); });
+describe('shared native components', () => {
+  it('renders independent Obi state slots and a bounded calibrated gauge without inline styles', () => {
+    const { container } = render(<><ObiStrip items={[{ label: '代码支持', value: '支持' }, { label: '依赖配置', value: '待配置' }]} />
+      <CalibratedGauge value={120} marks={[{ value: 70, label: '70% 回落' }, { value: 85, label: '85% 触发' }]} /></>);
+    expect(screen.getByText('代码支持')).toBeTruthy();
+    expect(screen.getByRole('meter').getAttribute('aria-valuenow')).toBe('100');
+    expect(container.querySelector('[style]')).toBeNull();
+  });
+  it('keeps stable tbody IDs and field labels in responsive records', () => {
+    const { container } = render(<ResponsiveTable id="stagingRows" rows={[{ id: 'a', title: '合成作品' }]}
+      rowKey={(row) => row.id} columns={[{ key: 'title', label: '作品', render: (row) => <><strong>{row.title}</strong><small>第 2 季 · 第 3 集</small></> }]} />);
+    expect(container.querySelector('#stagingRows td')?.getAttribute('data-label')).toBe('作品');
+    const value = container.querySelector('#stagingRows td > .cell-value');
+    expect(value?.querySelector('strong')?.textContent).toBe('合成作品');
+    expect(value?.querySelector('small')?.textContent).toBe('第 2 季 · 第 3 集');
+  });
+  it('shows NFO before/after fields and subtitle line-level changes', () => {
+    render(<ReportViewer value={{ changes: [
+      { file: 'movie.nfo', diff: [{ field: 'title', before: '旧片名', after: '新片名' }] },
+      { file: 'episode.srt', diff: [{ line: 4, before: '广告对白', action: 'blank_ad_dialogue' }] },
+    ] }} />);
+    expect(screen.getByText('旧片名')).toBeTruthy(); expect(screen.getByText('新片名')).toBeTruthy();
+    expect(screen.getByText('广告对白').tagName).toBe('DEL');
+    expect(screen.getByText('清空广告对白，保留时间轴')).toBeTruthy();
+  });
+  it('resolves cancel and confirmation using an actual dialog', async () => {
+    render(<ConfirmDialog />);
+    const pending = confirmDialog({ title: '核查并重置', body: '仅在保护核验通过后执行。', tone: 'danger' });
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+    fireEvent.click(screen.getByText('取消')); await expect(pending).resolves.toBe(false);
+    const accepted = confirmDialog({ title: '保存设置', body: '确认保存当前设置。' });
+    await waitFor(() => expect(screen.getByText('保存设置')).toBeTruthy());
+    fireEvent.click(document.getElementById('confirmDialogAccept')!); await expect(accepted).resolves.toBe(true);
+  });
+});
+
+
+describe('dialog and feedback lifecycle', () => {
+  it('deduplicates repeated notices, expires them, and clears every pending timer', () => {
+    vi.useFakeTimers();
+    notify('设置已保存', 'success'); notify('设置已保存', 'success');
+    expect(notices.value).toHaveLength(1);
+    vi.advanceTimersByTime(6500); expect(notices.value).toHaveLength(0);
+    notify('不可见的旧提示'); clearNotifications();
+    expect(notices.value).toHaveLength(0); expect(vi.getTimerCount()).toBe(0);
+  });
+  it('queues dialogs and cancels the active and queued promises on disconnect or reconnect', async () => {
+    render(<ConfirmDialog />);
+    const first = confirmDialog({ title: '第一项', body: '等待确认。' });
+    const second = confirmDialog({ title: '第二项', body: '按顺序确认。' });
+    await waitFor(() => expect(screen.getByText('第一项')).toBeTruthy());
+    fireEvent.click(document.getElementById('confirmDialogAccept')!);
+    await expect(first).resolves.toBe(true);
+    await waitFor(() => expect(screen.getByText('第二项')).toBeTruthy());
+    const third = confirmDialog({ title: '第三项', body: '尚未展示。' });
+    disconnect();
+    await expect(second).resolves.toBe(false); await expect(third).resolves.toBe(false);
+    const reconnecting = confirmDialog({ title: '重连前确认', body: '不能跨会话保留。' });
+    connectSession('synthetic-only'); await expect(reconnecting).resolves.toBe(false); disconnect();
+  });
+  it('cancels Escape and restores the original control focus', async () => {
+    const { container } = render(<><button id="origin">打开确认</button><ConfirmDialog /></>);
+    const origin = container.querySelector<HTMLButtonElement>('#origin')!; origin.focus();
+    const pending = confirmDialog({ title: '保护核验', body: '可以返回核对。' });
+    await waitFor(() => expect(document.activeElement?.id).toBe('confirmDialogCancel'));
+    fireEvent(document.getElementById('confirmDialog')!, new Event('cancel', { cancelable: true }));
+    await expect(pending).resolves.toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(origin));
+  });
+});

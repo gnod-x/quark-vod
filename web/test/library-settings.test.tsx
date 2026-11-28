@@ -1,0 +1,438 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { backgroundJob, session } from '../src/state/session';
+import ConfigurationPage from '../src/pages/settings/ConfigurationPage';
+import NotificationsPage,
+{
+  validateNotification
+} from '../src/pages/settings/NotificationsPage';
+import SourcesPage from '../src/pages/settings/SourcesPage';
+import CinemaPage,
+{
+  safeCinemaPlayUrl
+} from '../src/pages/cinema/CinemaPage';
+const {
+  request,
+  confirm
+} = vi.hoisted(() => ({
+      request: vi.fn(),
+      confirm: vi.fn()
+    }));
+vi.mock('../src/core/http',
+  () => ({
+      api: request
+    }));
+vi.mock('../src/state/dialog',
+  () => ({
+      confirmDialog: confirm
+    }));
+vi.mock('../src/state/router',
+  () => ({
+      navigate: vi.fn(async () => true)
+    }));
+vi.mock('../src/state/feedback',
+  () => ({
+      notify: vi.fn()
+    }));
+vi.mock('../src/state/workspace',
+  () => ({
+      maintainWork: vi.fn(async () => true)
+    }));
+const configuration = {
+  revision: 2,
+  rss_url: 'https://feed.invalid/rss',
+  douban_feeds: [],
+  telegram_allowed_chat_ids: [],
+  wecom_corp_id: '',
+  integrations: {
+    jellyfin_href: '',
+    cinema_href: '',
+    iptv_href: '',
+    danmaku_href: ''
+  },
+  secrets: {
+  }
+};
+const notification = {
+  revision: 5,
+  source: 'server',
+  viewing_enabled: true,
+  telegram: {
+    enabled: true,
+    configured: true,
+    token_configured: true,
+    chat_id: '-10012'
+  }
+};
+const item = {
+  id: 42,
+  title: '测试剧集',
+  media_type: 'tv',
+  year: 2026,
+  poster: 'https://image.tmdb.org/t/p/w342/failure.jpg'
+};
+function catalogue(season = 1) {
+  return {
+    code: 0,
+    item,
+    season,
+    seasons: [{
+        number: 1
+      },
+      {
+        number: 2
+      }
+    ],
+    episodes: [{
+        number: 2,
+        name: '第二集',
+        aired: true
+      },
+      {
+        number: 3,
+        name: '第三集',
+        aired: true
+      }
+    ]
+  };
+}
+const source = {
+  token: 'synthetic-source',
+  name: '测试剧集 S01E02',
+  quality: {
+    level: '4K'
+  }
+};
+beforeEach(() => {
+    request.mockReset();
+    confirm.mockReset();
+    confirm.mockResolvedValue(true);
+    backgroundJob.value = null;
+    session.disconnect();
+    vi.spyOn(HTMLMediaElement.prototype,
+      'play').mockResolvedValue();
+    vi.spyOn(HTMLMediaElement.prototype,
+      'pause').mockImplementation(() => {
+      });
+    vi.spyOn(HTMLMediaElement.prototype,
+      'load').mockImplementation(() => {
+      });
+  });
+describe('通知与设置版本保护',
+  () => {
+    it('校验token、chat ID与清除互斥，已有token不必重新填写',
+      () => {
+        const draft = {
+          enabled: true,
+          viewing: true,
+          chat: '-10012',
+          token: '',
+          clear: false
+        };
+        expect(validateNotification(draft,
+            true)).toBeNull();
+        expect(validateNotification({
+              ...draft,
+              chat: '001'
+            },
+            true)?.field).toBe('notificationChat');
+        expect(validateNotification({
+              ...draft,
+              clear: true
+            },
+            true)?.field).toBe('notificationEnabled');
+        expect(validateNotification(draft,
+            false)?.field).toBe('notificationToken');
+      });
+    it('集成设置提交读取revision，409保留输入且不重新读取覆盖',
+      async () => {
+        request.mockImplementation(async (_path: string,
+            options?: RequestInit) => {
+            if (options?.method === 'PUT') throw new Error('版本冲突');
+            return configuration;
+          });
+        render(<ConfigurationPage />);
+        const rss = await screen.findByDisplayValue(configuration.rss_url);
+        fireEvent.input(rss,
+          {
+            target: {
+              value: 'https://new.invalid/rss'
+            }
+          });
+        fireEvent.submit(document.querySelector('#configurationForm')!);
+        await screen.findByText(/当前输入已保留/);
+        expect((rss as HTMLInputElement).value).toBe('https://new.invalid/rss');
+        const put = request.mock.calls.find(([,
+              options]) => options?.method === 'PUT');
+        expect(JSON.parse(String(put?.[1]?.body)).revision).toBe(2);
+        expect(request.mock.calls.filter(([,
+                options]) => !options?.method).length).toBe(1);
+      });
+    it('通知只写token不回填；冲突保留新输入，保存成功后清空',
+      async () => {
+        let fail = true;
+        request.mockImplementation(async (_path: string,
+            options?: RequestInit) => {
+            if (options?.method === 'PUT') {
+              if (fail) throw new Error('通知版本冲突');
+              return {
+                ...notification,
+                revision: 6
+              };
+            }
+            return {
+              ...notification,
+              telegram: {
+                ...notification.telegram,
+                bot_token: 'must-never-be-read'
+              }
+            };
+          });
+        render(<NotificationsPage />);
+        await screen.findByDisplayValue('-10012');
+        const token = document.querySelector<HTMLInputElement>('#notificationToken')!;
+        expect(token.value).toBe('');
+        const newToken = '123456:abcdefghijklmnopqrstuvwxyz';
+        fireEvent.input(token,
+          {
+            target: {
+              value: newToken
+            }
+          });
+        fireEvent.submit(document.querySelector('#notificationForm')!);
+        await screen.findByText(/当前输入已保留/);
+        expect(token.value).toBe(newToken);
+        fail = false;
+        fireEvent.submit(document.querySelector('#notificationForm')!);
+        await screen.findByText(/新 token 输入已清空/);
+        expect(token.value).toBe('');
+        const bodies = request.mock.calls.filter(([,
+              options]) => options?.method === 'PUT').map(([,
+              options]) => JSON.parse(String(options.body)));
+        expect(bodies[0].revision).toBe(5);
+        expect(bodies[0].telegram.bot_token).toBe(newToken);
+        expect(document.body.textContent).not.toContain(newToken);
+      });
+    it('搜索源保存提交服务端revision，冲突保留节点编辑',
+      async () => {
+        request.mockImplementation(async (path: string,
+            options?: RequestInit) => {
+            if (options?.method === 'PUT') throw new Error('搜索节点配置已被其他会话修改');
+            return path.endsWith('/config') ? {
+              version: 1,
+              revision: 'a'.repeat(64),
+              nodes: [{
+                  id: 'source1',
+                  name: '合成源',
+                  provider: 'html',
+                  base: 'https://example.invalid',
+                  timeout: 4,
+                  enabled: true
+                }
+              ]
+            }
+            : {
+              enabled_count: 1,
+              health: [{
+                  node: 'source1',
+                  state: 'closed',
+                  attempts: 10,
+                  success_rate_24h: 0.8
+                }
+              ]
+            };
+          });
+        render(<SourcesPage />);
+        const name = await screen.findByDisplayValue('合成源');
+        fireEvent.input(name,
+          {
+            target: {
+              value: '修改后名称'
+            }
+          });
+        fireEvent.submit(document.querySelector('#sourceForm')!);
+        await screen.findByText(/当前输入已保留/);
+        expect((name as HTMLInputElement).value).toBe('修改后名称');
+        const put = request.mock.calls.find(([,
+              options]) => options?.method === 'PUT');
+        expect(JSON.parse(String(put?.[1]?.body)).revision).toBe('a'.repeat(64));
+        expect(document.querySelector('#healthRows [role="meter"]')).not.toBeNull();
+        expect(document.querySelector('#sidecarStatus')).toBeNull();
+        expect(document.querySelector('#freshnessStatus')).toBeNull();
+      });
+    it('搜索源页渲染聚合引擎活性与自动保鲜明细',
+      async () => {
+        request.mockImplementation(async (path: string) => {
+            if (path.endsWith('/config')) return {
+              version: 1,
+              revision: 'b'.repeat(64),
+              nodes: [{
+                  id: 'pansou_local',
+                  name: 'PanSou 聚合',
+                  provider: 'pansou',
+                  base: 'http://127.0.0.1:8888',
+                  timeout: 4,
+                  enabled: true
+                }
+              ]
+            };
+            return {
+              enabled_count: 1,
+              generation: 2,
+              health: [],
+              sidecars: [{
+                  node: 'pansou_local',
+                  name: 'PanSou 聚合',
+                  provider: 'pansou',
+                  reachable: true,
+                  status: 'ok',
+                  plugin_total: 15,
+                  active_plugins: 14,
+                  failing_plugins: 1,
+                  zero_yield_plugins: 2,
+                  plugins: ['wanou', 'xiaokupan'],
+                  failing_names: ['labi'],
+                  channel_total: 10,
+                  ok_channels: 8,
+                  zero_yield_channels: 2,
+                  tg_reachable: true
+                }
+              ],
+              freshness: {
+                version: 1,
+                updated_at: '2026-11-29T01:00:00+08:00',
+                status: 'ok',
+                summary: {
+                  probed_sites: 7,
+                  alive_html_nodes: 6,
+                  failed_sites: 1,
+                  preserved_on_failure: false
+                },
+                sites: [{
+                    id: 'kuaiying',
+                    name: '快映•4K',
+                    status: 'alive',
+                    latency_ms: 340,
+                    redirected: true,
+                    detail_count: 4,
+                    quark_links: 2,
+                    reason: 'ok'
+                  }
+                ]
+              }
+            };
+          });
+        render(<SourcesPage />);
+        await screen.findByText(/聚合引擎与插件活性/);
+        expect(document.querySelector('#sidecarRows [role="meter"]')?.getAttribute('aria-valuenow')).toBe('14');
+        expect(document.querySelector('#freshnessStatus')?.textContent).toContain('快映•4K');
+        expect(document.querySelector('#freshnessRows')?.textContent).toContain('跟跳固化');
+      });
+  });
+describe('影院隔离和任务恢复',
+  () => {
+    it('只允许同源play并保留反代前缀',
+      () => {
+        expect(safeCinemaPlayUrl('/play?cat=fixture',
+            '/services/vod')).toBe('/services/vod/play?cat=fixture');
+        expect(safeCinemaPlayUrl('/services/vod/play?t=fixture',
+            '/services/vod')).toBe('/services/vod/play?t=fixture');
+        expect(safeCinemaPlayUrl('https://outside.invalid/play')).toBeNull();
+        expect(safeCinemaPlayUrl('/api/admin/overview')).toBeNull();
+        expect(safeCinemaPlayUrl('javascript:alert(1)')).toBeNull();
+      });
+    it('海报降级、切季清播放器，并忽略旧季迟到片源',
+      async () => {
+        let resolveSources: ((value: unknown) => void) | undefined;
+        request.mockImplementation(async (path: string,
+            options?: RequestInit) => {
+            if (path.endsWith('/discovery')) return {
+              saved: [item],
+              watching: [],
+              trending: []
+            };
+            if (path.endsWith('/catalogue')) return catalogue(JSON.parse(String(options?.body)).season || 1);
+            if (path.endsWith('/sources')) return new Promise(resolve => {
+                resolveSources = resolve;
+              });
+            return {
+            };
+          });
+        render(<CinemaPage />);
+        const poster = await screen.findByRole('button',
+          {
+            name: /测试剧集/
+          });
+        fireEvent.error(poster.querySelector('img')!);
+        expect(poster.querySelector('.cinema-poster-placeholder')).not.toBeNull();
+        fireEvent.click(poster);
+        await screen.findByRole('button',
+          {
+            name: '第 2 集 第二集'
+          });
+        fireEvent.click(document.querySelector('#cinemaSourcesButton')!);
+        await waitFor(() => expect(resolveSources).toBeDefined());
+        fireEvent.change(document.querySelector('#cinemaSeason')!,
+          {
+            target: {
+              value: '2'
+            }
+          });
+        await waitFor(() => expect((document.querySelector('#cinemaSeason') as HTMLSelectElement).value).toBe('2'));
+        resolveSources?.({
+            candidates: [source]
+          });
+        await new Promise(resolve => setTimeout(resolve,
+            0));
+        expect(document.querySelector('#cinemaSources')?.textContent).not.toContain(source.name);
+        expect(document.querySelector('#cinemaPlayer')?.getAttribute('src')).toBeNull();
+      });
+    it('离页只挂一次后台提示；回页恢复完整作品和任务，登出不复活',
+      async () => {
+        request.mockImplementation(async (path: string) => {
+            if (path.endsWith('/discovery')) return {
+              saved: [item],
+              watching: [],
+              trending: []
+            };
+            if (path.endsWith('/catalogue')) return catalogue();
+            if (path.endsWith('/sources')) return {
+              candidates: [source]
+            };
+            if (path.endsWith('/add')) return {
+              job: 'synthetic-job',
+              msg: '已排队'
+            };
+            if (path.includes('/job?')) return {
+              state: 'running',
+              message: '正在保存'
+            };
+            return {
+            };
+          });
+        const first = render(<CinemaPage />);
+        fireEvent.click(await screen.findByRole('button',
+            {
+              name: /测试剧集/
+            }));
+        await screen.findByRole('button',
+          {
+            name: '第 2 集 第二集'
+          });
+        fireEvent.click(document.querySelector('#cinemaSourcesButton')!);
+        fireEvent.click(await screen.findByRole('button',
+            {
+              name: '立即点播'
+            }));
+        await screen.findByText('正在保存');
+        first.unmount();
+        expect(backgroundJob.value?.id).toBe('synthetic-job');
+        const restored = render(<CinemaPage />);
+        await screen.findByText('正在保存');
+        expect(document.querySelector('#cinemaWork')).not.toBeNull();
+        expect(backgroundJob.value).toBeNull();
+        session.disconnect();
+        restored.unmount();
+        expect(backgroundJob.value).toBeNull();
+      });
+  });

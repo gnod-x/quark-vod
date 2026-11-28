@@ -1,0 +1,185 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { useState } from 'preact/hooks';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import OperationEditor from '../src/pages/enhance/OperationEditor';
+import MemoryDisclosure from '../src/pages/enhance/MemoryDisclosure';
+import AutomationPage from '../src/pages/tasks/AutomationPage';
+import TransfersPage from '../src/pages/tasks/TransfersPage';
+import { emptyScope, normalizeEpisodes, registeredScope, type Operation, type ScopeState } from '../src/pages/enhance/types';
+
+const mocks = vi.hoisted(() => ({ request: vi.fn(), confirm: vi.fn(), navigate: vi.fn(), notify: vi.fn() }));
+vi.mock('../src/core/http', () => ({ api: mocks.request }));
+vi.mock('../src/state/dialog', () => ({ confirmDialog: mocks.confirm }));
+vi.mock('../src/state/router', () => ({ navigate: mocks.navigate }));
+vi.mock('../src/state/feedback', () => ({ notify: mocks.notify }));
+const settings = () => ({ revision: 7, enabled: false, timezone: 'Asia/Shanghai', source: 'server', ai: { enabled: false, base_url: '', primary_model: '', fallback_models: [], reasoning: {} }, tasks: { digest: { enabled: false, schedules: ['0 8 * * *'],
+  timeout_seconds: 300 }, auto_sync: { enabled: false, schedules: ['0 2 * * *'], timeout_seconds: 3600 } } });
+const scope: ScopeState = { work: { key: 'registered-work', title: '合成剧集', media_type: 'tv' }, season: '2', episode: '3', seasons: new Map([[2, [3, 4]], [4, [1]]]) };
+const op: Operation = { id: 'skip_rule', title: '片头片尾规则', scopes: ['work', 'season', 'episode'], preview: true, parameters: { properties: { intro_end: { type: 'number', default: 0, min: 0, max: 3600 } } } };
+const preview = () => ({ preview_id: 'frozen-1', summary: { files_checked: 1 }, changes: [], warnings: [], executable: true, expires_at: new Date(Date.now() + 15 * 60_000).toISOString() });
+function editor() { return render(<OperationEditor operation={op} scope={scope} kind="episode" onKind={() => {}} onScope={() => {}} onClose={() => {}} />); }
+function bodyAt(path: string) {
+  const found = mocks.request.mock.calls.find(([url]) => url === path);
+  return found?.[1]?.body ? JSON.parse(found[1].body as string) as Record<string, unknown> : undefined;
+}
+async function settle() { await act(async () => { await Promise.resolve(); await Promise.resolve(); }); }
+beforeEach(() => { mocks.request.mockReset(); mocks.confirm.mockReset().mockResolvedValue(true); mocks.navigate.mockReset().mockResolvedValue(true); mocks.notify.mockReset(); Object.defineProperty(document, 'hidden', { configurable: true, value: false }); });
+afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+describe('registered maintenance scopes and frozen preview', () => {
+  it('accepts only server registered season/episode pairs including season zero', () => {
+    const normalized = normalizeEpisodes({ key: 'w', title: 't', season: 0 }, [1, { season: 4, episode: 2 }, { season: 4, episode: 2 }, { season: 2, episode: -1 }]);
+    expect([...normalized]).toEqual([[0, [1]], [4, [2]]]);
+    expect(registeredScope('episode', scope, ['episode'])).toEqual({ work_key: 'registered-work', season: 2, episode: 3 });
+    expect(() => registeredScope('episode', { ...scope, episode: '99' }, ['episode'])).toThrow('已登记集数');
+    expect(() => registeredScope('season', { ...scope, season: '99' }, ['season'])).toThrow('已登记季号');
+    expect(() => registeredScope('work', emptyScope(), ['work'])).toThrow('已登记作品');
+  });
+  it('requires explicit consent and posts revision with the same frozen identity', async () => {
+    mocks.request.mockImplementation(async (path: string) => path.endsWith('/preview') ? preview() : path === '/api/admin/automation' ? { revision: 7 } : { run_id: 'run-1' });
+    editor(); fireEvent.click(screen.getByText('生成只读预检')); await screen.findByText('确认执行');
+    const execute = screen.getByText('确认执行') as HTMLButtonElement;
+    expect(execute.disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText('我已核对作品范围、差异与警告，确认执行此次操作')); fireEvent.click(execute);
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('#tasks/run-1'));
+    expect(bodyAt('/api/admin/workbench/preview')).toEqual({ operation_id: 'skip_rule', scope: { work_key: 'registered-work', season: 2, episode: 3 }, parameters: { intro_end: 0 } });
+    expect(bodyAt('/api/admin/workbench/run')).toMatchObject({ preview_id: 'frozen-1', revision: 7 });
+    expect(String(bodyAt('/api/admin/workbench/run')?.idempotency_key).length).toBeGreaterThanOrEqual(8);
+  });
+  it('invalidates a pending preview immediately when a parameter changes', async () => {
+    let resolve: (value: unknown) => void = () => {};
+    mocks.request.mockImplementation(() => new Promise(value => { resolve = value; }));
+    const view = editor(); fireEvent.click(screen.getByText('生成只读预检'));
+    fireEvent.input(view.container.querySelector('[name="intro_end"]') as HTMLInputElement, { target: { value: '85' } });
+    await act(async () => resolve(preview()));
+    expect(screen.queryByText('确认执行')).toBeNull();
+  });
+  it('expires the consent and blocks execution after the countdown reaches zero', async () => {
+    mocks.request.mockResolvedValue({ ...preview(), expires_at: new Date(Date.now() + 1000).toISOString() });
+    editor(); fireEvent.click(screen.getByText('生成只读预检')); await screen.findByText('确认执行');
+    fireEvent.click(screen.getByLabelText('我已核对作品范围、差异与警告，确认执行此次操作'));
+    vi.useFakeTimers(); vi.setSystemTime(Date.now() + 2000); await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    // The interval was scheduled with real timers; rerender at the advanced clock to flush the deadline.
+    vi.useRealTimers(); await new Promise(resolve => setTimeout(resolve, 1050)); await settle();
+    expect((screen.getByText('确认执行') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByLabelText('我已核对作品范围、差异与警告，确认执行此次操作') as HTMLInputElement).checked).toBe(false);
+  });
+  it('blocks a run when scope changes while the revision is being read', async () => {
+    let revision: (value: unknown) => void = () => {};
+    mocks.request.mockImplementation((path: string) => path.endsWith('/preview') ? Promise.resolve(preview()) : path === '/api/admin/automation' ? new Promise(resolve => { revision = resolve; }) : Promise.resolve({ run_id: 'bad' }));
+    function Harness() { const [value, setValue] = useState(scope); return <><button onClick={() => setValue({ ...value, episode: '4' })}>切换登记集</button><OperationEditor operation={op} scope={value} kind="episode" onKind={() => {}} onScope={setValue} onClose={() => {}} /></>; }
+    render(<Harness />); fireEvent.click(screen.getByText('生成只读预检')); await screen.findByText('确认执行');
+    fireEvent.click(screen.getByLabelText('我已核对作品范围、差异与警告，确认执行此次操作')); fireEvent.click(screen.getByText('确认执行')); await settle();
+    fireEvent.click(screen.getByText('切换登记集')); await act(async () => revision({ revision: 7 }));
+    expect(mocks.request.mock.calls.some(([path]) => path === '/api/admin/workbench/run')).toBe(false);
+  });
+});
+
+describe('memory revisions', () => {
+  it('does not rebase an open editor when a later search returns a new list revision', async () => {
+    let revision = 'revision-A';
+    const item = { raw_name: 'legacy.collection', clean_title: '合集', media_type: 'collection', year: null, season: null, episode: null, tags: [], is_ad: false };
+    mocks.request.mockImplementation(async (_path: string, options?: RequestInit) => {
+      if (options?.method === 'PUT') throw Error('版本冲突');
+      return { revision, items: [item], total: 1 };
+    });
+    const view = render(<MemoryDisclosure />); const disclosure = view.container.querySelector('details') as HTMLDetailsElement;
+    disclosure.open = true; fireEvent(disclosure, new Event('toggle')); await screen.findByText('legacy.collection → 合集');
+    fireEvent.click(screen.getByText('legacy.collection → 合集')); fireEvent.input(view.container.querySelector('#memory-clean_title') as HTMLInputElement, { target: { value: '未保存标题' } });
+    revision = 'revision-B'; fireEvent.submit(view.container.querySelector('#memorySearch') as HTMLFormElement); await waitFor(() => expect(mocks.request.mock.calls.length).toBeGreaterThanOrEqual(2)); await settle();
+    fireEvent.submit(view.container.querySelector('#memoryForm') as HTMLFormElement); await screen.findByText(/版本冲突/);
+    const put = mocks.request.mock.calls.find(([, options]) => options?.method === 'PUT');
+    expect(JSON.parse(put?.[1]?.body as string)).toMatchObject({ revision: 'revision-A', item: { clean_title: '未保存标题', media_type: 'collection' } });
+    expect((view.container.querySelector('#memory-clean_title') as HTMLInputElement).value).toBe('未保存标题');
+  });
+});
+
+describe('authoritative memory refresh', () => {
+  it('strips response-only fields and keeps the saved editor revision when the refreshed list advances', async () => {
+    let listReads = 0;
+    let writes = 0;
+    const item = { raw_name: 'manual.mkv', clean_title: '手动记忆', media_type: 'movie', year: 2026,
+      season: null, episode: null, tags: [], is_ad: false, manual_override: true };
+    mocks.request.mockImplementation(async (_path: string, options?: RequestInit) => {
+      if (options?.method === 'PUT') {
+        if (++writes > 1) throw Error('版本冲突');
+        return { revision: 'saved-B' };
+      }
+      return { revision: ++listReads === 1 ? 'list-A' : 'newer-list-C', items: [item], total: 1 };
+    });
+    const view = render(<MemoryDisclosure />);
+    const details = view.container.querySelector('details') as HTMLDetailsElement;
+    details.open = true;
+    await screen.findByText('manual.mkv → 手动记忆 · 手动覆盖');
+    fireEvent.click(screen.getByText('manual.mkv → 手动记忆 · 手动覆盖'));
+    fireEvent.input(view.container.querySelector('#memory-clean_title') as HTMLInputElement, { target: { value: '已保存标题' } });
+    fireEvent.submit(view.container.querySelector('#memoryForm') as HTMLFormElement);
+    await screen.findByText('识别记忆已保存，没有触发任务。');
+    const first = mocks.request.mock.calls.find(([, options]) => options?.method === 'PUT');
+    const firstBody = JSON.parse(first?.[1]?.body as string) as { revision: string; item: Record<string, unknown> };
+    expect(Object.keys(firstBody.item).sort()).toEqual(['clean_title', 'episode', 'is_ad', 'media_type', 'raw_name', 'season', 'tags', 'year']);
+    fireEvent.input(view.container.querySelector('#memory-clean_title') as HTMLInputElement, { target: { value: '再次编辑' } });
+    fireEvent.submit(view.container.querySelector('#memoryForm') as HTMLFormElement);
+    await screen.findByText(/版本冲突/);
+    const puts = mocks.request.mock.calls.filter(([, options]) => options?.method === 'PUT');
+    expect(JSON.parse(puts[1][1].body as string).revision).toBe('saved-B');
+  });
+});
+
+describe('task polling and schedule safety', () => {
+  function taskFixture(status = 'complete') {
+mocks.request.mockImplementation(async (path: string) => path === '/api/admin/automation' ? settings() : path.endsWith('/jobs') ? { jobs: [{ id: 'digest', label: '每日简报' }, { id: 'auto_sync', label: '旧同步' }] } : path.endsWith('/runs') ? { runs: [{
+      id: 'r1', status, operation_title: '作品巡检', scope_summary: '合成电影（2026）' }] } : { run_id: 'r2' });
+  }
+  it('loads runs once initially and makes no idle request on visibility return', async () => {
+    taskFixture(); render(<AutomationPage />); await screen.findByText('作品巡检'); await settle();
+    expect(mocks.request.mock.calls.filter(([path]) => path === '/api/admin/automation/runs')).toHaveLength(1);
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true }); fireEvent(document, new Event('visibilitychange'));
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false }); fireEvent(document, new Event('visibilitychange')); await settle();
+    expect(mocks.request.mock.calls.filter(([path]) => path === '/api/admin/automation/runs')).toHaveLength(1);
+    expect(screen.getByText('合成电影（2026）')).toBeTruthy();
+  });
+  it('polls active visible runs every five seconds and clears the timer on unmount', async () => {
+    vi.useFakeTimers(); taskFixture('running'); const view = render(<AutomationPage />); await settle();
+    await act(async () => { await vi.advanceTimersByTimeAsync(4999); });
+    expect(mocks.request.mock.calls.filter(([path]) => path === '/api/admin/automation/runs')).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(mocks.request.mock.calls.filter(([path]) => path === '/api/admin/automation/runs')).toHaveLength(2);
+    view.unmount(); await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(mocks.request.mock.calls.filter(([path]) => path === '/api/admin/automation/runs')).toHaveLength(2);
+  });
+  it('clears native cron validation after reloading a valid server schedule', async () => {
+    taskFixture();
+    const view = render(<AutomationPage />);
+    await screen.findByText('每日简报');
+    const cron = view.container.querySelector('[data-job="digest"] [data-field="schedules"]') as HTMLTextAreaElement;
+    fireEvent.input(cron, { target: { value: '99 99 * * *' } });
+    expect(cron.validationMessage).not.toBe('');
+    fireEvent.click(screen.getByText('重新读取设置'));
+    await waitFor(() => expect(mocks.request.mock.calls.filter(([path]) => path === '/api/admin/automation')).toHaveLength(2));
+    await settle();
+    expect(cron.value).toBe('0 8 * * *');
+    expect(cron.validationMessage).toBe('');
+    expect(cron.getAttribute('aria-invalid')).toBe('false');
+  });
+  it('keeps auto_sync read-only and sends manual_run without changing schedule enablement', async () => {
+    taskFixture(); const view = render(<AutomationPage />); await screen.findByText('每日简报');
+    expect(view.container.querySelector('[data-job="auto_sync"] input')).toBeNull();
+    const buttons = view.container.querySelectorAll('[data-job="digest"] [data-run]'); fireEvent.click(buttons[1]);
+    await waitFor(() => expect(mocks.request.mock.calls.some(([path]) => path === '/api/admin/automation/tasks/digest/run')).toBe(true));
+    expect(bodyAt('/api/admin/automation/tasks/digest/run')).toEqual({ revision: 7, dry_run: false, manual_run: true });
+    expect(settings().tasks.digest.enabled).toBe(false);
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: '单次运行“每日简报”？' }));
+  });
+});
+
+describe('transfer scope confirmations', () => {
+  it('shows concrete ID/version/protection context and filters back to page one', async () => {
+    mocks.request.mockImplementation(async (_path: string, options?: RequestInit) => options?.method ? {} : { items: [{ id: 42, title: '合成电影', cat: '电影', season: 0, episode: 0, variant: 'hdr', status: 'done', protected: true }], total: 1, page: 1, size: 30 });
+    render(<TransfersPage />); await screen.findByText('合成电影'); fireEvent.click(screen.getByText('核查并强制重置'));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalled());
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: '核查并强制重置这条转存？', tone: 'danger', details: expect.arrayContaining([{ label: '任务 ID', value: '42' }, { label: '季集与版本', value: '电影 · S00 E00 · hdr' }]) }));
+    await settle(); fireEvent.click(screen.getByText('失败', { selector: 'button' })); await settle();
+    expect(mocks.request.mock.calls.some(([path]) => path.includes('status=failed') && path.includes('page=1'))).toBe(true);
+  });
+});

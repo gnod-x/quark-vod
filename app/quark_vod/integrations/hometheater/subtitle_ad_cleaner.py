@@ -198,8 +198,10 @@ def clean_srt_file(file_path: str, output_path: str = None, enable_ai: bool = Tr
         "removed": removed_count
     }
 
-def scan_and_clean_cinema_subtitles(cinema_dir: str = paths.CINEMA_DIR, enable_ai: bool = True, dry_run: bool = False) -> Dict:
+def scan_and_clean_cinema_subtitles(cinema_dir: str, enable_ai: bool = True, dry_run: bool = False) -> Dict:
     """全量扫描并清洗 cinema 媒体库下的所有外挂字幕"""
+    if not cinema_dir or not os.path.isabs(os.fspath(cinema_dir)):
+        raise ValueError("subtitle directory must be explicitly configured as an absolute path")
     results = []
     total_removed = 0
     cleaned_files = 0
@@ -244,6 +246,4 @@ if __name__ == "__main__":
             res = clean_srt_file(target)
             print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
-        print("未指定文件，执行全库扫描:")
-        res = scan_and_clean_cinema_subtitles()
-        print(json.dumps(res, ensure_ascii=False, indent=2))
+        raise SystemExit("Specify a subtitle file or an explicit directory; no default library is scanned.")

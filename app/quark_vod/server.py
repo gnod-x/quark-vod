@@ -174,7 +174,10 @@ def _resolve_once(work):
         row=db.find_done_transfer(*work.args, **work.options)
         if row and _remote_still_exists(row['remote_path']):
             return _finish(work,row['id'],row['remote_path'])
-    lock_name = 'work:' + repr(work.key)
+    # Serialize saves within a season. Episode requests remain separately
+    # coalesced above, but concurrent files for one season share mount and
+    # registration work that must not overlap.
+    lock_name = 'work:' + repr((work.cat, work.title.casefold(), work.season, work.variant))
     with coordination.playback_lease(), coordination.file_lock(lock_name, timeout=config.TRANSFER_TIMEOUT):
         row = db.find_done_transfer(*work.args, **work.options)
         if row and not _remote_still_exists(row['remote_path']):

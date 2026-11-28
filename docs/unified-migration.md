@@ -1,6 +1,6 @@
 # Migrating existing hometheater installations
 
-This change supplies the isolated 3.3.0a1 Web candidate. It does not automatically alter
+This change supplies the 3.4.0a1 Web workbench. It does not automatically alter
 an existing host, cron table, Docker Compose project, media library or account.
 Validate the candidate in an isolated environment before a production switch.
 
@@ -87,17 +87,16 @@ state and later user activity. An old complete database must not overwrite saves
 watch history or notification settings made after the backup. Review version and
 schema compatibility before restoring a database.
 
-## Web assets and preferences
+## WebUI V2 资源与设置迁移
 
-Build frontend assets before packaging with `make web-build web-check`.
-The deployed API serves only manifest-listed, hash-verified `/admin-assets/`
-resources; the legacy host proxy must forward the strict asset filenames and
-Bearer header under its existing prefix. Apply the separately reviewed host
-compatibility patch only after checking its exact baseline hashes and backups.
+3.4.0a1 将前端权威实现改为 Vite 8 + Preact + TypeScript strict，生产仍由 Python API 提供同源静态资源。部署不需要 Node/npm；源码开发和 CI 先 `cd web && npm ci`，再运行 `make web-typecheck web-test web-build web-check` 和格式门禁。不能部署未经构建的 TSX，也不能只拷 HTML 丢失其 manifest 资源。
 
-Retain new private workbench settings, frozen previews, task payload/events and
-skip/people unknown receipts with the data directory. Recognition memory remains
-in its original configured AI cache. New write opt-ins default off and are not
-enabled by opening the page or installing the wheel. See
-[acceptance](jellyfin2-web-acceptance.md), [coverage](workbench-coverage.md) and
-[preferences](workbench-preferences.md) before deployment.
+最终资源名由 `web/scripts/build.mjs` 对最终字节 SHA-256 计算，不能采用 Vite 内部 hash 或手工重命名。当前 10 资源，构建限定 8–12，API 与 Hub 的 32 资源上限不变。相对 `admin-assets/` 保留 `/services/vod/` 前缀；反代必须转发合法 hash 文件、Bearer header、同源播放与安全响应头。先核对实际代理基线，再应用经过审阅的适配，不开放通用源码/文件代理。
+
+V2 保留 5 组、11 路由、3 个兼容别名、`#tasks/<run-id>` 和稳定控件 ID。管理 token 仅留内存，刷新后重连；退出/重连中止旧请求，未保存设置离开会确认。影院未完成任务只在当前浏览器会话内恢复完整作品/job，上下文不是持久凭据或新业务数据库；网页试播仅使用同源 `/play`。
+
+SQLite schema 仍为 3，不进行因前端重构而追加的迁移。保留私密工作台设置、冻结预检、payload/events、skip/people 未知收据和原识别记忆。集成、任务、通知、记忆继续各自 revision；冲突不会覆盖用户输入。Sources GET 新增 snapshot fingerprint revision，V2 PUT 提交并由服务端原子 CAS；旧客户端省略 revision 仍兼容，磁盘 JSON 仍 `{version,nodes}`。
+
+通知 Bot token 仍只写，保存成功清空新输入；旧已保存 token 不回显。429 按 Retry-After 提示等待，不自动重发。其他 AI/Jellyfin/账号文件来源、禁用默认值和独立心愿单配置保持原约定。所有新写 opt-in 均不因升级、打开页面或人工单次执行自动启用。
+
+发行前分别完成源码、前端确定性、wheel/sdist 仓库外非 editable 安装、真实 API/独立 worker、受限容器和代理核验。One 合成预览不是生产切换；真实云保存、通知接收、自然计划执行和用户设备播放仍分别验收。完成状态见[验收](web-ui-acceptance.md)，功能保护见[能力覆盖](workbench-coverage.md)与[偏好](workbench-preferences.md)。

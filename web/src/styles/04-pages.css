@@ -1,0 +1,92 @@
+@layer pages {
+  .panel { min-width: 0; }
+  .cinema-posters, .cinema-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 20px 16px;
+    padding: 20px; background: var(--bg-subtle); border: 1px solid var(--line); }
+  .cinema-poster { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start;
+    min-width: 0; padding: 0; border: 0; border-radius: 0; background: transparent; text-align: left; }
+  .cinema-poster img, .cinema-poster-placeholder { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 4px; }
+  .cinema-poster img { background: var(--bg-rail); }
+  .cinema-poster-placeholder { display: flex; flex-direction: column; justify-content: space-between; padding: 16px;
+    background: var(--bg-rail); color: var(--rail-text); border: 1px solid var(--line-strong); text-align: left; }
+  .cinema-poster-placeholder strong { font-size: 17px; line-height: 1.5; }
+  .cinema-poster strong, .cinema-poster > span { display: block; white-space: normal; overflow-wrap: anywhere; }
+  .cinema-poster > strong { padding-top: 10px; font-size: 13px; }
+  .cinema-poster small { color: var(--ink-muted); }
+  .cinema-detail-toolbar { display: flex; align-items: center; gap: 16px; padding-bottom: 20px; margin-bottom: 24px; border-bottom: 1px solid var(--line); }
+  .cinema-detail-toolbar h2 { margin: 0; }
+  #cinemaSearch, #workSearch, .search-form { display: flex; align-items: flex-end; gap: 8px; margin-bottom: 20px; }
+  #cinemaSearch label, #workSearch label, .search-form label { flex: 1; }
+  #cinemaKeyword, #workQuery { flex: 1; }
+  #cinemaWork, #cinemaSources, #cinemaFiles, #cinemaTask { min-width: 0; }
+  #cinemaOverview { max-width: 72ch; color: var(--ink-muted); }
+  #cinemaSources { display: grid; gap: 12px; margin-top: 20px; }
+  .cinema-source { padding: 20px; border: 1px solid var(--line); background: var(--bg-surface); }
+  .cinema-source h3 { margin-bottom: 6px; }
+  .cinema-source .toolbar { margin: 12px 0 0; }
+  .episode-list, #cinemaEpisodes { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+  .episode-list button, #cinemaEpisodes button { min-width: 52px; font-variant-numeric: tabular-nums; }
+  #cinemaPlayer, .cinema-player { display: block; width: 100%; max-height: 68vh; background: #05080c; margin-top: 16px; }
+  #cinemaReplacement { padding: 20px; border: 1px solid var(--warn); background: var(--warn-soft); margin-top: 20px; }
+  .metrics-grid, .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 24px 0 32px;
+    padding: 0; background: var(--bg-surface); border: 1px solid var(--line); }
+  .metrics-grid > div, .metrics > div { padding: 20px; min-width: 0; border-right: 1px solid var(--line); }
+  .metrics-grid > div:last-child, .metrics > div:last-child { border-right: 0; }
+  .metrics-grid dt, .metrics dt { font-size: 12px; }
+  .metrics-grid dd, .metrics dd { margin-top: 8px; font-size: 26px; line-height: 1.3; font-weight: 650;
+    letter-spacing: -.025em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .service-status-band { display: flex; flex-wrap: wrap; gap: 12px 24px; padding: 14px 18px;
+    border: 1px solid var(--line); background: var(--bg-subtle); font-size: 12px; }
+  .service-status-band > * { display: flex; align-items: center; gap: 8px; }
+  .activity-list, .audit-summary-list { list-style: none; padding: 0; margin: 0; }
+  .activity-list li, .audit-summary-list li, .audit-summary-list > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px;
+    padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .source { padding: 0 20px 20px; border: 1px solid var(--line); background: var(--bg-surface); margin-bottom: 12px; }
+  .source summary { padding-block: 16px; }
+  .source-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+  .source-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+  .source .calibrated-gauge { grid-column: 1 / -1; }
+  .enhance-layout, .feature-workspace, .workbench-grid { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); gap: 28px; align-items: start; }
+  #featureList { display: grid; gap: 1px; max-height: 72vh; overflow-y: auto; border: 1px solid var(--line); background: var(--line); }
+  .feature { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 6px;
+    width: 100%; padding: 14px 16px; border: 0; border-radius: 0; background: var(--bg-surface); text-align: left; }
+  .feature.selected, .feature[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+  .feature strong { font-size: 13px; }
+  .feature small { font-size: 12px; color: var(--ink-muted); }
+  #operationPanel { min-width: 0; }
+  #workResults { display: grid; gap: 8px; margin-bottom: 20px; }
+  .work-result { display: flex; justify-content: space-between; text-align: left; }
+  .work-scope, #workDetail { padding: 16px 20px; background: var(--bg-subtle); border: 1px solid var(--line); margin-bottom: 24px; }
+  .work-scope .form-grid, #workDetail .form-grid { margin-top: 16px; }
+  #operationEditor { margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--line); }
+  #operationForm { display: grid; gap: 20px; }
+  #previewResult { margin-top: 24px; }
+  .preview-countdown { font-variant-numeric: tabular-nums; color: var(--warn); }
+  .preview-confirm { padding: 12px 16px; border: 1px solid var(--line-strong); background: var(--bg-subtle); margin-top: 20px; }
+  #automationJobs { display: grid; gap: 0; }
+  [data-job] { padding: 24px 0; border-top: 1px solid var(--line); }
+  [data-job] h3 { margin-bottom: 6px; }
+  .automation-job-summary, .job-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .cron-summary { margin-top: 6px; color: var(--ink-muted); font-size: 12px; }
+  .retired-stamp { display: inline-flex; align-items: center; color: var(--danger); border: 1.5px solid var(--danger);
+    border-radius: 4px; padding: 4px 10px; font-size: 12px; font-weight: 650; }
+  #runDetail { margin: 24px 0; padding: 24px; border: 1px solid var(--line-strong); background: var(--bg-surface); }
+  .task-timeline, .run-timeline { padding-left: 20px; }
+  .task-timeline li, .run-timeline li { padding-block: 8px; }
+  #memoryFields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 24px; }
+  #memoryFields > .form-grid, #memoryFields > .toolbar { grid-column: 1 / -1; }
+  #memoryList { display: grid; gap: 8px; margin: 20px 0; }
+  .memory-item { display: flex; justify-content: space-between; text-align: left; }
+  #configurationFields, #notificationFields { margin-bottom: 24px; }
+  .diagnostic-score { font-family: var(--font-data); font-weight: 650; }
+  .score-qualified { color: var(--good); background: var(--good-soft); padding: 3px 6px; }
+  .locked-source { color: var(--warn); background: var(--warn-soft); padding: 3px 6px; }
+}
+
+@layer pages {
+  #overviewCapabilities { align-items: center; }
+  #overviewCapabilities > .obi-strip { display: grid; flex: 1; min-width: 0; }
+}
+
+@layer pages {
+  .cinema-posters > .empty-state { grid-column: 1 / -1; }
+}

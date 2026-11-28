@@ -1,0 +1,29 @@
+import { describe, expect, it } from 'vitest';
+import { groups, operationNames, routeTab, runIdFromHash } from '../src/core/model';
+import { bytes, describeCron, redactText, validateCron } from '../src/core/format';
+
+describe('fixed public model', () => {
+  it('preserves five groups, eleven routes, aliases and bounded deep links', () => {
+    expect(groups).toHaveLength(5);
+    expect(groups.flatMap((group) => group[2])).toHaveLength(11);
+    expect(routeTab('#tasks')).toBe('automation');
+    expect(routeTab('#storage')).toBe('overview');
+    expect(routeTab('#settings')).toBe('configuration');
+    expect(runIdFromHash('#tasks/run-1')).toBe('run-1');
+    expect(runIdFromHash('#tasks/id?token=secret')).toBe('');
+    expect(Object.keys(operationNames)).toHaveLength(21);
+  });
+  it('redacts upstream URLs and credentials while retaining readable measurements', () => {
+    expect(redactText('https://example.test/private Bearer synthetic-only __puus=fake')).not.toMatch(/example|synthetic|fake/);
+    expect(bytes(1024)).toBe('1 KiB');
+  });
+  it('validates and describes cron without enabling any scheduler', () => {
+    expect(describeCron('0 3 * * *')).toBe('每天 03:00');
+    expect(describeCron('*/15 * * * *')).toBe('每 15 分钟');
+    expect(describeCron('0 3 * * 1')).toBe('每周一 03:00');
+    for (const value of ['60 2 * * *', '0 24 * * *', '*/0 * * * *', '0 3 0 * *', '0 3 * * 8']) {
+      expect(validateCron(value)).toBe(false);
+    }
+    expect(validateCron('0 2 1-8/2 * 1,3')).toBe(true);
+  });
+});

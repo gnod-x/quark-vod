@@ -15,13 +15,15 @@ import urllib.request
 import urllib.error
 
 BASE_DIR = paths.BASE_DIR
-JELLYFIN_API_BASE = host_config._value("JELLYFIN_API_BASE", host_config.JELLYFIN2_API)
-_is_jf2 = JELLYFIN_API_BASE.rstrip("/") == host_config.JELLYFIN2_API.rstrip("/")
-_jf_sub = "jellyfin2" if _is_jf2 else "jellyfin"
-JF_DB = paths.JELLYFIN2_DB if _is_jf2 else paths.JELLYFIN_DB
-JF_CONFIG = paths.JELLYFIN2_CONFIG if _is_jf2 else paths.JELLYFIN_CONFIG
+JELLYFIN_API_BASE = host_config.JELLYFIN2_API
+JF_DB = paths.JELLYFIN2_DB
+JF_CONFIG = paths.JELLYFIN2_CONFIG
+
+
 def _jellyfin_key():
-    return host_config.get_jellyfin2_key() if _is_jf2 else host_config._secret("JELLYFIN_KEY")
+    if JELLYFIN_API_BASE.rstrip("/") != host_config.JELLYFIN2_API.rstrip("/"):
+        raise RuntimeError("people maintenance requires the configured Jellyfin2 endpoint")
+    return host_config.get_jellyfin2_key()
 
 # ---- 治理规则（单一事实来源，改动只需改这里）----
 KEEP_TYPES = {"Actor", "GuestStar", "Director"}          # 演员 / 客串 / 导演

@@ -1,0 +1,108 @@
+@layer tokens, base, shell, components, pages, responsive;
+
+@layer tokens {
+  :root {
+    color-scheme: light dark;
+    --bg-canvas: #f8f6f0;
+    --bg-surface: #ffffff;
+    --bg-subtle: #f1efe8;
+    --bg-field: #ffffff;
+    --bg-rail: #172636;
+    --rail-text: #c7d3df;
+    --rail-active: #243b53;
+    --rail-indicator: #e86f5e;
+    --ink: #1b2430;
+    --ink-muted: #556270;
+    --ink-subtle: #63717e;
+    --line: #e2ded4;
+    --line-strong: #c4beb1;
+    --accent: #c44536;
+    --accent-hover: #a53528;
+    --accent-soft: #fcece9;
+    --accent-ink: #ffffff;
+    --good: #236b55;
+    --good-soft: #e6f3ee;
+    --warn: #8b5314;
+    --warn-soft: #fdf3e1;
+    --danger: #b52b37;
+    --danger-soft: #fdecee;
+    --focus: #a53528;
+    --font-ui: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+    --font-data: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --radius-control: 6px;
+    --radius-surface: 12px;
+    --space-1: 8px;
+    --space-2: 16px;
+    --space-3: 24px;
+    --space-4: 32px;
+    --rail-width: 224px;
+    --ease-out: cubic-bezier(.23, 1, .32, 1);
+    --ease-drawer: cubic-bezier(.32, .72, 0, 1);
+    --bg: var(--bg-canvas);
+    --surface: var(--bg-surface);
+    --surface-secondary: var(--bg-subtle);
+    --muted: var(--ink-muted);
+    --subtle: var(--ink-subtle);
+    --text: var(--ink);
+    --success: var(--good);
+    --error: var(--danger);
+  }
+
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg-canvas: #0f161f;
+    --bg-surface: #16202c;
+    --bg-subtle: #1d2a38;
+    --bg-field: #121b26;
+    --bg-rail: #0b1119;
+    --rail-text: #b8c7d6;
+    --rail-active: #1d3145;
+    --rail-indicator: #ec7d6c;
+    --ink: #ecf1f6;
+    --ink-muted: #a7b5c4;
+    --ink-subtle: #94a4b5;
+    --line: #273545;
+    --line-strong: #3e5065;
+    --accent: #e86f5e;
+    --accent-hover: #f18778;
+    --accent-soft: #3a2324;
+    --accent-ink: #160d0c;
+    --good: #62c7a4;
+    --good-soft: #1b352d;
+    --warn: #eab562;
+    --warn-soft: #382c19;
+    --danger: #f2848d;
+    --danger-soft: #3b2024;
+    --focus: #f18778;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --bg-canvas: #0f161f;
+      --bg-surface: #16202c;
+      --bg-subtle: #1d2a38;
+      --bg-field: #121b26;
+      --bg-rail: #0b1119;
+      --rail-text: #b8c7d6;
+      --rail-active: #1d3145;
+      --rail-indicator: #ec7d6c;
+      --ink: #ecf1f6;
+      --ink-muted: #a7b5c4;
+      --ink-subtle: #94a4b5;
+      --line: #273545;
+      --line-strong: #3e5065;
+      --accent: #e86f5e;
+      --accent-hover: #f18778;
+      --accent-soft: #3a2324;
+      --accent-ink: #160d0c;
+      --good: #62c7a4;
+      --good-soft: #1b352d;
+      --warn: #eab562;
+      --warn-soft: #382c19;
+      --danger: #f2848d;
+      --danger-soft: #3b2024;
+      --focus: #f18778;
+    }
+  }
+}

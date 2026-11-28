@@ -88,6 +88,11 @@ def resolve(key):
     found = [row for row in rows() if work_key(row)==key]
     if not found:
         raise WorkbenchError('workbench_work_not_found',404)
+    return _resolve_rows(found)
+
+
+def _resolve_rows(found):
+    # Reuse the same registered-row identity checks for a bounded read snapshot.
     directories={Path(row['strm_path']).relative_to(Path(config.CINEMA2_DIR).absolute()).parts[1] for row in found if Path(row['strm_path']).is_relative_to(Path(config.CINEMA2_DIR).absolute()) and len(Path(row['strm_path']).relative_to(Path(config.CINEMA2_DIR).absolute()).parts)>1}
     for row in found:
         path=checked(row['strm_path'])
@@ -124,15 +129,28 @@ def metadata(found):
 def works(query='',limit=40):
     if not isinstance(query,str) or len(query)>200 or type(limit) is not int or not 1<=limit<=200:
         raise WorkbenchError('workbench_invalid_request')
-    grouped={}
+    grouped, matched = {}, set()
+    search = query.casefold()
     for row in rows():
-        if query.casefold() in row['title'].casefold() or query.casefold() in Path(row['strm_path']).name.casefold():grouped.setdefault(work_key(row),[]).append(row)
-    items=[]
-    for key in sorted(grouped):
-        if len(items)>=limit:break
-        try:items.append(metadata(resolve(key)))
-        except (WorkbenchError,OSError):continue
-    return {'items':items,'total':len(grouped)}
+        key = work_key(row)
+        grouped.setdefault(key, []).append(row)
+        if search in row['title'].casefold() or search in Path(row['strm_path']).name.casefold():
+            matched.add(key)
+    items = []
+    for key in matched:
+        try:
+            found = _resolve_rows(grouped[key])
+            item = metadata(found)
+            episodes = {(row['season'], row['episode']) for row in found if row['episode'] > 0}
+            item.update(cat=found[0]['cat'],
+                        season_count=len({season for season, _ in episodes}),
+                        episode_count=len(episodes))
+            items.append(item)
+        except (WorkbenchError, OSError):
+            continue
+    items.sort(key=lambda item: (item['title'].casefold(), item['year'] or 0,
+                                 item['variant'] or '', item['key']))
+    return {'items': items[:limit], 'total': len(matched)}
 
 def selection(scope):
     if type(scope) is not dict or set(scope)-{'work_key','season','episode'} or 'work_key' not in scope:

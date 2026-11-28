@@ -71,6 +71,13 @@ Refresh is advisory and does not prove that a file exists. The current adapter
 wraps OpenList. This boundary does not make other cloud drives interchangeable:
 Quark account access, share inspection, and save tasks are still Quark-specific.
 
+Playback requests are coalesced by the exact episode/variant key. A request
+that must save a new source then takes a shared work lock for the canonical
+category, title, season, and variant, so different episodes in one season do
+not overlap mount, registration, or activation writes. Reads of an already
+saved and verified media object finish before that save lock and therefore do
+not wait behind another episode's transfer.
+
 ## State and coordination
 
 SQLite stores transfer state, save-task recovery data, STRM mappings, playback
@@ -155,7 +162,7 @@ prevents blocks from a previous saved object being reused.
 
 ## Search and integrations
 
-Search configuration is versioned JSON. Each request uses one immutable
+Search configuration is versioned JSON. Administrative reads additionally expose a snapshot fingerprint revision; V2 writes compare it under the registry RLock before atomic replacement and return 409 on conflict. Legacy writes without revision remain compatible and the on-disk document remains `{version,nodes}`. Each request uses one immutable
 registry snapshot; a valid replacement affects later requests, and an invalid
 replacement keeps the last valid snapshot. Python provider code is trusted code
 and must be explicitly allowlisted. Installing provider code is separate from
@@ -276,20 +283,18 @@ database paths, actual mounts and file visibility for the executing process.
 Unknown namespaces remain fail-closed. No provider-specific People/Studio paths
 are built in. Remote HTTP(S) image references retain their existing handling.
 
-## Same-origin Web workbench (3.3 candidate)
+## 同源 WebUI V2（3.4.0a1）
 
-Authoritative frontend source is `web/`, built independently to hash-addressed
-packaged ES modules/CSS and a manifest. Node is a build tool only. The Python API
-serves allowlisted verified resources and authenticated management endpoints.
-Workbench operations freeze server-resolved work/global scopes and read-only
-previews, then enqueue fixed operation IDs on the existing worker. Per-operation
-opt-ins, read-only WAL-aware external databases, shared maintenance/work locks,
-atomic metadata writes and unknown-intent protection preserve the core boundaries.
-There is no arbitrary command/path/URL executor and no direct Jellyfin SQL writer.
+`web/src/` 为唯一前端源码。Vite 8 构建 Preact/TypeScript strict 组件；5 组 11 页按组懒加载，旧命令式页面不再作为运行路径。共享 core 管理唯一 HTTP、会话 epoch、per-key 请求序列、AbortController 与格式化；Signals 管理内存会话、主题、路由、确认框、反馈和后台任务，页面使用统一 scope/dirty hooks。
 
-The Web settings and recognition-memory stores are separate from SQLite state
-schema migrations; schema remains 3. Recognition edits apply to future recognition,
-not existing library synchronization. The old `auto_sync` entry is retired.
-See [unified ownership](unified-cinema.md), [coverage](workbench-coverage.md),
-[operations](workbench-operations.md) and [preferences](workbench-preferences.md)
-for the current implementation and verification boundaries.
+`web/scripts/build.mjs` 对 Vite 中间产物拓扑排序，先重写依赖，再以最终文件字节 SHA-256 前 12 位命名。当前生成 10 个资源（9 JS、1 CSS），构建限定 8–12，API/Hub 白名单上限仍为 32。静态及反引号动态 import 都必须闭合到 manifest；`--check` 无写入逐字节核对，不接受未 hash 原资源名。HTML 只使用相对 `admin-assets/`，保留静态版本锚点，拒绝内联脚本和样式。Node 仅为构建/测试依赖，运行态仍是 Python 静态响应。
+
+管理接口统一 Bearer；token 仅存页面内存，连接提交即清空，不写 URL、Cookie、浏览器存储或 DOM 属性。退出/重连中止旧请求，旧 401 不影响新会话。原有路由、兼容别名和任务深链保留，前进/后退比较完整 tab/runId。dirty 路由守卫使用原生 Dialog，支持取消/Escape/焦点回退。
+
+影院分片库与作品详情；选作品/季集/版本清理旧片源和播放器，海报失败有文字占位。未完成任务跨页恢复完整作品与任务上下文，登出后不恢复旧会话任务；试播只允许同源 `/play` 并保留反代 BASE。任务中心记录独立显示只读 `operation_title` 和安全 `scope_summary`，有活动任务且页面可见时轻量轮询；这两个字段不写回运行存储，不包含路径或 URL。
+
+能力目录保留四维真实状态，并显式返回 `domain` 与 `scope_mode`，前端不靠正则猜测。维护只接受服务端登记作品或全局 scope；范围/参数变化作废预检，执行仍提交冻结 `preview_id`、revision、幂等 key，复用原共享 worker 队列。外部库只读 WAL-aware 访问、原 library/work 锁、观看/收藏保护、原子元数据写入和未知 intent 阻断均保留；没有任意命令/路径/URL 执行器或直接 Jellyfin SQL writer。
+
+集成、任务、通知和识别记忆保持独立 revision。Sources 的 revision 为 snapshot fingerprint：GET 返回、V2 PUT 提交，在注册表 RLock 内比较并原子替换；409 保留编辑输入。旧省略 revision 的调用仍兼容，磁盘配置仍 `{version,nodes}`。该 CAS 不改变媒体锁、队列或 SQLite schema。通知 token 只写，成功保存清空新输入；测试 429 保留 Retry-After，不自动重试。
+
+工作台设置与识别记忆文件独立于 SQLite schema，schema 保持 3；记忆编辑只影响未来识别。`auto_sync` 永久退役，人工单次运行不启用计划。实现细节见[前端开发](../web/README.md)、[统一职责](unified-cinema.md)、[能力覆盖](workbench-coverage.md)、[维护操作](workbench-operations.md)和[偏好](workbench-preferences.md)。隔离、发行包、容器、实际代理和设备播放各自验证，不能以 UI 或 fixture 成功推断部署完成。

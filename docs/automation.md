@@ -1,8 +1,8 @@
-# 自动化与 AI 设置
+# 自动化、任务中心与 AI 设置
 
 Quark-VOD 将影院任务随 Python 包统一发布。API 负责设置和排队；独立
 `quark-vod jobs worker` 负责定时调度及启动任务子进程。启动 API 不会隐式启动
-worker，也不会自动把旧宿主 cron 迁入新调度器。
+worker，也不会自动把旧宿主 cron 迁入新调度器。3.4.0a1 的 WebUI V2 使用构建期 Vite/Preact/TypeScript，生产仍只有 Python API 与显式启动的独立 worker。
 
 ## 默认行为
 
@@ -190,3 +190,15 @@ PID 被复用、进程归属无法确认或状态文件损坏时停止恢复，�
 排队可取消；运行取消仅为安全边界合作请求，旧全库任务拒绝网页强杀。
 超时/异常恢复仍遵守原PID/boot/namespace和进程组身份保护。
 详见[手动阶段与任务协议](workbench-manual-stages.md)。
+
+## WebUI V2 任务视图与只读摘要
+
+任务中心使用声明式组件。执行记录的操作名、范围、状态与“查看详情”分列；运行摘要新增只读 `operation_title` 和脱敏 `scope_summary`。它们从原记录和固定操作目录动态派生，不改变持久运行 schema，也不包含文件路径、分享 URL 或密钥。
+
+`#tasks/<run-id>` 与同页切换/浏览器前进后退共同工作；深链只定位记录，重连后仍需 Bearer 鉴权。详情展示进度、阶段事件、结构化报告及服务端声明的取消能力。取消确认说明运行对象和不可回滚边界，不提供网页强杀旧全库任务的入口。
+
+可见且存在 queued/running 记录时，列表约 5 秒轻量刷新；隐藏或卸载暂停页面轮询，服务端任务不会因此暂停。影院活动点播使用独立业务 job 接口，切页保留当前会话内的作品/目录/job 上下文，返回恢复完整详情；登出清除恢复入口，历史转存仍在服务端。
+
+计划设置保留一个清晰 disclosure，Cron 实时语法预检与中文释义，`auto_sync` 只读标为退役。保存带已读取 revision；409 保留输入，dirty 离开先确认。重新读取不执行任务，手动演练与单次真实执行分别明确确认，`manual_run:true` 不改变 enabled 或时间表。
+
+前端请求经同一会话 epoch、AbortController 与 per-key 序列隔离；前端取消读取不是取消业务任务。真正业务取消仍由上述 `/cancel` 协议、任务保护和 worker 安全边界决定。Node、Vite 与 npm 依赖不进入 worker 运行需求。

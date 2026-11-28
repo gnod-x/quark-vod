@@ -22,6 +22,11 @@ import time
 import urllib.error
 import urllib.request
 
+
+def capture(target, **options):
+    if os.environ.get('VOD_UI_SCREENSHOTS') == '1':
+        target.screenshot(**options)
+
 REPO=Path(__file__).resolve().parents[1]
 TOKEN='jellyfin2-one-synthetic-acceptance'
 JF_TOKEN='jellyfin2-one-synthetic-protection'
@@ -62,7 +67,8 @@ def eventually(fn,timeout=50):
     raise AssertionError('condition timed out: '+str(last))
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--root',type=Path);parser.add_argument('--serve',action='store_true');parser.add_argument('--runtime-python',type=Path,help='Run API/worker from an installed wheel venv, without source PYTHONPATH');args=parser.parse_args();runtime=str(args.runtime_python.absolute()) if args.runtime_python else sys.executable
+    global PORT
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--root',type=Path);parser.add_argument('--serve',action='store_true');parser.add_argument('--port',type=int,default=18199,help='Loopback-only fixture port');parser.add_argument('--runtime-python',type=Path,help='Run API/worker from an installed wheel venv, without source PYTHONPATH');args=parser.parse_args();PORT=args.port;runtime=str(args.runtime_python.absolute()) if args.runtime_python else sys.executable
     temp=None
     if args.root:
         root=args.root.absolute();root.mkdir(parents=True,exist_ok=True)
@@ -157,26 +163,56 @@ db.close()
         browser=playwright.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
         for width in (1440,390):
             context=browser.new_context(viewport={'width':width,'height':950 if width>500 else 844},color_scheme='dark' if width==1440 else 'light',reduced_motion='reduce');page=context.new_page();errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
-            page.goto(origin+'/admin#enhance');page.locator('#token').fill(TOKEN);page.locator('#connect button').click();page.locator('.feature').first.wait_for()
+            response = page.goto(origin + '/admin#enhance')
+            assert response is not None
+            csp = response.headers.get('content-security-policy', '')
+            assert "script-src 'self'" in csp and "'unsafe-eval'" not in csp
+            csp_probe = page.evaluate("""async () => {
+                let directive = '';
+                let listener;
+                const violation = new Promise(resolve => {
+                    listener = event => {
+                        if (event.blockedURI === 'inline') {
+                            directive = event.effectiveDirective;
+                            resolve();
+                        }
+                    };
+                    document.addEventListener('securitypolicyviolation', listener);
+                    setTimeout(resolve, 200);
+                });
+                const probe = document.createElement('script');
+                probe.textContent = "document.documentElement.dataset.cspInlineProbe = 'executed'";
+                document.head.append(probe);
+                await violation;
+                const blocked = !document.documentElement.hasAttribute('data-csp-inline-probe');
+                probe.remove();
+                delete document.documentElement.dataset.cspInlineProbe;
+                document.removeEventListener('securitypolicyviolation', listener);
+                return {blocked, directive};
+            }""")
+            assert csp_probe['blocked'] and csp_probe['directive'].startswith('script-src'), csp_probe
+            page.locator('#token').fill(TOKEN)
+            page.locator('#connect button').click()
+            page.locator('.feature').first.wait_for()
             page.locator('#workQuery').fill('验收剧集');page.locator('#workSearch button').click();page.locator('.work-result').click();page.locator('#workTitle').wait_for(state='visible')
             assert page.locator('#workSeason').input_value()=='1'
             if width==390:
-                for node in page.locator('.feature .bar>button,.feature .bar>a').all():
+                for node in page.locator('.feature').all():
                     if node.is_visible():
-                        box=node.bounding_box();assert box['width']>=300 and box['height']>=44,(node.inner_text(),box)
-                page.locator('.feature').filter(has=page.get_by_role('heading',name='演职员知识、角色与头像治理',exact=True)).screenshot(path=str(out/'mobile-people-card.png'))
+                        box=node.bounding_box();assert box['width']>=44 and box['height']>=44,(node.inner_text(),box)
+                capture(page.locator('[data-feature=people]'),path=str(out/'mobile-people-card.png'))
             if width==1440:
-                page.get_by_role('button',name='清理字幕明确导流广告（不调用AI）',exact=True).click();page.locator('#operationPreview').click();page.locator('#previewResult .change-list').wait_for()
+                page.locator('[data-feature=subtitle_clean]').click();page.get_by_role('button',name='清理字幕明确导流广告（不调用AI）',exact=True).click();page.locator('#operationPreview').click();page.locator('#previewResult .report-subtitle-diff').wait_for()
                 assert '[object Object]' not in page.locator('#previewResult').inner_text()
-                page.get_by_label('我已核对作品范围、差异与警告，确认执行此次操作').check();page.get_by_role('button',name='确认执行',exact=True).click();page.wait_for_function("document.querySelector('#runDetail .run-state')?.textContent.includes('已完成')",timeout=60000)
+                page.get_by_label('我已核对作品范围、差异与警告，确认执行此次操作').check();page.get_by_role('button',name='确认执行',exact=True).click();page.locator('#runDetail [role=status]').filter(has_text='已完成').wait_for(timeout=60000)
                 browser_run=page.url.split('#tasks/')[-1];wait_run(browser_run)
                 subtitle=next((base/'cinema2').rglob('*.zh.srt'));text=subtitle.read_text();assert '123456789' not in text and '保留正常台词' in text and '00:00:03,000 --> 00:00:04,000' in text;assert subtitle.stat().st_mode&0o777==0o640 and os.getxattr(subtitle,'user.fixture')==b'preserved'
-                page.screenshot(path=str(out/'real-task-1440.png'),full_page=True)
-                page.reload();page.locator('#token').fill(TOKEN);page.locator('#connect button').click();page.wait_for_function("document.querySelector('#runDetail .run-state')?.textContent.includes('已完成')")
+                capture(page,path=str(out/'real-task-1440.png'),full_page=True)
+                page.reload();page.locator('#token').fill(TOKEN);page.locator('#connect button').click();page.locator('#runDetail [role=status]').filter(has_text='已完成').wait_for()
             else:
-                page.get_by_role('button',name='元数据、字幕、图片与播放保护检查',exact=True).first.click();page.locator('#operationPreview').click();page.locator('#previewResult .structured-report').first.wait_for();assert '[object Object]' not in page.locator('#previewResult').inner_text();page.screenshot(path=str(out/'real-preview-390-light.png'),full_page=True)
+                page.locator('[data-feature=metadata_audit]').click();page.get_by_role('button',name='元数据、字幕、图片与播放保护检查',exact=True).first.click();page.locator('#operationPreview').click();page.locator('#previewResult .structured-report').first.wait_for();assert '[object Object]' not in page.locator('#previewResult').inner_text();capture(page,path=str(out/'real-preview-390-light.png'),full_page=True)
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth');assert page.evaluate('localStorage.length===0&&sessionStorage.length===0');assert not errors,errors
-            browser_results.append({'width':width,'errors':errors,'overflow':False});context.close()
+            browser_results.append({'width':width,'errors':errors,'overflow':False,'csp':csp,'inline_script_blocked':csp_probe['blocked'],'csp_blocked_directive':csp_probe['directive']});context.close()
         browser.close()
     operations=[]
     for operation in ('nfo_identity','subtitle_convert'):

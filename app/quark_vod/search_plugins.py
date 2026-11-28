@@ -250,6 +250,44 @@ class SearchRegistry:
                 self._seen_signature = observed_signature
             return self.status(refresh=False)
 
+    def save(self, document, *, revision=None):
+        """Serialize API edits with reloads; old callers may omit the revision.
+
+        The revision is the semantic snapshot fingerprint, not a new disk schema.
+        The supported API has one process; its existing registry RLock protects
+        compare-and-replace across concurrent request threads.
+        """
+        import os
+        import tempfile
+        with self._lock:
+            if self.path is None:
+                raise PluginConfigError('search_config_not_set')
+            if revision is not None:
+                if not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{64}', revision):
+                    raise PluginConfigError('invalid_plugin_configuration')
+                current = self._read() if self.path.exists() else snapshot_from_nodes([])
+                if current.fingerprint != revision:
+                    raise PluginConfigError('search_revision_conflict')
+            if (not isinstance(document, dict) or set(document) != {'version', 'nodes'}
+                    or type(document['version']) is not int or document['version'] != 1):
+                raise PluginConfigError('invalid_plugin_configuration')
+            snapshot_from_nodes(document['nodes'])
+            raw = json.dumps(document, ensure_ascii=False, indent=2).encode()
+            if len(raw) > MAX_CONFIG_BYTES:
+                raise PluginConfigError('search_config_too_large')
+            descriptor, temporary = tempfile.mkstemp(dir=self.path.parent, prefix='.search-')
+            try:
+                with os.fdopen(descriptor, 'wb') as stream:
+                    stream.write(raw)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.chmod(temporary, 0o600)
+                os.replace(temporary, self.path)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+            return self.reload()
+
     def snapshot(self):
         with self._lock:
             signature = self._signature()

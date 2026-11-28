@@ -1,90 +1,62 @@
-# Unified Jellyfin2 Web architecture
+# 统一影院与 WebUI V2 架构
 
-This is the isolated **3.3.0a1** candidate; SQLite state schema remains **3**.
-The package owns playback coordination, cinema management, controlled maintenance,
-task execution and frontend assets. Jellyfin2, OpenList, FFmpeg, TMDB, Quark and
-search services remain independent components. Hub owns the home-server entry point.
+当前源码候选 **3.4.0a1**，SQLite schema **3**。Quark-VOD 统一拥有点播协调、影院管理、受控维护、共享任务执行与同源前端资源；Jellyfin2、OpenList、FFmpeg、TMDB、Quark 和搜索服务仍为独立组件。Hub 负责家庭服务入口。
 
-## Repository and runtime
+## 源码与运行边界
 
-| Source | Responsibility |
+| 源码 | 职责 |
 | --- | --- |
-| `web/src/` and `web/build.mjs` | Authoritative HTML/CSS/native ES modules; independent deterministic build/tests |
-| `static/admin*` and `admin_assets.py` | Packaged same-origin page and manifest/hash allowlisted resources |
-| `app/main.py`, `cinema_api.py` | Single-worker HTTP API, cinema discovery, exact-file selection and playback |
-| `workbench_api/library/operations` | Verified work keys, read-only previews, immutable execution plans and local operations |
-| `workbench_media/metadata/calendar/people_images/legacy` | Fixed adapters for existing engines; each has independent gates and validation |
-| `workbench_settings/memory*_api` | Revisioned non-secret preferences and future-only recognition overrides |
-| `automation_*.py`, `workbench_child.py` | Shared queue, independent worker/children, bounded private history/events and cancellation |
-| `integrations/hometheater` | Packaged source authority for optional cinema jobs |
-| `integrations/jellyfin/scripts` | Project wrappers only; upstream FFmpeg/ffprobe are installed separately |
+| `web/src/`、`web/vite.config.ts` | Vite 8 + Preact + TypeScript strict；5 组 11 页与共享状态/组件 |
+| `web/scripts/build.mjs` | 相对依赖拓扑重写、最终字节 SHA-256、确定性 manifest 与只读 check |
+| `app/quark_vod/static/admin*`、`admin_assets.py` | 已打包同源资源、白名单/hash/MIME/文件身份校验与安全响应头 |
+| `app/main.py`、`cinema_api.py` | 单 ASGI worker HTTP API、发现、精确文件选择、任务与播放入口 |
+| `workbench_api/library/operations` | 服务端作品 key、冻结只读预检、固定操作计划与本地操作 |
+| `workbench_media/metadata/calendar/people_images/legacy` | 原有引擎适配器，各自独立开关和安全核验 |
+| `workbench_settings/memory*_api` | revisioned 非秘密偏好、只影响未来识别的记忆覆盖 |
+| `automation_*.py`、`workbench_child.py` | 原共享队列、独立 worker/子进程、有界历史/事件和合作取消 |
+| `integrations/hometheater` | 可选影院 job 的包内源码唯一实现 |
+| `integrations/jellyfin/scripts` | 项目 wrappers；上游 FFmpeg/ffprobe 独立安装 |
 
-The frontend and backend are separate directories/builds in one repository.
-There is no second repository or production Node server. One HTTP process and
-one optional independent worker share an installed version/data directory/config.
-The worker has at most two execution slots; workbench operations share its
-existing queue rather than creating another scheduler. API startup does not start jobs.
+前后端同仓、分别构建。Node 仅在开发/CI 使用；生产没有 Node 服务。一个 HTTP 进程与可选独立 worker 共享安装版本、数据目录和配置；API 启动不隐式运行任务。worker 最多两个执行槽，工作台复用其队列，不建立第二个调度器或旧宿主代码镜像。
 
-## Workbench flow
+## 作品与维护流程
 
-Browser capability discovery and work reads do not launch AI or cloud writes.
-A server-generated work key fixes category, canonical title/year and variant.
-Only mapped STRM files and associated sidecars are eligible; arbitrary browser
-paths, media URLs and commands are rejected. Explicit global operations use
-exactly `{"kind":"global"}`.
+能力发现和作品读取不启动 AI 或云写。服务端作品 key 固定分类、规范片名/年份与版本；只有映射 STRM 及其 sidecar 可进入操作，拒绝任意浏览器路径、媒体 URL 和命令。全库范围精确使用 `{"kind":"global"}`。
 
-The user chooses scope/parameters, requests a read-only preview and reviews its
-changes. The server stores a private 15-minute frozen plan; run accepts that ID,
-settings revision and an idempotency key. The worker rechecks identity, files,
-permissions, configuration, library/work locks, Jellyfin protection and unresolved
-write intents before each supported mutation. Unknown remote results retain
-receipts and block blind retries. Read-only reconciliation never resends writes.
+用户选择范围/参数后请求只读预检，服务端将计划私密冻结 15 分钟。页面展示剩余时间、NFO 字段差异、字幕清理行等结构化信息；任一作品、季集、scope 或参数变化立即失效。显式勾选后提交 `preview_id`、设置 revision 和 idempotency key；worker 再检查身份、文件、权限、配置、library/work 锁、Jellyfin 保护和未决写 intent。
 
-NFO/subtitle writes use existing atomic owner/mode/ACL/xattr-preserving helpers.
-Metadata/People disk cleanup uses frozen exact candidates and descriptor-relative
-unlink; Person API cleanup is a distinct operation. Calendar backfill only inserts
-missing rows and does not change explicit subscriptions, pinning or preheat.
-Details and limits are in [operations](workbench-operations.md) and
-[manual stages](workbench-manual-stages.md).
+远端结果未知时保存收据并阻止盲目重试，只读 reconcile 不重发云写。NFO/字幕使用保持 owner/mode/ACL/xattr 的原子替换；Metadata/People 本地清理使用冻结精确候选与 descriptor-relative unlink，Person API 清理是独立操作。追更日历回填只插入缺行，不改变显式订阅、置顶或预热。见[维护操作](workbench-operations.md)和[阶段协议](workbench-manual-stages.md)。
 
-## Playback and ownership
+## 点播与任务恢复
 
-Jellyfin2 clients play configured STRM entries through Quark-VOD `/play` or
-`/pending`, exact identity/save-intent coordination, OpenList and the bounded
-media path. Jellyfin2 and separately installed FFmpeg perform media decoding.
-The Web workbench does not replace the player, codecs, track selection or watch state.
-The wrapper is source-only; no upstream FFmpeg/jq binaries are bundled.
+片库推荐/搜索和作品详情是两种明确状态。详情统一持有作品、季集、版本和任务上下文；查源 token 由服务端签发，包内文件必须仍匹配当前范围。海报失败使用文字占位。换源先说明作品、季集、版本、候选与原因，再调用原保护流程，未知结果不被当成成功。
 
-IPTV/TVBox/EPG and danmaku are independent host/third-party integrations.
-The workbench exposes configured same-origin entry points and explains missing
-configuration; it cannot claim those external services/devices were verified.
-The former Jellyfin traditional-library `auto_sync` is retired at settings,
-API, enqueue and worker boundaries. It is not a supported optional runtime.
+切作品、季集、版本或返回片库会暂停并卸载旧 `<video>`、清理旧片源和局部计时器。未完成任务可转为紧凑后台状态；切页后再返回能恢复完整作品/目录/任务，不显示空详情或重复任务区。上下文只在当前浏览器会话内存，退出/重连后不会复活旧任务；完整服务端转存记录仍可查询。
 
-## Authentication, proxy and frontend
+网页试播仅接受同源 `/play`，重写时保留 BASE 反代前缀。正式客户端通过 STRM `/play` 或 `/pending`、精确身份/save-intent 协调、OpenList 和有界媒体路径播放；Jellyfin2 与独立安装 FFmpeg 承担解码、音轨字幕选择和观看状态。网页不是新播放器后端。
 
-All management APIs use the shared Bearer dependency. The page keeps the token
-only in memory and never places it in URLs, localStorage or iframe messages.
-A refresh requires authenticating again, then `#tasks/<run-id>` can restore detail.
-Existing tab hashes remain compatible. Five navigation groups cover cinema,
-enhancement, tasks, storage/protection and settings/diagnostics.
+逐集请求分别合并；同作品、季、版本的新转存串行。已保存且验证过的对象可通过共享播放 lease 读取，不等待另一集转存。换源仍在维护 lease 与精确 Work/variant 锁下完成，只有新源激活和提交成功后才考虑精确旧文件清理。
 
-Assets use content-addressed filenames and a manifest allowlist; the API verifies
-the file hash, MIME and regular-file identity. HTML is no-store, assets immutable.
-The same origin and reverse-proxy prefix are retained, including authentication.
-A host proxy must explicitly forward `/admin-assets/admin-<hash>.js|css`.
-The isolated host compatibility patch must be reviewed/applied before a future
-host deployment. Never expose manifest/source paths through a generic proxy.
+## 认证、路由与配置
 
-## Deployment and verification boundary
+所有管理 API 使用共享 Bearer 依赖。token 只在 JS 内存，不进入 URL、浏览器存储、Cookie、DOM 属性或 iframe 消息，连接提交即清空输入。退出/重连旋转 session epoch 并 abort；旧响应及旧 401 不影响新会话。页面采用 per-key 请求序列和卸载取消，跨作品范围另有 generation。
 
-Upgrade API and worker together after stopping old writers and verifying backups.
-No new scheduler/cron should overlap the existing owner. New write adapters are
-opt-in and have separate gates; manually running once does not enable a schedule.
-Schema remains 3; credentials, private databases, media and deployment paths stay
-outside the public repository. Older binaries must not write state concurrently.
+5 组导航、11 个 hash 路由、3 个兼容别名和 `#tasks/<run-id>` 深链保留。浏览器前进/后退比对完整 tab/runId；重连后可凭深链读取服务端任务。dirty 表单的分组/tab 有提示，离开先经原生 Dialog。确认框支持取消、Escape 和焦点回退。
 
-This candidate was built on one using synthetic files, databases and credentials.
-See [acceptance](jellyfin2-web-acceptance.md) for exact evidence. Health, fixture
-success and UI visibility do not establish real playback, AI, cloud writes,
-public routing or production deployment.
+集成设置、自动化、通知和识别记忆各自保留 revision。保存冲突时不覆盖本地输入；重读必须明确放弃或人工合并。Sources 的 GET 新增 snapshot fingerprint revision，V2 PUT 提交该 revision，服务端注册表锁内核对并原子保存；旧客户端省略 revision 仍兼容，磁盘仍 `{version,nodes}`。
+
+通知 Bot token 只写、留空保留，成功保存清空新值；429 显示 `Retry-After`，不自动重发。Cookie 更新提交立即清空。模型与其他密钥继续通过显式环境/文件提供。
+
+## 同源资源与外部职责
+
+Vite 产物经拓扑重写后以最终字节 SHA-256 前 12 位命名，当前 10 个静态资源。构建限定 8–12，后端与 Hub 白名单上限 32；HTML 仅使用相对 `admin-assets/`。API 验证 hash、MIME 和 regular-file 身份；HTML no-store，hash 资源 immutable，使用严格同源 CSP 与 `no-referrer`。
+
+反代必须保留前缀和 Bearer header，并仅转发合法 `admin-(?:[a-z0-9]+-)*[0-9a-f]{12}.js|css` 资源；不通过通用文件代理暴露源码或 manifest 路径。实际代理核验独立于前端 fixture。
+
+IPTV/TVBox/EPG 与第三方弹幕仍是独立集成，工作台仅暴露已配置入口。旧传统库 `auto_sync` 在设置、API、入队与 worker 边界均退役，不能作为可选运行路径恢复。
+
+## 部署与证据
+
+升级 API/worker 前停止旧写入方、核实保护与备份；不能并行运行旧版本、重叠 cron 或新调度器。schema 维持 3，设置与识别记忆文件不属于 SQLite schema 迁移；不能恢复旧完整数据库覆盖新的用户活动。
+
+所有新写适配器与任务继续显式 opt-in，单次运行不启用计划。One fixture 使用合成文件、数据库和凭据；健康响应、目录可见、单测和 fixture 不证明外部服务、AI、真实云写、用户设备播放或生产已切换。版本与完成状态见[验收记录](web-ui-acceptance.md)。

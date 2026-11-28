@@ -1,183 +1,84 @@
 # Quark-VOD
 
-A portable Quark on-demand playback service with reloadable search providers,
-precise single-file transfers, STRM output and bounded HTTP Range streaming.
+Quark-VOD 是可独立安装的夸克点播与影视管理服务：发现分享、核对电影或季集身份、精确保存单个文件，并通过稳定播放入口和有界 HTTP Range 路径提供媒体。可使用 Python 包或 Docker 运行，不要求特定家庭服务器目录。
 
-Quark-VOD can run as a Python package or a Docker service. Search nodes are
-operator-owned configuration. Jellyfin, AI filename assistance and destructive
-maintenance are explicit opt-ins.
+当前源码版本为 **3.4.0a2**，SQLite 状态 schema 保持 **3**。这是开发候选版本；隔离验收、本机部署与公开发行分别记录，源码版本号不代表这些步骤已完成。实际状态见[验收记录](docs/web-ui-acceptance.md)。
 
-## What is included
+## 主要能力
 
-- Built-in HTML, JSON, Telegram Web Preview (`tg_web`) and PanSou providers,
-  configurable independently of playback; pooled HTTP, bounded search budgets
-  and per-node circuit-breaker diagnostics.
-- Atomic search configuration reload: new requests use the new snapshot while
-  running requests finish with their original snapshot.
-- Exact movie/episode identity matching before quality ranking.
-- Durable transfer intents to recover ambiguous upstream results.
-- Variant-isolated movie/episode state, precise file selection, optional
-  companion subtitles and scout-account read/write separation.
-- Source replacement that verifies and activates the candidate before retiring
-  the previous file; durable journals and SQLite commit receipts support recovery.
-- Optional next-episode prefetch and deduplicated Telegram/Bark/WeCom/Webhook
-  notifications. Unconfigured integrations remain disabled.
-- Stable `/play` STRM links and bounded streaming caches.
-- Token-protected management APIs and a packaged administration page.
-- A standalone data directory with no required home-server layout.
+- 内置 HTML、JSON、Telegram Web Preview（`tg_web`）和 PanSou 搜索提供方，节点独立配置，具备请求预算、连接复用与断路器诊断。
+- 搜索配置采用不可变快照；有效重载只影响新请求，无效配置保留上一有效快照。管理页保存还校验读取时的配置 revision，防止覆盖其他编辑者。
+- 先校验作品、年份、季集和版本身份，再比较画质与大小；名称中的 4K 不等于已验证画质。
+- 保存前记录持久 intent；上游超时或结果不明时先恢复原操作，不盲目重复云写。
+- 精确文件选择、可选伴随字幕、版本隔离、侦察与写入账号分离，以及先验证激活新源再清理旧源的换源流程。
+- 稳定 `/play` STRM 入口、有界媒体缓存，以及可选下一集预取和 Telegram/Bark/企业微信/Webhook 通知。
+- Bearer 保护的同源 Web 工作台，覆盖影视、增强维护、任务中心、空间与保护、设置与诊断五组 11 页。
+- 服务端登记作品范围、冻结只读预检、显式确认、幂等排队、阶段报告与合作取消；所有维护仍服从原有保护。
 
-The service can start without Quark or OpenList account credentials, but management
-APIs require a token from `VOD_ADMIN_TOKEN` or `VOD_ADMIN_TOKEN_FILE`. Search
-requires an enabled, reachable search provider. Saving a new item requires Quark
-authorization and a reachable OpenList integration; playback of an item already
-saved in the service state requires that state and an OpenList endpoint reachable
-by the service and player. Standalone mode returns ready playback URLs without
-generating STRM files; optional Jellyfin mode uses an existing stable STRM library
-mapping. No external AI, cloud-write probe, self-healing loop or maintenance is
-enabled by default.
+服务可以在未配置 Quark/OpenList/搜索源时启动，但健康响应只说明 HTTP 服务可达。搜索需要已启用且可达的提供方；保存新文件需要 Quark 授权和 OpenList；播放已保存对象需要现有状态与服务端、播放器均可达的存储地址。独立模式不生成 STRM，启用 Jellyfin 时仅使用已有且身份匹配的映射。
 
-This isolated development candidate is **3.3.0a1**, with state schema **3**.
-It is not published to PyPI or a container registry and has not replaced production.
-See [3.3 release notes](docs/releases/3.3.0a1.md),
-[Web capability coverage](docs/workbench-coverage.md) and
-[the isolated acceptance guide](docs/jellyfin2-web-acceptance.md).
-Existing schema-2 deployments must stop every old writer and verify an SQLite
-online backup before upgrading. Never restore an old database over newer user activity.
+## WebUI V2 与运行职责
 
-## Jellyfin2 Web workbench
+前端权威源码位于 `web/src/`，采用 **Vite 8 + Preact + TypeScript strict**。`npm ci`、类型检查、Vitest 和构建只发生在开发/CI；生产继续由 Python API 直接提供静态 HTML、JS 和 CSS，**没有生产 Node 进程**。
 
-The same repository now separates frontend source in `web/` from Python APIs.
-Node is used only for building/testing; the installed package serves content-hashed
-HTML/ES modules/CSS on the same origin. Production requires the API and its existing
-independent worker, with one shared queue and at most two execution slots.
+Vite 输出经过 `web/scripts/build.mjs` 再处理：按依赖顺序重写相对 import，以文件最终字节的 SHA-256 前 12 位命名，生成确定性 manifest。当前产物为 10 个资源；构建门禁限定 8–12 个，API/Hub 白名单上限仍为 32。所有页面资源均以相对 `admin-assets/` 引用，兼容 `/services/vod/` 等同源反代前缀。
 
-Five navigation groups cover cinema, enhancement, tasks, storage/protection and
-settings/diagnostics. Existing cinema, exact-file selection, source replacement,
-subscriptions, provider settings and notification pages remain available.
-The workbench adds verified work/season/episode scopes, immutable previews,
-explicit confirmation, persistent progress/results and cooperative cancellation.
-It exposes local NFO/subtitle operations, MKV extraction, Intro Skipper/AniSkip,
-insert-only calendar backfill, independent maintenance stages, and separately
-guarded people/library cleanup. Non-secret feed/integration settings and future-only
-recognition memory can be managed in the browser.
+管理令牌仅留在页面内存，提交后清空输入。退出或重连中止旧请求并隔离旧会话响应；配置页有未保存离开守卫与版本冲突保护。影院分片库/详情两态，切作品或季集清理旧试播，未结束任务可在切页后恢复完整作品与任务上下文。网页试播仅接受同源 `/play`，正式播放、音轨字幕选择和观看进度仍由 Jellyfin2 客户端负责。
 
-Every scheduled task and every new destructive adapter starts disabled.
-A deliberate manual run can execute once without enabling a schedule. The old
-`auto_sync` task is retired and cannot be re-enabled. The nightly plan remains
-paused; individual maintenance stages require explicit server-side opt-ins.
-AI/Jellyfin credentials stay in environment/files, while the existing notification
-page retains its private write-only Telegram credential workflow.
+API 不会启动自动化 worker。需要任务执行时，API 与独立 worker 必须使用同一安装版本、配置和数据目录；工作台操作复用原共享队列，最多两个执行槽。
 
 ```sh
 quark-vod serve --env /path/to/private.env
 quark-vod jobs --env /path/to/private.env worker --execute
 ```
 
-API and worker must use the same installed version, data directory and configuration.
-Docker can opt into the worker with
-`docker compose --profile automation up -d`; default startup runs only the API.
-Hub remains the entry point; Jellyfin2 owns playback, track selection and watch state.
-IPTV/EPG and third-party danmaku remain separate integrations with explicit same-origin
-links. Their presence does not prove device or plugin operation.
-See [architecture](docs/unified-cinema.md), [automation](docs/automation.md),
-[operations](docs/workbench-operations.md), [manual stages](docs/workbench-manual-stages.md),
-[preferences](docs/workbench-preferences.md) and [frontend development](web/README.md).
+所有定时任务、AI、Jellyfin 和破坏性维护默认关闭。显式 `manual_run:true` 只执行一次，不启用计划；`auto_sync` 永久退役，不能重新启用或人工运行。暂停的夜间计划不会因升级或打开网页恢复。通知页的 Telegram Bot token 保留私密只写更新流程，其余 AI/Jellyfin 等密钥继续来自显式环境或文件。
 
-## Quick start with Docker
+详见[统一职责](docs/unified-cinema.md)、[自动化](docs/automation.md)、[维护操作](docs/workbench-operations.md)、[手动阶段](docs/workbench-manual-stages.md)、[偏好](docs/workbench-preferences.md)和[前端开发](web/README.md)。
 
-Requires Docker Engine with Compose v2.
+## 安装
 
-Follow [installation and configuration](docs/quickstart.md) to create a private
-`.env`, set the required administrator token before first startup, configure
-playback-reachable OpenList and Quark-VOD URLs, and then build and start the
-service. The supplied Compose file builds from the local source tree; its image
-tag is not a promise that a public registry image is available.
+Docker 需要 Engine 与 Compose v2；Python 原生安装支持 Linux/Python 3.11+。按[安装与配置](docs/quickstart.md)创建私密环境文件，先设置 `VOD_ADMIN_TOKEN` 或 `VOD_ADMIN_TOKEN_FILE`，再配置实际播放器可达的 OpenList 与 Quark-VOD 地址。
 
-Existing deployments should follow the [upgrade and backup guide](docs/quickstart.md#升级备份与回滚)
-before replacing their Compose configuration or data mounts.
+Compose 默认从源码构建镜像，镜像标签不表示公共仓库已有该镜像。默认仅绑定 loopback，以非 root 身份、只读根文件系统、256 MiB 内存运行，持久状态使用独立卷。可通过 `docker compose --profile automation up -d` 显式启用 worker；默认仅启动 API。
 
-The supplied Compose file publishes only on loopback, runs the image as a
-non-root user, keeps its root filesystem read-only and limits memory to 256 MiB.
-Persistent state is stored in a Compose-managed named volume. Search nodes are
-operator-owned; start from `examples/search.example.json` and enable only
-sources you operate.
+原生默认数据根为 `./var`，可用 `VOD_BASE_DIR` 指定。只有显式设置 `VOD_ENV_FILE` 才读取对应环境文件；Docker 示例中的 OpenList 地址不能原样用于原生 Linux。`.env`、Cookie、密钥、账号数据库及私有路径均不得提交。
 
-Keep `.env` private and never commit it. URLs in `OPENLIST_PUBLIC` and
-`PENDING_BASE_URL` must be reachable by the actual playback client.
+现有部署升级前应阅读[备份与回滚](docs/quickstart.md#升级备份与回滚)和[统一迁移](docs/unified-migration.md)：停止旧写入方，验证 SQLite online backup，再切换 API 与 worker。不得用旧完整数据库覆盖备份之后的用户活动。
 
-## Python installation
+## 搜索提供方
 
-Python 3.11+ on Linux is supported. Follow the [native setup guide](docs/quickstart.md)
-for a virtual environment, a private native configuration file and the startup
-command with management authentication enabled.
+源码安装可从 `examples/search.example.json` 复制私密配置，设置 `VOD_SEARCH_CONFIG`，按[提供方指南](docs/plugins.md)启用自己信任的节点。Compose 挂载完整 `examples/` 目录至 `/config` 并读取 `/config/search.json`；wheel 不含运营者配置，必须显式提供路径。
 
-The default native data base is `./var`. Use `VOD_BASE_DIR` to choose another
-location. Native startup reads an environment file only when `VOD_ENV_FILE` is
-explicitly set. The Docker `.env.example` contains a Docker-specific OpenList
-address and should not be reused unchanged for native Linux installation; see
-the [native setup guide](docs/quickstart.md).
+内置提供方不需要安装额外 Python 插件。PanSou 服务需另行部署，配置节点不会代为启动它。可信 Python 提供方可通过 `quark_vod.search` entry point 与 `VOD_SEARCH_PLUGINS` 白名单接入；安装新 Python 代码需要重启进程，仅修改现有节点 JSON 可直接重载。
 
-## Reloadable search providers
+`GET /api/admin/plugins/config` 返回 snapshot fingerprint revision；V2 保存提交同一 revision。服务端在注册表锁内比较并原子替换，冲突返回 409，页面保留输入。旧客户端未提交 revision 的既有请求仍兼容，磁盘格式仍为 `{version,nodes}`。
 
-In a source checkout, copy `examples/search.example.json` to a private
-`examples/search.json` and set `VOD_SEARCH_CONFIG` to that file, using the schema
-in [the provider guide](docs/plugins.md). The supplied Docker Compose mounts the
-whole `examples/` directory as `/config` and reads `/config/search.json`; an
-installed wheel has no operator search file and must be given one explicitly.
-Changes are checked on subsequent searches; the authenticated reload endpoint can
-validate and apply them immediately. An invalid replacement keeps the last valid
-snapshot.
+## 通知与外部集成
 
-Built-in `html`, `json`, `tg_web` and `pansou` providers require no Python
-plugin installation. PanSou itself is a separately deployed service; configuring
-the provider does not install or start that service. Trusted Python
-providers can be registered through `quark_vod.search` entry points and explicitly
-enabled with `VOD_SEARCH_PLUGINS`. Installing new Python code requires a process
-restart; changing the nodes of an installed provider does not.
+通知页可保存 Telegram Bot token 与数字 chat ID，已有 token 不回显，留空保留；保存成功清空新输入，发送测试是独立动作。429 显示 `Retry-After`，页面不自动重试。保存前沿用显式环境/文件配置；保存后私密持久设置接管 Telegram 与观看提醒开关，Bark、企业微信和 Webhook 保持各自配置。心愿单接收机器人仍独立启用。见[通知设置](docs/notification-settings.md)。
 
-## Integration boundaries
+Hub 是家庭服务入口；Jellyfin2、OpenList、FFmpeg、TMDB、Quark、IPTV/EPG 和第三方弹幕各有独立职责。页面链接或能力目录可见不代表外部服务、云写、通知送达或实际设备播放已验收。
 
-| Integration | Default | Required for |
-|---|---|---|
-| Quark authorization | Empty | Real share inspection and saving |
-| OpenList | Unconfigured | File resolution and playback |
-| Jellyfin | Disabled | Optional library/session protection and refresh |
-| AI filename assistance | Disabled | Optional weak-name arbitration |
-| Destructive maintenance | Disabled | Explicit protected maintenance |
-| Startup write probe / background self-heal | Disabled | Explicit operational checks |
-
-Write and playback mounts may be different paths for the same account. Both are
-configurable. No fixed speed guarantee is associated with a particular driver.
-Unknown quality is never a proof of HD/4K.
-
-## Development
+## 开发与验证
 
 ```sh
 python -m pip install -e '.[test]'
+cd web
+npm ci
+npm run typecheck
+npm test
+npm run lint-format
+cd ..
+make web-build web-check
 make test
-make web-test web-check
-make web-build
-python -m build
-VOD_VERSION="$(PYTHONPATH=app python -c 'from quark_vod import __version__; print(__version__)')"
-docker build --build-arg VOD_VERSION="$VOD_VERSION" -t "quark-vod:$VOD_VERSION" .
+python -m build --sdist --wheel
 ```
 
-`make test` runs isolated core and plugin/configuration/API regressions without a
-sibling home-server repository or real cloud credentials. Deployment-specific
-compatibility checks are maintained with the deployment adapter and are not
-part of this standalone release.
+Node 22 用于前端工具链；无 Node 的运行环境可以直接安装包含已生成资源的 wheel/sdist。离线 sdist Python 回归不会因为没有 `node_modules/vite` 强制重建前端。CI 会先安装锁定前端依赖，再验证类型、单测、确定性资源；Python、独立安装、容器和浏览器检查各自证明不同边界，不能互相代替。
 
-Read [architecture](docs/architecture.md), [contributing](CONTRIBUTING.md) and
-[security boundaries](SECURITY.md). The package, source distribution and image
-exclude legacy bundled FFmpeg/jq binaries.
+更多要求见[架构](docs/architecture.md)、[协作与验证](CONTRIBUTING.md)和[安全边界](SECURITY.md)。仓库只包含项目封装脚本，不捆绑第三方 FFmpeg/jq 二进制。
 
-## License
+## 许可
 
-[MIT](LICENSE). Third-party dependencies retain their original licenses; see
-[NOTICE](NOTICE).
-
-## 通知设置
-
-管理员可在管理台的“通知”页填写 Telegram Bot token 和数字 Chat ID，保存后立即生效，再用“发送测试通知”检查 Telegram 是否接受消息。页面不回显密钥，留空保留已有密钥；保存不会自动发送消息。完整使用与配置优先级见[通知设置](docs/notification-settings.md)。
-
-未保存网页设置时，通知器沿用显式 `VOD_ENV_FILE` 与进程配置；密钥支持对应 `_FILE`，进程显式空值优先，不隐式读取 `.env`。网页保存后，服务端持久文件对 Telegram 与 P2 开关生效，Bark、企业微信及通用 Webhook 仍沿用原配置。schema 保持 3。宿主心愿单使用独立配置，不因启用通知而自动启用。
+[MIT](LICENSE)。第三方依赖保留其原有许可，见 [NOTICE](NOTICE)。

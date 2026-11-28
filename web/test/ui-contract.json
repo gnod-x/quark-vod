@@ -1,0 +1,43 @@
+{
+  "routes": [
+    "cinema",
+    "staging",
+    "enhance",
+    "automation",
+    "overview",
+    "transfers",
+    "lifecycle",
+    "configuration",
+    "sources",
+    "notifications",
+    "tools"
+  ],
+  "aliases": {
+    "tasks": "automation",
+    "storage": "overview",
+    "settings": "configuration"
+  },
+  "required_ids": [
+    "token",
+    "connect",
+    "workspace",
+    "disconnect",
+    "themeToggle",
+    "mobileNavToggle",
+    "footerVersion",
+    "workQuery",
+    "workSeason",
+    "workEpisode",
+    "operationPreview",
+    "previewResult",
+    "runDetail",
+    "automationSettingsDisclosure",
+    "memoryDisclosure",
+    "skipDisclosure",
+    "cinemaWork",
+    "cinemaPlayer"
+  ],
+  "dynamic_ids": [
+    "operationScopeType"
+  ]
+}

@@ -25,7 +25,7 @@ from quark_vod import __version__, cleaner, cleanup, config, db, search as searc
 from quark_vod.transfer import QuarkTransfer
 from quark_vod import coordination
 from quark_vod import media_cache, admin_assets
-from quark_vod import search_plugins
+from quark_vod import search_plugins, search_status
 from quark_vod import download_http, prefetch, notifier, notification_settings
 from quark_vod.admin_auth import require_admin
 from quark_vod.automation_api import router as automation_router
@@ -305,9 +305,14 @@ def admin_probe_capability():
 @app.get("/api/admin/plugins", tags=["Administration"])
 def admin_plugins():
     registry = search_plugins.get_registry()
-    registry.snapshot()
+    snapshot = registry.snapshot()
     from quark_vod.panshare_matrix import node_health
-    return {**registry.status(),"health":node_health()}
+    return {
+        **registry.status(refresh=False),
+        "health": node_health(),
+        "sidecars": search_status.sidecar_health(snapshot),
+        "freshness": search_status.freshness_status(),
+    }
 
 
 @app.post("/api/admin/plugins/reload", tags=["Administration"])
@@ -603,7 +608,7 @@ def admin_check_quota():
     """实时递归统计网盘 `/点播` 目录占用容量。"""
     ol = legacy_srv.get_openlist()
     if not ol:
-        return JSONResponse(status_code=503, content={"error": "OpenList 未就绪"})
+        return JSONResponse(status_code=503, content={"error": "OpenList 未就绪", "code": "openlist_not_ready"})
     try:
         total_bytes, items = cleanup.get_vod_disk_usage(ol)
         trigger, target, account_total, account_used = cleanup.resolve_quotas()
@@ -621,7 +626,7 @@ def admin_check_quota():
             ],
         }
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)})
+        return JSONResponse(status_code=500, content={"error": str(e), "code": "quota_lookup_failed"})
 
 
 @app.delete("/api/admin/transfer/{transfer_id}", tags=["Whitebox Admin"])
@@ -636,7 +641,7 @@ def admin_reset_transfer(transfer_id: int, force: int = 0):
         "save_target, save_task_id, save_started_at, save_file_fid FROM transfers WHERE id=?", (transfer_id,)
     ).fetchone()
     if not row:
-        return JSONResponse(status_code=404, content={"error": "记录不存在"})
+        return JSONResponse(status_code=404, content={"error": "记录不存在", "code": "transfer_not_found"})
     if (row["status"] == "saving" or row["save_target"] or row["save_task_id"]
             or row["save_started_at"] or row["save_file_fid"]):
         return JSONResponse(status_code=409, content={
@@ -652,7 +657,7 @@ def admin_reset_transfer(transfer_id: int, force: int = 0):
             if not strm_manager.is_pending(strm_manager.read_strm(sp)):
                 raise OSError("STRM is still live")
         except Exception as exc:
-            return JSONResponse(status_code=409, content={"error": "STRM 还原失败，数据库未修改", "type": type(exc).__name__})
+            return JSONResponse(status_code=409, content={"error": "STRM 还原失败，数据库未修改", "type": type(exc).__name__, "code": "strm_restore_failed"})
     con.execute(
         "UPDATE transfers SET status='cleaned', remote_path=NULL, save_target=NULL, "
         "save_task_id=NULL, save_started_at=NULL, save_file_fid=NULL, error='[管理台手动重置]', updated_at=? WHERE id=?",
@@ -683,7 +688,7 @@ def _record_access_throttled(transfer_id):
 def _force_reset(transfer_id):
     row=db.get_transfer_by_id(transfer_id)
     if not row:
-        return JSONResponse(status_code=404,content={"error":"记录不存在"})
+        return JSONResponse(status_code=404,content={"error":"记录不存在", "code": "transfer_not_found"})
     row=dict(row); options={"variant":row["variant"]} if row["variant"] else {}
     # Without a task identity, neither an empty target nor elapsed time proves
     # that a submitted save cannot create an object after this reset returns.
@@ -691,7 +696,7 @@ def _force_reset(transfer_id):
         return JSONResponse(status_code=409,content={"error":"保存提交结果未知且缺少可确认终态的任务标识；已保留原任务和播放入口","code":"save_intent_unconfirmed"})
     transfer=legacy_srv.get_transfer()
     if not transfer:
-        return JSONResponse(status_code=503,content={"error":"存储后端未就绪"})
+        return JSONResponse(status_code=503,content={"error":"存储后端未就绪", "code": "storage_backend_not_ready"})
     # A running remote task may create an object after deletion; prove terminal first.
     if row.get("save_task_id"):
         try: transfer._wait_saved_task(row["save_task_id"])
@@ -704,13 +709,13 @@ def _force_reset(transfer_id):
         target=config.write_path(target)
         root=config.write_path(config.QUARK_VOD_ROOT).rstrip("/")
         if not target.startswith(root+"/vod_") or ".." in target.split("/"):
-            return JSONResponse(status_code=409,content={"error":"远端对象不属于点播专用槽位"})
+            return JSONResponse(status_code=409,content={"error":"远端对象不属于点播专用槽位", "code": "transfer_target_rejected"})
         def overlap(path):
             path=config.write_path(path or "").rstrip("/")
             return path and (path==target or path.startswith(target+"/") or target.startswith(path+"/"))
         others=db._conn().execute("SELECT * FROM transfers WHERE id<>? AND status<>'cleaned'",(transfer_id,))
         if any(overlap(other["remote_path"]) or overlap(other["save_target"]) for other in others):
-            return JSONResponse(status_code=409,content={"error":"目标仍被其他转存记录引用，已保留"})
+            return JSONResponse(status_code=409,content={"error":"目标仍被其他转存记录引用，已保留", "code": "transfer_target_in_use"})
     sp=db.get_strm_path(row["cat"],row["title"],row["season"],row["episode"],**options)
     restored=False
     if sp:
@@ -719,13 +724,13 @@ def _force_reset(transfer_id):
             restored=strm_manager.restore_pending(sp,row["cat"],row["title"],row["season"],row["episode"],**options)
             if not strm_manager.is_pending(strm_manager.read_strm(sp)): raise OSError("restore failed")
         except Exception:
-            return JSONResponse(status_code=409,content={"error":"STRM 还原失败；保留远端对象与保存状态"})
+            return JSONResponse(status_code=409,content={"error":"STRM 还原失败；保留远端对象与保存状态", "code": "strm_restore_failed"})
     elif config.VOD_JELLYFIN_ENABLED:
-        return JSONResponse(status_code=409,content={"error":"无法确认媒体库入口，已停止远端删除"})
+        return JSONResponse(status_code=409,content={"error":"无法确认媒体库入口，已停止远端删除", "code": "transfer_library_unconfirmed"})
     if target:
         try: transfer.delete_remote(target)
         except Exception:
-            return JSONResponse(status_code=503,content={"error":"远端未确认删除；保存状态保留，可重试"})
+            return JSONResponse(status_code=503,content={"error":"远端未确认删除；保存状态保留，可重试", "code": "transfer_delete_unconfirmed"})
     with db._conn() as con:
         con.execute("UPDATE transfers SET status='cleaned',remote_path=NULL,save_target=NULL,save_task_id=NULL,save_started_at=NULL,save_file_fid=NULL,error='管理员确认清理',updated_at=? WHERE id=?",(db.now(),transfer_id))
         con.execute("UPDATE cleanup_queue SET cleaned=1 WHERE transfer_id=?",(transfer_id,))
@@ -749,11 +754,11 @@ def _resolve_selected(req):
     from quark_vod.identity import Work
     from quark_vod.panshare_matrix import canonical_share
     if not canonical_share(req.share_url):
-        return JSONResponse(status_code=422,content={"error":"只接受夸克分享"})
+        return JSONResponse(status_code=422,content={"error":"只接受夸克分享", "code": "quark_share_required"})
     work=Work(req.cat,req.title,req.season,req.episode,req.variant)
     transfer=legacy_srv.get_transfer()
     if not transfer:
-        return JSONResponse(status_code=503,content={"error":"存储后端未就绪"})
+        return JSONResponse(status_code=503,content={"error":"存储后端未就绪", "code": "storage_backend_not_ready"})
     options={"variant":req.variant} if req.variant else {}
     if req.selected_fid: options["selected_fid"]=req.selected_fid
     try:
@@ -761,7 +766,7 @@ def _resolve_selected(req):
         legacy_srv._finish(work,tid,remote)
         return {"ok":True,"transfer_id":tid,"state":"ready"}
     except Exception as exc:
-        return JSONResponse(status_code=503,content={"error":"所选文件保存或读取尚未就绪","type":type(exc).__name__})
+        return JSONResponse(status_code=503,content={"error":"所选文件保存或读取尚未就绪","type":type(exc).__name__, "code": "transfer_not_ready"})
 
 
 @app.post("/api/admin/resolve")
@@ -775,13 +780,13 @@ def admin_replace(req: ResolveRequest):
     from quark_vod.replacement import replace, ReplacementUnavailable
     transfer=legacy_srv.get_transfer()
     if transfer is None:
-        return JSONResponse(status_code=503,content={"error":"存储后端未就绪"})
+        return JSONResponse(status_code=503,content={"error":"存储后端未就绪", "code": "storage_backend_not_ready"})
     try:
         return replace(req,transfer,legacy_srv._finish,legacy_srv.invalidate_transfer_cache)
     except ReplacementUnavailable as exc:
         return JSONResponse(status_code=exc.status,content={"error":str(exc),"code":exc.code})
     except Exception as exc:
-        return JSONResponse(status_code=503,content={"error":"新源保存或激活尚未完成；旧文件已保留，可重试原选择","type":type(exc).__name__})
+        return JSONResponse(status_code=503,content={"error":"新源保存或激活尚未完成；旧文件已保留，可重试原选择","type":type(exc).__name__, "code": "replacement_not_ready"})
 
 
 @app.get("/api/admin/transfers")
@@ -789,7 +794,7 @@ def admin_transfers(status: str="", q: str="", page: int=Query(1,ge=1), size: in
     where=[];args=[]
     if status:
         if status not in ("pending","searching","found","saving","done","failed","cleaned"):
-            return JSONResponse(status_code=422,content={"error":"未知任务状态"})
+            return JSONResponse(status_code=422,content={"error":"未知任务状态", "code": "invalid_transfer_status"})
         where.append("status=?");args.append(status)
     if q: where.append("instr(title,?)>0");args.append(q[:200])
     clause=(" WHERE "+" AND ".join(where)) if where else ""
@@ -825,42 +830,33 @@ def admin_lifecycle_update(req: LifecycleRequest):
     elif req.action=="ban": db.mark_dead_source(req.source_url,reason="manual")
     elif req.action=="unban":
         with con: con.execute("DELETE FROM dead_sources WHERE source_url=?",(db._canonical_source(req.source_url),))
-    else: return JSONResponse(status_code=422,content={"error":"未知操作"})
+    else: return JSONResponse(status_code=422,content={"error":"未知操作", "code": "invalid_lifecycle_action"})
     return {"ok":True}
 
 
 @app.get("/api/admin/plugins/config")
 def admin_plugin_config():
     snapshot=search_plugins.get_registry().snapshot()
-    return {"version":1,"nodes":[{k:v for k,v in node.as_dict().items() if k!="key"} for node in snapshot.nodes]}
+    return {"version": 1, "revision": snapshot.fingerprint,
+            "nodes": [{k: v for k, v in node.as_dict().items() if k != "key"} for node in snapshot.nodes]}
 
 
 @app.put("/api/admin/plugins/config")
 def admin_save_plugin_config(document: dict):
-    import tempfile
-    registry=search_plugins.get_registry()
+    registry = search_plugins.get_registry()
     if not registry.path:
-        return JSONResponse(status_code=409,content={"error":"搜索配置文件未设置"})
+        return JSONResponse(status_code=409, content={"error": "搜索配置文件未设置", "code": "search_config_not_set"})
     try:
-        if set(document)!={"version","nodes"} or document["version"]!=1:
-            raise ValueError("schema")
-        search_plugins.snapshot_from_nodes(document["nodes"])
-        raw=json.dumps(document,ensure_ascii=False,indent=2).encode()
-        if len(raw)>search_plugins.MAX_CONFIG_BYTES: raise ValueError("size")
-        parent=registry.path.parent
-        descriptor,tmp=tempfile.mkstemp(dir=parent,prefix=".search-")
-        try:
-            with os.fdopen(descriptor,"wb") as stream:
-                stream.write(raw); stream.flush(); os.fsync(stream.fileno())
-            os.chmod(tmp,0o600)
-            os.replace(tmp,registry.path)
-        finally:
-            if os.path.exists(tmp): os.unlink(tmp)
-        return registry.reload()
-    except (ValueError,search_plugins.PluginConfigError) as exc:
-        return JSONResponse(status_code=422,content={"error":getattr(exc,"code","invalid_plugin_configuration")})
+        if set(document) - {'version', 'nodes', 'revision'} or not {'version', 'nodes'} <= set(document):
+            raise search_plugins.PluginConfigError('invalid_plugin_configuration')
+        payload = {key: document[key] for key in ('version', 'nodes')}
+        return registry.save(payload, revision=document.get('revision'))
+    except search_plugins.PluginConfigError as exc:
+        if exc.code == 'search_revision_conflict':
+            return JSONResponse(status_code=409, content={"error": "搜索配置已被其他页面修改，请重新读取后核对", "code": exc.code})
+        return JSONResponse(status_code=422, content={"error": exc.code, "code": exc.code})
     except OSError:
-        return JSONResponse(status_code=503,content={"error":"配置目录不可写，请在宿主配置后重载"})
+        return JSONResponse(status_code=503, content={"error": "配置目录不可写，请在宿主配置后重载", "code": "search_config_not_writable"})
 
 
 @app.post("/api/admin/plugins/test-node")
@@ -869,7 +865,7 @@ def admin_test_node(payload: dict):
     registry=search_plugins.get_registry(); snapshot=registry.snapshot()
     node=next((n for n in snapshot.nodes if n.id==payload.get("id")),None)
     keyword=str(payload.get("keyword") or "流浪地球")[:100]
-    if not node: return JSONResponse(status_code=404,content={"error":"搜索节点不存在"})
+    if not node: return JSONResponse(status_code=404,content={"error":"搜索节点不存在", "code": "plugin_node_not_found"})
     from dataclasses import replace
     node=replace(node,enabled=True)
     single=search_plugins.SearchSnapshot((node,),snapshot.fingerprint+"-"+node.id,snapshot.generation)

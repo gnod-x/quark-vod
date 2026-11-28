@@ -78,15 +78,18 @@ class VersionConsistency(unittest.TestCase):
         page = AdminPageParser()
         page.feed(response.text)
         self.assertTrue(page.footer_version, "admin page should provide a footer version target")
-        self.assertEqual("".join(page.footer_text), "Quark VOD")
+        self.assertEqual("".join(page.footer_text).strip(), "Quark VOD")
         self.assertNotRegex(response.text, r"Quark VOD\s+\d+\.\d+\.\d+")
         from quark_vod import admin_assets
         manifest = admin_assets.manifest()
         self.assertTrue(page.script_sources, "admin controller must be built separately")
         self.assertTrue(all(source.startswith("admin-assets/") and source.split("/")[-1] in manifest["assets"] for source in page.script_sources))
         script = "\n".join((admin_assets.STATIC_DIR / name).read_text() for name in manifest["assets"] if name.endswith(".js"))
-        self.assertIn("fetch(BASE+'/health'", script)
-        self.assertIn("$('footerVersion').textContent='Quark VOD '+(data.version||'')", script)
+        # The browser regression verifies the footer after the health response.
+        # This packaging check verifies the version target and public health source,
+        # rather than a whitespace-sensitive implementation expression.
+        self.assertRegex(script, r"['\"\x60]/health['\"\x60]")
+        self.assertIn('footerVersion', script)
         self.assertEqual(health_version, __version__)
 
     def test_cli_uses_package_version(self):

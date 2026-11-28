@@ -29,3 +29,7 @@ incoming
 CLAUDE.md
 
 evidence/
+
+web/node_modules/
+web/.build-tmp/
+web/dist/

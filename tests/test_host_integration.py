@@ -218,16 +218,15 @@ class HostMigrationTests(unittest.TestCase):
                     else: raise AssertionError("implicit traditional library task")
         """)
 
-    def test_traditional_tail_work_selects_traditional_server(self):
+    def test_traditional_tail_work_cannot_be_reenabled(self):
         self.script("""
-            import os, tempfile
-            from unittest.mock import patch, Mock
+            import os
+            from unittest.mock import patch
             from quark_vod.integrations.hometheater import sync_all
-            with tempfile.TemporaryDirectory() as tmp:
-                with patch.dict(os.environ, VOD_HOST_TRADITIONAL_ENABLED="1", INTRO_SKIPPER_WRITE_ENABLED="1"), patch.object(sync_all.paths, "LOG_DIR", tmp), patch.object(sync_all, "wait_for_jellyfin_scan_complete"), patch.object(sync_all.time, "sleep"), patch.object(sync_all, "ensure_fallback_posters"), patch.object(sync_all.subprocess, "run", return_value=Mock(returncode=0)) as run:
-                    sync_all.run_post_scan_worker()
-                    command=run.call_args.args[0]
-                    assert command[-3:] == ["--server", "jellyfin", "auto-tag"]
+            with patch.dict(os.environ, VOD_HOST_TRADITIONAL_ENABLED="1", INTRO_SKIPPER_WRITE_ENABLED="1"), patch("urllib.request.urlopen", side_effect=AssertionError("no request")), patch("subprocess.run", side_effect=AssertionError("no subprocess")), patch("os.makedirs", side_effect=AssertionError("no directory")):
+                try: sync_all.run_post_scan_worker()
+                except RuntimeError as exc: assert "retired" in str(exc)
+                else: raise AssertionError("retired task was re-enabled")
         """)
 
     def test_execute_accepts_only_fixed_ids_and_disabled_task_does_not_dispatch(self):

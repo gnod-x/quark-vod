@@ -26,7 +26,6 @@ try:
 except Exception:
     vod_db = None
 
-CFG_DIR = os.path.join(BASE, "jellyfin", "config", "plugins", "configurations")
 TMDB_XML = paths.TMDB_XML
 CINEMA2 = paths.CINEMA2_DIR
 STATE_FILE = os.path.join(paths.DATA_DIR, "tmdb_populate_state.json")
@@ -35,7 +34,7 @@ LOG_DIR = paths.LOG_DIR
 IMG_BASE = "https://image.tmdb.org/t/p"
 
 # ── 13 个专区 → TMDB discover 参数 ──────────────────────────────
-# 与 jellyfin(8096/8097) 的媒体库名称、CollectionType 保持一致
+# 与当前配置的 Jellyfin 媒体库名称、CollectionType 保持一致
 # 严格限制：只收录当前年度 (CUR_YEAR) 影视资源，太老资源不入库
 # TMDB AIGC 纯生成类通用关键词（全球专区通用过滤：AI生成、AI动画、AIGC、AI slop）
 GLOBAL_AI_EXCLUDE_KEYWORDS = "374887,379282,385701,386289,372737,383566,387745"

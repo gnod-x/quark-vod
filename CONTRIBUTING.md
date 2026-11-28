@@ -1,88 +1,99 @@
-# Contributing
+# 协作与验证
 
-Quark-VOD is developed as a portable Python service. Keep tests independent of real Quark accounts, OpenList credentials, private media libraries and operator AI services. The package includes opt-in cinema and hometheater integrations; deployment-specific data and configuration remain outside the source tree.
+Quark-VOD 是可移植 Python 服务与同源静态管理工作台。测试使用合成账号、临时数据库和媒体，不依赖真实 Quark/OpenList 账户、私有媒体库、运营者 AI 服务或相邻宿主仓库。部署配置与业务数据不属于源码。
 
-## Development setup
+## 开发环境
 
-Use Python 3.11 or newer. The CI matrix currently checks Python 3.11, 3.12 and 3.13. From the repository root:
+Python 3.11+；CI 运行 3.11、3.12、3.13。前端使用 Node 22 和 `web/package-lock.json`；生产无需 Node。先读 `CLAUDE.md` 与相关 `docs/` 契约。
 
 ```sh
 python -m pip install -e '.[test]'
+cd web
+npm ci
+npm run typecheck
+npm test
+npm run lint-format
+cd ..
+make web-build web-check
 make test
-make web-test web-check web-build
 python -m build --sdist --wheel
 ```
 
-`make test` runs the standalone Python regression suite with synthetic data and local fixtures. It intentionally skips the two legacy host integration tests. CI checks Compose configuration, builds both distribution formats, installs the wheel and source distribution outside the source tree, verifies the CLI/API/package resources, and inspects the container's OCI version and revision labels before its non-root, read-only startup check.
+前端安装、Vite 构建和 Chromium 验证可在 One/CI 完成。不要并发修改同一 `node_modules`，不要将开发服务器设为生产服务。`make test` 运行独立 Python 回归，排除两项只适用于旧宿主的测试。
 
-## Version and release metadata
+## 修改约束
 
-`app/quark_vod/__init__.py` is the package version source. Setuptools reads that value for wheel and source distribution metadata; the CLI and API health/OpenAPI responses use the same value. When creating a release, update the Dockerfile and Compose fallback defaults together; the consistency test fails if either drifts. Compose passes the selected image version into `VOD_VERSION`, and CI also passes the package version explicitly. Release builds should pass the package version as `VOD_VERSION` and the source commit as `VCS_REF` so OCI labels identify the exact artifact.
+- 保留身份匹配先于画质排名、精确文件选择、持久 save intent、未知结果恢复和失败感知生命周期；不能将错误枚举当成空目录。
+- 维护与云写需要各自 opt-in、Jellyfin 观看/收藏保护、library/work 锁和完整核验；未知保护、命名空间或远端结果保持 fail-closed。
+- API/worker 使用同一版本、配置与共享数据目录。工作台复用原共享队列和固定操作 ID，不增加调度器；`manual_run` 不启用计划，`auto_sync` 永久退役。
+- 密钥来源显式，不记录秘密、签名媒体 URL 或原始上游响应。真实 Cookie、token、SSH key、账号数据库、私有路径不得进入源码、fixture、日志或包。
+- Python 提供方是可信代码，安装/白名单与 JSON 重载分开；对无效/部分结果、请求预算、限流、快照和缓存隔离补回归。
+- 新维护操作需固定 ID、服务端范围/schema、只读 prepare、冻结 validation 和受保护 execute，不接收任意路径、URL、命令。
 
-Runtime dependencies remain declared as supported compatibility ranges in `pyproject.toml`, not frozen to one machine's resolution. CI resolves those ranges on each supported Python version. Update dependency bounds intentionally and keep the 3.11–3.13 test matrix green; do not copy a local environment's exact package versions into the runtime contract.
+## 前端实现门禁
 
-The cinema API, task settings/runner and portable integration regressions ship
-with the source distribution. Run them without real credentials. Browser checks
-use local fixtures and must verify desktop/mobile behavior, authorization,
-revision conflicts and unavailable integrations. FFmpeg wrapper checks use fake
-executables or synthetic media; do not point tests at a real playback session.
+业务页面使用 Preact TSX 与 strict 类型；唯一 HTTP 客户端、页面 request scope、会话 epoch 与 sequence key 共同阻止迟到响应。不得恢复旧命令式初始化器、HTML 字符串页面或持久 DOM 状态，也不以 `any` 绕过 API 类型。
 
-## Publishing a release
+保留路由、别名、深链、稳定控件 ID 与全部旧 API 语义。使用共享 Dialog、ResponsiveTable、InlineNotice、ReportViewer、ObiStrip 和 CalibratedGauge。风险确认须说明业务对象、ID/范围、后果和具体动作；reload 未保存输入为 normal，危险修改为 danger。
 
-1. Update the package version and matching Dockerfile/Compose defaults. Add public release notes at `docs/releases/<version>.md`; include migration and rollback requirements.
-2. Merge the final commit to `main`. Wait for that exact commit's CI to succeed on Python 3.11, 3.12 and 3.13 and for the container job to pass. Do not tag an unverified or different commit.
-3. Create and push an annotated `v<version>` tag pointing to that verified commit. The tag must match `app/quark_vod/__init__.py`; for example, package version `3.0.1` requires `v3.0.1`.
-4. Watch the Release workflow. It checks out the pushed tag, builds the wheel and source distribution with Python 3.12, tests the shipped source tree, and verifies both installed distributions outside the checkout. Only then does its release job use GitHub's temporary token to create a GitHub Release.
-5. Confirm the release points to the intended tag and contains exactly the wheel, source distribution, and `SHA256SUMS`. Download the assets and verify checksums before deployment.
+配置保存提交读取 revision，409 保留输入；Sources 使用 snapshot fingerprint 的原子 CAS，磁盘格式仍 `{version,nodes}`。通知 token 只写，保存成功清空新输入，发送测试只用已保存配置；429 保留 `Retry-After`，不自动重试。管理 token 仅存内存，退出或重连中止旧请求；旧 401 不影响新会话。
 
-The workflow grants `contents: write` only to its release job and makes credentials available only to the publication step. It never uploads operator delivery archives, host patches, credentials, or private logs. There is no PyPI or container-registry publication in this workflow.
+`web/src/` 是权威，资源只由 `web/scripts/build.mjs` 生成。先 Vite 构建，再按最终字节 SHA-256 重写相对依赖；Vite 内部 hash 不满足后端契约。当前 10 资源、构建 8–12、API/Hub 上限 32。不得手改 `app/quark_vod/static/admin*`、加入内联脚本/样式、使用前导 `/admin-assets/` 或绕过 CSP。
 
-Release creation fails if a release with that tag already exists. Investigate a failed publication before retrying; do not move a published tag or overwrite assets silently. GitHub Release success does not imply that a deployment was upgraded or that real playback was verified.
+前端变更至少运行：
 
-## Change and test expectations
+```sh
+make web-typecheck web-test web-build web-check
+cd web && npm run lint-format
+```
 
-- Preserve identity checks before quality ranking, durable recovery of uncertain transfers, bounded streaming resources and failure-aware storage lifecycle updates.
-- Keep credential sources explicit, avoid logging secrets, and keep destructive maintenance disabled by default unless its protection checks are available.
-- For search changes, cover invalid and partial results, response limits, provider failures, reload snapshots and cache separation. Treat installed Python providers as trusted code.
-- Add a focused regression for a reproduced defect. Tests must use synthetic credentials and temporary state; they must not modify a running media library or contact a real account.
-- Update the documentation that defines any changed public behavior. Validate wheel installation outside the source tree for packaging changes, and validate non-root/read-only startup and resource limits for container changes.
-- Preserve existing source ownership and third-party notices. Do not add bundled binaries without the corresponding redistribution rights and notices.
+Python 资源测试检查文件名白名单、最终字节 hash、完整 import 图、无旧资源、无内联脚本/样式、无令牌持久存储与静态版本锚点。不要对压缩空格、变量名或固定 hash 写脆弱断言。源码变更与确定性生成资源一起审阅。
 
-Never commit cookies, tokens, signed media URLs, account databases, user state, private deployment paths, generated build output or local search configuration. See [security boundaries](SECURITY.md) before changing authentication, network access or maintenance behavior.
+## 浏览器与业务联调
 
-## Unified browser and business wiring checks
-
-With Playwright and Chromium available in the development environment:
+在具备 Playwright 与 `/usr/bin/chromium` 的环境运行，测试自行创建合成数据；不可指向生产凭据或媒体：
 
 ```sh
 PYTHONPATH=app python tests/verify_unified_ui.py
-PYTHONPATH=app python tests/verify_unified_live.py
 PYTHONPATH=app python tests/verify_cinema_wiring.py
+PYTHONPATH=app python tests/verify_unified_live.py
+PYTHONPATH=app python tests/verify_workbench_ui.py
+PYTHONPATH=app python tests/verify_workbench_preview_races.py
+PYTHONPATH=app python tests/verify_ui_state_races.py
+PYTHONPATH=app python tests/verify_shell_components.py
+PYTHONPATH=app python tests/verify_webui_refactor.py
+PYTHONPATH=app python tests/verify_navigation_contract.py
+PYTHONPATH=app python tests/verify_enhance_reports.py
+PYTHONPATH=app python tests/verify_workbench_live.py
 ```
 
-These tests start local fixtures or an isolated API with temporary state, use
-synthetic management credentials and clean their own processes. They do not
-contact a real Quark account or AI model. Browser evidence is kept outside the
-source distribution.
+必须保留已有业务断言；只有契约真实变化时才同步 fixture/selector。例如原生 JS confirm 已迁为 `#confirmDialogAccept`，不能删除确认步骤来使测试通过。验证季集联动、冻结预检失效、浏览器前进后退、任务同页深链、列表焦点/滚动、海报降级、切季卸载试播、离页恢复任务、dirty 守卫、CAS 冲突、只写 token、429、Dialog 取消/Escape/焦点回退及迟到响应。
 
-After installing a wheel or source distribution in a fresh virtual environment,
-run its Python outside the checkout with `-BI /absolute/path/tests/verify_installed.py`.
-This verifies the installed CLI, HTTP authentication, model settings, shared
-API/worker state, nine disabled task defaults, package-local imports and wrapper
-export with temporary state. CI and release checks use this same verifier.
+响应矩阵为 6 宽度（1440 / 1024 / 820 / 768 / 390 / 320）× 浅深系统主题 × 11 路由；检查零横向溢出、44px 触屏目标、无 pageerror 和浏览器 token 持久化。截图、DOM 检查与真实 API/独立 worker 联调各自必要；fixture 成功不证明云保存、AI、通知送达或用户设备解码。
 
-## Frontend and controlled maintenance
+## 包、CI 与版本
 
-`web/src/` is authoritative. Commit deterministic generated `static/admin*`
-together with source; never hand-edit generated bundles. Node is not required at
-runtime. New operations register fixed IDs/scopes/schema and implement read-only
-prepare, frozen validation and protected execute. Keep every new destructive
-adapter disabled by default. Never accept arbitrary paths/URLs/commands from the
-browser or turn a preview into an external write probe.
+`app/quark_vod/__init__.py` 是版本唯一来源，Setuptools、CLI、health/OpenAPI 使用该值。修改版本时同步 Dockerfile 与 Compose fallback；构建传入 `VOD_VERSION` 和源码 `VCS_REF`，OCI label 应与包一致。
 
-Run `tests/verify_workbench_ui.py` for desktop/mobile and dark/light fixtures,
-and `tests/verify_workbench_live.py` for real API/independent-worker/synthetic-file
-integration. `--runtime-python /path/to/installed/venv/bin/python` verifies a
-noneditable distribution. Do not use production credentials or media for these
-checks. The current acceptance, host-proxy requirements and deployment/rollback
-boundaries are in `docs/jellyfin2-web-acceptance.md`.
+运行依赖继续使用 `pyproject.toml` 的兼容范围，不复制单机 Python 环境。前端通过 lockfile 安装。sdist 包含 TS/TSX 与 lockfile，排除 `node_modules`、构建中间目录、证据和秘密。无 Node 或无 `node_modules/vite` 的离线 sdist Python 回归跳过确定性前端重建；前端 CI job 先 `npm ci` 再执行其独立门禁。
+
+包变更需在仓库外新建非 editable venv，分别安装 wheel/sdist，运行 CLI 与 `tests/verify_installed.py`。另用实际安装解释器测试 API/worker：
+
+```sh
+/path/to/installed/venv/bin/python -BI /absolute/path/tests/verify_installed.py
+PYTHONPATH=app python tests/verify_workbench_live.py --runtime-python /path/to/installed/venv/bin/python
+```
+
+容器需验证版本/revision label、UID 10001、只读根、256 MiB、128 PID、capability 与网络/挂载限制下的启动和同源资源；具体验收条件以当前验收文档为准。只包含项目 FFmpeg/ffprobe wrappers，不捆绑第三方 FFmpeg/jq 二进制。
+
+CI 分别运行前端锁定安装/类型/单测/确定性检查、三版 Python 的打包与 sdist 回归、wheel/sdist 仓库外安装和容器启动。一次局部通过不能标记其他门禁完成。
+
+## 发布与交付
+
+1. 更新版本及公开发布说明，保持包、Compose、Dockerfile 一致。
+2. 合并目标源码后，等待该精确 revision 的全部 CI 成功。
+3. 只有明确授权发布时才创建并推送对应 `v<version>` annotated tag；不得移动已发布 tag 或覆盖资产。
+4. Release workflow 再测试 sdist 回归和两种发行包的仓库外安装，才使用短期 GitHub token 创建 release；受限容器由前述 CI 与独立验收门禁验证。
+5. 核对 release 的源码 revision、wheel、sdist 与 `SHA256SUMS`；下载后复核校验和。
+
+不要自动 commit/push、公开发行、切换生产或更换 cron。公开 release 成功不代表宿主已升级。独有成果核对归仓后清理本任务临时副本和缓存；保留现役依赖、业务数据和固定份数回滚材料。部署与实际验证状态另见 `docs/web-ui-acceptance.md`。

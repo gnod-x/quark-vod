@@ -250,6 +250,7 @@ class PlaybackTests(unittest.TestCase):
         count={'active':0,'peak':0}
         guard=threading.Lock()
         entered=threading.Event();release=threading.Event()
+        second_lock_requested=threading.Event();lock_requests={'work':0}
         first=Work('国产剧集','串行剧 (2026)',1,1)
         second=Work('国产剧集','串行剧 (2026)',1,2)
         def save(*args):
@@ -260,11 +261,20 @@ class PlaybackTests(unittest.TestCase):
             return 999,self.remote
         candidate=self.candidate();candidate.name='串行剧 (2026) S01 4K'
         tr=Mock();tr.transfer.side_effect=save
-        with patch.object(server,'get_transfer',return_value=tr),patch.object(search,'search_report',return_value=self.source_report(candidate)),patch.object(search,'score_search_result',return_value=90),patch.object(strm_manager,'activate'):
+        original_lock=coordination.file_lock
+        def observed_lock(name,*args,**kwargs):
+            if str(name).startswith('work:'):
+                with guard:
+                    lock_requests['work']+=1
+                    if lock_requests['work']>=2:second_lock_requested.set()
+            return original_lock(name,*args,**kwargs)
+        with patch.object(coordination,'file_lock',side_effect=observed_lock),patch.object(server,'get_transfer',return_value=tr),patch.object(search,'search_report',return_value=self.source_report(candidate)),patch.object(search,'score_search_result',return_value=90),patch.object(strm_manager,'activate'):
             with concurrent.futures.ThreadPoolExecutor(2) as pool:
                 a=pool.submit(server.resolve_playback,first)
                 self.assertTrue(entered.wait(2))
                 b=pool.submit(server.resolve_playback,second)
+                self.assertTrue(second_lock_requested.wait(2))
+                with guard:self.assertEqual(count['active'],1)
                 release.set();a.result(4);b.result(4)
         self.assertEqual(count['peak'],1)
 

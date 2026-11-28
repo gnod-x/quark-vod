@@ -1,37 +1,37 @@
-# Quark-VOD unified development contract
+# Quark-VOD 开发契约
 
-This tree is the isolated 3.3.0a1 Jellyfin2 Web candidate (schema 3), not a production deployment. The package owns the cinema
-management UI, playback core, optional hometheater jobs and source-only Jellyfin
-wrappers. There is one implementation per feature; do not add imports from a
-sibling hometheater checkout or restore app/jobs mirrors.
+本仓库为 3.4.0a2 WebUI V2 开发候选（新增搜索侧车活性与自动保鲜状态只读展示），SQLite schema 保持 3。版本、隔离验收和本机部署状态分别记录；实际完成情况见 `docs/web-ui-acceptance.md`。可移植默认值与合成 fixture 不得混入宿主配置。
 
-Read README.md, docs/architecture.md, docs/unified-cinema.md,
-docs/automation.md and docs/unified-migration.md before changing the respective
-contract. The old host is a deployment, not a source dependency.
+## 职责与事实来源
 
-Keep all automatic jobs, AI, Jellyfin and destructive maintenance opt-in.
-Management APIs require the shared Bearer dependency. Model endpoint, primary,
-fallbacks and reasoning settings are revisioned data; credentials stay in
-explicit environment/files. A setting change applies to the next task snapshot.
+包统一拥有点播协调、影院管理、可选 hometheater jobs、工作台与源码版 Jellyfin wrappers。每项能力只保留一个实现，不导入相邻 hometheater checkout，不恢复旧 `app/jobs` 镜像。旧宿主目录是部署，不是源码依赖。
 
-Frontend source lives in web/, builds independently and ships as same-origin hashed assets.
-Do not hand-edit generated static/admin* files or add a Node production service.
-Workbench previews freeze server-side identities; never accept arbitrary paths/URLs/commands.
-New mutations require explicit opt-ins. auto_sync is retired; manual runs never enable schedules.
+修改相应契约前读取 `README.md`、`docs/architecture.md`、`docs/unified-cinema.md`、`docs/automation.md`、`docs/unified-migration.md`；前端另读 `web/README.md`、`PRODUCT.md` 与 `DESIGN.md`。源码与真实测试优先于历史验收描述。
 
-Run scheduled work in independent bounded processes using fixed task IDs.
-Preserve identity matching, exact-file save intents, library/work locks,
-read-only WAL-aware external databases, watch/favourite protection and atomic
-owner/mode/ACL-preserving metadata replacement. Unknown protection or cloud
-write outcomes stop mutations. Never clear the recycle bin or replace later
-user activity with an old database.
+## 前端
 
-Validate changes with make test and make web-test web-check. UI and wiring checks are described in
-CONTRIBUTING.md; tests use local fixtures, synthetic credentials and temporary
-state. Packaging changes require isolated wheel/sdist installation and
-non-root/read-only container checks. Include only source wrappers, never
-third-party FFmpeg/jq binaries. Clean temporary processes, caches and build
-directories, retaining deliberate release artifacts and verification evidence.
+- `web/src/` 是唯一前端源码，所有业务页为声明式 Preact/TypeScript，strict 类型检查；使用现有 core/state/组件，不以旧 DOM 初始化器或 HTML 字符串包装迁移。
+- Vite 8、Preact、Signals、TypeScript 与测试依赖仅用于构建/开发。API 直接提供已打包同源静态资源，不增加生产 Node 服务或 CDN。
+- 唯一 HTTP 入口为 `core/http.ts`；页面使用 `usePageScope`，同 key 请求序列和卸载 AbortController 隔离迟到响应。会话 epoch 改变后旧响应及旧 401 不能影响新会话。
+- 管理令牌只在 JS 内存；不得进入浏览器存储、Cookie、URL、DOM 属性或日志。提交连接立即清空输入。通知 token 保持只写，Cookie 提交立即清空，不能从服务端响应回填秘密。
+- 5 组、11 路由、兼容别名与 `#tasks/<run-id>` 深链保留。dirty 表单通过统一路由守卫；读取 revision、保存与冲突保留输入是同一状态机，不能静默重读覆盖。
+- 保留既有稳定控件 ID。表格、局部提示、确认框、报告、腰封和标尺使用共享组件；危险确认写明对象、ID/范围、风险与具体动词。
+- 只能由 `web/scripts/build.mjs` 生成 `static/admin*`。最终文件字节 SHA-256 前 12 位参与文件名，当前 10 个资源，构建限定 8–12；后端/Hub 32 资源白名单不放宽。相对 `admin-assets/` 保留反代前缀；不得手改产物或引入 CSP 内联样式/脚本。
 
-Development and isolated verification do not authorize a public release,
-production deployment or replacement of a production cron table.
+## 业务与数据保护
+
+管理 API 统一 Bearer 鉴权。所有自动任务、AI、Jellyfin 和破坏性维护均为显式 opt-in；`auto_sync` 已退役，人工单次运行不改变计划。模型 endpoint、主备模型、推理设置和任务设置是 revisioned 数据，凭据继续来自显式环境/文件，改变仅作用于下次任务快照。
+
+工作台预检冻结服务端登记身份；浏览器不得提交任意路径、URL 或命令。作品/季集/参数变化立即作废旧预检；执行仍提交冻结 `preview_id`、revision、幂等 key，并由服务端再次核验。
+
+保留精确文件身份、持久 save intent、library/work 锁、只读 WAL-aware 外部数据库、观看/收藏保护，以及 owner/mode/ACL/xattr 保持的原子元数据替换。保护未知、云写结果不明或枚举不完整时停止修改；不得盲目重试、清空回收站或以旧数据库覆盖后续活动。
+
+API 与独立 worker 使用同一安装版本、配置和共享数据目录。任务使用固定 ID、有界独立进程和原共享队列，最多两个执行槽；不新增调度器，不与旧 cron 重叠。Sources revision 是搜索快照 fingerprint，只保护节点配置 CAS，不改变媒体、队列、schema 或原有维护锁。
+
+## 验证与交付
+
+修改后运行相关单元/业务回归；前端至少运行 `make web-typecheck web-test web-build web-check` 与 `cd web && npm run lint-format`。浏览器与真实 API/worker 检查见 `CONTRIBUTING.md`。fixture 使用合成凭据、临时状态与合成媒体，不访问真实账号。
+
+包变更需新建非 editable wheel/sdist 安装验证，以及非 root/只读根/资源受限容器检查。只带项目 wrappers，不捆绑第三方 FFmpeg/jq。未通过的门禁不得记为完成；健康、页面可见、fixture 成功不代表实际云写或播放器验收。
+
+临时工作放 `/tmp/ai-work/<task>/`；独有成果归正式仓库并核对后回收临时副本，保留现役依赖、配置和数据。清理遵守统一保留规则。不要自动 commit/push。开发与隔离验收不授权公开发行、生产切换或替换生产 cron；这些动作按当次明确授权与部署文档执行。

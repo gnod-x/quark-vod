@@ -16,7 +16,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: make web-test web-check
+      - run: npm ci
+        working-directory: web
+      - run: make web-typecheck web-test web-check
       - name: Rebuild the packaged frontend deterministically
         run: |
           make web-build

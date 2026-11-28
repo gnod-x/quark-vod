@@ -1,58 +1,90 @@
-# Jellyfin2 Web 工作台
+# Quark VOD WebUI V2
 
-`web/src/` 是管理台前端权威源码，与 Python API 同仓，独立构建；生产只部署 Python API 和既有独立 worker，无 Node 服务。原生 ES 模块保留既有点播、精确文件、换源、追更、保护、搜索源、通知及任务模型控制器。
+`web/src/` 是唯一前端源码。3.4.0a1 使用 **Vite 8 + Preact + TypeScript strict**，11 个业务页均为声明式 TSX。Preact、Signals 与开发测试依赖由 `package-lock.json` 锁定；Node 仅用于开发、类型检查、测试和构建，运行态由 Python API 提供同源静态资源。
 
-## 开发与构建
+## 构建与检查
 
-需要 Node 22 或更新兼容版本，仅使用 Node 内置模块，无 npm 运行时依赖，也不下载第三方前端代码。
-
-```sh
-npm --prefix web run build
-npm --prefix web run check
-npm --prefix web test
-.venv/bin/python -m unittest discover -s tests -p test_web_build.py -v
-.venv/bin/python tests/verify_unified_ui.py
-.venv/bin/python tests/verify_workbench_ui.py
-```
-
-`build` 从源码生成 `app/quark_vod/static/admin.html`、五个内容寻址的 JS/CSS 文件及 `admin-manifest.json`；只删除旧的、符合本构建命名格式的资源。`check` 不修改文件，校验源码与已提交产物一致；`test` 运行路由、任务状态、脱敏和任务深链单元测试。两个浏览器脚本需要 Playwright 与 Chromium，均通过隔离 HTTP fixture 验证，不调用真实云写或 AI。
-
-Manifest 为 `{version:1,entry:"admin.html",assets:["admin-<sha256前12位>.js",...]}`。所有模块依赖先生成、再填入其内容 hash，构建不含时间戳。API 只发布 manifest 白名单资源，服务端再核验内容 hash。构建产物与源代码一同提交、随 Python wheel/sdist 发布。不要手改 static 下的生成文件。
-
-## 代码边界
-
-- `index.html`：可访问页面结构、原有控件和稳定 ID。
-- `admin.css`：继承 Operate 深色 cyan 系统，提供浅色主题与手机布局。
-- `legacy.js`：现有业务控制器、内存认证与统一 API 包装。
-- `workbench.js`：五组导航、能力目录、作品身份、范围、预检确认、任务详情与轮询。
-- `configuration.js`：非密钥集成设置、单条识别记忆与 revision 冲突处理。
-- `model.js`：固定路由、状态、脱敏与不含凭据的任务深链。
-
-## 交互与安全契约
-
-五组为影视、增强维护、任务中心、空间与保护、设置与诊断。旧 `#cinema/#automation/#overview/...` 深链继续保留；新增 `#tasks/<opaque-run-id>` 用于刷新后重连恢复任务详情。令牌只保留在页面内存，不放入 URL、浏览器存储或 iframe 消息。刷新必须重新连接。
-
-资源使用相对 `admin-assets/`，API 路径通过现有 BASE 保留反代前缀，例如 `/services/vod`。`/admin/` 应由服务器重定向至不带尾斜杠的 `/admin`。设置中的集成入口只接受同源绝对路径；页面支持经过服务器校验的路径链接。
-
-能力状态、代码支持、依赖配置、当前开启和最近验证分开显示。关闭或未配置能力仍可只读预检并解释原因；退役功能不提供执行入口。作品由服务端生成的 key 定位，不允许输入媒体文件路径或私密 URL。维护范围为作品/季/集，字幕提取要求具体单集；全库操作必须明确选择并展示全库范围。
-
-预检不会调用 AI 或写云端。仅当 `executable` 为真且用户勾选核对框后可执行，提交冻结 preview ID、settings revision 和幂等 key。参数变化会使当前预检失效。跳过规则 revision 在读取规则时取得，用户不能手填。普通识别记忆编辑支持电影、剧集和历史合集，只改变未来识别，不触发刮削、同步或作品维护。片头片尾区展示已有规则和未确认意图；核实操作仅检查当前插件投影，不重发写入。
-
-任务关闭页面后继续由服务端 worker 执行；重新连接通过深链或执行历史恢复。轮询获取有界结构化阶段事件，原始上游日志不显示。排队可取消，运行中只有服务器声明支持的任务提供安全取消。部分完成、繁忙、未知和中断均不显示为成功。取消不会承诺回滚已完成写入。
-
-## 浏览器验收
-
-`verify_unified_ui.py` 保留旧流程全部行为断言，覆盖手机 390/桌面 1440、反代前缀、配置冲突保留输入、季集版本、精确包内文件、换源、追更、晚到响应退出与失效认证。
-
-`verify_workbench_ui.py` 覆盖四种宽度/主题组合、作品 key 与季集范围、JSON Schema 参数、规则 revision、只读预检与显式确认、任务排队/取消/重连恢复/部分完成、全库范围、识别记忆编辑删除、集成设置冲突和失败态。脚本在 `evidence/ui/` 保留合成 fixture 截图与 JSON 记录。Fixture 不能替代生产保护、真实设备播放、插件或外部模型可达性的验收。
-
-## 实际 API 与独立 worker 联调
+开发环境使用 Node 22；依赖安装与浏览器回归在 One 或 CI 完成，无需为生产安装 Node。
 
 ```sh
-.venv/bin/python tests/verify_workbench_live.py
-.venv/bin/python tests/verify_workbench_live.py --root /path/to/owned-synthetic-fixture --serve
+cd web
+npm ci
+npm run typecheck
+npm test
+npm run lint-format
+cd ..
+make web-build web-check
+make test PYTHON=/path/to/project/python
 ```
 
-默认模式在独立临时目录中创建纯合成 STRM/NFO/SRT/ASS、只读 Jellyfin 保护 SQLite 和仅 loopback 的 Sessions fixture，启动真实 API（127.0.0.1:18199）与独立 worker。通过实际 HTTP 与浏览器执行字幕清理、NFO 校准、ASS 转换，验证队列取消、幂等、修改后 409、结构化事件、模式/xattr/剧情/时间轴保留、设置和记忆 revision，以及所有定时开关仍关闭。无 mocked 应用路由，不访问云端或 AI。
+`npm ci` 是唯一锁文件安装入口；不要在不同任务中并发安装同一 `node_modules`。`make web-typecheck`、`web-test`、`web-build` 和 `web-check` 分别透传 package scripts。`lint-format` 检查源码正常多行、无 tab/行尾空白、单行不超过 300 字符且有末尾换行。
 
-默认退出清理进程和临时文件。`--root` 必须为空目录或本脚本创建的带 `SYNTHETIC_FIXTURE` 标记目录，只重建其自有 `base/`。`--serve` 保留仅本机可达的验收实例与 `evidence/live-report.json`、截图、PID 记录；不会发布公网端口。停止 supervisor 会依次停止 worker/API。示例认证值只用于隔离合成实例，不是生产凭据。最终交付仍需从构建 wheel 的隔离环境重跑。
+Vite dev server 仅用于开发，`/api`、`/health`、`/preheat` 与 `/play` 可代理到 `127.0.0.1:18199` 的隔离 fixture。不要将开发服务器作为生产服务或公开端口。
+
+## 确定性资源
+
+`web/scripts/build.mjs` 调用 Vite，将中间结果放入独立临时目录，并在 `finally` 回收。Vite 的内部 hash 不作为后端最终文件名：
+
+1. 按 JS/CSS 相对依赖图从叶子向入口重写引用，包含字符串与反引号形式的动态 import。
+2. 对替换后最终字节计算 SHA-256，以前 12 位小写 hex 生成 `admin-<slug>-<hash>.js/css`。
+3. HTML 只引用相对 `admin-assets/`，无内联脚本/样式，保留静态 `<span id="footerVersion">Quark VOD</span>`。
+4. 写入确定性 version-1 manifest，无时间戳；拒绝悬空引用、未 hash 原始资源名、非法文件名、未替换占位符和浏览器持久存储字符串。
+5. 普通构建写入 `app/quark_vod/static/` 并仅淘汰旧合法 hash 资源；`--check` 逐字节只读比较，不写入文件。
+
+当前为 **10 个资源（9 JS + 1 CSS）**：入口、运行时、vendor、共享 core、5 组业务和单份样式。构建门禁为 8–12，API/Hub 白名单仍允许 1–32 个；不能硬编码固定 hash 或绕过最终字节校验。`base: './'`、完整 API 路径字面量和相对资源保证 `/services/vod/` 前缀兼容。
+
+## 源码职责
+
+| 目录/入口 | 职责 |
+| --- | --- |
+| `main.tsx`、`index.html` | Preact 装配、认证生命周期、路由懒加载、静态版本降级锚点 |
+| `core/http.ts`、`sequence.ts`、`hooks.ts` | 唯一 HTTP 客户端、会话/请求序列、每 key 取消与页面卸载隔离、dirty hook |
+| `core/base.ts`、`model.ts`、`errors.ts`、`format.ts` | 同源前缀、安全路径、路由/状态/21 操作名、197 后端错误码、脱敏与 Cron 等格式化 |
+| `state/` | 内存会话、主题、路由/离开守卫、瞬态反馈、确认框、后台任务与跨页作品查询 |
+| `types/api.ts` 与页内接口 | 共享协议与各页精确 API 类型；不以 `any` 绕过边界 |
+| `components/` | Shell、连接、Toast、原生 Dialog、ObiStrip、Gauge、ResponsiveTable、ReportViewer、InlineNotice |
+| `pages/cinema/` | 片库/详情、海报降级、季集、查源/换源、任务恢复和试播，以及孵化/追更日历 |
+| `pages/enhance/` | 单一作品范围、28 能力、参数编辑、冻结预检、识别记忆和跳过规则 |
+| `pages/tasks/` | 执行记录、深链详情、阶段事件、计划/AI 设置、转存状态筛选和受保护重置 |
+| `pages/storage/` | 服务能力/巡检/活动全景、存储标尺、到期、保护与黑名单 |
+| `pages/settings/` | 集成偏好、Sources CAS、通知只写设置、账号与五维搜索诊断 |
+| `styles/00`–`05` | Token、基础、壳层、组件、业务和响应式六层 CSS |
+
+旧命令式 `.js` 页面和 DOM 初始化器已被 TSX 实现替代；不要创建第二套隐藏旧页面、注入 HTML 或依赖持久 DOM 作为业务状态。
+
+## 状态与安全流程
+
+- 管理 token 只在内存，提交连接立即清空输入；不写浏览器存储、Cookie、URL 或 DOM 属性。退出/重连旋转 epoch 并中止旧请求，旧 401 不能断开新会话。
+- 页面统一通过 `usePageScope().request<T>`，相同 sequence key 的后到请求使旧请求失效；卸载 abort 全部请求。作品范围额外以 generation 隔离跨季、跨作品和已失效预检。
+- 5 组 11 页、`#tasks`/`#storage`/`#settings` 别名与 `#tasks/<run-id>` 保留。pushState、hashchange、popstate 比较完整 tab/runId；脏表单离开使用统一 Dialog。
+- 维护使用唯一作品/季集状态，不存在第二个手输季号。参数或范围变化立即作废预检；到期门禁、显式勾选、冻结 `preview_id`、revision 和 idempotency key 同时约束执行。
+- 集成、自动化、通知和识别记忆保存绑定读取 revision；Sources 绑定服务器 snapshot fingerprint，服务端在注册表锁内 CAS。409 保留本地输入，重新读取必须显式放弃或人工合并。
+- 通知 token 不从响应回填，成功保存清空新输入；测试只用已保存且就绪配置，429 显示 `Retry-After` 且不自动重试。更新 Cookie 提交立即清空。
+- 影院切作品/季集/版本立即暂停并卸载旧视频与片源。离页的未完成任务保留内存上下文，回页恢复完整作品/任务；登出后不得恢复旧任务。网页试播仅接受同源 `/play` 并保留 BASE 前缀。
+- 可见且有活动记录时任务中心低频轮询。隐藏/卸载停止页面计时器；定时任务是否运行由独立 worker 与服务端设置决定。
+
+## 组件与可访问性
+
+视觉以 `DESIGN.md` 为准：独立影院典藏工作台的浅/深主题、腰封状态带和精密标尺。普通交互采用标准按钮、表单、表格和 disclosure。所有表格接入 `ResponsiveTable`，窄屏呈现带字段名的记录；局部持续状态使用 `InlineNotice`，瞬态反馈使用 Toast。
+
+确认框使用原生 `<dialog id="confirmDialog">` 及稳定 Accept/Cancel ID，包含业务对象、范围/标识、后果和具体动词。重读未保存输入用 normal，取消保护/换源/强制重置等风险动作用 danger。支持取消、Escape、焦点约束与回退。
+
+900px 以下导航使用遮罩抽屉，不推动正文；720px 以下单列表单与记录卡；320px 仍保留所有操作。焦点、触屏目标至少 44px、语义状态文字和 reduced-motion 属于验收要求。
+
+## 验证与发行边界
+
+```sh
+PYTHONPATH=app python tests/verify_unified_ui.py
+PYTHONPATH=app python tests/verify_cinema_wiring.py
+PYTHONPATH=app python tests/verify_workbench_ui.py
+PYTHONPATH=app python tests/verify_workbench_preview_races.py
+PYTHONPATH=app python tests/verify_ui_state_races.py
+PYTHONPATH=app python tests/verify_shell_components.py
+PYTHONPATH=app python tests/verify_webui_refactor.py
+PYTHONPATH=app python tests/verify_navigation_contract.py
+PYTHONPATH=app python tests/verify_workbench_live.py
+```
+
+Chromium 使用合成凭据/状态/媒体。矩阵要求 1440 / 1024 / 820 / 768 / 390 / 320 × 浅深 × 11 路由；`VOD_UI_SCREENSHOTS=1` 显式保留关键截图，矩阵证据路径以测试参数为准。非 editable wheel 另用 `--runtime-python` 验证实际安装版本的 API/worker。
+
+Python 包包含已生成资源、TS/TSX 源码及锁文件，不包含 `node_modules`、构建缓存、证据或真实凭据。无 Node 或未安装 Vite 的 sdist 离线 Python 回归跳过前端重建，不能误称其已验证前端构建。API/worker、wheel/sdist、受限容器、实际代理与设备播放各有独立门禁，见[验收记录](../docs/web-ui-acceptance.md)。

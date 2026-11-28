@@ -1,0 +1,298 @@
+import { useEffect, useState } from 'preact/hooks';
+import { useDirty, usePageScope } from '../../core/hooks';
+import { confirmDialog } from '../../state/dialog';
+import { notify } from '../../state/feedback';
+import { LocalNotice, PageHeading, errorMessage, isAbort, type NoticeState } from './pageSupport';
+const linkFields = [
+  ['jellyfin_href',
+    'Jellyfin 播放入口'],
+  ['cinema_href',
+    '影院入口'],
+  ['iptv_href',
+    '直播入口'],
+  ['danmaku_href',
+    '弹幕入口'],
+] as const;
+type LinkKey = typeof linkFields[number][0];
+interface ConfigurationInput {
+  rss_url: string;
+  douban_feeds: string[];
+  telegram_allowed_chat_ids: string[];
+  wecom_corp_id: string;
+  integrations: Record<LinkKey,
+  string>;
+}
+interface ConfigurationResponse extends ConfigurationInput {
+  revision: number;
+  secrets?: {
+    ai_configured?: boolean;
+    jellyfin_configured?: boolean;
+    telegram_configured?: boolean;
+    wecom_configured?: boolean
+  };
+}
+interface Draft {
+  rss_url: string;
+  douban_feeds: string;
+  telegram_allowed_chat_ids: string;
+  wecom_corp_id: string;
+  jellyfin_href: string;
+  cinema_href: string;
+  iptv_href: string;
+  danmaku_href: string
+}
+const blank: Draft = {
+  rss_url: '',
+  douban_feeds: '',
+  telegram_allowed_chat_ids: '',
+  wecom_corp_id: '',
+  jellyfin_href: '',
+  cinema_href: '',
+  iptv_href: '',
+  danmaku_href: ''
+};
+const lines = (value: string) => value.split('\n').map(item => item.trim()).filter(Boolean);
+const input = (draft: Draft): ConfigurationInput => ({
+    rss_url: draft.rss_url.trim(),
+    douban_feeds: lines(draft.douban_feeds),
+    telegram_allowed_chat_ids: lines(draft.telegram_allowed_chat_ids),
+    wecom_corp_id: draft.wecom_corp_id.trim(),
+    integrations: {
+      jellyfin_href: draft.jellyfin_href.trim(),
+      cinema_href: draft.cinema_href.trim(),
+      iptv_href: draft.iptv_href.trim(),
+      danmaku_href: draft.danmaku_href.trim()
+    }
+  });
+export default function ConfigurationPage() {
+  const { request } = usePageScope();
+  const [config, setConfig] = useState<ConfigurationResponse | null>(null);
+  const [draft, setDraft] = useState<Draft>(blank);
+  const [baseline, setBaseline] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<NoticeState>({
+      text: '正在读取集成设置…'
+    });
+  const dirty = Boolean(config) && JSON.stringify(input(draft)) !== baseline;
+  useDirty('configuration',
+    dirty);
+  function update(key: keyof Draft,
+    value: string) {
+    setDraft(current => ({
+          ...current,
+          [key]: value
+        }));
+  }
+  async function load(force = false) {
+    if (busy) return;
+    if (force && dirty && !await confirmDialog({
+          title: '重新读取集成设置？',
+          body: '服务器设置将替换这页尚未保存的订阅与入口输入。请先复制需要合并的内容。',
+          details: [{
+              label: '当前版本',
+              value: String(config?.revision ?? '尚未读取')
+            }
+          ],
+          confirmText: '放弃输入并重新读取',
+          tone: 'normal'
+        })) return;
+    setBusy(true);
+    try {
+      const data = await request<ConfigurationResponse>('/api/admin/workbench/settings',
+        {
+          sequenceKey: 'configuration'
+        });
+      const next: Draft = {
+        rss_url: data.rss_url || '',
+        douban_feeds: (data.douban_feeds || []).join('\n'),
+        telegram_allowed_chat_ids: (data.telegram_allowed_chat_ids || []).join('\n'),
+        wecom_corp_id: data.wecom_corp_id || '',
+        jellyfin_href: data.integrations?.jellyfin_href || '',
+        cinema_href: data.integrations?.cinema_href || '',
+        iptv_href: data.integrations?.iptv_href || '',
+        danmaku_href: data.integrations?.danmaku_href || ''
+      };
+      setConfig(data);
+      setDraft(next);
+      setBaseline(JSON.stringify(input(next)));
+      setNotice({
+          text: `已读取版本 ${data.revision}。修改在保存后的下一次任务启动时生效。`
+        });
+    }
+    catch (error) {
+      if (!isAbort(error)) setNotice({
+          text: `${errorMessage(error)}${dirty ? ' 当前输入已保留。' : ''}`,
+          tone: 'error'
+        });
+    }
+    finally {
+      setBusy(false);
+    }
+  }
+  async function save(event: Event) {
+    event.preventDefault();
+    if (!config || busy) return;
+    setBusy(true);
+    const body = {
+      revision: config.revision,
+      ...input(draft)
+    };
+    try {
+      const data = await request<Partial<ConfigurationResponse> & {
+        revision: number
+      }
+      >('/api/admin/workbench/settings',
+        {
+          method: 'PUT',
+          body: JSON.stringify(body),
+          sequenceKey: 'configuration-save'
+        });
+      setConfig({
+          ...config,
+          ...body,
+          ...data
+        });
+      setBaseline(JSON.stringify(input(draft)));
+      setNotice({
+          text: `集成设置已保存 · 版本 ${data.revision}。未触发任务，也未启用计划。`,
+          tone: 'success'
+        });
+      notify('集成设置已保存。',
+        'success');
+    }
+    catch (error) {
+      if (!isAbort(error)) setNotice({
+          text: `${errorMessage(error)} 当前输入已保留；版本冲突时请先复制需保留内容，重新读取后人工合并。`,
+          tone: 'error'
+        });
+    }
+    finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+      void load();
+    },
+    []);
+  return <div class="stack">
+  <PageHeading title="订阅与集成" actions={
+    <button id="configurationReload" disabled={
+      busy
+    }
+    onClick={
+      () => void load(true)
+    }
+    >重新读取</button>
+  }
+  >订阅、消息接收范围和同源服务入口统一保存。凭据继续由服务端显式配置。</PageHeading>
+  <LocalNotice id="configurationMessage" value={
+    notice
+  }
+  />
+  <form id="configurationForm" onSubmit={
+    save
+  }
+  aria-busy={
+    busy
+  }
+  >
+  <fieldset id="configurationFields" disabled={
+    !config || busy
+  }
+  class="stack">
+  <section class="section">
+  <h2>订阅与接收范围</h2>
+  <div class="form-grid">
+  <label class="field">推荐 RSS 地址<input id="config-rss_url" type="url" value={
+    draft.rss_url
+  }
+  onInput={
+    event => update('rss_url',
+      event.currentTarget.value)
+  }
+  />
+  </label>
+  <label class="field">企业微信 Corp ID<input id="config-wecom_corp_id" value={
+    draft.wecom_corp_id
+  }
+  onInput={
+    event => update('wecom_corp_id',
+      event.currentTarget.value)
+  }
+  />
+  </label>
+  <label class="field">豆瓣订阅地址（每行一条）<textarea id="config-douban_feeds" rows={
+    4
+  }
+  value={
+    draft.douban_feeds
+  }
+  onInput={
+    event => update('douban_feeds',
+      event.currentTarget.value)
+  }
+  />
+  </label>
+  <label class="field">Telegram 接收白名单（每行一个 chat ID）<textarea id="config-telegram_allowed_chat_ids" rows={
+    4
+  }
+  value={
+    draft.telegram_allowed_chat_ids
+  }
+  onInput={
+    event => update('telegram_allowed_chat_ids',
+      event.currentTarget.value)
+  }
+  />
+  </label>
+  </div>
+  </section>
+  <section class="section">
+  <h2>服务入口</h2>
+  <div class="form-grid">{
+    linkFields.map(([key,
+          label]) => <label class="field" key={
+        key
+      }
+      >{
+        label
+      }
+      <input id={
+        `config-${key}`
+      }
+      value={
+        draft[key]
+      }
+      onInput={
+        event => update(key,
+          event.currentTarget.value)
+      }
+      placeholder="同源相对路径或 HTTPS 地址" />
+      </label>)
+  }
+  </div>
+  </section>
+  <p id="configurationSecrets" class="muted">{
+    config && Object.entries({
+        AI: config.secrets?.ai_configured,
+        Jellyfin: config.secrets?.jellyfin_configured,
+        Telegram: config.secrets?.telegram_configured,
+        企业微信: config.secrets?.wecom_configured
+      }).map(([name,
+          enabled]) => `${name}：${enabled ? '已配置' : '未配置'}`).join(' · ')
+  }
+  </p>
+  <div class="toolbar">
+  <button type="submit" class="button button-primary" disabled={
+    !dirty
+  }
+  >保存集成设置</button>
+  <span class="muted">{
+    dirty ? '有未保存的修改。' : '当前输入与已读取版本一致。'
+  }
+  </span>
+  </div>
+  </fieldset>
+  </form>
+  </div>;
+}

@@ -1,0 +1,131 @@
+{
+  "schemaVersion": 2,
+  "title": "Quark VOD 影院典藏工作台",
+  "extensions": {
+    "themes": {
+      "source": "web/src/styles/00-tokens.css",
+      "default": "system",
+      "storage": "memory-only",
+      "light": {
+        "bg-canvas": "#f8f6f0",
+        "bg-surface": "#ffffff",
+        "bg-subtle": "#f1efe8",
+        "bg-field": "#ffffff",
+        "bg-rail": "#172636",
+        "rail-text": "#c7d3df",
+        "rail-active": "#243b53",
+        "rail-indicator": "#e86f5e",
+        "ink": "#1b2430",
+        "ink-muted": "#556270",
+        "ink-subtle": "#63717e",
+        "line": "#e2ded4",
+        "line-strong": "#c4beb1",
+        "accent": "#c44536",
+        "accent-hover": "#a53528",
+        "accent-soft": "#fcece9",
+        "accent-ink": "#ffffff",
+        "good": "#236b55",
+        "good-soft": "#e6f3ee",
+        "warn": "#8b5314",
+        "warn-soft": "#fdf3e1",
+        "danger": "#b52b37",
+        "danger-soft": "#fdecee",
+        "focus": "#a53528"
+      },
+      "dark": {
+        "bg-canvas": "#0f161f",
+        "bg-surface": "#16202c",
+        "bg-subtle": "#1d2a38",
+        "bg-field": "#121b26",
+        "bg-rail": "#0b1119",
+        "rail-text": "#b8c7d6",
+        "rail-active": "#1d3145",
+        "rail-indicator": "#ec7d6c",
+        "ink": "#ecf1f6",
+        "ink-muted": "#a7b5c4",
+        "ink-subtle": "#94a4b5",
+        "line": "#273545",
+        "line-strong": "#3e5065",
+        "accent": "#e86f5e",
+        "accent-hover": "#f18778",
+        "accent-soft": "#3a2324",
+        "accent-ink": "#160d0c",
+        "good": "#62c7a4",
+        "good-soft": "#1b352d",
+        "warn": "#eab562",
+        "warn-soft": "#382c19",
+        "danger": "#f2848d",
+        "danger-soft": "#3b2024",
+        "focus": "#f18778"
+      }
+    },
+    "motion": [
+      {
+        "name": "press",
+        "value": "140ms transform"
+      },
+      {
+        "name": "dialog",
+        "value": "200ms transform/opacity"
+      },
+      {
+        "name": "drawer",
+        "value": "240ms transform"
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "compact-rail",
+        "value": "1180px"
+      },
+      {
+        "name": "drawer",
+        "value": "900px"
+      },
+      {
+        "name": "single-column",
+        "value": "720px"
+      },
+      {
+        "name": "small-phone",
+        "value": "380px"
+      }
+    ],
+    "focus": {
+      "outline": "2px solid var(--focus)",
+      "offset": "3px"
+    },
+    "shadows": [
+      {
+        "name": "toast",
+        "value": "0 8px 24px #00000016"
+      }
+    ],
+    "targetSize": "44px minimum controls"
+  },
+  "components": [
+    {
+      "name": "主要按钮",
+      "kind": "button",
+      "html": "<button class=\"primary\">保存设置</button>",
+      "css": "button.primary {\n  min-height: 44px;\n  padding: 9px 14px;\n  border: 1px solid #c44536;\n  border-radius: 6px;\n  background: #c44536;\n  color: #fff;\n  font: 14px/1.6 system-ui;\n}"
+    },
+    {
+      "name": "危险按钮",
+      "kind": "button",
+      "html": "<button class=\"danger\">清理所选对象</button>",
+      "css": "button.danger {\n  min-height: 44px;\n  padding: 9px 14px;\n  border: 1.5px solid #b52b37;\n  border-radius: 6px;\n  background: #fff;\n  color: #b52b37;\n  font: 14px/1.6 system-ui;\n}"
+    }
+  ],
+  "narrative": {
+    "northStar": "独立影院典藏工作台",
+    "overview": "纸暖白工作面、深海靛青导航和柿朱红动作；作品范围与真实结果优先。",
+    "dos": [
+      "复用腰封、标尺、结构化差异和标准表单"
+    ],
+    "donts": [
+      "不把目录可见当设备验证",
+      "不持久存储管理令牌"
+    ]
+  }
+}

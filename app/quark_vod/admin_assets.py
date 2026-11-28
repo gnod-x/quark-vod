@@ -10,6 +10,18 @@ from fastapi.responses import FileResponse, JSONResponse
 STATIC_DIR = Path(__file__).with_name("static")
 _ASSET_NAME = re.compile(r"admin-(?:[a-z0-9]+-)*[0-9a-f]{12}\.(?:js|css)\Z")
 MAX_MANIFEST_BYTES = 16384
+ADMIN_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; "
+    "img-src 'self' https://image.tmdb.org data:; media-src 'self'; "
+    "connect-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'self'; "
+    "form-action 'self'"
+)
+ADMIN_HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": ADMIN_CSP,
+    "Referrer-Policy": "no-referrer",
+}
 
 
 class InvalidManifest(ValueError):
@@ -45,7 +57,7 @@ def page_response():
         return JSONResponse({"error": "admin_assets_unavailable"}, status_code=503,
                             headers={"Cache-Control": "no-store"})
     return FileResponse(STATIC_DIR / document["entry"], media_type="text/html; charset=utf-8",
-                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+                        headers=ADMIN_HEADERS)
 
 
 def asset_response(name):
@@ -69,4 +81,5 @@ def asset_response(name):
     media_type = "application/javascript" if name.endswith(".js") else "text/css"
     return FileResponse(target, media_type=media_type,
                         headers={"Cache-Control": "public, max-age=31536000, immutable",
-                                 "X-Content-Type-Options": "nosniff"})
+                                 "X-Content-Type-Options": "nosniff",
+                                 "Referrer-Policy": "no-referrer"})

@@ -1,6 +1,6 @@
 # 作品维护、字幕与图片清理 Web 契约
 
-本文件描述 `workbench_api/library/operations/media/metadata` 的实际实现，配套人工全库阶段见 `workbench-manual-stages.md`。所有写操作都使用管理员 Bearer，预检与执行分离；预检不调用 AI、不保存/删除云文件、不启动调度。功能目录每个 operation 各自给出状态、范围和参数 JSON Schema。关闭的功能仍能读取预检原因，执行按钮服从 `preview.executable`。
+本文件描述 `workbench_api/library/operations/media/metadata` 的实际实现，配套人工全库阶段见 `workbench-manual-stages.md`。所有写操作都使用管理员 Bearer，预检与执行分离；预检不调用 AI、不保存/删除云文件、不启动调度。`GET /api/admin/workbench/features` 的每个能力和操作都返回稳定依赖标识及无密钥的配置说明；能力字段 `available` 表示代码有适配实现，`enabled` 表示当前开关状态，`status` 和 `reason` 表示当前配置/执行门槛。依赖清单描述需要的集成，不做网络健康探测；实际可执行性仍以 `preview.executable` 为准。关闭或未配置的功能也能读取预检原因。
 
 ## 已实现操作矩阵
 

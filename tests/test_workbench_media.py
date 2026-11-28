@@ -152,7 +152,7 @@ class MediaTests(base.WorkbenchTests):
         servers=(target,origin);threads=[threading.Thread(target=s.serve_forever,daemon=True) for s in servers]
         for t in threads:t.start()
         try:
-            with patch.object(skip_manager,'JELLYFIN_API_BASE','http://127.0.0.1:'+str(origin.server_port)),patch.object(config,'get_jellyfin2_key',return_value='synthetic-skip-token'),patch.dict(os.environ,{'INTRO_SKIPPER_WRITE_ENABLED':'1'}):
+            with patch.object(skip_manager,'JELLYFIN_API_BASE','http://127.0.0.1:'+str(origin.server_port)),patch.object(config,'JELLYFIN2_API','http://127.0.0.1:'+str(origin.server_port)),patch.object(config,'get_jellyfin2_key',return_value='synthetic-skip-token'),patch.dict(os.environ,{'INTRO_SKIPPER_WRITE_ENABLED':'1'}):
                 for method,code in (('GET',302),('POST',307)):
                     with self.assertRaises(urllib.error.HTTPError) as caught:skip_manager._api(method,'/Items/fixture',{} if method=='POST' else None)
                     self.assertEqual(caught.exception.code,code)
