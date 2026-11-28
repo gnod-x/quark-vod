@@ -65,8 +65,13 @@ def _resolve_user_id():
     """解析 Jellyfin 用户 Id（API 需要 userId 才能读取条目 People）"""
     st, users = _api("GET", "/Users")
     if st == 200 and isinstance(users, list):
+        preferred = host_config._value("VOD_JELLYFIN_USER", "").lower()
+        if preferred:
+            for u in users:
+                if (u.get("Name") or "").lower() == preferred:
+                    return u.get("Id")
         for u in users:
-            if (u.get("Name") or "").lower() == "dong":
+            if isinstance(u.get("Policy"), dict) and u["Policy"].get("IsAdministrator"):
                 return u.get("Id")
         if users:
             return users[0].get("Id")

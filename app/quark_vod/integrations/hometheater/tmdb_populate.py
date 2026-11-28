@@ -157,8 +157,8 @@ def log(msg):
 
 
 def read_tmdb_key():
-    """从 Jellyfin 的 Tmdb 插件配置读取 Key（红线 #8：不进命令行/日志）。"""
-    explicit = host_config._secret("TMDB_API_KEY").strip()
+    """从环境变量/WebUI 运行时设置或 Jellyfin 的 Tmdb 插件配置读取 Key（不进命令行/日志）。"""
+    explicit = host_config.get_tmdb_api_key().strip()
     key_file = host_config._value("TMDB_API_KEY_FILE", "")
     if key_file:
         with open(key_file, encoding="utf-8") as stream:

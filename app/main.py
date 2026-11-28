@@ -26,7 +26,7 @@ from quark_vod.transfer import QuarkTransfer
 from quark_vod import coordination
 from quark_vod import media_cache, admin_assets
 from quark_vod import search_plugins, search_status
-from quark_vod import download_http, prefetch, notifier, notification_settings
+from quark_vod import download_http, prefetch, notifier, notification_settings, runtime_settings
 from quark_vod.admin_auth import require_admin
 from quark_vod.automation_api import router as automation_router
 from quark_vod.cinema_api import create_router as create_cinema_router
@@ -97,6 +97,11 @@ class DummyHandler:
 async def lifespan(app: FastAPI):
     """服务启动期自愈与后台守护线程初始化（对齐原 server.main()）。"""
     config.ensure_dirs()
+    config.apply_runtime_settings()
+    try:
+        search_plugins.seed_default_pansou_if_missing()
+    except OSError:
+        pass
     # Initialize and, when needed, upgrade the state schema before any startup
     # cleanup or background task can observe partially migrated data.
     db.init_db()
@@ -169,7 +174,7 @@ async def admin_auth(request: Request, call_next):
             return JSONResponse(status_code=401, content={"error": "unauthorized"},
                                 headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"})
     response = await call_next(request)
-    if path == "/admin" or path.startswith("/api/admin/"):
+    if path == "/admin" or path.startswith("/api/admin/") or path.startswith("/api/setup/"):
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
     return response
@@ -227,6 +232,65 @@ async def admin_notifications_test(request: Request):
         return _notification_error(exc)
 
 
+def _runtime_error(exc):
+    return JSONResponse(status_code=exc.status, content={"error": exc.code, "code": exc.code})
+
+
+async def _runtime_body(request: Request, *, max_bytes: int = runtime_settings.MAX_BYTES, error_code: str = "runtime_settings_invalid"):
+    length = request.headers.get("content-length")
+    if length is not None:
+        if not length.isdecimal() or len(length) > 8 or int(length) > max_bytes:
+            raise runtime_settings.RuntimeSettingsError(error_code, 400)
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        raise runtime_settings.RuntimeSettingsError(error_code, 400)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(chunk) > max_bytes - len(raw):
+            raise runtime_settings.RuntimeSettingsError(error_code, 400)
+        raw.extend(chunk)
+    return runtime_settings.parse_json_bytes(bytes(raw), max_bytes=max_bytes, error_code=error_code)
+
+
+@app.get("/api/setup/status", tags=["Setup"])
+def setup_status():
+    """Return whether initial operator admin-token setup is still required."""
+    return {"needs_setup": not bool(config.get_admin_token())}
+
+
+@app.post("/api/setup/admin-token", tags=["Setup"])
+async def setup_admin_token(request: Request):
+    """One-time first-boot admin token initialization; returns 409 once configured."""
+    try:
+        body = await _runtime_body(request, max_bytes=1024, error_code="invalid_admin_token")
+        if set(body) != {"token"}:
+            raise runtime_settings.RuntimeSettingsError("invalid_admin_token", 400)
+        return await run_in_threadpool(runtime_settings.bootstrap_admin_token, body["token"])
+    except runtime_settings.RuntimeSettingsError as exc:
+        return _runtime_error(exc)
+
+
+@app.get("/api/admin/runtime-settings", tags=["Administration"])
+def admin_runtime_settings_get():
+    try:
+        return runtime_settings.public_view()
+    except runtime_settings.RuntimeSettingsError as exc:
+        return _runtime_error(exc)
+
+
+@app.put("/api/admin/runtime-settings", tags=["Administration"])
+async def admin_runtime_settings_put(request: Request):
+    try:
+        value = await _runtime_body(request)
+        return await run_in_threadpool(runtime_settings.update_settings, value)
+    except runtime_settings.RuntimeSettingsError as exc:
+        return _runtime_error(exc)
+
+
+@app.post("/api/admin/runtime-settings/test", tags=["Administration"])
+def admin_runtime_settings_test():
+    return runtime_settings.test_connections()
+
+
 # ==============================================================================
 # 1. 核心流媒体兼容接口（100% 兼容原有客户端、custom-ffmpeg 探针与验证脚本）
 # ==============================================================================
@@ -237,7 +301,13 @@ async def admin_notifications_test(request: Request):
 async def health(request: Request):
     if request.method == "HEAD":
         return Response(status_code=200, media_type="application/json")
-    return {"status": "ok", "service": config.SERVICE_NAME, "engine": "fastapi-v3", "version": __version__}
+    return {
+        "status": "ok",
+        "service": config.SERVICE_NAME,
+        "engine": "fastapi-v3",
+        "version": __version__,
+        "needs_setup": not bool(config.get_admin_token()),
+    }
 
 
 @app.get("/stats", tags=["Core VOD"])

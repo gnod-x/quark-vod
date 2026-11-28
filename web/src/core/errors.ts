@@ -269,7 +269,12 @@ export const catalog: Record<string, string> = {
   "workbench_settings_snapshot_invalid": "任务冻结的集成设置未通过校验。",
   "workbench_settings_unavailable": "集成设置当前无法安全读取或保存。",
   "search_revision_conflict": "搜索源配置已被其他页面更新。",
-  "save_intent_unconfirmed": "精确文件保存意图尚未确认，不能继续变更。"
+  "save_intent_unconfirmed": "精确文件保存意图尚未确认，不能继续变更。",
+  "admin_already_configured": "服务端已完成管理员令牌初始化，不能重复设置。",
+  "invalid_admin_token": "管理员令牌格式无效，请使用 16 至 256 位非空白字符。",
+  "runtime_settings_invalid": "基础连接或影院配置格式无效。",
+  "runtime_settings_conflict": "基础连接配置已被其他会话更新。",
+  "runtime_settings_unavailable": "服务端基础配置当前无法安全读取或保存。"
 };
 
 export const errorNames = Object.freeze(catalog);
@@ -277,6 +282,11 @@ export const codeMessages = errorNames;
 
 const recovery: Readonly<Record<string, string>> = Object.freeze({
   admin_not_configured: '请在服务端配置管理令牌后重新连接。',
+  admin_already_configured: '请直接使用已配置的管理员令牌连接工作台。',
+  invalid_admin_token: '请重新输入或生成 16 位以上、不含空格的管理员令牌。',
+  runtime_settings_invalid: '请检查各服务 HTTP(S) 地址（不含账号密码或查询串）与挂载路径后重试。',
+  runtime_settings_conflict: '当前输入已保留；请复制需保留内容后重新读取最新配置。',
+  runtime_settings_unavailable: '请检查服务端数据目录及 runtime-settings.json 权限（须为 0600 普通文件）。',
   admin_assets_unavailable: '请重新安装完整发行包，并核对静态资源清单。',
   save_intent_unconfirmed: '请先核验原保存意图与目标文件身份，未确认前不要重复提交。',
   cookie_persistence_failed: '请检查服务端凭据目录的写入权限后重试。',

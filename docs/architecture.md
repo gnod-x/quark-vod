@@ -1,287 +1,89 @@
-# Architecture
+# 系统架构说明
 
-Quark-VOD provides a single-worker FastAPI service for discovering Quark shares,
-saving selected media, and resolving playback. An optional independent automation
-worker executes packaged cinema/library and Web workbench tasks with a shared
-queue and at most two execution slots; it is not started by the API. Search providers are configurable;
-Quark authorization and save-task handling remain part of the core. OpenList is
-the current adapter for remote storage and playback URLs.
+Quark-VOD 提供单工作进程（single ASGI worker）的 FastAPI 核心服务，负责夸克网盘资源发现、片源转存与播放解析。可选的独立自动化 Worker 进程执行打包后的影院/片库与工作台维护任务，与 API 共享排队队列及最多两个并行执行槽；API 启动时不会自动拉起 Worker。搜索提供方可通过配置灵活替换与热重载；夸克账号鉴权与转存任务协调位于核心模块；OpenList 当前作为远端存储与直链解析适配器。
 
 ```mermaid
 flowchart LR
-    Client --> API[FastAPI]
-    API --> Search[Search registry snapshot]
-    Search --> HTML[HTML provider]
-    Search --> JSON[JSON provider]
-    Search --> TG[Telegram Web Preview]
-    Search --> PanSou[Optional PanSou sidecar]
-    Search --> Trusted[Allowlisted Python providers]
-    API --> Resolve[Playback coordinator]
-    Resolve --> State[SQLite state]
-    Resolve --> Transfer[Quark transfer]
-    Transfer --> Quark[Quark share and task APIs]
-    Transfer --> Store[RemoteStore]
-    Store --> OpenList[OpenList adapter]
-    Resolve --> Ready[Readiness check]
+    Client[客户端 / 播放器] --> API[FastAPI 核心服务]
+    API --> Search[搜索注册表快照]
+    Search --> HTML[HTML 提供方]
+    Search --> JSON[JSON 提供方]
+    Search --> TG[Telegram 网页预览]
+    Search --> PanSou[可选 PanSou 侧车]
+    Search --> Trusted[白名单 Python 插件]
+    API --> Resolve[播放协调器]
+    Resolve --> State[SQLite 状态库]
+    Resolve --> Transfer[QuarkTransfer 转存]
+    Transfer --> Quark[夸克分享与转存接口]
+    Transfer --> Store[RemoteStore 抽象]
+    Store --> OpenList[OpenList 适配器]
+    Resolve --> Ready[可读就绪校验]
     Ready --> OpenList
-    Resolve --> STRM[Existing STRM mapping]
-    STRM --> Jellyfin[Optional Jellyfin]
-    Resolve --> Range[Bounded MP4 Range path]
+    Resolve --> STRM[已有 STRM 映射]
+    STRM --> Jellyfin[可选 Jellyfin]
+    Resolve --> Range[有界 MP4 Range 代理]
     Range --> OpenList
 ```
 
-## Transfer and storage
+## 转存与存储边界
 
-Search returns share candidates. Before saving, the core checks work identity and
-selects a matching file; a larger file or a quality label cannot override a
-conflicting title, year, season, or episode. Quark share parsing, account
-authorization, official save requests, and task polling stay in
-`QuarkTransfer`.
+搜索仅返回分享候选。转存前内核严格核对作品身份并挑选匹配文件；体积更大或文件名携带 `4K` 字样不能覆盖片名、年份、季号或集号冲突。夸克分享解析、账号鉴权、官方转存请求与任务轮询均保留在 `QuarkTransfer`。
 
-Episode basenames in an unknown Latin translation may inherit an exact work
-label from their enumerated parent directory only after season, episode, year,
-and technical suffix checks. Generic release-group suffixes are allowed, while
-explicit conflicting cut/edition labels such as Director's Cut, Theatrical,
-Extended, Unrated and mismatched numbered Version/Part labels remain identity
-conflicts. Technical Remastered and compatible Part labels do not alone reject
-an otherwise exact episode. Deterministic `episode_rules` is shared by parsing
-and file selection; dates require exact local aired metadata rather than a guessed
-episode number. The checks
-apply before release-group removal and also preserve known title/version
-conflicts; a release-group prefix alone is not an edition label.
+未知拉丁字母译名的单集文件名，只有在通过季、集、年份与版本技术后缀核验后，才允许从同次枚举的父目录名称继承精确作品标识。通用压制组后缀可接受，但明确的剪辑/版本标签（如 `Director's Cut`、`Theatrical`、`Extended`、`Unrated` 以及冲突的编号 `Version/Part`）构成严格身份冲突；纯技术类 `Remastered` 或兼容分片标记不单独否定精确分集匹配。解析与挑文件共享确定性的 `episode_rules` 模块；日期剧集要求匹配真实本地已播元数据，不能按经验猜测集数。
 
-The service records a save intent before submitting an uncertain remote write.
-If a request times out or the process restarts, the next attempt checks the
-recorded target and task ID before it can submit another save. Before renaming a
-confirmed saved file, it also persists the stable Quark file ID, so recovery
-can locate that exact file after a rename even if the process stops before
-committing completion. Completion and its expiry queue entry share one
-SQLite transaction. A completed save
-is recorded separately from playback readiness and Jellyfin activation.
-The management reset endpoint returns HTTP 409 while a save intent remains
-unresolved and preserves its recovery state and playback entry. Resume the
-original transfer flow to resolve the persisted task before resetting; a reset
-is available once the intent is terminal and its recovery fields are clear.
+发起不确定的远端云写前，服务端先持久化记录 `save_intent`（含目标槽位与夸克 `task_id`）。若请求超时或进程重启，下次恢复会先核验已记录目标与任务状态，避免重复转存。重命名已转存文件前也会先保存稳定的夸克文件 `fid`，即使过程意外中断仍可精确找回文件。转存完成入库与到期清理队列入队处于同一个 SQLite 事务内。完成转存记录独立于播放就绪状态与 Jellyfin 激活状态；当某条记录仍有未决 `save_intent` 时，管理重置接口返回 HTTP `409` 并保留恢复状态，待原流程核验终态后才允许重置。
 
-`RemoteStore` is intentionally small. Its four operations are `mkdir`,
-`direct_url`, `refresh_path_tree`, and `remove`. Directory creation and deletion
-use the configured write-mount namespace; direct URLs and refreshes use the
-playback-mount namespace. A rejected create or delete stops the lifecycle.
-Refresh is advisory and does not prove that a file exists. The current adapter
-wraps OpenList. This boundary does not make other cloud drives interchangeable:
-Quark account access, share inspection, and save tasks are still Quark-specific.
+`RemoteStore` 保持最小接口集：`mkdir`、`direct_url`、`refresh_path_tree` 与 `remove`。创建和删除使用写挂载命名空间；直链获取与目录刷新使用播放挂载命名空间。建目录或删文件被拒会阻断当前生命周期；`refresh_path_tree` 仅为建议性刷新，不作为文件存在性证明。当前默认适配器封装 OpenList，但不将夸克分享解析与转存 API 混同为通用网盘协议。
 
-Playback requests are coalesced by the exact episode/variant key. A request
-that must save a new source then takes a shared work lock for the canonical
-category, title, season, and variant, so different episodes in one season do
-not overlap mount, registration, or activation writes. Reads of an already
-saved and verified media object finish before that save lock and therefore do
-not wait behind another episode's transfer.
+播放解析按精确的「作品/季/集/版本（variant）」键合并并发请求。当需要触发新转存时，先按规范分类、标题、季号与版本获取共享工作锁，避免同一季内多个分集的目录写入或激活互相覆盖；对已保存且就绪片源的读取在获取写锁前即直接完成，不会被另一集的慢速转存阻塞。
 
-## State and coordination
+## 状态协调与数据库边界
 
-SQLite stores transfer state, save-task recovery data, STRM mappings, playback
-access, and cleanup work. The legacy `plays` statistic is an access-session
-count, also exposed as `playback_access_sessions`; it does not prove watch time
-or completion. Expiry cleanup also relies on Jellyfin progress, never on an
-uncompleted access-session record. Each request refreshes retention, but repeated Range requests for
-the same transfer count only once until there has been a 30-minute access gap.
-Existing historical events are retained. Automatic preheat/import/play markers
-cannot overwrite an existing explicit pin. State-write failures propagate and
-log only the operation and exception type, without media or credential values.
-SQLite uses WAL mode. The state database can be
-configured independently; cross-process lock files live under
-`VOD_DATA_DIR/locks`, and the optional media-library root has its own
-`VOD_CINEMA2_DIR` setting.
+SQLite 保存转存状态、保存意图恢复字段、STRM 映射、访问计数与清理队列。历史 `plays` 统计代表访问会话次数（亦暴露为 `playback_access_sessions`），不证明实际观影进度或播完。到期清理结合 Jellyfin 观看进度判定，绝不依据未完结的访问会话淘汰影片。每次播放解析都会刷新保留时间，但同一转存 30 分钟内的连续 Range 请求只记一次访问。自动预热、导入或播放标记不能覆盖用户显式置顶；写库失败向上传播，日志仅记录操作名与异常类型，不泄露片名或凭据。SQLite 启用 WAL 模式；跨进程文件锁置于 `VOD_DATA_DIR/locks`，可选媒体库根目录由 `VOD_CINEMA2_DIR` 独立控制。
 
-`app/quark_vod/db.py` owns the monotonic schema version in SQLite
-`PRAGMA user_version`. Schema version 2 adds the nullable save_file_fid
-recovery field to existing databases without changing version-1 migration SQL.
-The 3.1 development candidate adds migration 3: variant-qualified transfers,
-audits and STRM mappings; staging, airing-calendar, notification and wishlist
-state; and `replacement_commits` receipts. The released migration-2 SQL is
-unchanged. Default variants retain their existing IDs, references and paths.
-A version-0 database from the supported legacy schema is
-checked with SQLite `quick_check` and upgraded transactionally during application
-startup, before stale-transfer cleanup or background work begins. Startup
-validates the required tables and columns; a failed integrity check or incomplete
-migration aborts startup and rolls back its transaction. Already-current
-databases do not incur the integrity scan on routine startup. A database from a
-newer schema version is rejected without application schema or data changes. The
-service does not perform automatic downgrades or create backups; operators must
-make and verify an SQLite online backup before upgrading. Restoring an older
-database is an explicit recovery decision because it discards state written after
-that backup.
+`app/quark_vod/db.py` 通过 SQLite `PRAGMA user_version` 管理单调递增的 schema 版本：
+- Schema 2 为已有数据库补充可空恢复字段 `save_file_fid`，不改动 schema 1 迁移 SQL。
+- Schema 3（3.1 及之后版本）增加按版本（variant）隔离的转存、审计、STRM 映射、待上架/追更日历/通知/心愿单状态，以及 `replacement_commits` 换源凭证表。
+- 旧版本数据库升级时在事务内先执行 `PRAGMA quick_check` 再迁移；任何校验失败即回滚并中止启动；版本高于当前代码支持值的数据库直接拒绝启动，绝不静默降级或自动重建丢弃数据。升级为单写者操作，切换版本前须先停止全部旧进程与宿主写者，并先保留经过校验的 SQLite 在线备份。
 
-The supported service topology is one process and one ASGI worker. Resolver
-reservations, semaphores, and caches are process-local; they are not a distributed
-job queue. Packaged integration jobs and other host-side jobs sharing a library must use
-the data directory's lock files so maintenance cannot race playback or another
-maintenance run. The independent automation queue is described in
-[automation](automation.md); cinema and code ownership are described in
-[unified architecture](unified-cinema.md).
-Upgrades are single-writer operations, not rolling deployments: stop every old
-service process and host-side state writer before starting a new version. Startup
-locking serializes schema initialization, but it cannot prevent an already-running
-older binary from continuing to write after a migration. Schema changes that need
-overlap require an explicitly staged, backward-compatible migration.
+服务拓扑支持单进程、单 ASGI worker；进程内缓存、信号量与解析并发合并均按单进程设计。与服务共享同一数据目录的独立自动化 worker 或运维脚本必须通过 `VOD_DATA_DIR/locks` 中的跨进程锁协调，避免维护任务与播放或其它维护并行冲突。详情见[自动化架构](automation.md)与[统一影院架构](unified-cinema.md)。
 
-## Source replacement
+## 安全换源
 
-Replacement runs under the maintenance lease and exact Work/variant lock.
-It validates the selected share file, creates an independent candidate row,
-and durably records an intent plus the previous STRM contents. The previous
-done row and audit remain authoritative until the new file is saved and ready,
-all exact mapped STRMs are activated and read back, and a single SQLite
-transaction publishes the candidate, audit, old-share ban and unique commit
-receipt. Sharing a URL is not proof that this particular replacement committed.
+换源在独占维护租约及精确作品/版本锁下执行：先验证选中分享与文件身份、建立独立候选记录并持久化旧 STRM 快照与换源意图；在确认新源转存就绪、全部关联 STRM 激活成功并回读验证前，原有有效转存与审计继续作为权威版本；随后以单个 SQLite 事务提交切换、写入审计、封禁失效旧分享并记录唯一的 `replacement_commits` 凭证。提交前任何故障均回滚并恢复原 STRM 与保留旧文件；提交后仅当明确可确认旧文件不再被任何活跃映射引用时，才精确删除该旧叶子目录。详情见[转存与多版本说明](transfer-evolution.md)。
 
-Before commit, failures restore this attempt’s STRM snapshot and preserve the
-previous cloud file. Ambiguous saves resume the same candidate instead of
-submitting again. After commit, cleanup only removes the exact old leaf when
-the active entry still belongs to the candidate and no shared reference exists.
-`cleanup_pending=true` means the new source is ready but old-file cleanup
-requires retry; it never means permission to delete the parent slot or recycle
-bin. See [transfer recovery](transfer-evolution.md).
+## 播放模式
 
-## Playback modes
+- **独立点播模式（关闭 Jellyfin）**：解析成功后直接返回已验证的可播放地址，不在磁盘生成或改写任何 STRM 文件。
+- **Jellyfin 集成模式**：依赖已存在且身份匹配的 STRM 映射；STRM 内写入稳定的 `/play` 路由，播放时动态解析现役片源，而不固化短期签名链接。
 
-Without Jellyfin integration, a successful resolution returns a verified media
-URL and does not create or modify STRM files. With Jellyfin enabled, the work
-must map to an existing, identity-matched STRM file. The STRM contains a stable
-`/play` route that resolves the saved object again instead of retaining a
-short-lived signed media URL.
+MP4 播放可走 `/media` 有界 Range 代理：单次读取 512 KiB 块，进程内最多缓存 24 MiB（TTL 5 分钟），最多允许 4 个并发上游读块。HTTP 层对 `/media` 与 `/clean` 共享最多 32 个并发流槽位，并在 `HEAD`、错误与客户端断开时即时归还；`/health` 异步响应，不受同步播放/转存线程拥塞影响。
 
-MP4 playback can use the `/media` Range path. It reads 512 KiB blocks, retains at
-most 24 MiB in the process cache for five minutes, and permits four simultaneous
-upstream block reads. The HTTP layer admits at most 32 concurrent streams across /media and
-/clean, and releases capacity on HEAD, failures, and client disconnects.
-/health runs asynchronously and does not need a synchronous worker token.
-It does not download or cache an entire movie. A source identity/version change
-prevents blocks from a previous saved object being reused.
+## 搜索与运行时配置集成
 
-## Search and integrations
+搜索配置采用版本化 JSON：管理接口读取同时返回快照 fingerprint 作为 `revision`；WebUI 保存携带该 `revision` 在注册表 `RLock` 内执行 CAS 原子替换，冲突返回 `409`。旧客户端省略 `revision` 仍保持兼容，磁盘文档始终为 `{version,nodes}`。新部署可通过 `VOD_DEFAULT_PANSOU_URL` 在首次启动缺失配置文件时自动写入默认 PanSou 节点。每个搜索请求固定使用同一不可变快照；无效配置文件不会破坏当前内存中的上一有效快照。允许管理员接入可信 Python 插件（`quark_vod.search` + `VOD_SEARCH_PLUGINS` 白名单）。协议细节见[搜索插件与存储边界](plugins.md)。
 
-Search configuration is versioned JSON. Administrative reads additionally expose a snapshot fingerprint revision; V2 writes compare it under the registry RLock before atomic replacement and return 409 on conflict. Legacy writes without revision remain compatible and the on-disk document remains `{version,nodes}`. Each request uses one immutable
-registry snapshot; a valid replacement affects later requests, and an invalid
-replacement keeps the last valid snapshot. Python provider code is trusted code
-and must be explicitly allowlisted. Installing provider code is separate from
-reloading JSON configuration. See [Search plugins](plugins.md) for the schema,
-provider contract, limits, and reload behavior.
+在 WebUI「配置与集成」与 `/api/setup/admin-token`、`/api/admin/runtime-settings` 中提供了**首次部署向导与运行时配置热更新**（`app/quark_vod/runtime_settings.py`）：
+- 未设管理员令牌时允许通过 `/api/setup/admin-token` 完成一次性初始化并写入 `0600` 文件 `DATA_DIR/admin-token`，之后永久锁定返回 `409`；若已在环境中配置令牌则跳过该向导。
+- 核心连接（OpenList 地址/账号/密码、夸克读写挂载、对外播放基址）与可选影院设置（TMDB API Key、Jellyfin 启用/地址/API Key）均可在认证后通过 WebUI 原子保存至 `DATA_DIR/runtime-settings.json`（`0600`），并立即刷新内存配置、清理旧客户端缓存及更新 `strm_manager.PENDING_PREFIX`。所有密码/Key 保持只写，公开视图绝不回显。
 
-OpenList API responses are bounded to 8 MiB; oversized, malformed, or failed
-responses remain errors and are not treated as empty directories. Concurrent
-requests rejected with the same token share one serialized login refresh, then
-retry once with the current token. API login and upload requests reject redirects
-instead of forwarding credentials or changing write semantics. Error messages
-omit server response bodies.
+OpenList API 响应限制在 8 MiB 以内，并发鉴权失效共享单次串行 Token 刷新并禁用危险重定向；搜索缓存对完整非空结果保留 30 分钟，空/不完整结果保留 45 秒，并限频清理过期 `ps4_*.json` 临时缓存。
 
-Search results retain their existing TTL (30 minutes for complete nonempty
-results, 45 seconds for partial or empty results). Expired disk hits are removed
-immediately. Writes also sweep regular `ps4_*.json` files older than the maximum
-TTL at most once per minute, preserving unrelated files and symlinks.
+## 安全与受控维护
 
-Saving a new item requires Quark credentials and a reachable OpenList. Resolving
-an item already saved in service state requires that state and an OpenList address
-reachable by both the service process and the player; it does not require another
-Quark save request. Search requires an enabled, reachable provider. The API can
-start without these account credentials or providers. Jellyfin, startup scans,
-self-healing, and write probes are optional integrations controlled by explicit
-settings. A health response only proves that the HTTP service is responding.
+`/health` 与首次未初始化时的 `/api/setup/*` 面向初始化状态开放；全部 `/api/admin/*`、`/stats`、`/capability` 与 `/preheat` 强制 Bearer 鉴权。播放路线面向可信内网或受控网关，详见[安全边界](../SECURITY.md)。
 
-## Security and maintenance
+破坏性维护默认禁用，启用同时要求启用 Jellyfin 保护核验，执行前获取互斥维护锁并核对 Jellyfin 会话、收藏、未完播、显式置顶、6 小时播放宽限期及未决 `save_intent`；无法确认即阻断。配额淘汰仅在严格校验证明目录下全部叶节点有效且无未决引用后，按最久未访问（从未访问且体积最大者优先）执行；`cleanup --enforce-quota` 默认不动到期队列，除非显式附加 `--with-expiry`。
 
-`/health` is public. Administrative APIs, `/stats`, `/capability`, and
-`/preheat` require a configured Bearer token. Playback routes are intended for a
-trusted network and are not a user authentication system; deployments exposed
-outside that boundary need a restricted network or an authenticated proxy. See
-[Security](../SECURITY.md).
+## 通知设置
 
-Destructive maintenance is disabled by default. Enabling it also requires the
-Jellyfin protection integration. Maintenance takes an exclusive shared lock,
-checks the Jellyfin session and protection state, and stops when those checks
-are missing or uncertain. Incomplete remote enumeration is not deletion
-evidence. STRM restoration must succeed before remote deletion, and failed
-deletions retain retry state.
+认证后的管理台「通知」页可将 Telegram Bot 凭据与观看提醒开关原子保存在共享数据目录的私密 `0600` 文件中；环境变量在首次网页保存前作为回退，一旦保存损坏即停止投递而非静默回退旧凭据。管理接口绝不回显 Bot token，测试消息带持久冷却限流，见[通知设置](notification-settings.md)。
 
-Quota retention protects Jellyfin favorites, items with unfinished playback
-progress, and explicit user pins. Completed watch history and temporary
-preheat/import markers are not permanent pins. A playback access in the last
-six hours receives a temporary grace period; other eligible title directories
-are considered least-recently-used first, using `playback_access` timestamps
-and falling back to legacy `plays` timestamps. Never-accessed items sort first,
-with larger directories first when access times tie. The complete directory inventory validates leaf names, types and nonnegative
-byte counts; malformed entries stop eviction. Any overlapping unfinished save
-intent or non-done reference preserves the directory, including references from
-a different title, year or category. An intent without a resolvable target stops
-all cloud deletion entirely. Unresolved-path checks are shared by quota, expiry
-and mismatched-package cleanup. The LRU ranking applies to
-quota eviction; other cleanup jobs keep their own protection checks.
+## 容器与元数据边界
 
-Startup STRM registration collects a complete library snapshot before writing,
-then commits the mapping batch once. It removes only mappings to confirmed
-missing files under the same available root; enumeration errors preserve the
-old mapping state. Search ranking remains deterministic and share-based: unused
-CMS playback helpers and the unconnected AI title-review module have been
-removed. AI filename parsing is still opt-in, and reasoning_effort is sent
-only when AI_PARSE_REASONING_EFFORT is explicitly nonempty.
+CLI 默认启动单进程 Uvicorn。公开容器默认以非 root UID `10001`、只读根文件系统、独立 `/data` 持久卷、32 MiB `/tmp` tmpfs、丢弃全部 Linux capabilities、`no-new-privileges`、256 MiB 内存与 128 进程上限运行，详见[安装、配置与运维](quickstart.md)。
 
-The command cleanup --enforce-quota retains its quota/mismatch-only scope.
-Operators who also want the expiry queue drained must add --with-expiry;
-this is an explicit schedule change. Image cleanup remains separate and
-requires its configured metadata roots and a completed library scan.
-
-## Notification settings
-
-The authenticated admin page stores Telegram credentials and the P2 preference
-in a private, atomically replaced file under the shared data directory. Runtime
-delivery reloads this file for each event; environment configuration remains the
-fallback until the first save. The management API returns credential presence,
-never the bot token. Explicit test delivery uses a fixed Telegram endpoint and
-message with a persistent cooldown. Invalid private state stops delivery instead
-of falling back to potentially disabled credentials. Other transports retain
-their configuration, and all P2 delivery follows the effective viewing setting.
-See [notification settings](notification-settings.md) for the API and precedence.
-
-## Deployment
-
-The CLI starts one Uvicorn worker. The public Compose service runs as UID 10001
-with a read-only root filesystem, a persistent `/data` volume, and a 32 MiB
-`/tmp` tmpfs. It drops all Linux capabilities, enables `no-new-privileges`, and
-limits the container to 256 MiB of memory and 128 processes. These defaults are
-part of the supported deployment model; see [Installation and operations](quickstart.md).
-
-
-Orphan Jellyfin metadata pruning is a separate opt-in: configure both
-`JELLYFIN_METADATA_LIBRARY_DIR` (the mounted local library directory) and
-`JELLYFIN_METADATA_LIBRARY_PREFIX` (the absolute library prefix stored in
-Jellyfin image paths). No host layout is assumed. The full image-reference table
-is read; remote HTTP(S) images are unrelated to local files, while an unmapped
-local path stops the operation. The existing complete-tree, reference-count,
-permission and changed-file checks still apply.
-
-
-### Explicit image reference namespaces
-
-Destructive metadata maintenance requires JELLYFIN_METADATA_LIBRARY_DIR and
-JELLYFIN_METADATA_LIBRARY_PREFIX. Both default to empty. Additional local image
-namespaces have no implicit host mapping. Operators may explicitly set
-JELLYFIN_METADATA_EXTERNAL_ROOTS to a JSON array such as:
-
-    [{"prefix":"/metadata/actors","root":"/srv/images/actors"}]
-
-The default is [] (no exclusions). Each prefix and root must be an absolute,
-normalized non-root path. Database prefixes and resolved local roots must be
-pairwise disjoint, including the configured library mapping. Unknown fields,
-duplicate or overlapping mappings, missing roots, permission/resolve errors and
-parent traversal stop cleanup. Every excluded local reference must resolve
-strictly inside its declared external root and outside the library. Existing
-objects must be regular files; missing external images are allowed only after
-that boundary is proven, including resolution of existing symlinks and parents. Symlinks escaping that root are rejected. Configuration does not
-grant filesystem permissions or mount directories; operators must verify the
-database paths, actual mounts and file visibility for the executing process.
-Unknown namespaces remain fail-closed. No provider-specific People/Studio paths
-are built in. Remote HTTP(S) image references retain their existing handling.
+孤立元数据与图片清理默认关闭：只有当 `JELLYFIN_METADATA_LIBRARY_DIR` 与 `JELLYFIN_METADATA_LIBRARY_PREFIX` 同时显式配置，且所有额外本地图片目录均在 `JELLYFIN_METADATA_EXTERNAL_ROOTS` 中声明为互不相交、真实解析不逃逸的普通文件路径后方可执行；遇到未知命名空间、权限错误或悬空逃逸符号链接一律 Fail-Closed 终止。
 
 ## 同源 WebUI V2（3.4.0a1）
 

@@ -1,22 +1,36 @@
 # 安装、配置与运维
 
-本文按 Quark-VOD 3.1.0 正式版本源码、`docker-compose.yml` 和当前 API 行为编写；发行范围和未完成的真实环境验收见[3.1.0 发行说明](releases/3.1.0.md)。默认 Compose 部署从本地源码构建镜像；配置中的 `quark-vod:3.1.0` 是本地镜像标签，不代表已经发布到公共镜像仓库。发布构建应显式传入 `QUARK_VOD_IMAGE_VERSION` 与 `QUARK_VOD_IMAGE_REVISION`，分别记录包版本和公共源码提交。
+本文按 Quark-VOD **3.4.0** 源码、编排文件与当前接口行为编写。默认 Compose 从本地源码构建镜像（`quark-vod:3.4.0`），不依赖预发布的远端镜像仓库。
 
-## 部署前准备
+## 全家桶一键启动 + WebUI 初始化（推荐）
 
-- Docker Engine 与 Docker Compose v2；或者 Linux、Python 3.11+，用于原生安装。
-- 从项目发布渠道取得源码包，解压后进入包含 `docker-compose.yml`、`Dockerfile` 和 `pyproject.toml` 的项目根目录。当前仓库没有配置可直接 `docker pull` 的镜像地址，也没有在本文中假设 PyPI 发布渠道。
-- 搜索本身只需要已启用且网络可达的搜索源；新转存还需要有效的夸克 Cookie 和可从服务进程访问的 OpenList。已经保存并写入状态库的内容，播放时主要需要状态记录，以及服务进程和实际播放器均可访问的 OpenList；不需要再次搜索或提交夸克保存。空配置可以启动，但健康检查成功不代表搜索、转存或播放依赖已就绪。
-
-搜索配置由操作者自行提供。Compose 已挂载 `examples/` 目录；`examples/search.json`
-是本机私有运行文件，新检出默认不存在，公开源码包也不会包含它。首次需要启用搜索
-源时，可复制禁用占位项，再按[搜索插件文档](plugins.md)修改：
+如尚无现成 OpenList 与 PanSou，可直接用仓库自带的 [compose.all-in-one.yml](../compose.all-in-one.yml)，无需手写 `.env` 或手动拷贝搜索配置：
 
 ```sh
-test -e examples/search.json || cp examples/search.example.json examples/search.json
+docker compose -f compose.all-in-one.yml up -d --build
+# 可选同时启用独立自动化 Worker 与 Jellyfin：
+docker compose -f compose.all-in-one.yml --profile automation --profile jellyfin up -d --build
 ```
 
-占位地址使用 `.invalid`，节点默认禁用，不会提供可用搜索结果。
+启动完成后按以下步骤操作即可使用：
+
+1. 查看 OpenList 初始管理员密码并访问 `http://127.0.0.1:5244` 挂载夸克网盘（挂载路径默认 `/夸克网盘`）：
+   ```sh
+   docker compose -f compose.all-in-one.yml logs openlist | grep -i password
+   ```
+2. 浏览器打开 `http://127.0.0.1:8099/admin`：
+   - **未设置管理员令牌时**：页面自动进入「首次部署初始化」，可点击「生成 32 位随机强令牌」并复制保存，提交后写入持久卷并自动锁定初始化入口；
+   - **进入「配置与集成（`#configuration`）」**：填写 OpenList 管理员密码、`OPENLIST_PUBLIC`（播放器可达地址）、`PENDING_BASE_URL`（播放器访问本服务的地址）、夸克 Cookie（可点「保存并验证 Cookie」），按需填写 TMDB API Key 与 Jellyfin 配置，最后点「保存基础配置」并点「测试连接」验证；
+   - **进入「搜索源（`#sources`）」**：All-in-One 首次启动已通过 `VOD_DEFAULT_PANSOU_URL` 自动生成 `/data/data/search.json` 并启用 `pansou_local`，可直接测速、查看插件活性或继续补充其他节点。
+
+> 注意：若后续需要直接用命令行从宿主机挂载的 `.env` 预设令牌，`VOD_ADMIN_TOKEN` 环境变量仍具有最高优先级。
+
+## 部署前准备（仅核心服务模式）
+
+- Docker Engine 与 Docker Compose v2；或者 Linux、Python 3.11+，用于原生安装。
+- 从项目发布渠道取得源码包并进入包含 `docker-compose.yml`、`Dockerfile` 和 `pyproject.toml` 的根目录。
+- 搜索只需至少一个已启用且网络可达的搜索节点；新转存还需有效的夸克 Cookie 及 OpenList；已有转存记录的播放仅需状态库与双方均可达的 OpenList 地址。空配置可正常启动 `/health`，但不代表依赖已就绪。
+- `docker-compose.yml` 已默认将搜索配置路径 `VOD_SEARCH_CONFIG` 设为 `/data/data/search.json`（位于可写持久卷内），可在 WebUI `#sources` 中直接编辑保存。如需预置参考示例，也可参照 [search.example.json](../examples/search.example.json)（占位节点默认为禁用状态）。
 
 ## Docker Compose 安装
 
@@ -205,7 +219,7 @@ VOD_SEARCH_CONFIG="$PWD/examples/search.json" \
 
 ## 搜索源配置
 
-Compose 将整个 `examples/` 目录以只读方式挂载到容器 `/config`，服务读取 `/config/search.json`，对应宿主机的 `examples/search.json`。修改宿主文件即可更新搜索源；有效 JSON 在后续搜索请求时热加载，错误配置保留上一份有效快照。自定义 Compose 部署也应挂载目录，而不是只挂单个 JSON 文件，以免宿主机原子替换文件后容器仍引用旧 inode。安装或更新 Python provider 代码需要重启服务；JSON 节点配置无需安装代码。节点字段和错误语义见[搜索插件文档](plugins.md)。
+默认 Compose 将容器内搜索配置设为 `/data/data/search.json`（位于持久卷 `quark_vod_data` 内），通过 WebUI「搜索源（`#sources`）」即可直接保存并热加载；自定义 Compose 部署若需从宿主机挂载文件，建议挂载整个目录而不是单个文件，以免宿主原子替换文件（更换 inode）后容器内仍读到旧 inode。节点字段与错误语义见[搜索插件文档](plugins.md)。
 
 ## Jellyfin 与独立播放模式
 
@@ -328,46 +342,22 @@ docker image load -i "$backup_dir/image.tar" &&
 搜索节点配置和热重载语义见[搜索插件文档](plugins.md)。安全边界见[安全说明](../SECURITY.md)。
 
 
-### Explicit metadata image mappings
+### 显式元数据图片目录映射
 
-Image deletion is opt-in. Set JELLYFIN_METADATA_LIBRARY_DIR to the local library
-image directory visible to the executing process, and
-JELLYFIN_METADATA_LIBRARY_PREFIX to its database Path prefix. Both default empty.
-Do not enable these settings until current database paths, mounts, permissions
-and scan completion have been checked. They do not grant filesystem access.
+孤立图片清理默认禁用。必须同时显式配置容器/执行进程可见的本地库目录 `JELLYFIN_METADATA_LIBRARY_DIR` 以及 Jellyfin 数据库中的路径前缀 `JELLYFIN_METADATA_LIBRARY_PREFIX`（默认均为空）。启用前请核对当前数据库路径、容器挂载、访问权限以及一次完整的媒体库扫描已完成；配置值本身不授予文件系统访问权限。
 
-Other local image namespaces must be declared explicitly with
-JELLYFIN_METADATA_EXTERNAL_ROOTS (default []), for example:
+如有其它本地图片命名空间，必须通过 `JELLYFIN_METADATA_EXTERNAL_ROOTS` 显式声明（默认 `[]`），例如：
 
     JELLYFIN_METADATA_EXTERNAL_ROOTS=[{"prefix":"/metadata/actors","root":"/srv/images/actors"}]
 
-This JSON array accepts only prefix and root fields; at most 32 mappings and
-32 KiB of JSON are allowed. Use absolute normalized paths without parent
-traversal. Roots must resolve to existing directories. Prefixes and resolved
-roots must be pairwise disjoint, including the library mapping; duplicate
-fields, duplicate/overlapping mappings and unknown namespaces are rejected.
-No deployment-specific People, Studio or media roots are inferred.
+该 JSON 数组仅允许 `prefix` 与 `root` 字段，最多允许 32 组映射且不超过 32 KiB；必须为规范化绝对路径且不含上级目录跳转（`..`）。所有前缀与解析后的真实根目录之间必须两两不相交（含主库映射本身），重复字段、重叠映射或未知命名空间均会被拒绝。系统不会暗自推断或内置任何特定宿主的 People/Studio 路径。
 
-External references are excluded only after resolving existing parents and
-symlinks proves the target remains strictly inside its declared external root
-and outside the library. An existing object must be a regular file. A missing
-external image is safe to exclude within that proven boundary: it cannot affect
-library reference completeness. Permission failures and unknown resolution
-remain errors. Dangling symlinks escaping the external root, including links
-toward missing library images, are rejected. Library references retain their
-strict completeness checks. Configure paths for each executing process; host
-filesystem visibility does not imply that a container has the same mounts.
+只有当解析所有已存在父目录与符号链接后证明目标严格位于已声明的外部根内且位于媒体库之外时，外部引用才会被安全排除；已存在的目标对象必须是普通文件。在已证明的合法外部边界内缺失图片不会影响主库完整性检查；权限失败、未映射命名空间及逃逸出外部根的悬空符号链接一律 Fail-Closed 报错终止。
 
-## Optional unified cinema and task worker
+## 可选统一影院与后台任务 Worker
 
-The same packaged administration page exposes Cinema and Tasks & Models.
-Configure TMDB metadata credentials and optional Jellyfin integration explicitly.
-Task scheduling, each task and AI start disabled. Model IDs and schedules are
-page-managed settings; API secrets stay in environment/files.
-
-For a native installation, run a separate process using the same version, data
-directory and environment: `quark-vod jobs --env /path/to/private.env worker --execute`.
-Docker users may enable the optional worker using
-`docker compose --profile automation up -d`. Do not leave the old cron tasks
-active for the same library. See [automation](automation.md) and the
-[migration guide](unified-migration.md) before switching an existing deployment.
+同源管理台同时提供「影视」与「任务与模型」功能：
+- TMDB API Key 与可选 Jellyfin 集成可直接在 WebUI「配置与集成（`#configuration`）」填写并保存，也可通过环境变量提供。
+- 定时计划、各项任务及 AI 解析默认全部关闭；模型 ID 与调度表由页面管理保存（修订版 CAS），API 密钥保留在环境或只读凭据文件中。
+- 原生安装可另行启动使用同一安装版本、数据目录与环境文件的独立进程：`quark-vod jobs --env /path/to/private.env worker --execute`。
+- Docker 用户可通过 `--profile automation` 启用 `quark-vod-worker` 服务（例如 `docker compose --profile automation up -d` 或 `docker compose -f compose.all-in-one.yml --profile automation up -d`）。切勿对同一媒体库同时保留旧 cron 重复调度。迁移现有宿主时请先阅读[自动化说明](automation.md)与[迁移指南](unified-migration.md)。

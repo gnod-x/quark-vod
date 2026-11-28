@@ -1,0 +1,431 @@
+import { useEffect, useState } from 'preact/hooks';
+import { usePageScope } from '../../core/hooks';
+import { navigate } from '../../state/router';
+import { notify } from '../../state/feedback';
+import { ObiStrip } from '../../components/ObiStrip';
+import { LocalNotice, errorMessage, isAbort, type NoticeState } from './pageSupport';
+
+interface RuntimeSecrets {
+  openlist_pass_configured: boolean;
+  quark_cookie_configured: boolean;
+  tmdb_key_configured: boolean;
+  jellyfin_key_configured: boolean;
+}
+
+interface RuntimeReadiness {
+  openlist_configured: boolean;
+  quark_cookie_configured: boolean;
+  search_sources_configured: boolean;
+  search_enabled_count: number;
+  tmdb_configured: boolean;
+  jellyfin_configured: boolean;
+  core_ready: boolean;
+}
+
+interface RuntimeSettingsResponse {
+  revision: number;
+  source: string;
+  openlist_api: string;
+  openlist_public: string;
+  openlist_admin_user: string;
+  quark_mount: string;
+  quark_play_mount: string;
+  quark_vod_root: string;
+  quark_play_root: string;
+  pending_base_url: string;
+  jellyfin_enabled: boolean;
+  jellyfin_api_base: string;
+  jellyfin_public_url: string;
+  secrets: RuntimeSecrets;
+  readiness: RuntimeReadiness;
+}
+
+interface RuntimeDraft {
+  openlist_api: string;
+  openlist_public: string;
+  openlist_admin_user: string;
+  openlist_admin_pass: string;
+  clear_openlist_pass: boolean;
+  quark_mount: string;
+  quark_play_mount: string;
+  quark_vod_root: string;
+  quark_play_root: string;
+  pending_base_url: string;
+  tmdb_api_key: string;
+  clear_tmdb_api_key: boolean;
+  jellyfin_enabled: boolean;
+  jellyfin_api_base: string;
+  jellyfin_public_url: string;
+  jellyfin_api_key: string;
+  clear_jellyfin_api_key: boolean;
+}
+
+interface TestResult {
+  ok: boolean;
+  openlist: { ok: boolean; detail: string };
+  quark: { ok: boolean; detail: string };
+  jellyfin: { enabled: boolean; ok: boolean; detail: string };
+  search: { ok: boolean; enabled_count: number; detail: string };
+}
+
+const emptyDraft: RuntimeDraft = {
+  openlist_api: '',
+  openlist_public: '',
+  openlist_admin_user: 'admin',
+  openlist_admin_pass: '',
+  clear_openlist_pass: false,
+  quark_mount: '/夸克网盘',
+  quark_play_mount: '/夸克',
+  quark_vod_root: '/夸克网盘/点播',
+  quark_play_root: '/夸克/点播',
+  pending_base_url: '',
+  tmdb_api_key: '',
+  clear_tmdb_api_key: false,
+  jellyfin_enabled: false,
+  jellyfin_api_base: '',
+  jellyfin_public_url: '',
+  jellyfin_api_key: '',
+  clear_jellyfin_api_key: false,
+};
+
+function toDraft(data: RuntimeSettingsResponse): RuntimeDraft {
+  return {
+    openlist_api: data.openlist_api || '',
+    openlist_public: data.openlist_public || '',
+    openlist_admin_user: data.openlist_admin_user || 'admin',
+    openlist_admin_pass: '',
+    clear_openlist_pass: false,
+    quark_mount: data.quark_mount || '/夸克网盘',
+    quark_play_mount: data.quark_play_mount || '/夸克',
+    quark_vod_root: data.quark_vod_root || '',
+    quark_play_root: data.quark_play_root || '',
+    pending_base_url: data.pending_base_url || '',
+    tmdb_api_key: '',
+    clear_tmdb_api_key: false,
+    jellyfin_enabled: Boolean(data.jellyfin_enabled),
+    jellyfin_api_base: data.jellyfin_api_base || '',
+    jellyfin_public_url: data.jellyfin_public_url || '',
+    jellyfin_api_key: '',
+    clear_jellyfin_api_key: false,
+  };
+}
+
+function serialize(draft: RuntimeDraft) {
+  return {
+    openlist_api: draft.openlist_api.trim(),
+    openlist_public: draft.openlist_public.trim(),
+    openlist_admin_user: draft.openlist_admin_user.trim(),
+    openlist_admin_pass: draft.openlist_admin_pass.trim(),
+    clear_openlist_pass: draft.clear_openlist_pass,
+    quark_mount: draft.quark_mount.trim(),
+    quark_play_mount: draft.quark_play_mount.trim(),
+    quark_vod_root: draft.quark_vod_root.trim(),
+    quark_play_root: draft.quark_play_root.trim(),
+    pending_base_url: draft.pending_base_url.trim(),
+    tmdb_api_key: draft.tmdb_api_key.trim(),
+    clear_tmdb_api_key: draft.clear_tmdb_api_key,
+    jellyfin_enabled: draft.jellyfin_enabled,
+    jellyfin_api_base: draft.jellyfin_api_base.trim(),
+    jellyfin_public_url: draft.jellyfin_public_url.trim(),
+    jellyfin_api_key: draft.jellyfin_api_key.trim(),
+    clear_jellyfin_api_key: draft.clear_jellyfin_api_key,
+  };
+}
+
+export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void }) {
+  const { request } = usePageScope();
+  const [data, setData] = useState<RuntimeSettingsResponse | null>(null);
+  const [draft, setDraft] = useState<RuntimeDraft>(emptyDraft);
+  const [baseline, setBaseline] = useState('');
+  const [busy, setBusy] = useState('');
+  const [cookie, setCookie] = useState('');
+  const [testResult, setTestResult] = useState<TestResult | null>(null);
+  const [notice, setNotice] = useState<NoticeState>({ text: '正在读取基础连接与开箱就绪状态…' });
+
+  const dirty = Boolean(data) && JSON.stringify(serialize(draft)) !== baseline;
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+
+  function update<K extends keyof RuntimeDraft>(key: K, value: RuntimeDraft[K]) {
+    setDraft((current) => ({ ...current, [key]: value }));
+  }
+
+  function applyResponse(nextData: RuntimeSettingsResponse) {
+    const nextDraft = toDraft(nextData);
+    setData(nextData);
+    setDraft(nextDraft);
+    setBaseline(JSON.stringify(serialize(nextDraft)));
+  }
+
+  async function load() {
+    setBusy('load');
+    try {
+      const resp = await request<RuntimeSettingsResponse | undefined>('/api/admin/runtime-settings', {
+        sequenceKey: 'runtime-settings',
+      });
+      if (!resp || typeof resp.revision !== 'number' || typeof resp.openlist_api !== 'string') {
+        setNotice({ text: '基础连接配置接口当前不可用。', tone: 'warning' });
+        return;
+      }
+      applyResponse(resp);
+      setNotice({
+        text: `已读取${resp.source === 'server' ? '已保存' : '环境默认'}基础配置（版本 ${resp.revision}）。修改保存后立即热生效。`,
+      });
+    } catch (error) {
+      if (!isAbort(error)) {
+        setNotice({
+          text: `${errorMessage(error)}${dirty ? ' 当前输入已保留。' : ''}`,
+          tone: 'error',
+        });
+      }
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function save(event: Event) {
+    event.preventDefault();
+    if (!data || busy) return;
+    setBusy('save');
+    try {
+      const payload = { revision: data.revision, ...serialize(draft) };
+      const next = await request<RuntimeSettingsResponse>('/api/admin/runtime-settings', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+        sequenceKey: 'runtime-settings-save',
+      });
+      applyResponse(next);
+      setTestResult(null);
+      setNotice({
+        text: `基础连接配置已保存 · 版本 ${next.revision}（新输入密钥已清空并热生效）。`,
+        tone: 'success',
+      });
+      notify('基础连接配置已保存并热生效。', 'success');
+    } catch (error) {
+      if (!isAbort(error)) {
+        setNotice({
+          text: `${errorMessage(error)}${dirty ? ' 当前输入已保留。' : ''}`,
+          tone: 'error',
+        });
+      }
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function runTest() {
+    if (!data || busy) return;
+    if (dirty) {
+      setNotice({ text: '当前有未保存修改，请先点击“保存基础配置”再测试连接。', tone: 'warning' });
+      return;
+    }
+    setBusy('test');
+    setNotice({ text: '正在只读检测 OpenList、夸克 Cookie、搜索源与 Jellyfin 连通性…' });
+    try {
+      const res = await request<TestResult>('/api/admin/runtime-settings/test', {
+        method: 'POST',
+        sequenceKey: 'runtime-settings-test',
+      });
+      setTestResult(res);
+      setNotice({
+        text: res.ok ? '核心点播链路连接检测全部通过。' : '部分依赖尚未就绪，请查看下方检测明细。',
+        tone: res.ok ? 'success' : 'warning',
+      });
+    } catch (error) {
+      if (!isAbort(error)) {
+        setNotice({ text: errorMessage(error), tone: 'error' });
+      }
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function saveCookie(event: Event) {
+    event.preventDefault();
+    if (busy) return;
+    const raw = cookie.trim();
+    setCookie('');
+    setBusy('cookie');
+    try {
+      const res = await request<{ cookie_alive?: boolean; cookie_status?: string }>('/api/admin/cookie', {
+        method: 'POST',
+        body: JSON.stringify({ cookie: raw }),
+        sequenceKey: 'runtime-cookie',
+      });
+      setNotice({
+        text: res.cookie_alive
+          ? '夸克 Cookie 已保存并验证有效。'
+          : `夸克 Cookie 已保存，但验证未通过（${res.cookie_status || '请核对 Cookie 值'}）。`,
+        tone: res.cookie_alive ? 'success' : 'warning',
+      });
+      const refreshed = await request<RuntimeSettingsResponse | undefined>('/api/admin/runtime-settings', {
+        sequenceKey: 'runtime-settings',
+      });
+      if (refreshed && typeof refreshed.revision === 'number' && !dirty) {
+        applyResponse(refreshed);
+      } else if (refreshed && data) {
+        setData({ ...data, secrets: refreshed.secrets, readiness: refreshed.readiness });
+      }
+    } catch (error) {
+      if (!isAbort(error)) {
+        setNotice({ text: errorMessage(error), tone: 'error' });
+      }
+    } finally {
+      setBusy('');
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const r = data?.readiness;
+  const s = data?.secrets;
+
+  return <section id="runtimeSetupSection" class="section stack">
+    <header class="section-head">
+      <div>
+        <h2>基础连接与开箱设置</h2>
+        <p class="muted">填写 OpenList、夸克挂载、夸克 Cookie 与可选 Jellyfin/TMDB。保存后写入私密 0600 文件并立即生效。</p>
+      </div>
+      <div class="toolbar">
+        <button id="runtimeReload" type="button" disabled={Boolean(busy)} onClick={() => void load()}>重新读取</button>
+        <button id="runtimeGotoSources" type="button" onClick={() => void navigate('#sources')}>前往搜索源配置</button>
+      </div>
+    </header>
+
+    {r && <div id="runtimeReadiness">
+      <ObiStrip items={[
+        { label: '核心点播就绪', value: r.core_ready ? '已就绪' : '待完善', tone: r.core_ready ? 'good' : 'warn' },
+        { label: 'OpenList', value: r.openlist_configured ? '已配置' : '待填写密码/地址', tone: r.openlist_configured ? 'good' : 'warn' },
+        { label: '夸克 Cookie', value: r.quark_cookie_configured ? '已配置' : '待填写', tone: r.quark_cookie_configured ? 'good' : 'warn' },
+        { label: '搜索源', value: r.search_sources_configured ? `已启用 ${r.search_enabled_count} 节点` : '待启用', tone: r.search_sources_configured ? 'good' : 'warn' },
+        { label: 'TMDB / Jellyfin', value: `${r.tmdb_configured ? 'TMDB ✓' : 'TMDB 选填'} · ${r.jellyfin_configured ? 'Jellyfin ✓' : '独立播放'}`, tone: 'normal' },
+      ]} />
+    </div>}
+
+    <LocalNotice id="runtimeMessage" value={notice} />
+
+    {testResult && <div id="runtimeTestResult" class="notice">
+      <strong>最近连接检测结果：</strong>
+      <span>OpenList：{testResult.openlist.ok ? '通过' : '失败'}（{testResult.openlist.detail}） · </span>
+      <span>夸克：{testResult.quark.ok ? '有效' : '未就绪'}（{testResult.quark.detail}） · </span>
+      <span>搜索源：{testResult.search.detail} · </span>
+      <span>Jellyfin：{testResult.jellyfin.detail}</span>
+    </div>}
+
+    <form id="runtimeConfigForm" onSubmit={(event) => void save(event)} aria-busy={Boolean(busy)} class="stack">
+      <fieldset id="runtimeFields" disabled={!data || Boolean(busy)} class="stack">
+        <h3>OpenList 与夸克网盘挂载</h3>
+        <div class="form-grid">
+          <label class="field">OpenList 服务地址（OPENLIST_API）
+            <input id="rt-openlist_api" type="url" required placeholder="http://openlist:5244 或 http://127.0.0.1:5244"
+              value={draft.openlist_api} onInput={(e) => update('openlist_api', e.currentTarget.value)} />
+            <small class="muted">Quark-VOD 服务端访问 OpenList 的地址（容器编排通常为 http://openlist:5244）。</small>
+          </label>
+          <label class="field">OpenList 播放器地址（OPENLIST_PUBLIC）
+            <input id="rt-openlist_public" type="url" required placeholder="http://宿主机IP:5244"
+              value={draft.openlist_public} onInput={(e) => update('openlist_public', e.currentTarget.value)} />
+            <small class="muted">电视/手机等播放终端可访问的地址，同时需服务端可达。</small>
+          </label>
+          <label class="field">OpenList 管理员用户名
+            <input id="rt-openlist_admin_user" required value={draft.openlist_admin_user}
+              onInput={(e) => update('openlist_admin_user', e.currentTarget.value)} />
+          </label>
+          <label class="field">OpenList 管理员密码（{s?.openlist_pass_configured ? '已配置' : '未配置'}）
+            <input id="rt-openlist_admin_pass" type="password" autoComplete="new-password"
+              placeholder={s?.openlist_pass_configured ? '留空保留已有密码；填写可替换' : '填写 OpenList 登录密码'}
+              value={draft.openlist_admin_pass} onInput={(e) => update('openlist_admin_pass', e.currentTarget.value)} />
+            <label class="check">
+              <input id="rt-clear_openlist_pass" type="checkbox" checked={draft.clear_openlist_pass}
+                onChange={(e) => update('clear_openlist_pass', e.currentTarget.checked)} />
+              清除已保存的 OpenList 密码
+            </label>
+          </label>
+          <label class="field">夸克写入挂载路径（QUARK_MOUNT）
+            <input id="rt-quark_mount" required value={draft.quark_mount}
+              onInput={(e) => update('quark_mount', e.currentTarget.value)} />
+          </label>
+          <label class="field">夸克播放挂载路径（QUARK_PLAY_MOUNT）
+            <input id="rt-quark_play_mount" required value={draft.quark_play_mount}
+              onInput={(e) => update('quark_play_mount', e.currentTarget.value)} />
+          </label>
+          <label class="field">点播写入子目录（QUARK_VOD_ROOT，选填）
+            <input id="rt-quark_vod_root" placeholder="留空默认为 <写入挂载>/点播"
+              value={draft.quark_vod_root} onInput={(e) => update('quark_vod_root', e.currentTarget.value)} />
+          </label>
+          <label class="field">点播播放子目录（QUARK_PLAY_ROOT，选填）
+            <input id="rt-quark_play_root" placeholder="留空默认为 <播放挂载>/点播"
+              value={draft.quark_play_root} onInput={(e) => update('quark_play_root', e.currentTarget.value)} />
+          </label>
+          <label class="field field-wide">点播对外基础地址（PENDING_BASE_URL）
+            <input id="rt-pending_base_url" type="url" required placeholder="http://宿主机IP:8099"
+              value={draft.pending_base_url} onInput={(e) => update('pending_base_url', e.currentTarget.value)} />
+            <small class="muted">生成 /play 或媒体代理链接时使用的地址；局域网设备播放时不能填 127.0.0.1。</small>
+          </label>
+        </div>
+
+        <h3>可选影院与刮削配置（TMDB / Jellyfin）</h3>
+        <div class="form-grid">
+          <label class="field">TMDB API Key（{s?.tmdb_key_configured ? '已配置' : '未配置'}）
+            <input id="rt-tmdb_api_key" type="password" autoComplete="new-password"
+              placeholder={s?.tmdb_key_configured ? '留空保留已有 Key；填写可替换' : '选填，用于门户搜片与刮削'}
+              value={draft.tmdb_api_key} onInput={(e) => update('tmdb_api_key', e.currentTarget.value)} />
+            <label class="check">
+              <input id="rt-clear_tmdb_api_key" type="checkbox" checked={draft.clear_tmdb_api_key}
+                onChange={(e) => update('clear_tmdb_api_key', e.currentTarget.checked)} />
+              清除已保存的 TMDB Key
+            </label>
+          </label>
+          <div class="field">
+            <label class="check">
+              <input id="rt-jellyfin_enabled" type="checkbox" checked={draft.jellyfin_enabled}
+                onChange={(e) => update('jellyfin_enabled', e.currentTarget.checked)} />
+              启用 Jellyfin 媒体库与观看保护集成（VOD_JELLYFIN_ENABLED）
+            </label>
+            <small class="muted">独立点播模式无需开启；接入 Jellyfin 片库或开启维护清理前请启用并填写下方地址。</small>
+          </div>
+          <label class="field">Jellyfin 内网地址（JELLYFIN2_API_BASE）
+            <input id="rt-jellyfin_api_base" type="url" required={draft.jellyfin_enabled}
+              placeholder="http://jellyfin:8096 或 http://127.0.0.1:8097"
+              value={draft.jellyfin_api_base} onInput={(e) => update('jellyfin_api_base', e.currentTarget.value)} />
+          </label>
+          <label class="field">Jellyfin 浏览器地址（VOD_JELLYFIN_PUBLIC_URL）
+            <input id="rt-jellyfin_public_url" type="url" placeholder="选填，用于影视详情跳转直达 Jellyfin"
+              value={draft.jellyfin_public_url} onInput={(e) => update('jellyfin_public_url', e.currentTarget.value)} />
+          </label>
+          <label class="field field-wide">Jellyfin API Key（{s?.jellyfin_key_configured ? '已配置' : '未配置'}）
+            <input id="rt-jellyfin_api_key" type="password" autoComplete="new-password"
+              placeholder={s?.jellyfin_key_configured ? '留空保留已有 Key；填写可替换' : '选填，启用 Jellyfin 集成时填写'}
+              value={draft.jellyfin_api_key} onInput={(e) => update('jellyfin_api_key', e.currentTarget.value)} />
+            <label class="check">
+              <input id="rt-clear_jellyfin_api_key" type="checkbox" checked={draft.clear_jellyfin_api_key}
+                onChange={(e) => update('clear_jellyfin_api_key', e.currentTarget.checked)} />
+              清除已保存的 Jellyfin Key
+            </label>
+          </label>
+        </div>
+
+        <div class="toolbar">
+          <button id="runtimeSave" type="submit" class="button button-primary" disabled={!dirty || Boolean(busy)}>保存基础配置</button>
+          <button id="runtimeTest" type="button" disabled={Boolean(busy) || !data} onClick={() => void runTest()}>测试连接</button>
+          <span class="muted">{dirty ? '基础配置有未保存修改。' : '基础配置已同步。'}</span>
+        </div>
+      </fieldset>
+    </form>
+
+    <form id="runtimeCookieForm" onSubmit={(event) => void saveCookie(event)} class="stack">
+      <h3>夸克账号 Cookie（{s?.quark_cookie_configured ? '已配置' : '待配置'}）</h3>
+      <label class="field">粘贴夸克 Cookie 请求头
+        <textarea id="rt-cookie" rows={3} required autoComplete="off" autoCapitalize="off" spellcheck={false}
+          placeholder="提交后立即保存为 0600 文件并校验活性，输入框立即清空"
+          value={cookie} onInput={(e) => setCookie(e.currentTarget.value)} />
+      </label>
+      <div class="toolbar">
+        <button id="runtimeSaveCookie" type="submit" class="button-secondary" disabled={Boolean(busy) || !cookie.trim()}>保存并验证 Cookie</button>
+      </div>
+    </form>
+  </section>;
+}

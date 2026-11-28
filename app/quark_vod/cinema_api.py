@@ -37,7 +37,7 @@ def _link_result(result, public_prefix=''):
         else:
             result['play_url'] = ''
     item_id = result.get('jellyfin_item_id')
-    public_jellyfin = config._value('VOD_JELLYFIN_PUBLIC_URL').rstrip('/')
+    public_jellyfin = config.get_jellyfin_public_url().rstrip('/')
     parsed_jellyfin = urllib.parse.urlsplit(public_jellyfin)
     if item_id and parsed_jellyfin.scheme in ('http', 'https') and parsed_jellyfin.netloc and not parsed_jellyfin.username and not parsed_jellyfin.password:
         result['jellyfin_url'] = public_jellyfin + '/web/index.html#!/details?id=' + urllib.parse.quote(str(item_id), safe='')

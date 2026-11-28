@@ -3,24 +3,24 @@ services:
     build:
       context: .
       args:
-        VOD_VERSION: "${QUARK_VOD_IMAGE_VERSION:-3.4.0a2}"
+        VOD_VERSION: "${QUARK_VOD_IMAGE_VERSION:-3.4.0}"
         VCS_REF: "${QUARK_VOD_IMAGE_REVISION:-unknown}"
-    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-3.4.0a2}
+    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-3.4.0}
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       VOD_HOST: 0.0.0.0
       VOD_PORT: "8099"
       VOD_BASE_DIR: /data
-      VOD_SEARCH_CONFIG: /config/search.json
+      VOD_SEARCH_CONFIG: /data/data/search.json
     ports:
       - "${VOD_PUBLISH_ADDRESS:-127.0.0.1}:${VOD_PORT:-8099}:8099"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - quark_vod_data:/data
-      - ./examples:/config:ro
     read_only: true
     tmpfs:
       - /tmp:size=32m,mode=1777
@@ -42,27 +42,26 @@ services:
       timeout: 10s
       retries: 3
 
-  # Optional independent task worker. Enable with --profile automation.
-  # Configure tasks in the management page before enabling any schedule.
+  # 可选独立自动化 Worker；需要定时任务或后台维护时通过 `--profile automation` 启用。
   quark-vod-worker:
     profiles: ["automation"]
-    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-3.4.0a2}
+    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-3.4.0}
     command: ["jobs", "worker", "--execute"]
     restart: unless-stopped
     depends_on:
       quark-vod:
         condition: service_healthy
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       VOD_BASE_DIR: /data
       VOD_API_BASE: http://quark-vod:8099
-      VOD_SEARCH_CONFIG: /config/search.json
+      VOD_SEARCH_CONFIG: /data/data/search.json
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - quark_vod_data:/data
-      - ./examples:/config:ro
     read_only: true
     tmpfs:
       - /tmp:size=32m,mode=1777

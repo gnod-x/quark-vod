@@ -322,3 +322,35 @@ def get_registry():
         if _DEFAULT_REGISTRY is None or str(_DEFAULT_REGISTRY.path or "") != str(path or ""):
             _DEFAULT_REGISTRY = SearchRegistry(path)
         return _DEFAULT_REGISTRY
+
+
+def seed_default_pansou_if_missing():
+    """Seed an initial search.json pointing to VOD_DEFAULT_PANSOU_URL if absent."""
+    cfg_path_raw = config._value("VOD_SEARCH_CONFIG")
+    pansou_raw = config._value("VOD_DEFAULT_PANSOU_URL")
+    if not cfg_path_raw or not pansou_raw:
+        return False
+    cfg_path = Path(cfg_path_raw)
+    if os.path.lexists(cfg_path):
+        return False
+    try:
+        base_url = _valid_base(pansou_raw)
+    except PluginConfigError:
+        return False
+    doc = {
+        "version": 1,
+        "nodes": [
+            {
+                "id": "pansou_local",
+                "name": "PanSou 聚合搜索",
+                "provider": "pansou",
+                "base": base_url,
+                "path": "/api/search",
+                "timeout": 4.5,
+                "enabled": True,
+            }
+        ],
+    }
+    cfg_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    get_registry().save(doc)
+    return True

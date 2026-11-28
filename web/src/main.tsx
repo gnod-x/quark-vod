@@ -56,10 +56,14 @@ if (docs instanceof HTMLAnchorElement) docs.href = BASE + '/docs';
 fetch(BASE + '/health', { cache: 'no-store', credentials: 'same-origin' })
   .then(async (response) => {
     if (!response.ok) throw new Error('health');
-    return await response.json() as { version?: string };
+    return await response.json() as { version?: string; needs_setup?: boolean };
   }).then((data) => {
     const version = typeof data.version === 'string' ? data.version : '';
-    health.value = { status: '服务在线' + (version ? ' · ' + version : ''), version };
+    health.value = {
+      status: '服务在线' + (version ? ' · ' + version : ''),
+      version,
+      needsSetup: Boolean(data.needs_setup),
+    };
     const footer = document.getElementById('footerVersion');
     if (footer) footer.textContent = 'Quark VOD' + (version ? ' ' + version : '');
-  }).catch(() => { health.value = { status: '服务未连接', version: '' }; });
+  }).catch(() => { health.value = { status: '服务未连接', version: '', needsSetup: false }; });

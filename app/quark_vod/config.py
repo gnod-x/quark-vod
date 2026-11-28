@@ -185,16 +185,88 @@ VOD_JELLYFIN_ENABLED = _boolean("VOD_JELLYFIN_ENABLED")
 VOD_MAINTENANCE_ENABLED = _boolean("VOD_MAINTENANCE_ENABLED")
 VOD_STARTUP_SCAN = _boolean("VOD_STARTUP_SCAN")
 VOD_STARTUP_WRITE_PROBE = _boolean("VOD_STARTUP_WRITE_PROBE")
+
+_ENV_RUNTIME_DEFAULTS = {
+    "openlist_api": OPENLIST_API,
+    "openlist_public": OPENLIST_PUBLIC,
+    "openlist_admin_user": OPENLIST_ADMIN_USER,
+    "openlist_admin_pass": OPENLIST_ADMIN_PASS,
+    "quark_mount": QUARK_MOUNT,
+    "quark_vod_root": QUARK_VOD_ROOT,
+    "quark_play_mount": QUARK_PLAY_MOUNT,
+    "quark_play_root": QUARK_PLAY_ROOT,
+    "pending_base_url": PENDING_BASE_URL,
+    "jellyfin_enabled": VOD_JELLYFIN_ENABLED,
+    "jellyfin_api_base": JELLYFIN2_API,
+    "jellyfin_public_url": _value("VOD_JELLYFIN_PUBLIC_URL"),
+    "jellyfin_api_key": _secret("JELLYFIN2_KEY"),
+    "tmdb_api_key": _secret("TMDB_API_KEY"),
+}
+
+
+def _runtime_module():
+    if not __package__:
+        return None
+    from . import runtime_settings
+
+    return runtime_settings
+
+
+def _saved_runtime_doc():
+    mod = _runtime_module()
+    if mod is None:
+        return None
+    try:
+        return mod.read_saved_readonly(DATA_DIR)
+    except Exception:
+        return "unavailable"
+
+
 def get_admin_token():
-    """Re-read explicit credentials so a mounted secret can rotate live."""
-    return _secret("VOD_ADMIN_TOKEN")
+    """Re-read explicit credentials first, then fall back to one-time bootstrapped token."""
+    explicit = _secret("VOD_ADMIN_TOKEN")
+    if explicit:
+        return explicit
+    mod = _runtime_module()
+    if mod is None or not os.path.lexists(os.path.join(os.path.abspath(DATA_DIR), "admin-token")):
+        return ""
+    return mod.read_bootstrapped_admin_token(DATA_DIR)
+
+
+def refresh_admin_token():
+    global VOD_ADMIN_TOKEN
+    VOD_ADMIN_TOKEN = get_admin_token()
+    return VOD_ADMIN_TOKEN
 
 
 VOD_ADMIN_TOKEN = get_admin_token()
 
 
 def get_jellyfin2_key():
+    saved = _saved_runtime_doc()
+    if saved == "unavailable":
+        return ""
+    if isinstance(saved, dict):
+        return saved.get("jellyfin_api_key", "")
     return _secret("JELLYFIN2_KEY")
+
+
+def get_tmdb_api_key():
+    saved = _saved_runtime_doc()
+    if saved == "unavailable":
+        return ""
+    if isinstance(saved, dict):
+        return saved.get("tmdb_api_key", "")
+    return _secret("TMDB_API_KEY")
+
+
+def get_jellyfin_public_url():
+    saved = _saved_runtime_doc()
+    if saved == "unavailable":
+        return ""
+    if isinstance(saved, dict):
+        return saved.get("jellyfin_public_url", "")
+    return _value("VOD_JELLYFIN_PUBLIC_URL")
 
 
 JELLYFIN2_KEY = get_jellyfin2_key()
@@ -373,3 +445,37 @@ if (len(QUARK_SCOUT_COOKIES) > 32 or
 QUARK_COOKIE_STATE_FILE = _path("QUARK_COOKIE_STATE_FILE", "", optional=True)
 QUARK_REQUEST_RATE = _number("QUARK_REQUEST_RATE", 3, 0.1, 20, float)
 QUARK_REQUEST_BURST = _number("QUARK_REQUEST_BURST", 5, 1, 32)
+
+
+def apply_runtime_settings():
+    """Apply saved DATA_DIR/runtime-settings.json in memory; strictly read-only."""
+    import sys
+
+    global OPENLIST_API, OPENLIST_PUBLIC, OPENLIST_ADMIN_USER, OPENLIST_ADMIN_PASS
+    global QUARK_MOUNT, QUARK_VOD_ROOT, QUARK_PLAY_MOUNT, QUARK_PLAY_ROOT, PENDING_BASE_URL
+    global VOD_JELLYFIN_ENABLED, JELLYFIN2_API, JELLYFIN2_KEY
+    saved = _saved_runtime_doc()
+    if saved == "unavailable":
+        print(f"[{SERVICE_NAME}] runtime-settings unavailable; keeping environment defaults", flush=True)
+        return False
+    source = saved if isinstance(saved, dict) else _ENV_RUNTIME_DEFAULTS
+    OPENLIST_API = source["openlist_api"]
+    OPENLIST_PUBLIC = source["openlist_public"]
+    OPENLIST_ADMIN_USER = source["openlist_admin_user"]
+    OPENLIST_ADMIN_PASS = source["openlist_admin_pass"]
+    QUARK_MOUNT = source["quark_mount"]
+    QUARK_VOD_ROOT = source["quark_vod_root"]
+    QUARK_PLAY_MOUNT = source["quark_play_mount"]
+    QUARK_PLAY_ROOT = source["quark_play_root"]
+    PENDING_BASE_URL = source["pending_base_url"]
+    VOD_JELLYFIN_ENABLED = bool(source["jellyfin_enabled"])
+    JELLYFIN2_API = source["jellyfin_api_base"]
+    JELLYFIN2_KEY = source["jellyfin_api_key"]
+    strm_mod = sys.modules.get("quark_vod.strm_manager")
+    if strm_mod is not None:
+        strm_mod.PENDING_PREFIX = f"{PENDING_BASE_URL}/pending"
+    return isinstance(saved, dict)
+
+
+if __package__ and os.path.lexists(os.path.join(os.path.abspath(DATA_DIR), "runtime-settings.json")):
+    apply_runtime_settings()

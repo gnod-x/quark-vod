@@ -1,91 +1,48 @@
-# Migrating existing hometheater installations
+# 迁移现有家庭影院（hometheater）部署
 
-This change supplies the 3.4.0a1 Web workbench. It does not automatically alter
-an existing host, cron table, Docker Compose project, media library or account.
-Validate the candidate in an isolated environment before a production switch.
+本版本提供 3.4.x Web 工作台，不会自动改动现有宿主机、cron 表、Docker Compose 项目、媒体库目录或账号凭据。正式切换生产前，应先在隔离环境中完成验证。
 
-## Prepare
+## 迁移准备
 
-1. Inventory the actual API package, image, host scripts, runtime environment,
-   scheduled jobs, wrapper mount and writable directories.
-2. Stop every old writer before any state-schema upgrade. Make and verify an
-   SQLite online backup, keeping the full WAL-aware database directory available.
-   The 3.3 workbench keeps state schema 3; upgrading from schema 2 still requires migration 3.
-3. Install the same candidate version for the API and worker. Provide an explicit
-   environment file or environment variables. Do not copy credentials into source,
-   public examples or build contexts.
-4. Map the existing data, library and Jellyfin paths explicitly. Preserve owners,
-   ACLs, resource limits, playback URLs and player-visible paths.
+1. 盘点当前实际运行的 API 安装包/镜像、宿主运维脚本、运行时环境文件、定时任务、Jellyfin wrapper 挂载路径及所有可写目录。
+2. 任何涉及状态数据库 schema 升级的操作前，必须先停止全部旧写入方；生成并校验一份 SQLite 在线备份，完整保留 WAL 相关文件。3.3/3.4 工作台保持 schema 3；从 schema 2 升级需执行 migration 3。
+3. API 与独立 Worker 必须安装同一候选版本，显式传入环境文件或环境变量；严禁把真实凭据复制到源码、公开示例或构建上下文中。
+4. 显式映射现有数据、媒体库与 Jellyfin 目录，保留文件属主、ACL、容器资源限额、播放地址与播放器可见路径。
 
-## Configuration
+## 配置说明
 
-The API and worker both accept `--env /absolute/private.env` and
-`--data-dir /absolute/runtime`. Paths and existing core configuration still come
-from the deployment environment; page settings own task schedules and AI routing.
-Run recovery commands in the worker's original PID namespace. A host CLI cannot
-infer that a Docker task has stopped merely because it cannot see its PID.
+API 与独立 Worker 均支持 `--env /绝对路径/private.env` 与 `--data-dir /绝对路径/runtime`。基础路径及接入凭据可由部署环境提供，或通过 WebUI「配置与集成」保存在 `DATA_DIR/runtime-settings.json`；任务计划与 AI 路由由「任务中心」持久化管理。恢复与状态核验命令必须在原 Worker 的 PID 命名空间内执行——宿主 CLI 不能因为看不见容器内 PID 就误判容器内任务已停止。
 
-Useful integration settings include:
+常用集成环境变量如下（基础连接与 TMDB/Jellyfin 设置也可直接在 WebUI 中维护）：
 
-| Variable | Purpose |
+| 变量 | 用途 |
 | --- | --- |
-| `VOD_DATA_DIR`, `VOD_LOG_DIR`, `VOD_CINEMA2_DIR` | Existing state, log and STRM locations |
-| `VOD_JELLYFIN_ENABLED`, `JELLYFIN2_API_BASE`, `JELLYFIN2_KEY_FILE`, `JELLYFIN2_DB` | Optional point-of-play library and protection integration |
-| `VOD_JELLYFIN_PUBLIC_URL` | Browser-reachable Jellyfin base URL for deep links |
-| `TMDB_API_KEY` or `TMDB_API_KEY_FILE` | Metadata discovery credential |
-| `OPENAI_API_KEY_FILE` | AI endpoint credential; the page never accepts this secret |
-| `VOD_HOST_TRADITIONAL_ENABLED` | Legacy compatibility setting; keep false. Web/worker auto_sync is retired |
-| `VOD_HOST_SOURCE_DIR`, `VOD_HOST_VIDEO_ROOT` | Explicit, narrowly mounted source roots for reviewed host adapters |
-| `VOD_HOST_JELLYFIN_CONFIG`, `VOD_HOST_JELLYFIN_DB`, `VOD_HOST_JELLYFIN_API` | Legacy source compatibility only; do not restore the retired instance |
-| `VOD_HOST_JELLYFIN2_CONFIG`, `VOD_HOST_JELLYFIN2_LOG_DIR`, `VOD_HOST_JELLYFIN2_METADATA_DIR` | Explicit point-of-play host paths |
-| `VOD_API_BASE` | API endpoint reachable from the worker; Compose uses `http://quark-vod:8099` |
-| `VOD_HOST_RSS_URL` | Explicit recommendation RSS feed; empty means unavailable |
-| `VOD_HOST_FFMPEG_BINARY`, `VOD_HOST_FFPROBE_BINARY` | Host task tools, resolved in the task runtime; default `ffmpeg`/`ffprobe` |
-| `VOD_HOST_RSS_OUTPUT_DIR` | Writable recommendation output, separate from installed UI resources |
+| `VOD_DATA_DIR`、`VOD_LOG_DIR`、`VOD_CINEMA2_DIR` | 既有状态、日志与 STRM 媒体库根目录 |
+| `VOD_JELLYFIN_ENABLED`、`JELLYFIN2_API_BASE`、`JELLYFIN2_KEY_FILE`、`JELLYFIN2_DB` | 可选即时保护与片库映射集成 |
+| `VOD_JELLYFIN_PUBLIC_URL` | 浏览器访问 Jellyfin 的跳转基址 |
+| `TMDB_API_KEY` 或 `TMDB_API_KEY_FILE` | TMDB 元数据刮削凭据 |
+| `OPENAI_API_KEY_FILE` | AI 接口凭据（Web 页面不直接接收/保存该密钥） |
+| `VOD_HOST_TRADITIONAL_ENABLED` | 旧实例兼容占位开关；保持 `false`，`auto_sync` 已永久退役 |
+| `VOD_HOST_SOURCE_DIR`、`VOD_HOST_VIDEO_ROOT` | 经审阅宿主机适配器使用的显式只读片源挂载根 |
+| `VOD_HOST_JELLYFIN_CONFIG`、`VOD_HOST_JELLYFIN_DB`、`VOD_HOST_JELLYFIN_API` | 仅作旧兼容参数参考；勿恢复已退役旧实例 |
+| `VOD_HOST_JELLYFIN2_CONFIG`、`VOD_HOST_JELLYFIN2_LOG_DIR`、`VOD_HOST_JELLYFIN2_METADATA_DIR` | 现役 Jellyfin2 显式宿主路径 |
+| `VOD_API_BASE` | Worker 访问 API 的地址；Compose 默认 `http://quark-vod:8099` |
+| `VOD_HOST_RSS_URL` | 推荐 RSS 订阅地址（留空即不启用） |
+| `VOD_HOST_FFMPEG_BINARY`、`VOD_HOST_FFPROBE_BINARY` | Worker 任务运行期使用的工具路径，默认 `ffmpeg`/`ffprobe` |
+| `VOD_HOST_RSS_OUTPUT_DIR` | 可写推荐输出目录，与前端静态资源隔离 |
 
-Consult `integrations/hometheater/paths.py` for the authoritative optional path
-settings. A container cannot use a host path merely because the path exists on
-the host: mount it into the correct container namespace. Files referenced by credential
-`*_FILE` variables must be mounted read-only and readable in both services.
-The optional Compose profile supplies a worker, not the library mounts and host
-tools required by every task. Configure reachable OpenList/Jellyfin endpoints,
-share writable STRM/metadata roots, and expose the full external SQLite directory
-including its WAL files read-only. Never mount the Docker
-socket merely to make an optional host tool available; run that integration on
-the host with explicit tooling when necessary.
+可选宿主路径权威定义见 `integrations/hometheater/paths.py`。宿主机目录不会自动对容器可见：需挂载至对应容器路径；`*_FILE` 指向的凭据文件须在 API 与 Worker 中均只读挂载并可读。公共 Compose 提供的 `worker` profile 不替用户猜测媒体库与宿主工具挂载；切勿仅为了方便运行工具就把 Docker socket 挂进通用容器，必要时在宿主机受控运行对应集成即可。
 
-## Cut over
+## 切换运行
 
-Keep all new tasks disabled while validating the page and configuration.
-Preserve paused schedules, especially ai_night_worker. Do not translate or enable
-retired auto_sync. Explicit manual_run executes once without enabling a schedule;
-review each remaining old cron before any separately approved scheduling cutover. Use exactly one scheduler owner per
-data directory. Use the persistent `quark-vod jobs worker --execute` for scheduled
-and web-queued work. `worker --once` is for isolated checks: it holds the worker
-lock while consuming one task, so a long task would block later cron invocations
-from checking their schedules. Do not use a minute cron loop around `--once`.
+1. 验证网页与基础配置期间，先保持全部新调度任务关闭；保留原本暂停的任务（尤其是 `ai_night_worker`），不要恢复已退役的 `auto_sync`。明确提交 `manual_run` 只单次执行而不启用计划。
+2. 每个数据目录只能有一个调度持有者：使用常驻进程 `quark-vod jobs worker --execute` 负责定时与网页排队任务。`worker --once` 仅用于隔离单次检查，它会在任务期间持有 worker 锁，若任务耗时较长会阻塞后续调度检查，切勿用每分钟 cron 循环调用 `worker --once`。
+3. 按配置路径保留断点、核心状态库、AI 缓存与已有片头片尾规则。使用 `python -m quark_vod.integrations.jellyfin --output /path/to/wrappers` 导出播放 wrapper 脚本并挂载进 Jellyfin 容器配置编码器路径；第三方 `ffmpeg`、`ffprobe`、`jq`、`curl`、`timeout` 须在 Jellyfin 运行环境内独立存在（通过 `FFMPEG_BINARY`、`FFPROBE_BINARY`、`FFPROBE_JQ`、`VOD_CURL_BINARY` 指定）。
+4. 逐项核验配置重载、队列执行、锁冲突处理、优雅停止、已有 STRM 播放与一次受控转存；定时自然触发、整片解码、消息投递与用户终端播放须分别实测，不以合成 fixture 替代。
 
-Preserve useful checkpoints, the existing core state, AI cache and explicit skip
-rules through their configured data paths. Install wrapper source with
-`python -m quark_vod.integrations.jellyfin --output /path/to/wrappers`, then mount
-that directory into Jellyfin and set the encoder path. Third-party FFmpeg, jq,
-curl and timeout must be installed separately in the Jellyfin runtime.
-The wrapper's `FFMPEG_BINARY` and `FFPROBE_BINARY` select those upstream binaries;
-`FFPROBE_JQ` and `VOD_CURL_BINARY` select jq and curl. Set these in Jellyfin's
-runtime, separately from the worker's `VOD_HOST_*` probe/tool settings.
+## 回滚方案
 
-Validate configuration reload, queue execution, lock conflicts, process shutdown,
-existing STRM playback and one controlled new save. Natural timer execution,
-complete media decoding, notifications and actual client playback are separate
-acceptance steps. Do not infer them from fixture tests.
-
-## Roll back
-
-Stop the new worker before returning to old scripts or schedules. Restore only
-the affected code, image, wrapper and scheduler configuration. Retain the current
-state and later user activity. An old complete database must not overwrite saves,
-watch history or notification settings made after the backup. Review version and
-schema compatibility before restoring a database.
+切回旧脚本或旧调度前先停止新 Worker，只还原受影响的代码、镜像、wrapper 与调度配置；**保留现有状态数据库与切换后的用户活动记录**，绝不能用升级前旧完整备份直接覆盖新近产生的转存记录、观看进度或通知配置；恢复前先核对版本与 SQLite schema 兼容性。
 
 ## WebUI V2 资源与设置迁移
 

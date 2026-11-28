@@ -3,6 +3,7 @@ import { useDirty, usePageScope } from '../../core/hooks';
 import { confirmDialog } from '../../state/dialog';
 import { notify } from '../../state/feedback';
 import { LocalNotice, PageHeading, errorMessage, isAbort, type NoticeState } from './pageSupport';
+import { RuntimeSetupSection } from './RuntimeSetupSection';
 const linkFields = [
   ['jellyfin_href',
     'Jellyfin 播放入口'],
@@ -69,13 +70,14 @@ export default function ConfigurationPage() {
   const [config, setConfig] = useState<ConfigurationResponse | null>(null);
   const [draft, setDraft] = useState<Draft>(blank);
   const [baseline, setBaseline] = useState('');
+  const [runtimeDirty, setRuntimeDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<NoticeState>({
       text: '正在读取集成设置…'
     });
   const dirty = Boolean(config) && JSON.stringify(input(draft)) !== baseline;
   useDirty('configuration',
-    dirty);
+    dirty || runtimeDirty);
   function update(key: keyof Draft,
     value: string) {
     setDraft(current => ({
@@ -175,16 +177,19 @@ export default function ConfigurationPage() {
     },
     []);
   return <div class="stack">
-  <PageHeading title="订阅与集成" actions={
+  <PageHeading title="配置与集成" actions={
     <button id="configurationReload" disabled={
       busy
     }
     onClick={
       () => void load(true)
     }
-    >重新读取</button>
+    >重新读取订阅设置</button>
   }
-  >订阅、消息接收范围和同源服务入口统一保存。凭据继续由服务端显式配置。</PageHeading>
+  >在网页中完成基础连接、账号凭据与可选影院集成配置。</PageHeading>
+  <RuntimeSetupSection onDirtyChange={setRuntimeDirty} />
+  <section class="section stack">
+  <h2>订阅、通知白名单与同源入口</h2>
   <LocalNotice id="configurationMessage" value={
     notice
   }
@@ -294,5 +299,6 @@ export default function ConfigurationPage() {
   </div>
   </fieldset>
   </form>
+  </section>
   </div>;
 }

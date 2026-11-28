@@ -1,6 +1,6 @@
 # Quark-VOD 开发契约
 
-本仓库为 3.4.0a2 WebUI V2 开发候选（新增搜索侧车活性与自动保鲜状态只读展示），SQLite schema 保持 3。版本、隔离验收和本机部署状态分别记录；实际完成情况见 `docs/web-ui-acceptance.md`。可移植默认值与合成 fixture 不得混入宿主配置。
+本仓库为 Quark-VOD 3.4.0（WebUI V2、首启初始化/运行时设置热生效、搜索侧车活性与保鲜状态只读展示），SQLite schema 保持 3。版本、隔离验收和本机部署状态分别记录；实际完成情况见 `docs/web-ui-acceptance.md`。可移植默认值与合成 fixture 不得混入宿主配置。
 
 ## 职责与事实来源
 
@@ -20,7 +20,7 @@
 
 ## 业务与数据保护
 
-管理 API 统一 Bearer 鉴权。所有自动任务、AI、Jellyfin 和破坏性维护均为显式 opt-in；`auto_sync` 已退役，人工单次运行不改变计划。模型 endpoint、主备模型、推理设置和任务设置是 revisioned 数据，凭据继续来自显式环境/文件，改变仅作用于下次任务快照。
+管理 API 统一 Bearer 鉴权。支持未设环境变量令牌时通过 `/api/setup/admin-token` 在 WebUI 完成一次性初始化（写为 `0600` 文件 `DATA_DIR/admin-token` 后永久锁定 409）。OpenList、夸克挂载、Cookie、TMDB 与 Jellyfin 基础接入可通过 `/api/admin/runtime-settings` 写入 `0600` 文件 `DATA_DIR/runtime-settings.json` 并热生效，密钥保持只写不回显；`compose.all-in-one.yml` 通过 `VOD_DEFAULT_PANSOU_URL` 为空配置首次启动自动写入默认 PanSou 节点。所有自动任务、AI、Jellyfin 和破坏性维护仍默认为显式 opt-in；`auto_sync` 已退役，人工单次运行不改变计划。模型 endpoint、主备模型、推理设置和任务设置是 revisioned 数据，凭据继续来自显式环境/文件，改变仅作用于下次任务快照。
 
 工作台预检冻结服务端登记身份；浏览器不得提交任意路径、URL 或命令。作品/季集/参数变化立即作废旧预检；执行仍提交冻结 `preview_id`、revision、幂等 key，并由服务端再次核验。
 

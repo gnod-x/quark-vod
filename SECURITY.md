@@ -1,136 +1,69 @@
-# Security boundaries
+# 安全边界
 
-Quark-VOD is a single-process playback service with optional Quark, OpenList,
-Jellyfin and search-provider integrations. The service is intended to run on a
-trusted home network, behind a firewall or VPN, or behind an authenticated
-gateway. Its management token protects operator APIs; it does not turn playback
-URLs into a multi-user authentication system.
+Quark-VOD 是单进程点播服务，可按需接入夸克网盘、OpenList、Jellyfin 与搜索源。服务面向受信任的家庭内网、防火墙/VPN 之后或带认证的反向代理网关运行。管理员令牌用于保护运维管理接口，不构成多用户播放认证体系。
 
-## Authentication and network access
+## 认证范围与首次初始化
 
-The management Bearer token is supplied through `VOD_ADMIN_TOKEN` or
-`VOD_ADMIN_TOKEN_FILE`. It protects every `/api/admin/*` route and the following
-core routes:
+管理员 Bearer 令牌可通过环境变量 `VOD_ADMIN_TOKEN`、`VOD_ADMIN_TOKEN_FILE`，或在首次启动后通过 WebUI 引导初始化（以 `0600` 权限持久化到 `DATA_DIR/admin-token`）。它保护全部 `/api/admin/*` 接口以及以下核心接口：
 
 - `/stats`
 - `/capability`
 - `/preheat`
 
-When no token is configured, those routes return `503` with
-`admin_not_configured`. A missing, malformed or incorrect Bearer token returns
-`401`. Authentication is checked before the protected handler runs.
+当服务端尚未配置任何管理员令牌时：
 
-The following built-in routes are intentionally reachable without that token:
+- 受保护的管理与统计接口返回 `503`（`admin_not_configured`）。
+- 仅 `GET /api/setup/status` 与 `POST /api/setup/admin-token` 开放一次初始化设置：令牌须为 16 至 256 个非空白、非控制字符；持久化成功后或通过环境变量已存在令牌时，任何后续初始化请求均永久返回 `409`（`admin_already_configured`）。
+- 令牌缺失、格式错误或不匹配时返回 `401`，在路由处理函数执行前即拦截。
 
-- `/health`, `/` and `/admin`
-- `/docs`, `/redoc`, `/openapi.json` and `/docs/oauth2-redirect`
-- `/play`, `/pending`, `/media/{transfer_id}` and `/clean`
+以下内置路由按设计无需 Bearer 令牌即可访问：
 
-The documentation and schema routes expose the API shape, but they do not make
-the management handlers unauthenticated. The `/admin` page is a UI shell; its
-management API calls still require the Bearer token. The playback routes can
-expose saved media to any client that can reach the listener, and `/play` may
-start the configured search and transfer workflow. The `v` query value used by
-`/media/{transfer_id}` identifies a source version; it is not an access
-credential. Keep the listener private or restrict it with a firewall, VPN or
-authenticated reverse proxy. Use TLS when credentials or playback requests
-cross an untrusted network.
+- `/health`、`/`、`/admin` 与 `/admin-assets/*`
+- `/api/setup/status` 与 `/api/setup/admin-token`（仅未配置管理员令牌时允许写入一次）
+- `/docs`、`/redoc`、`/openapi.json` 与 `/docs/oauth2-redirect`
+- `/play`、`/pending`、`/media/{transfer_id}` 与 `/clean`
 
-## Signed URLs and access logs
+接口文档与 schema 路由仅暴露接口定义，不会绕过管理鉴权；`/admin` 页面本身为静态外壳，所有管理动作均需浏览器内存中的 Bearer 令牌。播放路由会向能访问监听端口的客户端提供已转存媒体，且 `/play` 可能触发已配置的搜源与转存流程；`/media/{transfer_id}` 中的 `v` 参数用于标识片源版本，不是访问凭据。请勿将监听端口直接暴露到公网，跨不可信网络访问时请配合防火墙、VPN、TLS 及反代访问控制。
 
-`/clean` receives the upstream OpenList URL in a query parameter. That URL may
-contain a short-lived signature. The supported `quark-vod` and compatibility
-server entry points disable Uvicorn access logging, and the stream-cleaning log
-message omits the source and generated URLs. A reverse proxy, container runtime,
-custom Uvicorn invocation or request tracing middleware can still log the full
-request target. Treat access logs as sensitive, disable or redact query strings
-for `/clean`, restrict log readers and use a short retention period.
+## 签名链接与访问日志
 
-Do not put Quark cookies, OpenList credentials, Jellyfin keys, management tokens
-or signed media URLs in source control, issue reports, screenshots, shared chat,
-or test fixtures. The management page keeps the entered token in page memory;
-playback endpoints remain separately unauthenticated.
+`/clean` 会通过查询参数接收上游 OpenList 下载地址（其中可能包含短期签名）。默认 `quark-vod` 与兼容入口已关闭 Uvicorn 访问日志，流清理日志也不会打印来源或生成后的 URL。但前端反向代理、容器运行时、自定义 Uvicorn 启动方式或链路追踪中间件仍可能记录完整请求路径。请将访问日志视为敏感信息，对 `/clean` 禁用或脱敏查询参数，并控制日志读取权限与保留周期。
 
-## The `/clean` proxy
+切勿将夸克 Cookie、OpenList 密码、Jellyfin 密钥、TMDB 密钥、管理员令牌、带签名媒体 URL 或数据库转存暴露至源码库、Issue、截图或测试样本。WebUI 仅将管理员令牌保留在页面内存，不写入浏览器存储或 Cookie。
 
-`/clean` is an unauthenticated streaming proxy, not an arbitrary URL fetcher.
-The first request must use the configured `OPENLIST_PUBLIC` or `OPENLIST_API`
-origin and a `/d/` download path under that origin. Dot-segments, encoded
-path traversal, credentials in the URL and fragments are rejected. A configured
-OpenList origin is an operator trust decision and may be a local or private
-address.
+## `/clean` 流式清理代理边界
 
-Redirects from a configured origin remain restricted to its download paths.
-Redirects to another origin are accepted only when every DNS result is globally
-routable. The transport pins a checked address for the connection, preserves the
-original TLS hostname for certificate validation and disables environment proxy
-settings. A reachable client can still consume upstream and local bandwidth, so
-network access to this route must be restricted.
+`/clean` 是受限的媒体流清理代理，而非通用 HTTP 抓取器：
 
-The cleaner forwards only selected `User-Agent` and `Accept` headers. It does
-not forward a caller's `Cookie` or `Authorization` header. It translates one
-byte range at a time and reads the body lazily in chunks of at most 128 KiB.
-There is no total media-size limit in this proxy; use network and upstream
-limits appropriate for the deployment. The 2 MiB response limit used by some
-search and coordination requests does not apply to media streaming.
+- 首次请求的目标 Origin 必须匹配已配置的 `OPENLIST_PUBLIC` 或 `OPENLIST_API`，且路径位于 `/d/` 下载前缀下；拒绝 `.` / `..` 路径遍历、编码穿越、内嵌凭据或 fragment。可信管理员配置的 OpenList Origin 允许位于内网地址。
+- 来自已配置 Origin 的重定向仍受 `/d/` 下载路径限制；跳转到第三方外部域名时，要求全部 DNS 解析结果均为公网可路由地址（拒绝私网/回环/保留网段），连接会固定已校验 IP，保持原始 TLS 域名校验，并禁用环境变量代理，防止 DNS 重绑定或 SSRF。
+- 仅转发必要的 `User-Agent` 与 `Accept` 请求头，绝不向外部跳转或上游转发调用方的 `Cookie` 或 `Authorization`。
+- 逐次仅处理单个字节区间（Range），以不超过 128 KiB 的流式分块读取，不将整部影片缓存在内存中。请结合网络与带宽限制保护播放端口。
 
-## Search providers and integrations
+## 搜索提供方与可选集成
 
-JSON search configuration selects installed providers and supplies their HTTP
-destinations. A configured destination can intentionally be a local or private-
-network service; this is an administrator-authorized network boundary, not a
-general SSRF protection layer. Only trusted administrators should edit the
-configuration, and destinations should be reviewed for the service host.
+JSON 搜索配置指定已安装提供方及其 HTTP 端点。允许可信管理员配置本地或内网盘搜服务地址（如 Compose 内的 PanSou 容器）；仅应允许可信管理员修改搜索配置并定期审阅节点地址。
 
-Python providers loaded through the `quark_vod.search` entry point execute in the
-service process when explicitly enabled by `VOD_SEARCH_PLUGINS`. They are trusted
-code, not a sandbox: they can use the service account's filesystem, network and
-credentials. Install providers only from sources trusted with those privileges.
-Changing JSON nodes can be reloaded; installing or updating provider code
-requires a process restart.
+通过 `VOD_SEARCH_PLUGINS` 显式允许的 `quark_vod.search` Python entry point 会在服务进程内执行，不属于沙箱隔离代码（可访问进程文件系统、网络与凭据），请只安装来源可信的扩展包。修改 JSON 节点支持热重载，安装或更新 Python 插件代码需要重启进程。
 
-Quark/OpenList saving is the current storage integration. Jellyfin integration,
-AI filename assistance, startup write probes, background self-healing and
-destructive maintenance are explicit options and are disabled by default in a
-standalone installation.
+默认独立安装模式不启用 Jellyfin 集成、AI 名称辅助、启动写探测、后台自愈与破坏性清理维护。
 
-## Maintenance and deletion
+## 维护与云盘删除保护
 
-Destructive maintenance must be explicitly enabled and uses the configured
-protection integration. All maintenance mutations use the maintenance lock and
-fail closed when a required protection or remote-enumeration check is missing,
-unreadable, structurally invalid or incomplete. Individual jobs then apply their
-relevant checks, such as
-Jellyfin sessions and user state, pinned/recent access, or metadata references,
-before changing anything. The OpenList remove call delegates deletion semantics
-to that backend; Quark-VOD does not assume that a removed object is recoverable
-or placed in a recycle bin.
+所有破坏性维护均需显式启用开关并接入 Jellyfin 保护核验：
 
-Quota eviction treats favorites, unfinished Jellyfin playback, explicit user
-pins, and playback during the last six hours as protected. Completed watch
-history and automatic preheat/import/playback markers do not create permanent
-exemptions. Eligible items are evicted least-recently-used first from
-`playback_access`, with legacy `plays` timestamps as a fallback; items with no
-access history come first, and larger items break timestamp ties.
+- 所有维护变更均获取共享互斥锁，若必需的播放保护或远端枚举检查缺失、不可读、结构异常或不完整，立即按 Fail-Closed 原则终止。
+- 实际修改或删除前，按具体任务核查 Jellyfin 播放会话、收藏状态、未完播进度、显式置顶、近期访问 grace 期以及元数据引用。
+- OpenList 删除行为由远端驱动语义决定，Quark-VOD 不假定删除对象必然进入回收站或可恢复。
+- 配额清理按 `playback_access`（回退至历史 `plays`）执行 LRU 淘汰：无访问记录优先淘汰，同时间较大目录优先。
 
-## Secret storage
+## 私密状态与凭据保存
 
-Prefer private environment files or explicitly mounted secret files. Keep those
-files outside source control and limit their permissions at deployment time;
-when both a normal variable and its `_FILE` form are set, the normal variable
-takes precedence, so avoid ambiguous configurations. The application reads
-secret-file values but does not change permissions on an arbitrary externally
-mounted input file. Its Quark Cookie override is written with mode `0600` and a
-`0700` parent directory; missing application data/log directories are created
-with restrictive modes, while existing directory modes are left to the
-operator.
+优先通过私密环境文件、`*_FILE` 只读凭据挂载或在认证后的 WebUI 中保存配置：
 
-## Vulnerability reports
+- 切勿将凭据文件纳入版本控制，并限制宿主访问权限；同一变量同时存在普通变量与 `*_FILE` 时普通变量优先，请勿混用造成歧义。
+- 通过 WebUI 保存的私密文件（`DATA_DIR/admin-token`、`DATA_DIR/quark_cookie.txt`、`DATA_DIR/runtime-settings.json`、`DATA_DIR/notification-settings.json`）均通过目录文件描述符防符号链接遍历（`O_NOFOLLOW`）、互斥文件锁、`0600` 权限与 `os.replace` + `fsync` 原子写入，只写接口绝不在公开响应中回显秘密值。
 
-Please report suspected vulnerabilities privately through the repository
-maintainer's security contact or the repository's private vulnerability-reporting
-channel when one is available. Do not publish a reproduction, credentials,
-private share links, signed media URLs, database dumps or personal media in a
-public issue. If no private channel is visible, open an issue containing only a
-request for a private contact method and no technical details; move the report
-to that channel once provided.
+## 漏洞报告
+
+如发现疑似安全漏洞，请通过仓库维护者私密联系方式或 GitHub Private Vulnerability Reporting 渠道私下反馈。切勿在公开 Issue 中披露漏洞复现详情、Cookie、密码、私有分享链接、签名媒体地址或数据库副本。

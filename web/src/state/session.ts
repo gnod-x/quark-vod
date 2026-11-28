@@ -26,7 +26,7 @@ export const authenticated = signal(false);
 export const sessionEpoch = signal(0);
 export const connecting = signal(false);
 export const backgroundJob = signal<{ id: string; title: string; status?: string } | null>(null);
-export const health = signal({ status: '正在检查服务', version: '' });
+export const health = signal({ status: '正在检查服务', version: '', needsSetup: false });
 export type Theme = 'light' | 'dark';
 export const theme = signal<Theme>(
   typeof matchMedia !== 'undefined' && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',

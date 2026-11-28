@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/preact';
-import { backgroundJob, session } from '../src/state/session';
+import { backgroundJob, health, session } from '../src/state/session';
+import { ConnectScreen } from '../src/components/ConnectScreen';
 import ConfigurationPage from '../src/pages/settings/ConfigurationPage';
 import NotificationsPage,
 {
@@ -24,7 +25,8 @@ vi.mock('../src/core/http',
     }));
 vi.mock('../src/state/dialog',
   () => ({
-      confirmDialog: confirm
+      confirmDialog: confirm,
+      cancelDialogs: vi.fn()
     }));
 vi.mock('../src/state/router',
   () => ({
@@ -51,6 +53,36 @@ const configuration = {
     danmaku_href: ''
   },
   secrets: {
+  }
+};
+const runtimeConfiguration = {
+  revision: 1,
+  source: 'environment',
+  openlist_api: 'http://openlist:5244',
+  openlist_public: 'http://127.0.0.1:5244',
+  openlist_admin_user: 'admin',
+  quark_mount: '/夸克网盘',
+  quark_play_mount: '/夸克',
+  quark_vod_root: '/夸克网盘/点播',
+  quark_play_root: '/夸克/点播',
+  pending_base_url: 'http://127.0.0.1:8099',
+  jellyfin_enabled: false,
+  jellyfin_api_base: 'http://127.0.0.1:8097',
+  jellyfin_public_url: '',
+  secrets: {
+    openlist_pass_configured: false,
+    quark_cookie_configured: false,
+    tmdb_key_configured: false,
+    jellyfin_key_configured: false
+  },
+  readiness: {
+    openlist_configured: false,
+    quark_cookie_configured: false,
+    search_sources_configured: false,
+    search_enabled_count: 0,
+    tmdb_configured: false,
+    jellyfin_configured: false,
+    core_ready: false
   }
 };
 const notification = {
@@ -108,6 +140,7 @@ beforeEach(() => {
     confirm.mockReset();
     confirm.mockResolvedValue(true);
     backgroundJob.value = null;
+    health.value = { status: '服务在线', version: '3.4.0', needsSetup: false };
     session.disconnect();
     vi.spyOn(HTMLMediaElement.prototype,
       'play').mockResolvedValue();
@@ -117,6 +150,10 @@ beforeEach(() => {
     vi.spyOn(HTMLMediaElement.prototype,
       'load').mockImplementation(() => {
       });
+  });
+afterEach(() => {
+    vi.unstubAllGlobals();
+    health.value = { status: '服务在线', version: '3.4.0', needsSetup: false };
   });
 describe('通知与设置版本保护',
   () => {
@@ -146,8 +183,9 @@ describe('通知与设置版本保护',
       });
     it('集成设置提交读取revision，409保留输入且不重新读取覆盖',
       async () => {
-        request.mockImplementation(async (_path: string,
+        request.mockImplementation(async (path: string,
             options?: RequestInit) => {
+            if (path === '/api/admin/runtime-settings') return runtimeConfiguration;
             if (options?.method === 'PUT') throw new Error('版本冲突');
             return configuration;
           });
@@ -162,11 +200,75 @@ describe('通知与设置版本保护',
         fireEvent.submit(document.querySelector('#configurationForm')!);
         await screen.findByText(/当前输入已保留/);
         expect((rss as HTMLInputElement).value).toBe('https://new.invalid/rss');
-        const put = request.mock.calls.find(([,
-              options]) => options?.method === 'PUT');
+        const put = request.mock.calls.find(([path,
+              options]) => path === '/api/admin/workbench/settings' && options?.method === 'PUT');
         expect(JSON.parse(String(put?.[1]?.body)).revision).toBe(2);
-        expect(request.mock.calls.filter(([,
-                options]) => !options?.method).length).toBe(1);
+        expect(request.mock.calls.filter(([path,
+                options]) => path === '/api/admin/workbench/settings' && !options?.method).length).toBe(1);
+      });
+    it('基础运行时配置保存携带revision并清空只写密钥，409保留输入',
+      async () => {
+        let conflict = true;
+        request.mockImplementation(async (path: string, options?: RequestInit) => {
+          if (path === '/api/admin/workbench/settings') return configuration;
+          if (path === '/api/admin/runtime-settings' && options?.method === 'PUT') {
+            if (conflict) throw new Error('基础连接配置已被其他会话更新');
+            return {
+              ...runtimeConfiguration,
+              revision: 2,
+              source: 'server',
+              secrets: { ...runtimeConfiguration.secrets, openlist_pass_configured: true },
+              readiness: { ...runtimeConfiguration.readiness, openlist_configured: true }
+            };
+          }
+          if (path === '/api/admin/runtime-settings/test') {
+            return {
+              ok: true,
+              openlist: { ok: true, detail: '登录正常' },
+              quark: { ok: true, detail: '有效' },
+              jellyfin: { enabled: false, ok: true, detail: '未启用' },
+              search: { ok: true, enabled_count: 1, detail: '已启用 1 个搜索节点' }
+            };
+          }
+          if (path === '/api/admin/cookie') {
+            return { cookie_alive: true, cookie_status: 'ok' };
+          }
+          return runtimeConfiguration;
+        });
+        render(<ConfigurationPage />);
+        const passInput = await screen.findByLabelText(/OpenList 管理员密码/) as HTMLInputElement;
+        fireEvent.input(passInput, { target: { value: 'synthetic-pass-only' } });
+        fireEvent.submit(document.querySelector('#runtimeConfigForm')!);
+        await waitFor(() => expect(document.querySelector('#runtimeMessage')?.textContent).toContain('当前输入已保留'));
+        expect(passInput.value).toBe('synthetic-pass-only');
+        conflict = false;
+        fireEvent.submit(document.querySelector('#runtimeConfigForm')!);
+        await waitFor(() => expect(document.querySelector('#runtimeMessage')?.textContent).toContain('新输入密钥已清空'));
+        expect(passInput.value).toBe('');
+        fireEvent.click(document.querySelector('#runtimeTest')!);
+        await waitFor(() => expect(document.querySelector('#runtimeTestResult')?.textContent).toContain('登录正常'));
+        const cookieInput = document.querySelector<HTMLTextAreaElement>('#rt-cookie')!;
+        fireEvent.input(cookieInput, { target: { value: 'synthetic-cookie-val' } });
+        fireEvent.submit(document.querySelector('#runtimeCookieForm')!);
+        await waitFor(() => expect(document.querySelector('#runtimeMessage')?.textContent).toContain('验证有效'));
+        expect(cookieInput.value).toBe('');
+      });
+    it('首次未配置令牌时展示初始化向导并完成后进入配置页',
+      async () => {
+        const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+        vi.stubGlobal('fetch', fetchMock);
+        request.mockImplementation(async () => ({}));
+        health.value = { status: '服务在线 · 3.4.0', version: '3.4.0', needsSetup: true };
+        render(<ConnectScreen />);
+        expect(document.querySelector('#tokenConfirm')).not.toBeNull();
+        fireEvent.click(document.querySelector('#setupGenerateToken')!);
+        const tok = (document.querySelector('#token') as HTMLInputElement).value;
+        expect(tok.length).toBeGreaterThanOrEqual(32);
+        fireEvent.submit(document.querySelector('#connect')!);
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(request).toHaveBeenCalledWith('/api/admin/overview'));
+        expect((document.querySelector('#token') as HTMLInputElement).value).toBe('');
+        expect(health.value.needsSetup).toBe(false);
       });
     it('通知只写token不回填；冲突保留新输入，保存成功后清空',
       async () => {

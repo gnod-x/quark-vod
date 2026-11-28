@@ -81,6 +81,18 @@ def get_transfer():
         return _transfer
 
 
+def reset_clients():
+    """Drop cached OpenList/transfer clients and ready URLs after runtime settings change."""
+    global _ol, _ol_err, _ol_retry_at, _transfer
+    with _client_lock:
+        _ol = None
+        _ol_err = ''
+        _ol_retry_at = 0.0
+        _transfer = None
+    with _ready_lock:
+        _ready_results.clear()
+
+
 def _direct_url(remote_path):
     return config.OPENLIST_PUBLIC + '/d' + urllib.parse.quote(config.play_path(remote_path))
 

@@ -1,0 +1,223 @@
+"""Tests for first-boot admin token bootstrap, WebUI runtime settings, PanSou seed, and user resolution."""
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+BOOT = tempfile.TemporaryDirectory(prefix="vod-runtime-boot-")
+SEARCH_CFG = Path(BOOT.name) / "search.json"
+SEARCH_CFG.write_text(json.dumps({"version": 1, "nodes": []}), encoding="utf-8")
+
+for key in tuple(os.environ):
+    if key.startswith(("VOD_", "QUARK_", "OPENLIST_", "JELLYFIN", "AI_PARSE_", "SELFHEAL_", "TMDB_")):
+        os.environ.pop(key, None)
+
+os.environ.update(
+    VOD_BASE_DIR=BOOT.name,
+    VOD_DATA_DIR=BOOT.name + "/data",
+    VOD_SEARCH_CONFIG=str(SEARCH_CFG),
+    VOD_STARTUP_SCAN="0",
+    VOD_STARTUP_WRITE_PROBE="0",
+    SELFHEAL_ENABLED="0",
+    VOD_MAINTENANCE_ENABLED="0",
+    VOD_JELLYFIN_ENABLED="0",
+    AI_PARSE_ENABLED="0",
+)
+sys.path.insert(0, str(ROOT / "app"))
+
+from fastapi.testclient import TestClient  # noqa: E402
+import main  # noqa: E402
+from quark_vod import config, db, runtime_settings, search_plugins, strm_manager  # noqa: E402
+from quark_vod.integrations.hometheater import people_manager  # noqa: E402
+
+
+class RuntimeSettingsTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="vod-runtime-case-")
+        self.root = Path(self.temp.name)
+        self.data_dir = self.root / "data"
+        self.stack = ExitStack()
+        self.stack.enter_context(patch.object(config, "DATA_DIR", str(self.data_dir)))
+        self.stack.enter_context(patch.object(config, "STATE_DB", str(self.data_dir / "state.db")))
+        self.stack.enter_context(patch.object(config, "COOKIE_OVERRIDE_FILE", str(self.data_dir / "quark_cookie.txt")))
+        self.stack.enter_context(patch.object(config, "_ENV_FILE_VALUES", {}))
+        self.stack.enter_context(
+            patch.dict(
+                os.environ,
+                {
+                    "VOD_BASE_DIR": str(self.root),
+                    "VOD_DATA_DIR": str(self.data_dir),
+                    "VOD_STARTUP_SCAN": "0",
+                    "VOD_STARTUP_WRITE_PROBE": "0",
+                    "SELFHEAL_ENABLED": "0",
+                    "VOD_JELLYFIN_ENABLED": "0",
+                    "AI_PARSE_ENABLED": "0",
+                },
+                clear=True,
+            )
+        )
+        config.apply_runtime_settings()
+        self.client = TestClient(main.app)
+
+    def tearDown(self):
+        self.client.close()
+        db.close()
+        config.apply_runtime_settings()
+        self.stack.close()
+        self.temp.cleanup()
+
+    def test_first_boot_admin_token_bootstrap_locks_permanently(self):
+        self.assertEqual(self.client.get("/api/setup/status").json(), {"needs_setup": True})
+        self.assertTrue(self.client.get("/health").json()["needs_setup"])
+        self.assertFalse(self.data_dir.exists())
+
+        bad = self.client.post("/api/setup/admin-token", json={"token": "short"})
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(bad.json()["code"], "invalid_admin_token")
+
+        good_token = "synthetic-first-boot-token-1234"
+        ok = self.client.post("/api/setup/admin-token", json={"token": good_token})
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(ok.json(), {"ok": True})
+        self.assertEqual((self.data_dir / "admin-token").stat().st_mode & 0o777, 0o600)
+        self.assertFalse(self.client.get("/health").json()["needs_setup"])
+        self.assertEqual(self.client.get("/api/setup/status").json(), {"needs_setup": False})
+
+        auth = {"Authorization": f"Bearer {good_token}"}
+        self.assertEqual(self.client.get("/api/admin/runtime-settings", headers=auth).status_code, 200)
+
+        again = self.client.post("/api/setup/admin-token", json={"token": "another-long-token-5678"})
+        self.assertEqual(again.status_code, 409)
+        self.assertEqual(again.json()["code"], "admin_already_configured")
+
+    def test_env_admin_token_disables_setup_endpoint(self):
+        with patch.dict(os.environ, {"VOD_ADMIN_TOKEN": "env-configured-token-value"}):
+            self.assertEqual(self.client.get("/api/setup/status").json(), {"needs_setup": False})
+            resp = self.client.post("/api/setup/admin-token", json={"token": "override-attempt-token"})
+            self.assertEqual(resp.status_code, 409)
+            self.assertEqual(resp.json()["code"], "admin_already_configured")
+            self.assertFalse((self.data_dir / "admin-token").exists())
+
+    def test_runtime_settings_write_only_secrets_cas_and_hot_reload(self):
+        self.client.post("/api/setup/admin-token", json={"token": "runtime-admin-token-9999"})
+        auth = {"Authorization": "Bearer runtime-admin-token-9999"}
+
+        unauth = self.client.get("/api/admin/runtime-settings")
+        self.assertEqual(unauth.status_code, 401)
+
+        initial = self.client.get("/api/admin/runtime-settings", headers=auth).json()
+        self.assertEqual(initial["revision"], 0)
+        self.assertEqual(initial["source"], "environment")
+        self.assertFalse(initial["secrets"]["openlist_pass_configured"])
+        self.assertFalse(initial["readiness"]["core_ready"])
+
+        payload = {
+            "revision": 0,
+            "openlist_api": "http://127.0.0.1:15244",
+            "openlist_public": "http://192.0.2.10:5244",
+            "openlist_admin_user": "mediaadmin",
+            "openlist_admin_pass": "synthetic-openlist-pass",
+            "quark_mount": "/云盘",
+            "quark_play_mount": "/云盘播放",
+            "quark_vod_root": "",
+            "quark_play_root": "",
+            "pending_base_url": "http://192.0.2.10:8099",
+            "tmdb_api_key": "synthetic-tmdb-key",
+            "jellyfin_enabled": True,
+            "jellyfin_api_base": "http://127.0.0.1:18096",
+            "jellyfin_public_url": "http://192.0.2.10:8096",
+            "jellyfin_api_key": "synthetic-jf-key",
+        }
+        saved = self.client.put("/api/admin/runtime-settings", json=payload, headers=auth)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertNotIn("synthetic-openlist-pass", saved.text)
+        self.assertNotIn("synthetic-tmdb-key", saved.text)
+        self.assertNotIn("synthetic-jf-key", saved.text)
+        body = saved.json()
+        self.assertEqual(body["revision"], 1)
+        self.assertEqual(body["source"], "server")
+        self.assertTrue(body["secrets"]["openlist_pass_configured"])
+        self.assertTrue(body["secrets"]["tmdb_key_configured"])
+        self.assertTrue(body["secrets"]["jellyfin_key_configured"])
+        self.assertEqual((self.data_dir / "runtime-settings.json").stat().st_mode & 0o777, 0o600)
+
+        self.assertEqual(config.OPENLIST_API, "http://127.0.0.1:15244")
+        self.assertEqual(config.OPENLIST_PUBLIC, "http://192.0.2.10:5244")
+        self.assertEqual(config.PENDING_BASE_URL, "http://192.0.2.10:8099")
+        self.assertEqual(strm_manager.PENDING_PREFIX, "http://192.0.2.10:8099/pending")
+        self.assertEqual(config.QUARK_VOD_ROOT, "/云盘/点播")
+        self.assertTrue(config.VOD_JELLYFIN_ENABLED)
+        self.assertEqual(config.get_jellyfin2_key(), "synthetic-jf-key")
+        self.assertEqual(config.get_tmdb_api_key(), "synthetic-tmdb-key")
+        self.assertEqual(config.get_jellyfin_public_url(), "http://192.0.2.10:8096")
+
+        # Stale revision returns 409 and preserves existing file
+        conflict = self.client.put("/api/admin/runtime-settings", json=payload, headers=auth)
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(conflict.json()["code"], "runtime_settings_conflict")
+
+        # Blank secret preserves prior secret; clear_* wipes it
+        update2 = {
+            **payload,
+            "revision": 1,
+            "openlist_admin_pass": "",
+            "tmdb_api_key": "",
+            "clear_tmdb_api_key": True,
+            "jellyfin_api_key": "",
+        }
+        res2 = self.client.put("/api/admin/runtime-settings", json=update2, headers=auth)
+        self.assertEqual(res2.status_code, 200)
+        self.assertTrue(res2.json()["secrets"]["openlist_pass_configured"])
+        self.assertFalse(res2.json()["secrets"]["tmdb_key_configured"])
+        self.assertEqual(config.get_tmdb_api_key(), "")
+        self.assertEqual(config.OPENLIST_ADMIN_PASS, "synthetic-openlist-pass")
+
+    def test_connection_probe_returns_sanitized_status(self):
+        self.client.post("/api/setup/admin-token", json={"token": "probe-admin-token-1234"})
+        auth = {"Authorization": "Bearer probe-admin-token-1234"}
+
+        with patch("quark_vod.openlist_client.OpenListClient") as ol_cls, \
+             patch("quark_vod.transfer.QuarkTransfer.check_cookie_alive", return_value=(True, "ok")), \
+             patch.object(config, "get_quark_cookie", return_value="synthetic-cookie"), \
+             patch.object(config, "OPENLIST_ADMIN_PASS", "synthetic-secret-pass"):
+            ol_cls.return_value.list.return_value = [{"name": "电影"}]
+            resp = self.client.post("/api/admin/runtime-settings/test", headers=auth)
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data["openlist"]["ok"])
+        self.assertTrue(data["quark"]["ok"])
+        self.assertNotIn("synthetic-secret-pass", resp.text)
+        self.assertNotIn("synthetic-cookie", resp.text)
+
+    def test_default_pansou_seed_only_when_missing(self):
+        target = self.root / "seeded" / "search.json"
+        with patch.dict(os.environ, {"VOD_SEARCH_CONFIG": str(target), "VOD_DEFAULT_PANSOU_URL": "http://pansou:8888"}):
+            self.assertTrue(search_plugins.seed_default_pansou_if_missing())
+            self.assertTrue(target.is_file())
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            doc = json.loads(target.read_text(encoding="utf-8"))
+            self.assertEqual(doc["nodes"][0]["provider"], "pansou")
+            self.assertEqual(doc["nodes"][0]["base"], "http://pansou:8888")
+
+            target.write_text(json.dumps({"version": 1, "nodes": []}), encoding="utf-8")
+            self.assertFalse(search_plugins.seed_default_pansou_if_missing())
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["nodes"], [])
+
+    def test_people_manager_resolves_user_without_hardcoded_owner(self):
+        users = [
+            {"Id": "u1", "Name": "viewer", "Policy": {"IsAdministrator": False}},
+            {"Id": "u2", "Name": "operator", "Policy": {"IsAdministrator": True}},
+        ]
+        with patch.object(people_manager, "_api", return_value=(200, users)):
+            self.assertEqual(people_manager._resolve_user_id(), "u2")
+            with patch.dict(os.environ, {"VOD_JELLYFIN_USER": "viewer"}):
+                self.assertEqual(people_manager._resolve_user_id(), "u1")
+
+
+if __name__ == "__main__":
+    unittest.main()

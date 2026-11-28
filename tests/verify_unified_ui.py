@@ -80,6 +80,8 @@ with sync_playwright() as p:
                     integration.update(body)
                     integration['revision'] += 1
                 return r.fulfill(json=integration)
+            if suffix == '/api/admin/runtime-settings':
+                return r.fulfill(json={'revision': 0, 'source': 'environment', 'openlist_api': 'http://127.0.0.1:5244', 'openlist_public': 'http://127.0.0.1:5244', 'openlist_admin_user': 'admin', 'quark_mount': '/夸克网盘', 'quark_play_mount': '/夸克', 'quark_vod_root': '/夸克网盘/点播', 'quark_play_root': '/夸克/点播', 'pending_base_url': 'http://127.0.0.1:8099', 'jellyfin_enabled': False, 'jellyfin_api_base': '', 'jellyfin_public_url': '', 'secrets': {'openlist_pass_configured': False, 'quark_cookie_configured': False, 'tmdb_key_configured': False, 'jellyfin_key_configured': False}, 'readiness': {'openlist_configured': False, 'quark_cookie_configured': False, 'search_sources_configured': False, 'search_enabled_count': 0, 'tmdb_configured': False, 'jellyfin_configured': False, 'core_ready': False}})
             if suffix == '/api/admin/plugins/config':
                 if req.method == 'PUT':
                     body = req.post_data_json
