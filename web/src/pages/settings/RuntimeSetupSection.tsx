@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { usePageScope } from '../../core/hooks';
 import { navigate } from '../../state/router';
 import { notify } from '../../state/feedback';
@@ -177,6 +177,10 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
   const [notice, setNotice] = useState<NoticeState>({ text: '正在读取基础连接与开箱就绪状态…' });
   const [oauth, setOauth] = useState<OfficialOAuthStatus | null>(null);
   const [oauthBusy, setOauthBusy] = useState(false);
+  const [oauthSessionId, setOauthSessionId] = useState('');
+  const [oauthAuthorizeUrl, setOauthAuthorizeUrl] = useState('');
+  const oauthPopup = useRef<Window | null>(null);
+  const oauthSessionIdRef = useRef('');
 
   const dirty = Boolean(data) && JSON.stringify(serialize(draft)) !== baseline;
 
@@ -320,34 +324,70 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
 
   async function startOfficialOAuth() {
     if (oauthBusy) return;
+    const popup = window.open('about:blank', '_blank');
+    if (popup) popup.opener = null;
+    oauthPopup.current = popup;
     setOauthBusy(true);
     try {
       const started = await request<{ session_id: string; authorize_url: string; expires_in: number }>(
         '/api/admin/quark-official/oauth/start', { method: 'POST', sequenceKey: 'official-oauth-start' },
       );
-      window.open(started.authorize_url, '_blank', 'noopener,noreferrer');
+      oauthSessionIdRef.current = started.session_id;
+      setOauthSessionId(started.session_id);
+      setOauthAuthorizeUrl(started.authorize_url);
+      if (popup) popup.location.href = started.authorize_url;
       setNotice({ text: '已打开夸克官方授权页。完成授权后返回此页面，系统会自动等待结果。', tone: 'warning' });
       const deadline = Date.now() + started.expires_in * 1000;
+      let firstPoll = true;
       while (Date.now() < deadline) {
-        await new Promise((resolve) => window.setTimeout(resolve, 1500));
+        if (!firstPoll) await new Promise((resolve) => window.setTimeout(resolve, 1500));
+        firstPoll = false;
+        if (oauthSessionIdRef.current !== started.session_id) return;
         const result = await request<{ state: string; configured?: boolean }>(
           '/api/admin/quark-official/oauth/poll', {
             method: 'POST', body: JSON.stringify({ session_id: started.session_id }), sequenceKey: 'official-oauth-poll',
           },
         );
+        if (oauthSessionIdRef.current !== started.session_id) return;
         if (result.state === 'complete') {
+          setOauthSessionId('');
+          oauthSessionIdRef.current = '';
+          setOauthAuthorizeUrl('');
           setOauth({ configured: true, source: 'server' });
           setNotice({ text: '夸克官方授权已完成。Cookie 仍用于分享读取和转存后核验，两者职责不同。', tone: 'success' });
           notify('夸克官方授权已完成。', 'success');
           return;
         }
       }
+      setOauthSessionId('');
+      oauthSessionIdRef.current = '';
       setNotice({ text: '授权等待已超时，请重新点击“开始官方授权”。', tone: 'warning' });
     } catch (error) {
       if (!isAbort(error)) setNotice({ text: `官方授权失败：${errorMessage(error)}`, tone: 'error' });
     } finally {
       setOauthBusy(false);
+      oauthPopup.current = null;
     }
+  }
+
+  async function cancelOfficialOAuth() {
+    const sessionId = oauthSessionIdRef.current;
+    setOauthSessionId('');
+    oauthSessionIdRef.current = '';
+    setOauthAuthorizeUrl('');
+    oauthPopup.current?.close();
+    oauthPopup.current = null;
+    if (sessionId) {
+      try {
+        await request('/api/admin/quark-official/oauth/cancel', {
+          method: 'POST', body: JSON.stringify({ session_id: sessionId }), sequenceKey: 'official-oauth-cancel',
+        });
+      } catch (error) {
+        if (!isAbort(error)) setNotice({ text: `取消授权等待失败：${errorMessage(error)}`, tone: 'error' });
+      }
+    }
+    setOauthBusy(false);
+    setNotice({ text: '已取消本次官方授权等待。', tone: 'warning' });
   }
 
   useEffect(() => {
@@ -538,11 +578,13 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
       <h3>夸克官方 Skill 授权（OAuth）</h3>
       <p class="muted">用于官方开放接口写入和转存。授权令牌仅保存在服务端私密配置中，不会进入浏览器存储；现有 Cookie 不会被替换。</p>
       <div class="toolbar">
-        <span class="status-chip">{oauth?.configured ? `已授权（${oauth.source === 'environment' ? '环境变量' : '服务端保存'}）` : '尚未授权'}</span>
+        <span class={'chip ' + (oauth?.configured ? 'complete' : 'unconfigured')}>{oauth?.configured ? `已授权（${oauth.source === 'environment' ? '环境变量' : '服务端保存'}）` : '尚未授权'}</span>
         <button id="quarkOfficialOAuthStart" type="button" class="button button-primary" disabled={oauthBusy || Boolean(busy)} onClick={() => void startOfficialOAuth()}>
           {oauthBusy ? '等待官方授权…' : oauth?.configured ? '重新授权' : '开始官方授权'}
         </button>
+        {oauthBusy && <button id="quarkOfficialOAuthCancel" type="button" onClick={() => void cancelOfficialOAuth()}>取消等待</button>}
       </div>
+      {oauthBusy && oauthAuthorizeUrl && <p class="muted">如果授权页未自动打开，请<a href={oauthAuthorizeUrl} target="_blank" rel="noopener noreferrer">手动打开夸克官方授权页</a>。</p>}
       <small class="muted">请在夸克官方页面完成登录和授权；本页面不会显示授权码或 Token。完成后再按需测试转存。</small>
     </section>
   </section>;

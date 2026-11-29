@@ -258,6 +258,32 @@ describe('通知与设置版本保护',
         await waitFor(() => expect(document.querySelector('#runtimeMessage')?.textContent).toContain('验证有效'));
         expect(cookieInput.value).toBe('');
       });
+    it('从设置页启动官方夸克 OAuth，轮询完成后只展示授权状态',
+      async () => {
+        request.mockImplementation(async (path: string, options?: RequestInit) => {
+          if (path === '/api/admin/workbench/settings') return configuration;
+          if (path === '/api/admin/quark-official/oauth') return { configured: false, source: 'none' };
+          if (path === '/api/admin/quark-official/oauth/start') {
+            return { session_id: 'synthetic-session', authorize_url: 'https://pan.quark.cn/authorize', expires_in: 10 };
+          }
+          if (path === '/api/admin/quark-official/oauth/poll') return { state: 'complete', configured: true };
+          return runtimeConfiguration;
+        });
+        const open = vi.fn(() => null);
+        vi.stubGlobal('open', open);
+        render(<ConfigurationPage />);
+        await screen.findByText('尚未授权');
+        await waitFor(() => expect((document.querySelector('#quarkOfficialOAuthStart') as HTMLButtonElement).disabled).toBe(false));
+        fireEvent.click(document.querySelector('#quarkOfficialOAuthStart')!);
+        await waitFor(() => expect(document.querySelector('#runtimeMessage')?.textContent).toContain('官方授权已完成'));
+        expect(open).toHaveBeenCalledWith('about:blank', '_blank');
+        expect(request).toHaveBeenCalledWith('/api/admin/quark-official/oauth/poll', expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ session_id: 'synthetic-session' })
+        }));
+        expect(document.querySelector('#quarkOfficialOAuth')?.textContent).toContain('已授权');
+        expect(document.querySelector('#quarkOfficialOAuth')?.textContent).not.toContain('synthetic-session');
+      });
     it('首次未配置令牌时展示初始化向导并完成后进入配置页',
       async () => {
         const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));

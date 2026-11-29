@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+import urllib.parse
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
@@ -128,6 +129,62 @@ class OfficialQuarkTests(unittest.TestCase):
             self.assertIn("OAuth", str(exc))
         else:
             self.fail("missing OAuth token must preserve intent")
+
+    def test_official_oauth_authorize_url_matches_skill_parameters(self):
+        calls = []
+
+        def opener(request, timeout):
+            calls.append(request)
+            return _Response({"status": 0, "data": {
+                "authorize_page_url": "https://pan.quark.cn/agent-oauth?from=web",
+                "page_code": "page-secret",
+                "device_id": "server-device",
+            }})
+
+        api = OfficialQuarkApi("bootstrap", opener=opener, request_id=lambda: "req-1")
+        url, page_code, device_id = api.get_authorize_page_url(
+            client_device_id="client-device", device_name="Test WebUI",
+            agent_id="quark-vod", work_dir="/var/data",
+        )
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query, keep_blank_values=True)
+        self.assertEqual(page_code, "page-secret")
+        self.assertEqual(device_id, "server-device")
+        self.assertEqual(query["client_id"], ["third_party_agent"])
+        self.assertEqual(query["scope"], ["clouddrive.base clouddrive.netdisk"])
+        self.assertEqual(query["client_device_id"], ["client-device"])
+        self.assertEqual(query["device_id"], ["server-device"])
+        self.assertEqual(json.loads(calls[0].data)["agent_id"], "quark-vod")
+
+    def test_official_oauth_poll_exchange_and_token_rotation(self):
+        responses = iter([
+            {"status": 0, "data": {"status": "pending"}},
+            {"status": 0, "data": {"status": "success", "agent_auth_code": "auth-secret"}},
+            {"status": 0, "data": {
+                "access_token": "access-secret", "refresh_token": "refresh-secret",
+                "access_token_expires_at": "2030-01-01T00:00:00Z", "device_id": "device-1",
+            }},
+            {"status": 0, "data": {"access_token": "rotated", "refresh_token": "refresh-2"}},
+        ])
+        calls = []
+
+        def opener(request, timeout):
+            calls.append(request)
+            return _Response(next(responses))
+
+        api = OfficialQuarkApi("bootstrap", opener=opener, request_id=lambda: "req-1")
+        self.assertIsNone(api.get_authorization_code("page-1"))
+        self.assertEqual(api.get_authorization_code("page-1"), "auth-secret")
+        credentials = api.exchange_authorization_code(
+            "auth-secret", client_device_id="client-1", device_name="Quark-VOD",
+            agent_id="quark-vod", work_dir="/data",
+        )
+        self.assertEqual(credentials["access_token"], "access-secret")
+        self.assertEqual(credentials["device_id"], "device-1")
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(calls[2].full_url).query)
+        self.assertEqual(query["client_device_id"], ["client-1"])
+        rotated = api.rotate_access_token("refresh-secret", "device-1")
+        self.assertEqual(rotated["access_token"], "rotated")
+        self.assertEqual(OfficialQuarkApi._expiry_epoch("2030-01-01T00:00:00Z"), 1893456000)
 
 
 if __name__ == "__main__":

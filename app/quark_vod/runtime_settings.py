@@ -489,8 +489,8 @@ def _environment_defaults():
         "ai_base_url": defaults.get("ai_base_url", config.AI_PARSE_BASE_URL),
         "ai_model": defaults.get("ai_model", config.AI_PARSE_MODEL),
         "ai_api_key": defaults.get("ai_api_key", ""),
-        "quark_official_access_token": defaults.get("quark_official_access_token", config.QUARK_OFFICIAL_ACCESS_TOKEN),
-        "quark_official_refresh_token": defaults.get("quark_official_refresh_token", config.QUARK_OFFICIAL_REFRESH_TOKEN),
+        "quark_official_access_token": defaults.get("quark_official_access_token", getattr(config, "QUARK_OFFICIAL_ACCESS_TOKEN", "")),
+        "quark_official_refresh_token": defaults.get("quark_official_refresh_token", getattr(config, "QUARK_OFFICIAL_REFRESH_TOKEN", "")),
         "quark_official_access_token_expires_at": defaults.get("quark_official_access_token_expires_at", ""),
         "quark_official_device_id": defaults.get("quark_official_device_id", ""),
     }

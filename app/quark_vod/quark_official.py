@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import datetime
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -25,6 +27,7 @@ CLIENT_ID = "third_party_agent"
 # user credential; the user's OAuth access token is never bundled here.
 SIGN_KEY = "cf134812e2de4032bd1cb7c3727e84b3"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+_refresh_lock = threading.Lock()
 
 
 class OfficialQuarkError(Exception):
@@ -62,7 +65,38 @@ class OfficialQuarkApi:
             if backend == "official":
                 raise OfficialQuarkError("已指定官方转存，但 OAuth token 未配置")
             return None
-        return cls(token)
+        client = cls(token)
+        if getattr(config, "QUARK_OFFICIAL_TOKEN_SOURCE", "none") == "server":
+            client._refresh_if_needed()
+            return cls(getattr(config, "QUARK_OFFICIAL_ACCESS_TOKEN", "") or token)
+        return client
+
+    @staticmethod
+    def _expiry_epoch(value):
+        text = str(value or "").strip()
+        if not text:
+            return 0.0
+        if text.isdecimal():
+            number = float(text)
+            return number / 1000 if number > 10**11 else number
+        try:
+            return datetime.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+        except (ValueError, OverflowError):
+            return 0.0
+
+    def _refresh_if_needed(self):
+        refresh = getattr(config, "QUARK_OFFICIAL_REFRESH_TOKEN", "")
+        device_id = getattr(config, "QUARK_OFFICIAL_DEVICE_ID", "")
+        expiry = self._expiry_epoch(getattr(config, "QUARK_OFFICIAL_ACCESS_TOKEN_EXPIRES_AT", ""))
+        if not refresh or not device_id or not expiry or expiry > time.time() + 60:
+            return
+        with _refresh_lock:
+            expiry = self._expiry_epoch(getattr(config, "QUARK_OFFICIAL_ACCESS_TOKEN_EXPIRES_AT", ""))
+            if expiry and expiry > time.time() + 60:
+                return
+            credentials = self.rotate_access_token(refresh, device_id)
+            from . import runtime_settings
+            runtime_settings.save_official_oauth(**credentials)
 
     def _url(self, path, **extra):
         query = {"req_id": self.request_id(), "access_token": self.access_token}
@@ -168,9 +202,25 @@ class OfficialQuarkApi:
         if not isinstance(url, str) or not isinstance(page_code, str) or not page_code:
             raise OfficialQuarkError("夸克未返回有效授权页面")
         parsed = urllib.parse.urlsplit(url)
-        if parsed.scheme != "https" or not parsed.hostname or not parsed.hostname.endswith("quark.cn"):
+        hostname = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or not (hostname == "quark.cn" or hostname.endswith(".quark.cn")):
             raise OfficialQuarkError("夸克授权页面地址无效")
-        return url, page_code, str(device_id)
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        query.update({
+            "client_id": [CLIENT_ID],
+            "scope": ["clouddrive.base clouddrive.netdisk"],
+            "redirect_uri": [""],
+            "client_device_id": [str(client_device_id)],
+            "device_name": [str(device_name)],
+            "agent_id": [str(agent_id)],
+        })
+        if device_id and "device_id" not in query:
+            query["device_id"] = [str(device_id)]
+        authorize_url = urllib.parse.urlunsplit((
+            parsed.scheme, parsed.netloc, parsed.path,
+            urllib.parse.urlencode(query, doseq=True), parsed.fragment,
+        ))
+        return authorize_url, page_code, str(device_id)
 
     def get_authorization_code(self, page_code):
         result = self._request_oauth(
@@ -179,9 +229,9 @@ class OfficialQuarkApi:
         )
         data = self._oauth_data(result)
         state = data.get("status") or data.get("state")
-        code = data.get("agent_auth_code") or data.get("auth_code")
-        if state == "success" and isinstance(code, str) and code:
-            return code
+        authorization_value = data.get("agent_auth_code") or data.get("auth_code")
+        if state == "success" and isinstance(authorization_value, str) and authorization_value:
+            return authorization_value
         if state in (None, "pending", "wait", "waiting", 1, 100):
             return None
         raise OfficialQuarkError("授权尚未完成")

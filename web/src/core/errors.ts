@@ -274,7 +274,12 @@ export const catalog: Record<string, string> = {
   "invalid_admin_token": "管理员令牌格式无效，请使用 16 至 256 位非空白字符。",
   "runtime_settings_invalid": "基础连接或影院配置格式无效。",
   "runtime_settings_conflict": "基础连接配置已被其他会话更新。",
-  "runtime_settings_unavailable": "服务端基础配置当前无法安全读取或保存。"
+  "runtime_settings_unavailable": "服务端基础配置当前无法安全读取或保存。",
+  "oauth_unavailable": "夸克授权服务暂时不可用，请稍后重试。",
+  "oauth_failed": "夸克官方授权失败，请重新开始授权。",
+  "oauth_invalid": "夸克授权响应无效，请重新开始授权。",
+  "oauth_session_expired": "夸克授权会话已过期，请重新开始授权。",
+  "oauth_session_invalid": "夸克授权会话无效，请重新开始授权。"
 };
 
 export const errorNames = Object.freeze(catalog);
@@ -287,6 +292,11 @@ const recovery: Readonly<Record<string, string>> = Object.freeze({
   runtime_settings_invalid: '请检查各服务 HTTP(S) 地址（不含账号密码或查询串）与挂载路径后重试。',
   runtime_settings_conflict: '当前输入已保留；请复制需保留内容后重新读取最新配置。',
   runtime_settings_unavailable: '请检查服务端数据目录及 runtime-settings.json 权限（须为 0600 普通文件）。',
+  oauth_unavailable: '请稍后重新开始授权，并检查服务端到夸克官方接口的网络连通性。',
+  oauth_failed: '请重新开始授权并在夸克官方页面完成确认。',
+  oauth_invalid: '请重新开始授权；不要把授权码或令牌粘贴到聊天或浏览器地址中。',
+  oauth_session_expired: '请重新开始授权并在 10 分钟内完成确认。',
+  oauth_session_invalid: '请重新开始官方授权。',
   admin_assets_unavailable: '请重新安装完整发行包，并核对静态资源清单。',
   save_intent_unconfirmed: '请先核验原保存意图与目标文件身份，未确认前不要重复提交。',
   cookie_persistence_failed: '请检查服务端凭据目录的写入权限后重试。',

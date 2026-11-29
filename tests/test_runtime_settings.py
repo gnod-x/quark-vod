@@ -177,6 +177,29 @@ class RuntimeSettingsTests(unittest.TestCase):
         self.assertEqual(config.get_tmdb_api_key(), "")
         self.assertEqual(config.OPENLIST_ADMIN_PASS, "synthetic-openlist-pass")
 
+    def test_official_oauth_credentials_are_write_only_and_private(self):
+        self.client.post("/api/setup/admin-token", json={"token": "oauth-admin-token-9999"})
+        auth = {"Authorization": "Bearer oauth-admin-token-9999"}
+        saved = runtime_settings.save_official_oauth(
+            access_token="synthetic-access-token",
+            refresh_token="synthetic-refresh-token",
+            expires_at="2030-01-01T00:00:00Z",
+            device_id="synthetic-device-id",
+        )
+        response_text = json.dumps(saved)
+        self.assertNotIn("synthetic-access-token", response_text)
+        self.assertNotIn("synthetic-refresh-token", response_text)
+        self.assertNotIn("synthetic-device-id", response_text)
+        raw = (self.data_dir / "runtime-settings.json").read_text(encoding="utf-8")
+        self.assertEqual((self.data_dir / "runtime-settings.json").stat().st_mode & 0o777, 0o600)
+        self.assertIn("synthetic-access-token", raw)
+        self.assertIn("synthetic-refresh-token", raw)
+        self.assertEqual(config.QUARK_OFFICIAL_TOKEN_SOURCE, "server")
+        status = self.client.get("/api/admin/quark-official/oauth", headers=auth)
+        self.assertEqual(status.status_code, 200)
+        self.assertTrue(status.json()["configured"])
+        self.assertNotIn("synthetic-access-token", status.text)
+
     def test_connection_probe_returns_sanitized_status(self):
         self.client.post("/api/setup/admin-token", json={"token": "probe-admin-token-1234"})
         auth = {"Authorization": "Bearer probe-admin-token-1234"}
