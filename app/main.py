@@ -26,7 +26,7 @@ from quark_vod.transfer import QuarkTransfer
 from quark_vod import coordination
 from quark_vod import media_cache, admin_assets
 from quark_vod import search_plugins, search_status
-from quark_vod import download_http, prefetch, notifier, notification_settings, runtime_settings
+from quark_vod import download_http, prefetch, notifier, notification_settings, runtime_settings, quark_official_oauth
 from quark_vod.admin_auth import require_admin
 from quark_vod.automation_api import router as automation_router
 from quark_vod.cinema_api import create_router as create_cinema_router
@@ -289,6 +289,43 @@ async def admin_runtime_settings_put(request: Request):
 @app.post("/api/admin/runtime-settings/test", tags=["Administration"])
 def admin_runtime_settings_test():
     return runtime_settings.test_connections()
+
+
+@app.get("/api/admin/quark-official/oauth", tags=["Administration"])
+def admin_quark_official_oauth_status():
+    return quark_official_oauth.status()
+
+
+@app.post("/api/admin/quark-official/oauth/start", tags=["Administration"])
+def admin_quark_official_oauth_start():
+    try:
+        return quark_official_oauth.start()
+    except runtime_settings.RuntimeSettingsError as exc:
+        return _runtime_error(exc)
+    except Exception:
+        return JSONResponse(status_code=502, content={"error": "oauth_unavailable", "code": "oauth_unavailable"})
+
+
+@app.post("/api/admin/quark-official/oauth/poll", tags=["Administration"])
+async def admin_quark_official_oauth_poll(request: Request):
+    try:
+        body = await _runtime_body(request, max_bytes=1024, error_code="oauth_session_invalid")
+        if set(body) != {"session_id"}:
+            raise runtime_settings.RuntimeSettingsError("oauth_session_invalid", 400)
+        return await run_in_threadpool(quark_official_oauth.poll, body["session_id"])
+    except runtime_settings.RuntimeSettingsError as exc:
+        return _runtime_error(exc)
+
+
+@app.post("/api/admin/quark-official/oauth/cancel", tags=["Administration"])
+async def admin_quark_official_oauth_cancel(request: Request):
+    try:
+        body = await _runtime_body(request, max_bytes=1024, error_code="oauth_session_invalid")
+        if set(body) != {"session_id"}:
+            raise runtime_settings.RuntimeSettingsError("oauth_session_invalid", 400)
+        return await run_in_threadpool(quark_official_oauth.cancel, body["session_id"])
+    except runtime_settings.RuntimeSettingsError as exc:
+        return _runtime_error(exc)
 
 
 # ==============================================================================
@@ -612,7 +649,7 @@ def admin_search_debug(
 
     candidates = []
     identity_title, library_aliases = strm_manager.library_search_identity(cat,title,season)
-    report = search_mod.search_report(identity_title, aliases=tuple(dict.fromkeys([*library_aliases,*(aliases if isinstance(aliases,list) else [])])), season=season, episode=episode)
+    report = search_mod.search_report(identity_title, aliases=tuple(dict.fromkeys([*library_aliases,*(aliases if isinstance(aliases,list) else [])])), season=season, episode=episode, deadline_seconds=7.5)
     raw_results = report['results']
     for r in raw_results:
         sc = search_mod.score_search_result(r, title, season=season, episode=episode)

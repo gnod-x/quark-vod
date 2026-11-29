@@ -1,11 +1,11 @@
 # 迁移现有家庭影院（hometheater）部署
 
-本版本提供 3.4.x Web 工作台，不会自动改动现有宿主机、cron 表、Docker Compose 项目、媒体库目录或账号凭据。正式切换生产前，应先在隔离环境中完成验证。
+本版本提供 3.5.x Web 工作台，不会自动改动现有宿主机、cron 表、Docker Compose 项目、媒体库目录或账号凭据。正式切换生产前，应先在隔离环境中完成验证。
 
 ## 迁移准备
 
 1. 盘点当前实际运行的 API 安装包/镜像、宿主运维脚本、运行时环境文件、定时任务、Jellyfin wrapper 挂载路径及所有可写目录。
-2. 任何涉及状态数据库 schema 升级的操作前，必须先停止全部旧写入方；生成并校验一份 SQLite 在线备份，完整保留 WAL 相关文件。3.3/3.4 工作台保持 schema 3；从 schema 2 升级需执行 migration 3。
+2. 任何涉及状态数据库 schema 升级的操作前，必须先停止全部旧写入方；生成并校验一份 SQLite 在线备份，完整保留 WAL 相关文件。3.3/3.4/3.5 工作台保持 schema 3；从 schema 2 升级需执行 migration 3。
 3. API 与独立 Worker 必须安装同一候选版本，显式传入环境文件或环境变量；严禁把真实凭据复制到源码、公开示例或构建上下文中。
 4. 显式映射现有数据、媒体库与 Jellyfin 目录，保留文件属主、ACL、容器资源限额、播放地址与播放器可见路径。
 
@@ -44,7 +44,7 @@ API 与独立 Worker 均支持 `--env /绝对路径/private.env` 与 `--data-dir
 
 切回旧脚本或旧调度前先停止新 Worker，只还原受影响的代码、镜像、wrapper 与调度配置；**保留现有状态数据库与切换后的用户活动记录**，绝不能用升级前旧完整备份直接覆盖新近产生的转存记录、观看进度或通知配置；恢复前先核对版本与 SQLite schema 兼容性。
 
-## WebUI V2 资源与设置迁移
+## WebUI V3 资源与设置迁移
 
 3.4.0a1 将前端权威实现改为 Vite 8 + Preact + TypeScript strict，生产仍由 Python API 提供同源静态资源。部署不需要 Node/npm；源码开发和 CI 先 `cd web && npm ci`，再运行 `make web-typecheck web-test web-build web-check` 和格式门禁。不能部署未经构建的 TSX，也不能只拷 HTML 丢失其 manifest 资源。
 

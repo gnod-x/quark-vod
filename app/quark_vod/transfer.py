@@ -179,6 +179,18 @@ class QuarkTransfer:
             emit('main_cookie_invalid',e)
             return False, "Cookie check failed: "+type(e).__name__
 
+    def _official_writer(self):
+        """Return the explicitly configured official Open API writer, if any."""
+        from .quark_official import OfficialQuarkApi, OfficialQuarkError
+        try:
+            return OfficialQuarkApi.from_config()
+        except OfficialQuarkError as exc:
+            raise TransferNotReady(str(exc)) from exc
+
+    @staticmethod
+    def _official_task_id(task_id):
+        return "official:" + str(task_id)
+
     # ── HTTP 基础调用 ─────────────────────────────────
     def _request(self, url, payload=None, method="GET", timeout=60):
         deadline = getattr(_request_context, 'deadline', None)
@@ -286,6 +298,27 @@ class QuarkTransfer:
 
         fid_list = [it["fid"] for it in items]
         fid_token_list = [it.get("share_fid_token", "") for it in items]
+
+        official = self._official_writer()
+        if official:
+            # The official API accepts the same exact share identity, including
+            # a multi-file list for this broad helper; playback submits only its
+            # selected item below.
+            try:
+                task_id, _ = official.save_as_files(
+                    pwd_id=pwd_id,
+                    stoken=stoken,
+                    fids=fid_list,
+                    fid_tokens=fid_token_list,
+                    to_pdir_fid=str(to_pdir_fid or "0"),
+                )
+                official.wait_task(task_id, timeout=config.TRANSFER_TIMEOUT)
+            except Exception as exc:
+                from .quark_official import OfficialQuarkError
+                if isinstance(exc, OfficialQuarkError) and exc.uncertain:
+                    raise TransferNotReady("官方转存结果尚未确认，稍后核对原任务") from exc
+                raise TransferFailed("官方转存失败: " + str(exc)[:180]) from exc
+            return items
 
         save_payload = {
             "pwd_id": pwd_id,
@@ -766,6 +799,18 @@ class QuarkTransfer:
         raise TransferFailed('分享目录分页不完整')
 
     def _wait_saved_task(self, task_id):
+        if str(task_id).startswith("official:"):
+            from .quark_official import OfficialQuarkError
+            official = self._official_writer()
+            if not official:
+                raise TransferNotReady("官方转存任务待确认，但 OAuth token 当前未配置")
+            try:
+                official.wait_task(str(task_id).split(":", 1)[1], timeout=config.TRANSFER_TIMEOUT)
+                return
+            except OfficialQuarkError as exc:
+                if exc.terminal:
+                    raise TransferTaskFailed(str(exc)) from exc
+                raise TransferNotReady("官方转存任务状态尚未确认，请勿重复提交") from exc
         deadline = time.monotonic() + config.TRANSFER_TIMEOUT
         while time.monotonic() < deadline:
             response = self._request(QUARK_TASK + '&task_id=' + urllib.parse.quote(task_id), timeout=15)
@@ -1088,22 +1133,42 @@ class QuarkTransfer:
 
             saved = existing()
             if not saved:
+                official = self._official_writer()
                 ok, _ = self._check_capacity(best['size'])
                 if not ok:
                     raise TransferFailed('网盘剩余空间不足以保存所选视频')
                 db.upsert_transfer(*work.args, **state_options,status='saving',save_target=target,save_started_at=db.now(),save_task_id=None,save_file_fid=None,file_size=best['size'])
-                payload = {'pwd_id':pwd_id,'stoken':stoken,'to_pdir_fid':str(fid),
-                           'fid_list':[selected['fid']], 'fid_token_list':[selected.get('share_fid_token','')],
-                           'pdir_fid':str(selected.get('parent_fid','0')), 'scene':'link'}
-                response = self._request(QUARK_SHARE_SAVE,payload=payload,method='POST',timeout=30)
-                if response.get('code') != 0:
-                    db.upsert_transfer(*work.args, **state_options,save_started_at=None,save_target=None,save_task_id=None,save_file_fid=None)
-                    raise TransferFailed('转存请求被拒绝: ' + str(response.get('code')))
-                task_id = (response.get('data') or {}).get('task_id')
-                if task_id:
-                    db.upsert_transfer(*work.args, **state_options,save_task_id=str(task_id))
-                if task_id:
-                    self._wait_saved_task(str(task_id))
+                if official:
+                    from .quark_official import OfficialQuarkError
+                    try:
+                        task_id, _ = official.save_as(
+                            pwd_id=pwd_id,
+                            stoken=stoken,
+                            fid=selected['fid'],
+                            fid_token=selected.get('share_fid_token', ''),
+                            to_pdir_fid=str(fid),
+                        )
+                    except OfficialQuarkError as exc:
+                        if exc.uncertain:
+                            raise TransferNotReady('官方转存提交结果尚未确认，稍后重试时先核对目标目录') from exc
+                        db.upsert_transfer(*work.args, **state_options,save_started_at=None,save_target=None,save_task_id=None,save_file_fid=None)
+                        raise TransferFailed('官方转存请求被拒绝: ' + str(exc)[:180]) from exc
+                    stored_task_id = self._official_task_id(task_id)
+                    db.upsert_transfer(*work.args, **state_options,save_task_id=stored_task_id)
+                    self._wait_saved_task(stored_task_id)
+                else:
+                    payload = {'pwd_id':pwd_id,'stoken':stoken,'to_pdir_fid':str(fid),
+                               'fid_list':[selected['fid']], 'fid_token_list':[selected.get('share_fid_token','')],
+                               'pdir_fid':str(selected.get('parent_fid','0')), 'scene':'link'}
+                    response = self._request(QUARK_SHARE_SAVE,payload=payload,method='POST',timeout=30)
+                    if response.get('code') != 0:
+                        db.upsert_transfer(*work.args, **state_options,save_started_at=None,save_target=None,save_task_id=None,save_file_fid=None)
+                        raise TransferFailed('转存请求被拒绝: ' + str(response.get('code')))
+                    task_id = (response.get('data') or {}).get('task_id')
+                    if task_id:
+                        db.upsert_transfer(*work.args, **state_options,save_task_id=str(task_id))
+                    if task_id:
+                        self._wait_saved_task(str(task_id))
                 deadline = time.monotonic() + min(30, config.PROBE_VERIFY_TIMEOUT)
                 while time.monotonic() < deadline:
                     saved = existing()

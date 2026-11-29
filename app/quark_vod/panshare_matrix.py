@@ -24,7 +24,8 @@ ACTIVE_PAN_NODES = []
 
 SEARCH_CACHE_TTL = 1800
 SEARCH_CACHE_DIR = os.path.join(config.DATA_DIR, "search_cache")
-_CACHE_MAGIC = 5
+_CACHE_MAGIC = 6
+PANSOU_DEFAULT_LIMIT = 180
 _mem_cache = OrderedDict()
 _cache_lock = threading.RLock()
 _cache_sweep_at = 0.0
@@ -486,7 +487,8 @@ def _fetch_provider(node, keyword, limit, max_pages):
     try:
         if handler is None:
             raise ValueError('provider unavailable')
-        items, report = handler(node, keyword, limit, max_pages)
+        provider_limit = max(int(limit), PANSOU_DEFAULT_LIMIT) if provider == 'pansou' else limit
+        items, report = handler(node, keyword, provider_limit, max_pages)
         if not isinstance(items, list) or not isinstance(report, dict):
             raise ValueError('invalid provider result')
         if len(items) > 1200:
@@ -583,7 +585,7 @@ class PanshareMatrix:
         if not keyword:return empty
         max_pages=max(1,min(int(max_pages),3));limit_per_node=max(1,min(int(limit_per_node),30))
         key=_cache_key(keyword,max_pages,limit_per_node,snapshot.fingerprint + ('|category='+str(category) if category else '') +
-                       ('|budget='+str(deadline_seconds) if deadline_seconds else '') + ('|early' if stop_when else ''))
+                       ('|bounded' if deadline_seconds else '') + ('|early' if stop_when else ''))
         if use_cache:
             hit=_cache_get(key)
             if hit is not None and (reuse_partial_cache or not hit.get("partial")):

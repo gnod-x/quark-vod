@@ -16,7 +16,7 @@ npm run lint-format
 cd ..
 make web-build web-check
 make test
-python -m build --sdist --wheel
+make package
 ```
 
 前端安装、Vite 构建和 Chromium 验证可在 One/CI 完成。不要并发修改同一 `node_modules`，不要将开发服务器设为生产服务。`make test` 运行独立 Python 回归，排除两项只适用于旧宿主的测试。
@@ -61,6 +61,7 @@ PYTHONPATH=app python tests/verify_workbench_ui.py
 PYTHONPATH=app python tests/verify_workbench_preview_races.py
 PYTHONPATH=app python tests/verify_ui_state_races.py
 PYTHONPATH=app python tests/verify_shell_components.py
+PYTHONPATH=app python tests/verify_sticky_topbar.py
 PYTHONPATH=app python tests/verify_webui_refactor.py
 PYTHONPATH=app python tests/verify_navigation_contract.py
 PYTHONPATH=app python tests/verify_enhance_reports.py
@@ -69,7 +70,7 @@ PYTHONPATH=app python tests/verify_workbench_live.py
 
 必须保留已有业务断言；只有契约真实变化时才同步 fixture/selector。例如原生 JS confirm 已迁为 `#confirmDialogAccept`，不能删除确认步骤来使测试通过。验证季集联动、冻结预检失效、浏览器前进后退、任务同页深链、列表焦点/滚动、海报降级、切季卸载试播、离页恢复任务、dirty 守卫、CAS 冲突、只写 token、429、Dialog 取消/Escape/焦点回退及迟到响应。
 
-响应矩阵为 6 宽度（1440 / 1024 / 820 / 768 / 390 / 320）× 浅深系统主题 × 11 路由；检查零横向溢出、44px 触屏目标、无 pageerror 和浏览器 token 持久化。截图、DOM 检查与真实 API/独立 worker 联调各自必要；fixture 成功不证明云保存、AI、通知送达或用户设备解码。
+响应矩阵为 6 宽度（1440 / 1024 / 820 / 768 / 390 / 320）× 浅深系统主题 × 11 路由；检查零横向溢出、精细指针桌面 36px / 触屏与窄屏 44px 操作目标、无 pageerror 和浏览器 token 持久化。截图、DOM 检查与真实 API/独立 worker 联调各自必要；fixture 成功不证明云保存、AI、通知送达或用户设备解码。
 
 ## 包、CI 与版本
 
@@ -78,6 +79,8 @@ PYTHONPATH=app python tests/verify_workbench_live.py
 运行依赖继续使用 `pyproject.toml` 的兼容范围，不复制单机 Python 环境。前端通过 lockfile 安装。sdist 包含 TS/TSX 与 lockfile，排除 `node_modules`、构建中间目录、证据和秘密。无 Node 或无 `node_modules/vite` 的离线 sdist Python 回归跳过确定性前端重建；前端 CI job 先 `npm ci` 再执行其独立门禁。
 
 包变更需在仓库外新建非 editable venv，分别安装 wheel/sdist，运行 CLI 与 `tests/verify_installed.py`。另用实际安装解释器测试 API/worker：
+
+`make package` 先清理 Setuptools 的 `build/` 中间目录，防止旧 hash 资源残留进入 wheel。直接调用 `python -m build` 前也须清理该目录；安装态检查要求静态文件集合精确等于当前 manifest 加 HTML/manifest，不仅验证入口可访问。
 
 ```sh
 /path/to/installed/venv/bin/python -BI /absolute/path/tests/verify_installed.py

@@ -464,7 +464,7 @@ export default function SourcesPage() {
       <strong>{
         node.name || node.id || '新节点'
       }
-      </strong>
+      </strong>{' '}
       <span class="muted">{
         node.id || '待设置标识'
       }

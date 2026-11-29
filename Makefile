@@ -26,6 +26,7 @@ web-test:
 	cd web && npm test
 
 package:
+	rm -rf build
 	$(PYTHON) -m build
 
 build:

@@ -132,15 +132,18 @@ Compose 的 `.env` 同时用于 Compose 插值和 `env_file` 注入容器；它�
 | `VOD_ADMIN_TOKEN` | 管理 API 的 Bearer 令牌；不要留空后再开放管理 API |
 | `VOD_SEARCH_CONFIG`、`VOD_SEARCH_PLUGINS` | 搜索 JSON 文件及显式允许的 Python provider entry point |
 | `OPENLIST_API`、`OPENLIST_PUBLIC`、`OPENLIST_ADMIN_USER`、`OPENLIST_ADMIN_PASS` | OpenList 服务地址、播放器地址及访问凭据 |
-| `QUARK_COOKIE`、`QUARK_MOUNT`、`QUARK_PLAY_MOUNT` | 夸克授权及写入、播放挂载路径 |
+| `QUARK_COOKIE`、`QUARK_MOUNT`、`QUARK_PLAY_MOUNT` | 夸克 Cookie 授权及写入、播放挂载路径 |
+| `QUARK_SAVE_BACKEND`、`QUARK_OFFICIAL_ACCESS_TOKEN` | 可选官方 Skill/Open API 写入后端（`auto`、`legacy` 或 `official`）；OAuth token 与 Cookie 独立 |
 | `PENDING_BASE_URL` | 播放器访问 Quark-VOD 的基础 URL |
 | `VOD_JELLYFIN_ENABLED`、`JELLYFIN2_API_BASE`、`JELLYFIN2_KEY`、`JELLYFIN2_DB` | 可选 Jellyfin 集成；默认关闭 |
 | `VOD_MAINTENANCE_ENABLED`、`VOD_STARTUP_SCAN`、`VOD_STARTUP_WRITE_PROBE`、`SELFHEAL_ENABLED` | 维护、启动扫描、启动写探测和后台自愈；默认关闭 |
 | `AI_PARSE_ENABLED`、`AI_PARSE_BASE_URL`、`AI_PARSE_MODEL`、`OPENAI_API_KEY` | 可选 AI 弱名称辅助；默认关闭 |
 
-支持对应 `_FILE` 文件来源的凭据有 `OPENLIST_ADMIN_USER`、`OPENLIST_ADMIN_PASS`、`VOD_ADMIN_TOKEN`、`JELLYFIN2_KEY`、`QUARK_COOKIE` 和 `OPENAI_API_KEY`。AI 解析 token 使用单独的 `AI_PARSE_TOKEN_FILE`。凭据文件应以只读方式挂载。若同一凭据的普通变量和 `_FILE` 同时存在，普通变量优先，即使它是空值；使用文件方式时，应从 `.env`/`env_file` 中移除该普通变量。`VOD_ADMIN_TOKEN_FILE` 仅设置路径还不够，必须同时挂载文件。
+支持对应 `_FILE` 文件来源的凭据有 `OPENLIST_ADMIN_USER`、`OPENLIST_ADMIN_PASS`、`VOD_ADMIN_TOKEN`、`JELLYFIN2_KEY`、`QUARK_COOKIE`、`QUARK_OFFICIAL_ACCESS_TOKEN`、`QUARK_OFFICIAL_REFRESH_TOKEN` 和 `OPENAI_API_KEY`。AI 解析 token 使用单独的 `AI_PARSE_TOKEN_FILE`。凭据文件应以只读方式挂载。若同一凭据的普通变量和 `_FILE` 同时存在，普通变量优先，即使它是空值；使用文件方式时，应从 `.env`/`env_file` 中移除该普通变量。`VOD_ADMIN_TOKEN_FILE` 仅设置路径还不够，必须同时挂载文件。
 
 Compose 示例的 `QUARK_COOKIE`、`OPENLIST_ADMIN_PASS` 和 `VOD_ADMIN_TOKEN` 是空项。启用 `_FILE` 前移除相应空项，否则空值会覆盖文件。管理台修改的夸克 Cookie 会写入持久数据目录中的 `quark_cookie.txt`，并持续覆盖环境中的 Cookie，直到通过管理 API 清除该持久值。
+
+官方 Skill 的 OAuth 授权可直接在 WebUI「配置与集成」页点击「开始官方授权」完成。服务端会把 access/refresh token 写入数据目录的 `runtime-settings.json`（`0600`），浏览器不会收到 token。也可以在受控部署中使用 `QUARK_OFFICIAL_ACCESS_TOKEN_FILE` 和 `QUARK_OFFICIAL_REFRESH_TOKEN_FILE` 提供环境凭据，并设置 `QUARK_SAVE_BACKEND=auto`（或显式使用 `official`）。Cookie 与 OAuth 独立：Cookie 用于分享读取和转存后核验，OAuth 用于官方 Open API 写入；单纯更换 Cookie 不会刷新 OAuth token。
 
 Docker 可将管理员令牌单独放在宿主机文件中。Compose 会把文件以 bind mount
 提供给固定的容器 UID/GID `10001:10001`；宿主机文件不能使用只有宿主用户可读的

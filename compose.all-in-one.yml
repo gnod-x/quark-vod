@@ -6,9 +6,9 @@ services:
     build:
       context: .
       args:
-        VOD_VERSION: "${QUARK_VOD_IMAGE_VERSION:-3.4.0}"
+        VOD_VERSION: "${QUARK_VOD_IMAGE_VERSION:-3.5.1}"
         VCS_REF: "${QUARK_VOD_IMAGE_REVISION:-unknown}"
-    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-3.4.0}
+    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-3.5.1}
     restart: unless-stopped
     depends_on:
       openlist:
@@ -108,7 +108,7 @@ services:
   # 可选独立自动化 Worker：docker compose -f compose.all-in-one.yml --profile automation up -d
   quark-vod-worker:
     profiles: ["automation"]
-    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-3.4.0}
+    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-3.5.1}
     command: ["jobs", "worker", "--execute"]
     restart: unless-stopped
     depends_on:

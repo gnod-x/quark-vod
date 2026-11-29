@@ -351,6 +351,25 @@ def set_quark_cookie(new_cookie):
 
 QUARK_COOKIE = get_quark_cookie()
 COOKIE_READY = bool(QUARK_COOKIE)
+# Optional writer backed by the Quark Drive official Open API.  ``auto`` keeps
+# the existing Cookie endpoint unless an OAuth access token is explicitly
+# configured; ``official`` makes missing OAuth configuration fail closed.
+QUARK_SAVE_BACKEND = _value("QUARK_SAVE_BACKEND", "auto").lower()
+if QUARK_SAVE_BACKEND not in ("auto", "legacy", "official"):
+    raise ValueError("QUARK_SAVE_BACKEND must be auto, legacy, or official")
+QUARK_OFFICIAL_ACCESS_TOKEN = _secret("QUARK_OFFICIAL_ACCESS_TOKEN")
+QUARK_OFFICIAL_REFRESH_TOKEN = _secret("QUARK_OFFICIAL_REFRESH_TOKEN")
+QUARK_OFFICIAL_ACCESS_TOKEN_EXPIRES_AT = ""
+QUARK_OFFICIAL_DEVICE_ID = ""
+QUARK_OFFICIAL_TOKEN_SOURCE = "environment" if QUARK_OFFICIAL_ACCESS_TOKEN else "none"
+_ENV_RUNTIME_DEFAULTS.update(
+    {
+        "quark_official_access_token": QUARK_OFFICIAL_ACCESS_TOKEN,
+        "quark_official_refresh_token": QUARK_OFFICIAL_REFRESH_TOKEN,
+        "quark_official_access_token_expires_at": "",
+        "quark_official_device_id": "",
+    }
+)
 TRANSFER_TIMEOUT = _number("TRANSFER_TIMEOUT", 180, 1, 3600)
 TRANSFER_CONCURRENCY = _number("TRANSFER_CONCURRENCY", 2, 1, 16)
 KEEP_DAYS = _number("KEEP_DAYS", 7, 0, 36500)
@@ -379,13 +398,24 @@ AI_PARSE_BATCH_SIZE = _number("AI_PARSE_BATCH_SIZE", 24, 1, 256)
 AI_PARSE_MIN_CONFIDENCE = _number("AI_PARSE_MIN_CONFIDENCE", 0.7, 0.0, 1.0, float)
 AI_PARSE_MAX_FAILS = _number("AI_PARSE_MAX_FAILS", 3, 1, 100)
 AI_PARSE_COOLDOWN = _number("AI_PARSE_COOLDOWN", 300, 1, 86400)
+_RUNTIME_AI_API_KEY = ""
+_ENV_RUNTIME_DEFAULTS.update(
+    {
+        "ai_enabled": AI_PARSE_ENABLED,
+        "ai_base_url": AI_PARSE_BASE_URL,
+        "ai_model": AI_PARSE_MODEL,
+        "ai_api_key": "",
+    }
+)
 # Compatibility only; search registry owns active providers.
 PAN_SEARCH_SITES = []
 ACCEPT_PAN_TYPES = ("quark", "夸克")
 
 
 def load_cliproxy_token():
-    """Read an explicitly configured rotating token file or API-key setting."""
+    """Read runtime-saved AI key first, then explicit token file or OPENAI_API_KEY."""
+    if _RUNTIME_AI_API_KEY:
+        return _RUNTIME_AI_API_KEY
     path = _value("AI_PARSE_TOKEN_FILE")
     if path:
         try:
@@ -454,11 +484,25 @@ def apply_runtime_settings():
     global OPENLIST_API, OPENLIST_PUBLIC, OPENLIST_ADMIN_USER, OPENLIST_ADMIN_PASS
     global QUARK_MOUNT, QUARK_VOD_ROOT, QUARK_PLAY_MOUNT, QUARK_PLAY_ROOT, PENDING_BASE_URL
     global VOD_JELLYFIN_ENABLED, JELLYFIN2_API, JELLYFIN2_KEY
+    global AI_PARSE_ENABLED, AI_PARSE_BASE_URL, AI_PARSE_MODEL, _RUNTIME_AI_API_KEY
+    global QUARK_OFFICIAL_ACCESS_TOKEN, QUARK_OFFICIAL_REFRESH_TOKEN
+    global QUARK_OFFICIAL_ACCESS_TOKEN_EXPIRES_AT, QUARK_OFFICIAL_DEVICE_ID, QUARK_OFFICIAL_TOKEN_SOURCE
     saved = _saved_runtime_doc()
     if saved == "unavailable":
         print(f"[{SERVICE_NAME}] runtime-settings unavailable; keeping environment defaults", flush=True)
         return False
     source = saved if isinstance(saved, dict) else _ENV_RUNTIME_DEFAULTS
+    env_official_token = _ENV_RUNTIME_DEFAULTS["quark_official_access_token"]
+    saved_official_token = source.get("quark_official_access_token", "")
+    QUARK_OFFICIAL_ACCESS_TOKEN = env_official_token or saved_official_token
+    QUARK_OFFICIAL_REFRESH_TOKEN = _ENV_RUNTIME_DEFAULTS["quark_official_refresh_token"] or source.get(
+        "quark_official_refresh_token", ""
+    )
+    QUARK_OFFICIAL_ACCESS_TOKEN_EXPIRES_AT = source.get("quark_official_access_token_expires_at", "")
+    QUARK_OFFICIAL_DEVICE_ID = source.get("quark_official_device_id", "")
+    QUARK_OFFICIAL_TOKEN_SOURCE = (
+        "environment" if env_official_token else "server" if saved_official_token else "none"
+    )
     OPENLIST_API = source["openlist_api"]
     OPENLIST_PUBLIC = source["openlist_public"]
     OPENLIST_ADMIN_USER = source["openlist_admin_user"]
@@ -471,6 +515,10 @@ def apply_runtime_settings():
     VOD_JELLYFIN_ENABLED = bool(source["jellyfin_enabled"])
     JELLYFIN2_API = source["jellyfin_api_base"]
     JELLYFIN2_KEY = source["jellyfin_api_key"]
+    AI_PARSE_ENABLED = bool(source.get("ai_enabled", _ENV_RUNTIME_DEFAULTS["ai_enabled"]))
+    AI_PARSE_BASE_URL = source.get("ai_base_url", _ENV_RUNTIME_DEFAULTS["ai_base_url"])
+    AI_PARSE_MODEL = source.get("ai_model", _ENV_RUNTIME_DEFAULTS["ai_model"])
+    _RUNTIME_AI_API_KEY = source.get("ai_api_key", "")
     strm_mod = sys.modules.get("quark_vod.strm_manager")
     if strm_mod is not None:
         strm_mod.PENDING_PREFIX = f"{PENDING_BASE_URL}/pending"

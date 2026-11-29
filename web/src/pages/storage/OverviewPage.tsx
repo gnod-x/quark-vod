@@ -341,7 +341,7 @@ export default function OverviewPage() {
     }
     GiB</strong>
     <span id="quotaPercent" class="muted">{
-      account ? '整盘使用率' : '清理阈值参考'
+      account ? '整盘使用率 ' : '清理阈值参考 '
     }
     {
       number(percent)

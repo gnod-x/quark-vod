@@ -1,6 +1,6 @@
-# Quark VOD WebUI V2
+# Quark VOD WebUI V3
 
-`web/src/` 是唯一前端源码。3.4.0a1 使用 **Vite 8 + Preact + TypeScript strict**，11 个业务页均为声明式 TSX。Preact、Signals 与开发测试依赖由 `package-lock.json` 锁定；Node 仅用于开发、类型检查、测试和构建，运行态由 Python API 提供同源静态资源。
+`web/src/` 是唯一前端源码。3.5.1 使用 **Vite 8 + Preact + TypeScript strict**，11 个业务页均为声明式 TSX。Preact、Signals 与开发测试依赖由 `package-lock.json` 锁定；Node 仅用于开发、类型检查、测试和构建，运行态由 Python API 提供同源静态资源。
 
 ## 构建与检查
 
@@ -65,11 +65,11 @@ Vite dev server 仅用于开发，`/api`、`/health`、`/preheat` 与 `/play` �
 
 ## 组件与可访问性
 
-视觉以 `DESIGN.md` 为准：独立影院典藏工作台的浅/深主题、腰封状态带和精密标尺。普通交互采用标准按钮、表单、表格和 disclosure。所有表格接入 `ResponsiveTable`，窄屏呈现带字段名的记录；局部持续状态使用 `InlineNotice`，瞬态反馈使用 Toast。
+视觉以 `DESIGN.md` 为准：企业影视运维控制台的冷灰/炭黑主题、无图表格列表、详情单海报与精密标尺。普通交互采用标准按钮、表单、表格和 disclosure。所有表格接入 `ResponsiveTable`，窄屏呈现带字段名的记录；局部持续状态使用 `InlineNotice`，瞬态反馈使用 Toast。
 
 确认框使用原生 `<dialog id="confirmDialog">` 及稳定 Accept/Cancel ID，包含业务对象、范围/标识、后果和具体动词。重读未保存输入用 normal，取消保护/换源/强制重置等风险动作用 danger。支持取消、Escape、焦点约束与回退。
 
-900px 以下导航使用遮罩抽屉，不推动正文；720px 以下单列表单与记录卡；320px 仍保留所有操作。焦点、触屏目标至少 44px、语义状态文字和 reduced-motion 属于验收要求。
+顶栏吸附页面顶部，桌面侧栏在顶栏下方吸附并可独立滚动；锚点滚动预留顶栏高度和间距。900px 以下导航使用遮罩抽屉，不推动正文，焦点移动保留页面滚动位置；720px 以下单列表单与记录卡；320px 仍保留所有操作。焦点、触屏/窄屏目标至少 44px（精细指针桌面至少 36px）、语义状态文字和 reduced-motion 属于验收要求。
 
 ## 验证与发行边界
 
@@ -80,6 +80,7 @@ PYTHONPATH=app python tests/verify_workbench_ui.py
 PYTHONPATH=app python tests/verify_workbench_preview_races.py
 PYTHONPATH=app python tests/verify_ui_state_races.py
 PYTHONPATH=app python tests/verify_shell_components.py
+PYTHONPATH=app python tests/verify_sticky_topbar.py
 PYTHONPATH=app python tests/verify_webui_refactor.py
 PYTHONPATH=app python tests/verify_navigation_contract.py
 PYTHONPATH=app python tests/verify_workbench_live.py
@@ -88,3 +89,7 @@ PYTHONPATH=app python tests/verify_workbench_live.py
 Chromium 使用合成凭据/状态/媒体。矩阵要求 1440 / 1024 / 820 / 768 / 390 / 320 × 浅深 × 11 路由；`VOD_UI_SCREENSHOTS=1` 显式保留关键截图，矩阵证据路径以测试参数为准。非 editable wheel 另用 `--runtime-python` 验证实际安装版本的 API/worker。
 
 Python 包包含已生成资源、TS/TSX 源码及锁文件，不包含 `node_modules`、构建缓存、证据或真实凭据。无 Node 或未安装 Vite 的 sdist 离线 Python 回归跳过前端重建，不能误称其已验证前端构建。API/worker、wheel/sdist、受限容器、实际代理与设备播放各有独立门禁，见[验收记录](../docs/web-ui-acceptance.md)。
+
+## V3 列表与密度
+
+3.5.1 使用无图表格片库与搜索结果，只有详情页按需加载单张海报；手机搜索输入独占一行。识别记忆结果使用可收缩的单列网格，长文件名与片名在按钮内完整换行，避免撑出页面。五组 11 路由、稳定 ID、同源 CSP 和 API 语义保留。精细指针桌面控件至少 36px（含 `a.button` 与表格行内 `<details>` 摘要），触屏与窄屏至少 44px；复选框通过完整标签提供点击区域。

@@ -615,7 +615,7 @@ def main():
                         assert not unexpected, unexpected
                         context.close()
                         continue
-                    page.locator('.cinema-poster').first.click()
+                    page.locator('.cinema-item').first.click()
                     page.locator('#cinemaWork').wait_for(state='visible')
                     page.wait_for_function("document.getElementById('cinemaSourcesButton').disabled === false")
 
@@ -678,7 +678,7 @@ def main():
                     if width == 390:
                         page.evaluate('window.scrollTo({top: 0, behavior: "instant"})')
                         page.locator('#mobileNavToggle').click()
-                        page.locator('#workspaceRail.is-open').wait_for(state='visible')
+                        page.locator('#workspaceRail.is-open [data-group="cinema"]').wait_for(state='visible')
                         capture('mobile-drawer', '#workspaceRail', ['影视', '任务中心', '设置'])
                         assert page.locator('#workspaceHeading').get_attribute('inert') is not None
                         page.keyboard.press('Escape')

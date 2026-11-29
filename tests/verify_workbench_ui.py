@@ -78,7 +78,7 @@ with sync_playwright() as p:
    assert state['submits']==1 and '#tasks/run-1' in page.url
    page.get_by_role('button',name='请求安全取消',exact=True).click();page.get_by_role('dialog').get_by_role('button',name='请求安全取消',exact=True).click();page.locator('#runDetail [role=status]').filter(has_text='已取消').wait_for()
    page.reload();page.locator('#token').fill(TOKEN);page.locator('#connect button').click();page.locator('#runDetail [role=status]').filter(has_text='已取消').wait_for()
-   state['status']='partial';page.get_by_role('button',name='刷新详情',exact=True).click();page.locator('#runDetail [role=status]').filter(has_text='部分完成').wait_for();assert page.get_by_role('button',name='请求安全取消',exact=True).count()==0
+   state['status']='partial';page.get_by_role('button',name='刷新详情',exact=True).click();page.locator('#runDetail .run-summary[role=status]').filter(has_text='部分完成').wait_for();assert page.get_by_role('button',name='请求安全取消',exact=True).count()==0
    nav_click(page,'[data-group=enhance]');page.locator('#featureMode').select_option('global');page.get_by_role('button',name='全库剧情增强',exact=True).click();page.get_by_role('button',name='全库只读预检',exact=True).click();page.locator('#operationPreview').click();page.get_by_text('检查合成字幕，拟删除 1 条广告',exact=True).wait_for();assert next(body for path,method,body in reversed(calls) if path.endswith('/preview'))['scope']=={'kind':'global'}
    assert page.locator('#workScopeContent').is_hidden()
    page.locator('#featureMode').select_option('work');page.locator('#workSearch button').click();page.locator('.work-result').click()

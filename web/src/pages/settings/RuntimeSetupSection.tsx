@@ -10,6 +10,9 @@ interface RuntimeSecrets {
   quark_cookie_configured: boolean;
   tmdb_key_configured: boolean;
   jellyfin_key_configured: boolean;
+  ai_key_configured?: boolean;
+  quark_official_configured?: boolean;
+  quark_official_token_source?: string;
 }
 
 interface RuntimeReadiness {
@@ -19,6 +22,7 @@ interface RuntimeReadiness {
   search_enabled_count: number;
   tmdb_configured: boolean;
   jellyfin_configured: boolean;
+  ai_configured?: boolean;
   core_ready: boolean;
 }
 
@@ -36,6 +40,9 @@ interface RuntimeSettingsResponse {
   jellyfin_enabled: boolean;
   jellyfin_api_base: string;
   jellyfin_public_url: string;
+  ai_enabled?: boolean;
+  ai_base_url?: string;
+  ai_model?: string;
   secrets: RuntimeSecrets;
   readiness: RuntimeReadiness;
 }
@@ -58,6 +65,11 @@ interface RuntimeDraft {
   jellyfin_public_url: string;
   jellyfin_api_key: string;
   clear_jellyfin_api_key: boolean;
+  ai_enabled: boolean;
+  ai_base_url: string;
+  ai_model: string;
+  ai_api_key: string;
+  clear_ai_api_key: boolean;
 }
 
 interface TestResult {
@@ -66,6 +78,13 @@ interface TestResult {
   quark: { ok: boolean; detail: string };
   jellyfin: { enabled: boolean; ok: boolean; detail: string };
   search: { ok: boolean; enabled_count: number; detail: string };
+  ai?: { enabled: boolean; ok: boolean; detail: string };
+}
+
+interface OfficialOAuthStatus {
+  configured: boolean;
+  source: string;
+  active?: number;
 }
 
 const emptyDraft: RuntimeDraft = {
@@ -86,6 +105,11 @@ const emptyDraft: RuntimeDraft = {
   jellyfin_public_url: '',
   jellyfin_api_key: '',
   clear_jellyfin_api_key: false,
+  ai_enabled: false,
+  ai_base_url: '',
+  ai_model: '',
+  ai_api_key: '',
+  clear_ai_api_key: false,
 };
 
 function toDraft(data: RuntimeSettingsResponse): RuntimeDraft {
@@ -107,6 +131,11 @@ function toDraft(data: RuntimeSettingsResponse): RuntimeDraft {
     jellyfin_public_url: data.jellyfin_public_url || '',
     jellyfin_api_key: '',
     clear_jellyfin_api_key: false,
+    ai_enabled: Boolean(data.ai_enabled),
+    ai_base_url: data.ai_base_url || '',
+    ai_model: data.ai_model || '',
+    ai_api_key: '',
+    clear_ai_api_key: false,
   };
 }
 
@@ -129,6 +158,11 @@ function serialize(draft: RuntimeDraft) {
     jellyfin_public_url: draft.jellyfin_public_url.trim(),
     jellyfin_api_key: draft.jellyfin_api_key.trim(),
     clear_jellyfin_api_key: draft.clear_jellyfin_api_key,
+    ai_enabled: draft.ai_enabled,
+    ai_base_url: draft.ai_base_url.trim(),
+    ai_model: draft.ai_model.trim(),
+    ai_api_key: draft.ai_api_key.trim(),
+    clear_ai_api_key: draft.clear_ai_api_key,
   };
 }
 
@@ -141,6 +175,8 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
   const [cookie, setCookie] = useState('');
   const [testResult, setTestResult] = useState<TestResult | null>(null);
   const [notice, setNotice] = useState<NoticeState>({ text: '正在读取基础连接与开箱就绪状态…' });
+  const [oauth, setOauth] = useState<OfficialOAuthStatus | null>(null);
+  const [oauthBusy, setOauthBusy] = useState(false);
 
   const dirty = Boolean(data) && JSON.stringify(serialize(draft)) !== baseline;
 
@@ -170,6 +206,11 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
         return;
       }
       applyResponse(resp);
+      try {
+        setOauth(await request<OfficialOAuthStatus>('/api/admin/quark-official/oauth', { sequenceKey: 'official-oauth-status' }));
+      } catch (error) {
+        if (!isAbort(error)) setOauth(null);
+      }
       setNotice({
         text: `已读取${resp.source === 'server' ? '已保存' : '环境默认'}基础配置（版本 ${resp.revision}）。修改保存后立即热生效。`,
       });
@@ -277,6 +318,38 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
     }
   }
 
+  async function startOfficialOAuth() {
+    if (oauthBusy) return;
+    setOauthBusy(true);
+    try {
+      const started = await request<{ session_id: string; authorize_url: string; expires_in: number }>(
+        '/api/admin/quark-official/oauth/start', { method: 'POST', sequenceKey: 'official-oauth-start' },
+      );
+      window.open(started.authorize_url, '_blank', 'noopener,noreferrer');
+      setNotice({ text: '已打开夸克官方授权页。完成授权后返回此页面，系统会自动等待结果。', tone: 'warning' });
+      const deadline = Date.now() + started.expires_in * 1000;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1500));
+        const result = await request<{ state: string; configured?: boolean }>(
+          '/api/admin/quark-official/oauth/poll', {
+            method: 'POST', body: JSON.stringify({ session_id: started.session_id }), sequenceKey: 'official-oauth-poll',
+          },
+        );
+        if (result.state === 'complete') {
+          setOauth({ configured: true, source: 'server' });
+          setNotice({ text: '夸克官方授权已完成。Cookie 仍用于分享读取和转存后核验，两者职责不同。', tone: 'success' });
+          notify('夸克官方授权已完成。', 'success');
+          return;
+        }
+      }
+      setNotice({ text: '授权等待已超时，请重新点击“开始官方授权”。', tone: 'warning' });
+    } catch (error) {
+      if (!isAbort(error)) setNotice({ text: `官方授权失败：${errorMessage(error)}`, tone: 'error' });
+    } finally {
+      setOauthBusy(false);
+    }
+  }
+
   useEffect(() => {
     void load();
   }, []);
@@ -303,6 +376,7 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
         { label: '夸克 Cookie', value: r.quark_cookie_configured ? '已配置' : '待填写', tone: r.quark_cookie_configured ? 'good' : 'warn' },
         { label: '搜索源', value: r.search_sources_configured ? `已启用 ${r.search_enabled_count} 节点` : '待启用', tone: r.search_sources_configured ? 'good' : 'warn' },
         { label: 'TMDB / Jellyfin', value: `${r.tmdb_configured ? 'TMDB ✓' : 'TMDB 选填'} · ${r.jellyfin_configured ? 'Jellyfin ✓' : '独立播放'}`, tone: 'normal' },
+        { label: 'AI 智能搜片', value: r.ai_configured ? '已启用' : '拼音与规则模式', tone: r.ai_configured ? 'good' : 'normal' },
       ]} />
     </div>}
 
@@ -314,6 +388,7 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
       <span>夸克：{testResult.quark.ok ? '有效' : '未就绪'}（{testResult.quark.detail}） · </span>
       <span>搜索源：{testResult.search.detail} · </span>
       <span>Jellyfin：{testResult.jellyfin.detail}</span>
+      {testResult.ai && <span> · AI：{testResult.ai.detail}</span>}
     </div>}
 
     <form id="runtimeConfigForm" onSubmit={(event) => void save(event)} aria-busy={Boolean(busy)} class="stack">
@@ -408,6 +483,37 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
           </label>
         </div>
 
+        <h3>AI 智能搜片与文件名识别（可选）</h3>
+        <div class="form-grid">
+          <div class="field field-wide">
+            <label class="check">
+              <input id="rt-ai_enabled" type="checkbox" checked={draft.ai_enabled}
+                onChange={(e) => update('ai_enabled', e.currentTarget.checked)} />
+              启用 AI 智能搜片与识别（AI_PARSE_ENABLED）
+            </label>
+            <small class="muted">开启后可在错别字纠偏、缩写补全、网盘杂乱标题重排与剧集识别时调用下方 OpenAI 兼容模型；关闭或失败时自动回退本地拼音与规则引擎。</small>
+          </div>
+          <label class="field">AI 接口地址（AI_PARSE_BASE_URL）
+            <input id="rt-ai_base_url" type="url" required={draft.ai_enabled}
+              placeholder="如 http://127.0.0.1:8317/v1 或 https://api.openai.com/v1"
+              value={draft.ai_base_url} onInput={(e) => update('ai_base_url', e.currentTarget.value)} />
+          </label>
+          <label class="field">模型名称（AI_PARSE_MODEL）
+            <input id="rt-ai_model" required={draft.ai_enabled} placeholder="如 deepseek-chat / gpt-4o-mini"
+              value={draft.ai_model} onInput={(e) => update('ai_model', e.currentTarget.value)} />
+          </label>
+          <label class="field field-wide">AI API Key（{s?.ai_key_configured ? '已配置' : '未配置'}）
+            <input id="rt-ai_api_key" type="password" autoComplete="new-password"
+              placeholder={s?.ai_key_configured ? '留空保留已有 Key；填写可替换' : '选填；使用本地免鉴权代理时可留空'}
+              value={draft.ai_api_key} onInput={(e) => update('ai_api_key', e.currentTarget.value)} />
+            <label class="check">
+              <input id="rt-clear_ai_api_key" type="checkbox" checked={draft.clear_ai_api_key}
+                onChange={(e) => update('clear_ai_api_key', e.currentTarget.checked)} />
+              清除已保存的 AI API Key
+            </label>
+          </label>
+        </div>
+
         <div class="toolbar">
           <button id="runtimeSave" type="submit" class="button button-primary" disabled={!dirty || Boolean(busy)}>保存基础配置</button>
           <button id="runtimeTest" type="button" disabled={Boolean(busy) || !data} onClick={() => void runTest()}>测试连接</button>
@@ -427,5 +533,17 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
         <button id="runtimeSaveCookie" type="submit" class="button-secondary" disabled={Boolean(busy) || !cookie.trim()}>保存并验证 Cookie</button>
       </div>
     </form>
+
+    <section id="quarkOfficialOAuth" class="stack">
+      <h3>夸克官方 Skill 授权（OAuth）</h3>
+      <p class="muted">用于官方开放接口写入和转存。授权令牌仅保存在服务端私密配置中，不会进入浏览器存储；现有 Cookie 不会被替换。</p>
+      <div class="toolbar">
+        <span class="status-chip">{oauth?.configured ? `已授权（${oauth.source === 'environment' ? '环境变量' : '服务端保存'}）` : '尚未授权'}</span>
+        <button id="quarkOfficialOAuthStart" type="button" class="button button-primary" disabled={oauthBusy || Boolean(busy)} onClick={() => void startOfficialOAuth()}>
+          {oauthBusy ? '等待官方授权…' : oauth?.configured ? '重新授权' : '开始官方授权'}
+        </button>
+      </div>
+      <small class="muted">请在夸克官方页面完成登录和授权；本页面不会显示授权码或 Token。完成后再按需测试转存。</small>
+    </section>
   </section>;
 }

@@ -1,11 +1,11 @@
-import { useEffect, useRef } from 'preact/hooks';
+import { useLayoutEffect, useRef } from 'preact/hooks';
 import { dialogState, resolveDialog } from '../state/dialog';
 import { Icon } from './Icons';
 
 export function ConfirmDialog() {
   const ref = useRef<HTMLDialogElement>(null);
   const current = dialogState.value;
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = ref.current;
     if (!current || !element) return;
     const origin = document.activeElement;

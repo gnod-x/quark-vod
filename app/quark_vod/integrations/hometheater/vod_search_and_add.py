@@ -27,7 +27,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 BASE = paths.BASE_DIR
 from quark_vod.integrations.hometheater import tmdb_populate
-from quark_vod import config, db, search, strm_manager
+from quark_vod import config, db, search, search_ai, strm_manager
+from quark_vod.panshare_matrix import PanshareMatrix
 from quark_vod import coordination
 from quark_vod.openlist_client import OpenListClient
 from quark_vod.transfer import QuarkTransfer
@@ -216,6 +217,76 @@ def search_all(keyword):
         _metadata_slots.release()
 
 
+def _dedup_cinema_items(items):
+    seen = set()
+    out = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        key = (item.get('media_type'), item.get('id'))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
+def search_fallback(keyword, *, force_ai=False):
+    """Recover TMDB results for typo/alias queries via AI rewrite or local pinyin fallback."""
+    query = str(keyword or '').strip()
+    meta = {
+        'original_query': query,
+        'corrected_query': None,
+        'correction_source': None,
+        'reason': '',
+        'ai_enabled': search_ai.is_available(),
+    }
+    if not query:
+        return {'items': [], **meta}
+
+    if search_ai.is_available():
+        rewritten = search_ai.rewrite_query(query)
+        if rewritten:
+            collected = []
+            seen_queries = {query.casefold()}
+            for candidate_q in rewritten.get('queries', []):
+                cq = candidate_q.strip()
+                if not cq or cq.casefold() in seen_queries:
+                    continue
+                seen_queries.add(cq.casefold())
+                try:
+                    collected.extend(search_all(cq))
+                except ValueError:
+                    pass
+                if len(collected) >= 8 or len(seen_queries) >= 3:
+                    break
+            deduped = _dedup_cinema_items(collected)
+            if deduped:
+                meta['corrected_query'] = rewritten.get('canonical') or deduped[0].get('title')
+                meta['correction_source'] = 'ai'
+                meta['reason'] = rewritten.get('reason') or f"AI 纠错为「{meta['corrected_query']}」"
+                return {'items': deduped[:20], **meta}
+
+    # Zero-AI fallback: deterministic split-token TMDB recall + pypinyin similarity ranking.
+    split_queries = search_ai.pinyin_split_queries(query)
+    if split_queries:
+        collected = []
+        for sq in split_queries:
+            try:
+                collected.extend(search_all(sq))
+            except ValueError:
+                pass
+        deduped = _dedup_cinema_items(collected)
+        ranked = search_ai.rank_tmdb_by_pinyin(query, deduped)
+        if ranked:
+            meta['corrected_query'] = ranked[0].get('title')
+            meta['correction_source'] = 'pinyin'
+            meta['reason'] = f"按相近读音匹配「{meta['corrected_query']}」"
+            return {'items': ranked[:20], **meta}
+
+    return {'items': [], **meta}
+
+
 def _work(payload):
     kind = payload.get('media_type')
     ident = int(payload.get('id') or 0)
@@ -286,20 +357,42 @@ def _register_pending(path, cat, folder, season, episode, work):
     return tmdb_populate.add_pending_strm(str(path),cat,folder,season,episode)
 
 
+def _looks_plausible_ambiguous(candidate_name: str, title: str, aliases=()):
+    import re as _re
+    cand = (candidate_name or '').strip()
+    if not cand or search._NON_VIDEO_SPAM_RE.search(cand):
+        return False
+    if '短剧' in cand or '微短剧' in cand:
+        return False
+    zh_target = ''.join(_re.findall(r'[一-龥]', title or ''))
+    zh_cand = ''.join(_re.findall(r'[一-龥]', cand))
+    if len(zh_target) >= 2 and zh_cand:
+        shared = sum(1 for ch in set(zh_target) if ch in zh_cand)
+        if shared >= 2:
+            return True
+    low_cand = cand.casefold()
+    for term in (title, *aliases):
+        for tok in _re.findall(r'[A-Za-z0-9]{3,}', term or ''):
+            if tok.lower() in low_cand:
+                return True
+    return False
+
+
 def source_search(payload):
     work=_work(payload);item=work['item'];season=work['season'];episode=work['episode']
-    original=item['original_title']
-    # Keep year/season identity while searching the title used by foreign releases.
     aliases=_aliases(work)
     locked_url, locked_4k, locked_title=db.get_locked_4k_share(item['cat'],work['folder'],season,episode,**_options(work))
     try:
-        report=search.search_report(work['folder'],aliases=aliases,season=season,episode=episode)
+        report=search.search_report(work['folder'],aliases=aliases,season=season,episode=episode,deadline_seconds=7.5)
     except Exception as exc:
         # A verified exact-work lock remains useful when public index nodes fail.
         logging.getLogger(__name__).warning('portal_source_search_failed error_type=%s', type(exc).__name__)
         report={'results':[],'queries':[],'nodes':[],'partial':True,'cached':False,
                 'configured':None,'configuration_error':'source_search_failed'}
-    scored=[]
+    passed=[]
+    ambiguous=[]
+    _ambiguous_fn=globals().get('_looks_plausible_ambiguous')
+    _cov_fn=getattr(search,'_extract_season_coverage',None)
     for candidate in report['results']:
         if not search.matches_kind(candidate,item['cat']):continue
         score=search.score_search_result(candidate,work['folder'],season=season,episode=episode)
@@ -307,25 +400,96 @@ def source_search(payload):
             alias=value+(f" ({item['year']})" if item['year'] else '')
             score=max(score,search.score_search_result(candidate,alias,season=season,episode=episode))
         if score>=30:
-            scored.append((score,candidate,False))
+            passed.append([score,candidate,False,'',False])
+        elif _ambiguous_fn is not None and _ambiguous_fn(candidate.name,item['title'],aliases) and len(ambiguous)<20:
+            # Skip obvious single-wrong-season mismatches even from ambiguous pool.
+            covered=_cov_fn(candidate.name,item['title'],int(season or 0)) if _cov_fn is not None else None
+            if (season or episode) and covered is not None and int(season or 0) not in covered:
+                continue
+            ambiguous.append([score,candidate,False,'',False])
+
+    ai_reranked=False
+    _ai=globals().get('search_ai')
+    if (passed or ambiguous) and _ai is not None and _ai.is_available():
+        # Prioritize borderline/ambiguous items and non-100 matches in a single AI batch.
+        batch_pool=[row for row in ambiguous]
+        batch_pool.extend(row for row in passed if row[0] < 100.0)
+        batch_pool.extend(row for row in passed if row[0] >= 100.0)
+        batch_inputs=[]
+        seen_ids=set()
+        for sc,cand,_lk,_,_ in batch_pool:
+            if not cand.share_url or cand.share_url in seen_ids:
+                continue
+            seen_ids.add(cand.share_url)
+            batch_inputs.append({'id':cand.share_url,'name':cand.name,'rule_score':sc})
+            if len(batch_inputs)>=_ai.MAX_BATCH_CANDIDATES:
+                break
+        work_info={
+            'title':item['title'],
+            'year':str(item.get('year') or ''),
+            'media_type':item['media_type'],
+            'cat':item['cat'],
+            'season':season,
+            'episode':episode,
+            'aliases':aliases,
+        }
+        judgments=_ai.rerank_candidates(work_info,batch_inputs)
+        if judgments:
+            ai_reranked=True
+            surviving=[]
+            for sc,cand,is_lk,ai_rsn,ai_ver in passed:
+                j=judgments.get(cand.share_url)
+                if j:
+                    if (not j['same_work'] or not j['covers_season'] or j['is_junk']) and j['confidence']>=0.85 and sc<100.0:
+                        continue
+                    if j['same_work'] and j['covers_season'] and not j['is_junk'] and j['confidence']>=0.75:
+                        sc=max(sc,88.0)
+                        ai_rsn=j.get('reason','')
+                        ai_ver=True
+                surviving.append([sc,cand,is_lk,ai_rsn,ai_ver,judgments.get(cand.share_url)])
+            rescued=[]
+            for sc,cand,is_lk,ai_rsn,ai_ver in ambiguous:
+                j=judgments.get(cand.share_url)
+                if j and j['same_work'] and j['covers_season'] and not j['is_junk'] and j['confidence']>=0.75:
+                    rescued.append([86.0,cand,False,j.get('reason',''),True,j])
+            scored=surviving+rescued
+        else:
+            scored=[[sc,cand,is_lk,'',False,None] for sc,cand,is_lk,_,_ in passed]
+    else:
+        scored=[[sc,cand,is_lk,'',False,None] for sc,cand,is_lk,_,_ in passed]
+
     if locked_url:
         scored=[row for row in scored if row[1].share_url != locked_url]
         locked=search.SearchResult(engine='panshare',source='locked',name=locked_title or work['folder'],
             year='',poster='',episodes=[],share_url=locked_url,pan_type='quark',sources=['已审核锁源'])
-        scored.append((100,locked,True))
+        scored.append([100,locked,True,'',False,None])
+
+    def _effective_4k(row):
+        if row[2]:
+            return bool(locked_4k)
+        q=quality_hint(row[1].name)
+        if q['level']=='4k':
+            return True
+        j=row[5]
+        return bool(j and j.get('quality') in ('4k_dv','4k') and q['level']=='unknown')
+
     scored.sort(key=lambda row:(-int(row[2]),-(row[0]>=85),
-        -int(locked_4k if row[2] else quality_hint(row[1].name)['level']=='4k'),-row[0],row[1].share_url))
+        -int(_effective_4k(row)),-row[0],row[1].share_url))
     candidates=[]
-    for score,candidate,is_locked in scored[:80]:
+    for score,candidate,is_locked,ai_reason,ai_verified,j in scored[:80]:
         token=secrets.token_urlsafe(18)
         _remember(_candidates,token,{'work':work,'candidate':candidate},ttl=1200,limit=320)
         quality=quality_hint(candidate.name)
         if is_locked and locked_4k and quality['level']!='4k':
             quality={'level':'4k','label':'已审目标文件标注 4K·待解码',
                      'evidence':'audited_filename','verified':False}
+        elif quality['level']=='unknown' and j and j.get('quality') in ('4k_dv','4k'):
+            quality={'level':'4k','label':'AI 识别疑似 4K·待实测',
+                     'evidence':'ai_filename','verified':False}
         candidates.append({'token':token,'name':candidate.name,'sources':candidate.sources,'score':score,
                            'quality':quality,'share_url':candidate.share_url,
-                           'locked':is_locked,'status':'unchecked'})
+                           'locked':is_locked,'status':'unchecked',
+                           **({'ai_reason':ai_reason,'ai_verified':ai_verified} if ai_reason or ai_verified else {})})
     saved=db.find_done_transfer(item['cat'],work['folder'],season,episode,**_options(work))
     if saved and saved['remote_path']:
         token=secrets.token_urlsafe(18)
@@ -339,7 +503,48 @@ def source_search(payload):
             'candidates':candidates,'queries':report['queries'],'nodes':report['nodes'],
             'partial':report['partial'],'cached':report['cached'],'truncated':len(scored)>80,
             'configured':report.get('configured'),
-            'configuration_error':report.get('configuration_error')}
+            'configuration_error':report.get('configuration_error'),
+            'ai_reranked':ai_reranked}
+
+
+def raw_pan_search(keyword):
+    """Direct PanSou/matrix Quark search bypassing TMDB matching."""
+    query = str(keyword or '').strip()
+    if not query or len(query) > 100 or any(ord(c) < 32 for c in query):
+        raise ValueError('片名长度需为 1 到 100 字符')
+    report = PanshareMatrix.search_report(query, deadline_seconds=7.0)
+    items = list(report.get('items') or [])
+    corrected_query = None
+    correction_source = None
+    reason = ''
+    if not items and search_ai.is_available():
+        rewritten = search_ai.rewrite_query(query)
+        if rewritten and rewritten.get('canonical') and rewritten['canonical'] != query:
+            corrected_query = rewritten['canonical']
+            correction_source = 'ai'
+            reason = rewritten.get('reason') or f"AI 纠错为「{corrected_query}」"
+            report = PanshareMatrix.search_report(corrected_query, deadline_seconds=7.0)
+            items = list(report.get('items') or [])
+    out = []
+    for row in items[:100]:
+        out.append({
+            'name': row.get('name', ''),
+            'share_url': row.get('share_url', ''),
+            'sources': list(row.get('sources') or ([row['source']] if row.get('source') else [])),
+            'quality': quality_hint(row.get('name', '')),
+            'published_at': row.get('published_at', ''),
+        })
+    return {
+        'code': 0,
+        'query': query,
+        'corrected_query': corrected_query,
+        'correction_source': correction_source,
+        'reason': reason,
+        'partial': bool(report.get('partial')),
+        'cached': bool(report.get('cached')),
+        'total': len(items),
+        'items': out,
+    }
 
 
 def _selected(payload):

@@ -8,7 +8,12 @@ import subprocess
 import tempfile
 import time
 import urllib.request
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
+
+def nav_click(page, selector):
+    if not page.locator(selector).is_visible():
+        page.locator('#mobileNavToggle').click()
+    page.locator(selector).click()
 
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'evidence'/'ui';OUT.mkdir(parents=True,exist_ok=True)
@@ -32,19 +37,19 @@ with tempfile.TemporaryDirectory(prefix='quark-unified-browser-') as directory:
             for width in (1440,390):
                 page=browser.new_page(viewport={'width':width,'height':1000 if width>500 else 844});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
                 page.goto(origin+'/admin');page.locator('#token').fill(token);page.locator('#connect button').click();page.locator('#workspace').wait_for(state='visible')
-                page.locator('#tab-automation').click();page.wait_for_function("document.querySelector('#automationFields').disabled===false")
+                nav_click(page,'[data-group=tasks]');page.locator('#automationSettingsDisclosure > summary').click();expect(page.locator('#automationFields')).to_be_enabled()
                 assert page.locator('#automationJobs [data-job]').count()==9
                 assert not page.locator('#schedulerEnabled').is_checked()
                 assert not page.locator('#automationAiEnabled').is_checked()
                 assert page.locator('#automationJobs [data-field=enabled]:checked').count()==(1 if width==390 else 0)
                 if width==1440:
-                    job=page.locator('[data-job=ai_night_worker]');job.locator('[data-field=enabled]').check();page.locator('#automationPrimary').fill('local-config-fixture');page.locator('#automationSave').click();page.wait_for_function("document.querySelector('#automationMessage').textContent.includes('已保存')")
-                    job.get_by_role('button',name='预演检查').click();page.wait_for_function("document.querySelector('#automationMessage').textContent.includes('已排队')")
+                    job=page.locator('[data-job=ai_night_worker]');job.locator('[data-field=enabled]').check();page.locator('#automationPrimary').fill('local-config-fixture');page.locator('#automationSave').click();page.locator('#automationMessage').filter(has_text='已保存').wait_for()
+                    job.get_by_role('button',name='预演检查').click();page.locator('#runDetail').wait_for()
                     child=subprocess.run([str(ROOT/'.venv/bin/python'),'-c','from quark_vod.automation_runner import cli_main; raise SystemExit(cli_main(["worker","--once"]))'],env=env,cwd=ROOT,text=True,capture_output=True,timeout=20)
                     assert child.returncode==0,child.stderr
-                    page.locator('#automationRefreshRuns').click();page.wait_for_function("document.querySelector('#automationRuns').textContent.includes('预演完成')")
+                    page.locator('#automationRefreshRuns').click();page.locator('#automationRuns').filter(has_text='演练完成').wait_for()
                 page.screenshot(path=str(OUT/f'actual-automation-{width}.png'),full_page=True)
-                page.locator('#tab-cinema').click();page.wait_for_function("document.querySelector('#cinemaMessage').textContent.includes('选择作品')")
+                nav_click(page,'[data-group=cinema]');page.locator('#cinemaMessage').filter(has_text='选择作品').wait_for()
                 assert '暂无已存作品' in page.locator('#cinemaGroups').inner_text()
                 assert 'TMDB' in page.locator('#cinemaGroups').inner_text()
                 page.screenshot(path=str(OUT/f'actual-cinema-empty-{width}.png'),full_page=True)

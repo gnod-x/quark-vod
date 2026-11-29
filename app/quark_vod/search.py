@@ -227,8 +227,9 @@ def search_report(title, *, aliases=(), season=0, episode=0, use_cache=True, cat
                 if query is None:
                     exhausted = True
                     break
-                stage_budget = min(3.5 if stage == 0 else 7.0,
-                                   max(.001, deadline-time.monotonic()))
+                stage_cap = (3.5 if (stage == 0 and budget <= SEARCH_DEADLINE_SECONDS)
+                             else (min(6.0, budget) if stage == 0 else 7.0))
+                stage_budget = min(stage_cap, max(.001, deadline-time.monotonic()))
                 future = _start_task(run, query, stage_budget)
                 if future is None:
                     failure(query, "SearchCapacity")
@@ -333,13 +334,53 @@ SERIES_MARKERS = [
 ]
 
 TEMPLATE_NOISE_REGEX = re.compile(
-    r"(?:全\s*\d+\s*集|[（(]\s*\d+\s*集\s*[）)]|剧情介绍|在线观看|免费观看|高清全集|4K\[臻彩\]|4K|臻彩|超清|高清|1080[pP]|2160[pP]|WEB-DL|HDR|EDR|夸克网盘|迅雷下载|网盘下载|全集|完结|更新至\d+集?|第\d+集|--.*|-.*$)",
+    r"(?:全\s*\d+\s*集|[（(]\s*\d+\s*集\s*[）)]|剧情介绍|在线观看|免费观看|高清全集|"
+    r"4K\s*[\[【]?臻彩[\]】]?|4K|2160[pP]|1080[pP]|720[pP]|UHD|HDR10\+|HDR10|HDR|SDR|"
+    r"DOVI|DV|HQ|REMUX|BluRay|Blu-Ray|WEB-?DL|WEBRip|HEVC|H\.?265|H\.?264|x265|x264|"
+    r"10bit|8bit|60fps|120fps|60帧版?|120帧版?|高帧率|iTunes|Netflix|高码率|高码|纯净|"
+    r"杜比视界|杜比全景声|杜比环绕声|DTS\s*环绕声|全景声|环绕声|DTS|Atmos|AAC|DDP5\.1|蓝光原盘|蓝光|原盘|臻彩|超清|高清|"
+    r"国英双语|国英音轨|国英|国粤双语|国粤|国语|粤语|简繁英|简中|繁中|韩语中字|日语中字|韩英字幕|"
+    r"内封|内嵌|外挂字幕|外挂|双语字幕|中文字幕|官方中字|官中|中字|字幕|音轨|生肉|熟肉|"
+    r"夸克网盘|迅雷下载|网盘下载|全集|完结|更至?\s*[\d.]+\s*[集期话]?|更新\s*[\d.]+\s*[集期话]?|第\d+集|"
+    r"--.*|\s-\s.*$)",
     re.IGNORECASE
 )
 
+_LEADING_TAG_WORDS = (
+    "标题", "名称", "片名", "剧名", "资源", "分享", "合集",
+    "韩综", "国综", "日综", "综艺", "真人秀", "国产综艺",
+    "电影", "剧集", "电视剧", "国剧", "国产剧", "韩剧", "日剧", "美剧", "英剧", "泰剧",
+    "港剧", "台剧", "动漫", "国漫", "日漫", "动画", "番剧", "纪录片",
+    "4K", "2160P", "1080P", "高码", "高码率", "完结", "全集", "更新", "连载", "夸克", "网盘",
+)
+_LEADING_BRACKET_RE = re.compile(
+    r"^\s*(?:【(" + "|".join(_LEADING_TAG_WORDS) + r")】\s*[:：]?|\[(" + "|".join(_LEADING_TAG_WORDS) + r")\]\s*[:：]?|(" + "|".join(_LEADING_TAG_WORDS) + r")\s*[:：])\s*",
+    re.IGNORECASE,
+)
+_NON_VIDEO_SPAM_RE = re.compile(
+    r"(?:^\s*(?:头像|壁纸|电子书|有声书|剧本杀|漫画|小说)\s*[:：]|幕后纪录片|系列头像|周边图片)",
+    re.IGNORECASE,
+)
+
+
+def _strip_leading_tags(text):
+    """Strip known platform prefixes, category brackets, emojis and #hashtags without removing real title words."""
+    s = (text or "").strip()
+    while s:
+        before = s
+        while s and unicodedata.category(s[0]) in ("So", "Cf"):
+            s = s[1:].lstrip()
+        s = re.sub(r"^\s*#(?:[^\s#【\[]+?)(?=\s|$|#|【|\[)", "", s).lstrip()
+        s = _LEADING_BRACKET_RE.sub("", s, count=1).lstrip()
+        if s == before:
+            break
+    # Also drop standalone hashtag labels elsewhere inside the title string.
+    s = re.sub(r"(?:^|\s)#(?:综艺|韩综|国综|电影|剧集|电视剧|国剧|韩剧|美剧|动漫|动画|纪录片|4K|夸克)\b", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
 
 def _strip_template_noise(text):
-    return TEMPLATE_NOISE_REGEX.sub("", text or "").strip()
+    return TEMPLATE_NOISE_REGEX.sub(" ", text or "").strip()
 
 
 def _clean_title_text(text):
@@ -356,11 +397,15 @@ CN_NUM = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
 LEGAL_SUFFIX_TOKENS = [
     # 发行形态
     "剧版", "影版", "电影版", "电视剧版", "网络版", "电视版", "完整版", "未删减版",
-    "导演剪辑版", "加长版", "精华版", "纯享版",
+    "导演剪辑版", "加长版", "精华版", "纯享版", "60帧", "120帧",
     # 篇章 / 续作标识
-    "篇", "部", "季", "章", "卷", "篇终章",
-    # 画质规格（常见于盘搜标题）
+    "篇", "部", "季", "章", "卷", "篇终章", "合集",
+    # 画质/音轨/字幕规格（常见于盘搜/TG标题）
     "臻彩", "4k", "4K", "2160", "1080", "高清", "超清", "hd", "HD",
+    "高码率", "高码", "杜比视界", "杜比全景声", "全景声", "杜比环绕声", "环绕声",
+    "纯净", "高帧率", "内封", "内嵌", "外挂", "简繁英", "简中", "繁中",
+    "中字", "音轨", "国英", "国粤", "国语", "粤语", "韩语", "日语",
+    "生肉", "熟肉", "官中", "韩综", "综艺", "真人秀", "爱情", "悬疑", "喜剧",
     # 年份（《凡人修仙传2025》《繁花1990》）
 ]
 
@@ -446,17 +491,116 @@ def _matches_full_alias(name, alias):
     return not tail or bool(_RELEASE_MARKER.fullmatch(tail[0]))
 
 
+def _parse_cn_or_int(token):
+    token = (token or "").strip()
+    if not token:
+        return None
+    if token.isdigit():
+        return int(token)
+    if token in CN_NUM:
+        return CN_NUM[token]
+    if "十" in token:
+        left, right = token.split("十", 1)
+        return CN_NUM.get(left, 1) * 10 + CN_NUM.get(right, 0)
+    return None
+
+
+def _extract_season_coverage(name, core="", req_season=0):
+    """Extract covered season numbers from single-season and multi-season pack names."""
+    t = name or ""
+    seasons = set()
+    explicit = False
+
+    # 1) Multi-season pack: 全五季 / 全5季 / 五季合集
+    for m in re.finditer(r"(?:全\s*([0-9]{1,2}|[一二两三四五六七八九十]{1,3})\s*季|([0-9]{1,2}|[一二两三四五六七八九十]{1,3})\s*季合集)", t):
+        val = _parse_cn_or_int(m.group(1) or m.group(2))
+        if val and 1 <= val <= 30:
+            seasons.update(range(1, val + 1))
+            explicit = True
+
+    # 2) Season ranges: 1-5季 / 1~4季 / 1 3 季 / 一 - 四季 / S01-S05
+    for m in re.finditer(r"([0-9]{1,2}|[一二两三四五六七八九十]{1,3})\s*[-~—至到\s]+\s*([0-9]{1,2}|[一二两三四五六七八九十]{1,3})\s*季", t):
+        a, b = _parse_cn_or_int(m.group(1)), _parse_cn_or_int(m.group(2))
+        if a and b and 1 <= a <= b <= 30 and (b - a) <= 20:
+            seasons.update(range(a, b + 1))
+            explicit = True
+    for m in re.finditer(r"(?i)(?:^|[\s._\-\[\(])S0*(\d{1,2})\s*[-~—至到]\s*S?0*(\d{1,2})(?=[\s._\-\]\)]|$)", t):
+        a, b = int(m.group(1)), int(m.group(2))
+        if 1 <= a <= b <= 30:
+            seasons.update(range(a, b + 1))
+            explicit = True
+
+    # 3) Attached single season: 内附第一季 / 附第一季
+    for m in re.finditer(r"(?:内?附)\s*第\s*([0-9]{1,2}|[一二两三四五六七八九十]{1,3})\s*季", t):
+        val = _parse_cn_or_int(m.group(1))
+        if val and 1 <= val <= 30:
+            seasons.add(val)
+            explicit = True
+
+    # 4) Explicit single season marker
+    single = _extract_season_from_name(t)
+    if single is not None:
+        seasons.add(single)
+        explicit = True
+
+    # 5) Compact title+digit for requested season > 1 (e.g. 单身即地狱5 when req_season=5)
+    if req_season > 1 and core and not core[-1].isdigit():
+        if re.search(re.escape(core) + r"\s*" + str(req_season) + r"(?!\d)", t):
+            seasons.add(req_season)
+            explicit = True
+
+    return (seasons if explicit else None)
+
+
+def _strip_season_phrases(rn, core="", req_season=0):
+    s = rn or ""
+    s = re.sub(r"第\s*[0-9一二两三四五六七八九十]+\s*季", " ", s)
+    s = re.sub(r"[Ss]eason\s*[0-9]{1,2}", " ", s)
+    s = re.sub(r"[0-9]{1,2}(?:st|nd|rd|th)\s*Season", " ", s, flags=re.IGNORECASE)
+    s = re.sub(r"(?i)(?:^|[ ._-])S0*\d{1,2}(?:\s*[-~—至到]\s*S?0*\d{1,2})?(?=[ ._-]|$)", " ", s)
+    s = re.sub(r"(?:[\[\【(（]?\s*(?:内?附|全)\s*[0-9一二两三四五六七八九十]+\s*(?:[-~—至到\s]+\s*[0-9一二两三四五六七八九十]+\s*)?季[\]】)）]?|[0-9一二两三四五六七八九十]+\s*[-~—至到\s]+\s*[0-9一二两三四五六七八九十]+\s*季(?:全集)?|[0-9一二两三四五六七八九十]+\s*季合集)", " ", s)
+    if req_season > 1 and core and not core[-1].isdigit():
+        s = re.sub(re.escape(core) + r"\s*" + str(req_season) + r"(?!\d)", core, s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def score_search_result(r, title, year=None, season=0, episode=0, *, aliases=()):
     import copy
     from .identity import split_title
     year = year or split_title(title)[1]
     scores = []
-    for name in getattr(r, 'names', [r.name]):
+    for raw_name in getattr(r, 'names', [r.name]):
         candidate = copy.copy(r)
-        candidate.name = name
+        candidate.name = raw_name
         scores.append(_score_name(candidate, title, year, season, episode))
         scores.extend(_score_name(candidate, alias, year, season, episode, full_alias=True)
                       for alias in aliases if alias)
+        # Support slash-separated aliases in PanSou/TG titles (e.g. "哪吒2 / 哪吒之魔童闹海 (2025) 4K...")
+        # while inheriting full-string year/season constraints to preserve anti-misrouting safety.
+        if "/" in (raw_name or ""):
+            stripped = _strip_leading_tags(raw_name)
+            parts = [p.strip() for p in re.split(r"\s*/\s*", stripped) if p.strip()]
+            if len(parts) > 1:
+                full_years = re.findall(r"(?<!\d)((?:19|20)\d{2})(?!\d)", raw_name or "")
+                want_y = year or (re.search(r"[(（](\d{4})[)）]\s*$", title or "") and re.search(r"[(（](\d{4})[)）]\s*$", title or "").group(1))
+                covered = _extract_season_coverage(raw_name, normalize_keyword(sanitize_title(title)), int(season or 0)) if (season or episode) else None
+                season_year_ok = bool(season > 1 and covered is not None and int(season) in covered)
+                year_ok = True
+                if want_y and str(want_y).isdigit() and not season_year_ok and full_years:
+                    if all(int(y) != int(want_y) for y in full_years):
+                        year_ok = False
+                if year_ok and not _NON_VIDEO_SPAM_RE.search(raw_name or "") and "短剧" not in (raw_name or "") and "微短剧" not in (raw_name or ""):
+                    if not (re.search(r"OAD|OVA|特别篇|番外篇|剧场版|总集篇|特典", raw_name or "", re.IGNORECASE) and not re.search(r"OAD|OVA|特别篇|番外篇|剧场版|总集篇|特典", title or "", re.IGNORECASE)):
+                        spec_tail = ""
+                        m_year_tail = re.search(r"([(（](?:19|20)\d{2}[)）].*)$", stripped)
+                        if m_year_tail:
+                            spec_tail = " " + m_year_tail.group(1)
+                        for part in parts:
+                            sub = copy.copy(r)
+                            sub.name = part if re.search(r"(?:19|20)\d{2}", part) else (part + spec_tail).strip()
+                            scores.append(_score_name(sub, title, year, season, episode))
+                            scores.extend(_score_name(sub, alias, year, season, episode, full_alias=True)
+                                          for alias in aliases if alias)
     return max(scores, default=-1)
 
 
@@ -465,13 +609,19 @@ def _score_name(r, title, year=None, season=0, episode=0, *, full_alias=False):
     core = normalize_keyword(sanitize_title(title))
     if not core:
         return -1
-    rn = normalize_keyword(sanitize_title(r.name or ""))
-    if not rn:
+    raw_cand = normalize_keyword(sanitize_title(r.name or ""))
+    if not raw_cand:
         return -1
 
-    # ── 年份硬校验（2026-10-20 全库校对）──
-    # 网盘站标题常把年份直接拼在片名后（《十月围城2014》vs《十月围城 2009》），
-    # 旧逻辑会因「额外数字后缀」误判，或直接忽略年份差异导致串片。
+    # 非视频垃圾词硬拦截（头像/壁纸/电子书/幕后纪录片）
+    if _NON_VIDEO_SPAM_RE.search(raw_cand) and not _NON_VIDEO_SPAM_RE.search(core):
+        return -1
+
+    # ── 分季覆盖识别与年份豁免 ──
+    covered_seasons = _extract_season_coverage(raw_cand, core, int(season or 0))
+    season_year_allowed = bool(season > 1 and covered_seasons is not None and int(season) in covered_seasons)
+
+    # ── 年份硬校验 ──
     want_year = None
     if year:
         want_year = str(year).strip()
@@ -479,9 +629,7 @@ def _score_name(r, title, year=None, season=0, episode=0, *, full_alias=False):
         m_wy = re.search(r"[(（](\d{4})[)）]\s*$", title or "")
         if m_wy:
             want_year = m_wy.group(1)
-    season_year_allowed = season > 1 and _extract_season_from_name(r.name) == season
     if want_year and want_year.isdigit() and not season_year_allowed:
-        # 候选名中显式出现的 4 位年份
         cand_years = re.findall(r"(?<!\d)((?:19|20)\d{2})(?!\d)", r.name or "")
         if cand_years:
             try:
@@ -489,19 +637,13 @@ def _score_name(r, title, year=None, season=0, episode=0, *, full_alias=False):
                     return -1
             except ValueError:
                 pass
-        # CMS 侧的结构化年份字段
         ry = str(getattr(r, "year", "") or "").strip()
         if ry.isdigit() and int(ry) != int(want_year):
             return -1
 
-    # ── 影视类型硬隔离（2026-10-20《爱你》事故根治）──
-    # CMS 的 type_name 是判断「剧集 / 电影」最权威的信号，而片名完全相同
-    # （《爱你》既是 2025 国产剧，也是 2025 剧情片）。若不做类型校验，
-    # 剧集点播会命中同名的「剧情片·正片」并被当作第 1 集播放。
+    # ── 影视类型硬隔离 ──
     mt = getattr(r, "media_type", "") or ""
     if mt:
-        # 注意：「剧情片」「动作片」以“片”结尾但含“剧”字，必须先判电影再判剧集，
-        # 否则类型隔离对《爱你》（剧情片 vs 国产剧）完全失效。
         if mt.endswith("片") or "电影" in mt:
             is_movie_meta, is_tv_meta = True, False
         elif re.search(r"剧集|电视剧|剧$|动漫|动画|综艺|番", mt):
@@ -514,50 +656,38 @@ def _score_name(r, title, year=None, season=0, episode=0, *, full_alias=False):
         if (not want_tv) and is_tv_meta:
             return -1
 
-    # ── 分季硬隔离（2026-10-20《钻石王牌》事故根治）──
-    # 请求 S02 时，绝不能命中「第三季 / 第四季 / OAD」等其它季的包。
-    # 旧实现只看片名，导致 S02E20 被写入第三季第 20 集。
-    if season > 0 or episode > 0:
-        req_season = int(season)
-        cand_season = _extract_season_from_name(rn)
-        # 未标注季数的资源视为第一季（如「钻石王牌」2013 = 第 1 季）
-        if cand_season is not None and cand_season != req_season:
-            return -1
-        # 季数已匹配 → 剥离季数标记后再做片名比对，
-        # 避免「钻石王牌 第二季」被当成「钻石王牌」+ 额外汉字后缀而降分。
-        if cand_season is not None:
-            rn = re.sub(r"第\s*[0-9一二两三四五六七八九十]+\s*季", "", rn)
-            rn = re.sub(r"[Ss]eason\s*[0-9]{1,2}", "", rn)
-            rn = re.sub(r"[0-9]{1,2}(?:st|nd|rd|th)\s*Season", "", rn, flags=re.IGNORECASE)
-            rn = re.sub(r"(?i)(?:^|[ ._-])S0*\d{1,2}(?=[ ._-]|$)", " ", rn)
-            rn = re.sub(r"\s+", " ", rn).strip()
-
-    # 全时段短剧拦截（杜绝竖屏短剧冒充正规电视剧）：
-    # 若候选名包含“（80集）”、“83集”、“短剧”、“微短剧”，而目标片名本身不含该词：
-    if "短剧" in rn or "微短剧" in rn:
+    # ── 全时段短剧拦截（在剥离【短剧】前缀前执行！）──
+    if "短剧" in raw_cand or "微短剧" in raw_cand:
         if "短剧" not in core and not re.search(r"\d{2,3}\s*集", core):
             return -1
 
-    # 特别篇 / OAD / 番外 / 剧场版 隔离：这些是独立作品，不属于正片某季某集。
-    # 2026-10-20 全库校对发现《钻石王牌 OAD》被打 100 分并可能抢占正片。
-    # 注意：中文与英文之间不存在 \b 边界（都是 \w），故不能用 \bOAD\b。
+    # 特别篇 / OAD / 番外 / 剧场版 隔离
     _sp_re = r"OAD|OVA|特别篇|番外篇|剧场版|总集篇|特典"
-    if re.search(_sp_re, rn, re.IGNORECASE):
+    if re.search(_sp_re, raw_cand, re.IGNORECASE):
         if not re.search(_sp_re, core, re.IGNORECASE) and not (season == 0 and episode > 0):
             return -1
 
-    # 电影形态硬隔离：若点播为电影 (season=0, episode=0)
+    # 电影形态硬隔离
     is_movie = (season == 0 and episode == 0)
     if is_movie:
-        # 如果候选名称包含明显剧集/短剧特征（如（70集）、短剧、全集等），而目标标题本身不含此类词
         for sm in SERIES_MARKERS:
-            if re.search(sm, rn, re.IGNORECASE) and not re.search(sm, core, re.IGNORECASE):
-                return -1  # 坚决杜绝短剧/多集剧集冒充单部电影
+            if re.search(sm, raw_cand, re.IGNORECASE) and not re.search(sm, core, re.IGNORECASE):
+                return -1
+
+    rn = _strip_leading_tags(raw_cand)
+
+    # ── 分季硬隔离（支持单季及全五季/1-4季/附一-四季合集）──
+    if season > 0 or episode > 0:
+        req_season = int(season)
+        if covered_seasons is not None:
+            if req_season not in covered_seasons:
+                return -1
+            rn = _strip_season_phrases(rn, core, req_season)
 
     if full_alias:
         return 100.0 if _matches_full_alias(r.name, core) else -1
 
-    # 剥离网页抓取模板噪音（如 "剧情介绍-"、"4K[臻彩]" 等）
+    # 剥离网页抓取模板噪音（如 "剧情介绍-"、"4K[臻彩]"、"高码率"、"杜比视界" 等）
     clean_core = _strip_template_noise(core)
     clean_rn = _strip_template_noise(rn)
 
@@ -569,10 +699,12 @@ def _score_name(r, title, year=None, season=0, episode=0, *, full_alias=False):
     zh_in_core = "".join(re.findall(r"[一-龥]+", clean_core))
     zh_in_rn = "".join(re.findall(r"[一-龥]+", clean_rn))
 
-    # 前缀篡改双向硬拦截：
-    #   正向（候选比目标多前缀）：目标「赴山海」 vs 候选「以歌赴山海」→ 山寨蹭名，剔除
-    #   反向（目标比候选多前缀）：目标「以歌赴山海」 vs 候选「赴山海」→ 同样不是同一部，剔除
-    # 2026-10-20 修复：原规则只判正向，导致点播山寨片名时反把正剧资源配给它（实测 62 分）。
+    # 清理盘搜/TG 常见重复标题（如 "单身即地狱 单身即地狱5..." -> "单身即地狱..."）
+    if zh_in_core and len(zh_in_core) >= 2 and zh_in_rn.startswith(zh_in_core + zh_in_core):
+        while zh_in_rn.startswith(zh_in_core + zh_in_core):
+            zh_in_rn = zh_in_rn[len(zh_in_core):]
+
+    # 前缀篡改双向硬拦截
     if zh_in_core and zh_in_rn:
         if zh_in_core != zh_in_rn and zh_in_core in zh_in_rn and not zh_in_rn.startswith(zh_in_core):
             return -1
@@ -586,8 +718,11 @@ def _score_name(r, title, year=None, season=0, episode=0, *, full_alias=False):
             text = re.sub(r"(?i)2160p?|1080p?|720p?|4k|s\d+e?\d*|第\s*\d+\s*[季集]|全\s*\d+\s*集", "", text)
             match = re.search(r"[一-龥]\s*([1-9]\d?)(?!\d)", text)
             return int(match.group(1)) if match else None
-        if sequel(clean_core) != sequel(clean_rn):
-            return -1
+        cand_seq = sequel(clean_rn)
+        core_seq = sequel(clean_core)
+        if core_seq != cand_seq:
+            if not (season > 1 and core_seq is None and cand_seq == int(season)):
+                return -1
 
     # 1. 严格相等或纯中文核心完全一致
     if c_core == c_rn or (zh_in_core and zh_in_core == zh_in_rn):

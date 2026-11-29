@@ -27,11 +27,11 @@ flowchart LR
 
 ## 转存与存储边界
 
-搜索仅返回分享候选。转存前内核严格核对作品身份并挑选匹配文件；体积更大或文件名携带 `4K` 字样不能覆盖片名、年份、季号或集号冲突。夸克分享解析、账号鉴权、官方转存请求与任务轮询均保留在 `QuarkTransfer`。
+搜索仅返回分享候选。转存前内核严格核对作品身份并挑选匹配文件；体积更大或文件名携带 `4K` 字样不能覆盖片名、年份、季号或集号冲突。夸克分享解析、账号鉴权、官方转存请求与任务轮询均保留在 `QuarkTransfer`。写入后端支持旧 Cookie 接口和夸克官方 Skill 使用的 OAuth/Open API：`QUARK_SAVE_BACKEND=auto`（默认）仅在显式配置 `QUARK_OFFICIAL_ACCESS_TOKEN` 时选官方接口，否则保留旧链路；`official` 模式缺少 OAuth token 会 Fail-Closed。两套凭据相互独立，Cookie 仍用于当前分享读取和写入后的目录核验。
 
 未知拉丁字母译名的单集文件名，只有在通过季、集、年份与版本技术后缀核验后，才允许从同次枚举的父目录名称继承精确作品标识。通用压制组后缀可接受，但明确的剪辑/版本标签（如 `Director's Cut`、`Theatrical`、`Extended`、`Unrated` 以及冲突的编号 `Version/Part`）构成严格身份冲突；纯技术类 `Remastered` 或兼容分片标记不单独否定精确分集匹配。解析与挑文件共享确定性的 `episode_rules` 模块；日期剧集要求匹配真实本地已播元数据，不能按经验猜测集数。
 
-发起不确定的远端云写前，服务端先持久化记录 `save_intent`（含目标槽位与夸克 `task_id`）。若请求超时或进程重启，下次恢复会先核验已记录目标与任务状态，避免重复转存。重命名已转存文件前也会先保存稳定的夸克文件 `fid`，即使过程意外中断仍可精确找回文件。转存完成入库与到期清理队列入队处于同一个 SQLite 事务内。完成转存记录独立于播放就绪状态与 Jellyfin 激活状态；当某条记录仍有未决 `save_intent` 时，管理重置接口返回 HTTP `409` 并保留恢复状态，待原流程核验终态后才允许重置。
+发起不确定的远端云写前，服务端先持久化记录 `save_intent`（含目标槽位与夸克 `task_id`）。官方 Open API 的任务 ID 以 `official:` 前缀与旧 Cookie 任务区分；请求超时、HTTP 中断或进程重启，下次恢复会先核验已记录目标与任务状态，禁止盲目重新提交。重命名已转存文件前也会先保存稳定的夸克文件 `fid`，即使过程意外中断仍可精确找回文件。转存完成入库与到期清理队列入队处于同一个 SQLite 事务内。完成转存记录独立于播放就绪状态与 Jellyfin 激活状态；当某条记录仍有未决 `save_intent` 时，管理重置接口返回 HTTP `409` 并保留恢复状态，待原流程核验终态后才允许重置。
 
 `RemoteStore` 保持最小接口集：`mkdir`、`direct_url`、`refresh_path_tree` 与 `remove`。创建和删除使用写挂载命名空间；直链获取与目录刷新使用播放挂载命名空间。建目录或删文件被拒会阻断当前生命周期；`refresh_path_tree` 仅为建议性刷新，不作为文件存在性证明。当前默认适配器封装 OpenList，但不将夸克分享解析与转存 API 混同为通用网盘协议。
 
@@ -85,7 +85,7 @@ CLI 默认启动单进程 Uvicorn。公开容器默认以非 root UID `10001`、
 
 孤立元数据与图片清理默认关闭：只有当 `JELLYFIN_METADATA_LIBRARY_DIR` 与 `JELLYFIN_METADATA_LIBRARY_PREFIX` 同时显式配置，且所有额外本地图片目录均在 `JELLYFIN_METADATA_EXTERNAL_ROOTS` 中声明为互不相交、真实解析不逃逸的普通文件路径后方可执行；遇到未知命名空间、权限错误或悬空逃逸符号链接一律 Fail-Closed 终止。
 
-## 同源 WebUI V2（3.4.0a1）
+## 同源 WebUI V3（3.5.1）
 
 `web/src/` 为唯一前端源码。Vite 8 构建 Preact/TypeScript strict 组件；5 组 11 页按组懒加载，旧命令式页面不再作为运行路径。共享 core 管理唯一 HTTP、会话 epoch、per-key 请求序列、AbortController 与格式化；Signals 管理内存会话、主题、路由、确认框、反馈和后台任务，页面使用统一 scope/dirty hooks。
 
@@ -100,3 +100,7 @@ CLI 默认启动单进程 Uvicorn。公开容器默认以非 root UID `10001`、
 集成、任务、通知和识别记忆保持独立 revision。Sources 的 revision 为 snapshot fingerprint：GET 返回、V2 PUT 提交，在注册表 RLock 内比较并原子替换；409 保留编辑输入。旧省略 revision 的调用仍兼容，磁盘配置仍 `{version,nodes}`。该 CAS 不改变媒体锁、队列或 SQLite schema。通知 token 只写，成功保存清空新输入；测试 429 保留 Retry-After，不自动重试。
 
 工作台设置与识别记忆文件独立于 SQLite schema，schema 保持 3；记忆编辑只影响未来识别。`auto_sync` 永久退役，人工单次运行不启用计划。实现细节见[前端开发](../web/README.md)、[统一职责](unified-cinema.md)、[能力覆盖](workbench-coverage.md)、[维护操作](workbench-operations.md)和[偏好](workbench-preferences.md)。隔离、发行包、容器、实际代理和设备播放各自验证，不能以 UI 或 fixture 成功推断部署完成。
+
+## V3 列表与密度
+
+3.5.1 使用无图表格片库与搜索结果，只有详情页按需加载单张海报；手机搜索输入独占一行。五组 11 路由、稳定 ID、同源 CSP 和 API 语义保留。精细指针桌面控件至少 36px（含 `a.button`），触屏与窄屏至少 44px；复选框通过完整标签提供点击区域。

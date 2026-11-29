@@ -1,62 +1,62 @@
 {
   "schemaVersion": 2,
-  "title": "Quark VOD 影院典藏工作台",
+  "title": "Quark VOD 企业影视运维控制台",
   "extensions": {
     "themes": {
       "source": "web/src/styles/00-tokens.css",
       "default": "system",
       "storage": "memory-only",
       "light": {
-        "bg-canvas": "#f8f6f0",
+        "bg-canvas": "#f5f6f8",
         "bg-surface": "#ffffff",
-        "bg-subtle": "#f1efe8",
+        "bg-subtle": "#f0f2f5",
         "bg-field": "#ffffff",
-        "bg-rail": "#172636",
-        "rail-text": "#c7d3df",
-        "rail-active": "#243b53",
-        "rail-indicator": "#e86f5e",
-        "ink": "#1b2430",
-        "ink-muted": "#556270",
-        "ink-subtle": "#63717e",
-        "line": "#e2ded4",
-        "line-strong": "#c4beb1",
-        "accent": "#c44536",
-        "accent-hover": "#a53528",
-        "accent-soft": "#fcece9",
+        "bg-rail": "#ffffff",
+        "rail-text": "#3d4552",
+        "rail-active": "#edf2fe",
+        "rail-indicator": "#2f5bd3",
+        "ink": "#161a21",
+        "ink-muted": "#4f5764",
+        "ink-subtle": "#687080",
+        "line": "#e4e7ec",
+        "line-strong": "#cdd2da",
+        "accent": "#2f5bd3",
+        "accent-hover": "#2449b4",
+        "accent-soft": "#edf2fe",
         "accent-ink": "#ffffff",
-        "good": "#236b55",
-        "good-soft": "#e6f3ee",
-        "warn": "#8b5314",
-        "warn-soft": "#fdf3e1",
-        "danger": "#b52b37",
-        "danger-soft": "#fdecee",
-        "focus": "#a53528"
+        "good": "#18794e",
+        "good-soft": "#e7f5ee",
+        "warn": "#935f00",
+        "warn-soft": "#fdf4e3",
+        "danger": "#c4323f",
+        "danger-soft": "#fdeced",
+        "focus": "#2f5bd3"
       },
       "dark": {
-        "bg-canvas": "#0f161f",
-        "bg-surface": "#16202c",
-        "bg-subtle": "#1d2a38",
-        "bg-field": "#121b26",
-        "bg-rail": "#0b1119",
-        "rail-text": "#b8c7d6",
-        "rail-active": "#1d3145",
-        "rail-indicator": "#ec7d6c",
-        "ink": "#ecf1f6",
-        "ink-muted": "#a7b5c4",
-        "ink-subtle": "#94a4b5",
-        "line": "#273545",
-        "line-strong": "#3e5065",
-        "accent": "#e86f5e",
-        "accent-hover": "#f18778",
-        "accent-soft": "#3a2324",
-        "accent-ink": "#160d0c",
-        "good": "#62c7a4",
-        "good-soft": "#1b352d",
-        "warn": "#eab562",
-        "warn-soft": "#382c19",
-        "danger": "#f2848d",
-        "danger-soft": "#3b2024",
-        "focus": "#f18778"
+        "bg-canvas": "#0e1014",
+        "bg-surface": "#15181e",
+        "bg-subtle": "#1c2028",
+        "bg-field": "#111419",
+        "bg-rail": "#121419",
+        "rail-text": "#b4bac4",
+        "rail-active": "#1d2638",
+        "rail-indicator": "#6b8ff0",
+        "ink": "#e7e9ed",
+        "ink-muted": "#a4abb6",
+        "ink-subtle": "#8d95a1",
+        "line": "#262a33",
+        "line-strong": "#363c47",
+        "accent": "#6b8ff0",
+        "accent-hover": "#85a3f4",
+        "accent-soft": "#1b2540",
+        "accent-ink": "#0b1020",
+        "good": "#4cc38a",
+        "good-soft": "#15291f",
+        "warn": "#e2a844",
+        "warn-soft": "#2e2412",
+        "danger": "#f0727c",
+        "danger-soft": "#321a1d",
+        "focus": "#85a3f4"
       }
     },
     "motion": [
@@ -66,11 +66,11 @@
       },
       {
         "name": "dialog",
-        "value": "200ms transform/opacity"
+        "value": "180ms transform/opacity"
       },
       {
         "name": "drawer",
-        "value": "240ms transform"
+        "value": "220ms transform"
       }
     ],
     "breakpoints": [
@@ -93,33 +93,33 @@
     ],
     "focus": {
       "outline": "2px solid var(--focus)",
-      "offset": "3px"
+      "offset": "2px"
     },
     "shadows": [
       {
         "name": "toast",
-        "value": "0 8px 24px #00000016"
+        "value": "0 8px 24px rgb(15 23 42 / .12)"
       }
     ],
-    "targetSize": "44px minimum controls"
+    "targetSize": "36px fine pointer desktop; 44px touch/narrow; checkbox label owns target"
   },
   "components": [
     {
       "name": "主要按钮",
       "kind": "button",
       "html": "<button class=\"primary\">保存设置</button>",
-      "css": "button.primary {\n  min-height: 44px;\n  padding: 9px 14px;\n  border: 1px solid #c44536;\n  border-radius: 6px;\n  background: #c44536;\n  color: #fff;\n  font: 14px/1.6 system-ui;\n}"
+      "css": "button.primary {\n  min-height: 44px;\n  padding: 8px 14px;\n  border: 1px solid #2f5bd3;\n  border-radius: 6px;\n  background: #2f5bd3;\n  color: #fff;\n  font: 14px/1.6 system-ui;\n}"
     },
     {
       "name": "危险按钮",
       "kind": "button",
       "html": "<button class=\"danger\">清理所选对象</button>",
-      "css": "button.danger {\n  min-height: 44px;\n  padding: 9px 14px;\n  border: 1.5px solid #b52b37;\n  border-radius: 6px;\n  background: #fff;\n  color: #b52b37;\n  font: 14px/1.6 system-ui;\n}"
+      "css": "button.danger {\n  min-height: 44px;\n  padding: 8px 14px;\n  border: 1.5px solid #c4323f;\n  border-radius: 6px;\n  background: #fff;\n  color: #c4323f;\n  font: 14px/1.6 system-ui;\n}"
     }
   ],
   "narrative": {
-    "northStar": "独立影院典藏工作台",
-    "overview": "纸暖白工作面、深海靛青导航和柿朱红动作；作品范围与真实结果优先。",
+    "northStar": "企业影视运维控制台",
+    "overview": "冷灰画布、浅色导航轨与企业蓝；无图表格式片库与详情按需海报。",
     "dos": [
       "复用腰封、标尺、结构化差异和标准表单"
     ],

@@ -10,12 +10,16 @@ import { ConnectScreen } from './ConnectScreen';
 import { Icon } from './Icons';
 
 export function Shell({ children }: { children?: ComponentChildren }) {
-  const [drawer, setDrawer] = useState(false);
+  const [drawerRoute, setDrawerRoute] = useState<string | null>(null);
   const rail = useRef<HTMLElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const content = useRef<HTMLElement>(null);
   const current = route.value.tab;
+  const drawer = drawerRoute === current;
+  const setDrawer = (open: boolean) => setDrawerRoute(open ? route.value.tab : null);
   const activeGroup = groupFor(current);
+  const activeGroupEntry = groups.find(([id]) => id === activeGroup);
+  const activeGroupTitle = activeGroupEntry?.[1] ?? '影视';
   const info = pageInfo[current] ?? pageInfo.cinema;
   const dirty = dirtyTabs.value;
   useEffect(() => { document.documentElement.dataset.theme = theme.value; }, [theme.value]);
@@ -34,7 +38,7 @@ export function Shell({ children }: { children?: ComponentChildren }) {
     for (const node of backgrounds) node.inert = true;
     content.current?.setAttribute('inert', '');
     document.body.classList.add('navigation-open');
-    element.querySelector<HTMLButtonElement>('[aria-current="page"]')?.focus();
+    element.querySelector<HTMLButtonElement>('[aria-current="page"]')?.focus({ preventScroll: true });
     const keydown = (event: KeyboardEvent) => {
       if (document.querySelector('dialog[open]')) return;
       if (event.key === 'Escape') { event.preventDefault(); setDrawer(false); }
@@ -53,9 +57,16 @@ export function Shell({ children }: { children?: ComponentChildren }) {
       toggle.current?.focus({ preventScroll: true });
     };
   }, [drawer]);
-  useEffect(() => { setDrawer(false); document.title = info[0] + ' · Quark VOD'; }, [current, info]);
+  useLayoutEffect(() => {
+    setDrawerRoute(openRoute => openRoute === current ? openRoute : null);
+  }, [current]);
+  useEffect(() => { document.title = info[0] + ' · Quark VOD'; }, [current, info]);
   const move = async (tab: string) => {
-    if (await navigate('#' + tab)) { setDrawer(false); clearNotifications(); }
+    const previous = route.value.tab;
+    if (await navigate('#' + tab)) {
+      if (tab === previous) setDrawer(false);
+      clearNotifications();
+    }
   };
   const logout = () => {
     disconnect(); cancelDialogs(); dirtyRegistry.clear(); setDrawer(false); clearNotifications();
@@ -72,15 +83,23 @@ export function Shell({ children }: { children?: ComponentChildren }) {
           <span className="brand-mark"><Icon name="cinema" /></span>
           <span>Quark <strong>VOD</strong><small>影视工作台</small></span>
         </a>
+        {authenticated.value && <>
+          <span className="topbar-divider" aria-hidden="true" />
+          <span className="topbar-breadcrumb" aria-label="当前位置">
+            <span>{activeGroupTitle}</span>
+            <span aria-hidden="true">/</span>
+            <strong>{info[0]}</strong>
+          </span>
+        </>}
       </div>
       <div className="top-actions">
         <span id="health" className={'health ' + (health.value.version ? 'online' : '')}
           aria-label={health.value.status} title={health.value.status}><i aria-hidden="true" /><span>{health.value.status}</span></span>
-        <button id="themeToggle" type="button" className="theme-toggle" onClick={toggleTheme}
+        <button id="themeToggle" type="button" className="theme-toggle button-secondary" onClick={toggleTheme}
           aria-label={'切换' + (theme.value === 'dark' ? '浅色' : '深色') + '主题'}>
           <Icon name="theme" /><span>{theme.value === 'dark' ? '浅色' : '深色'}</span>
         </button>
-        {authenticated.value && <button id="disconnect" type="button" onClick={logout}>退出管理</button>}
+        {authenticated.value && <button id="disconnect" type="button" className="button-secondary" onClick={logout}>退出管理</button>}
       </div>
     </header>
     {!authenticated.value ? <ConnectScreen /> : <div id="workspace" className="workspace">
@@ -98,10 +117,9 @@ export function Shell({ children }: { children?: ComponentChildren }) {
             <Icon name={id} /><span>{title}</span>{changed && <span className="dirty-dot" aria-hidden="true" />}
           </button>;
         })}</nav>
-        <p className="rail-note">范围明确，预检在先。<br />操作与结果都有记录。</p>
       </aside>
       <main id="workspaceHeading" className="workspace-content" ref={content} tabIndex={-1} aria-label={info[0]}>
-        <nav className="tabs" role="tablist" aria-label="当前分组页面">{groups.find(([id]) => id === activeGroup)?.[2].map((tab) =>
+        <nav className="tabs" role="tablist" aria-label="当前分组页面">{activeGroupEntry?.[2].map((tab) =>
           <button id={'tab-' + tab} key={tab} type="button" data-tab={tab} role="tab"
             aria-selected={current === tab} aria-controls={'panel-' + tab}
             aria-current={current === tab ? 'page' : undefined} data-dirty={String(dirty.includes(tab))}
@@ -109,7 +127,7 @@ export function Shell({ children }: { children?: ComponentChildren }) {
             {pageInfo[tab]?.[0]}{dirty.includes(tab) && <span className="dirty-dot" aria-hidden="true" />}
           </button>)}</nav>
         {backgroundJob.value && <div className="background-job"><span>{backgroundJob.value.title} · {backgroundJob.value.status ?? '运行中'}</span>
-          <button type="button" onClick={() => void navigate('#cinema')}>查看任务</button></div>}
+          <button type="button" className="button-secondary" onClick={() => void navigate('#cinema')}>查看任务</button></div>}
         <section id={'panel-' + current} className="panel" aria-labelledby={'tab-' + current}>{children}</section>
       </main>
     </div>}

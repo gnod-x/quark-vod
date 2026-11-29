@@ -90,14 +90,56 @@ def create_router(require_admin):
         return _call('discovery', public_prefix=request.scope.get('root_path', '').rstrip('/'))
 
     @router.get('/search')
-    def search(kw: str = ''):
-        if not kw.strip() or len(kw) > 100 or any(ord(c) < 32 for c in kw):
+    def search(kw: str = '', smart: int = 0):
+        cleaned = kw.strip()
+        if not cleaned or len(cleaned) > 100 or any(ord(c) < 32 for c in cleaned):
             return JSONResponse({'error': 'cinema_invalid_request'}, status_code=400)
         try:
-            results = _integration().search_all(kw.strip())
-            return {'code': 0, 'data': results}
+            integration = _integration()
+            results = integration.search_all(cleaned)
+            meta = {
+                'original_query': cleaned,
+                'corrected_query': None,
+                'correction_source': None,
+                'reason': '',
+                'ai_enabled': False,
+            }
+            if (not results or smart) and hasattr(integration, 'search_fallback'):
+                fb = integration.search_fallback(cleaned, force_ai=bool(smart))
+                if isinstance(fb, dict):
+                    fb_items = fb.get('items') or []
+                    if fb_items:
+                        if results:
+                            seen = {(r.get('media_type'), r.get('id')) for r in results if isinstance(r, dict)}
+                            results = list(results) + [x for x in fb_items if isinstance(x, dict) and (x.get('media_type'), x.get('id')) not in seen]
+                        else:
+                            results = fb_items[:20]
+                    meta = {
+                        'original_query': cleaned,
+                        'corrected_query': fb.get('corrected_query'),
+                        'correction_source': fb.get('correction_source'),
+                        'reason': fb.get('reason', ''),
+                        'ai_enabled': bool(fb.get('ai_enabled')),
+                    }
+            return {'code': 0, 'data': results, 'meta': meta}
         except (ImportError, ModuleNotFoundError):
             return JSONResponse({'error': 'cinema_integration_unavailable'}, status_code=503)
+        except Exception:
+            return JSONResponse({'error': 'cinema_search_unavailable'}, status_code=503)
+        finally:
+            db.close()
+
+    @router.get('/raw-search')
+    def raw_search(kw: str = ''):
+        cleaned = kw.strip()
+        if not cleaned or len(cleaned) > 100 or any(ord(c) < 32 for c in cleaned):
+            return JSONResponse({'error': 'cinema_invalid_request'}, status_code=400)
+        try:
+            return _integration().raw_pan_search(cleaned)
+        except (ImportError, ModuleNotFoundError):
+            return JSONResponse({'error': 'cinema_integration_unavailable'}, status_code=503)
+        except ValueError:
+            return JSONResponse({'error': 'cinema_invalid_request'}, status_code=400)
         except Exception:
             return JSONResponse({'error': 'cinema_search_unavailable'}, status_code=503)
         finally:

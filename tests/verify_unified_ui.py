@@ -7,8 +7,11 @@ from playwright.sync_api import sync_playwright
 
 
 def nav_click(page, selector):
-    if not page.locator(selector).is_visible():
-        page.locator('#mobileNavToggle').click()
+    toggle = page.locator('#mobileNavToggle')
+    if selector.startswith('[data-group=') and toggle.is_visible():
+        if toggle.get_attribute('aria-expanded') != 'true':
+            toggle.click()
+        page.wait_for_function("document.querySelector('#mobileNavToggle')?.getAttribute('aria-expanded') === 'true'")
     page.locator(selector).click()
 
 def capture(target, **options):
@@ -149,6 +152,9 @@ with sync_playwright() as p:
         nav_click(page,'[data-group=cinema]')
         page.get_by_role('button',name='放弃更改并离开',exact=True).click()
         page.locator('#panel-cinema').wait_for(state='visible')
+        page.wait_for_function("""document.querySelector('#tab-cinema')?.getAttribute('aria-selected') === 'true'
+            && document.querySelector('#mobileNavToggle')?.getAttribute('aria-expanded') !== 'true'
+            && !document.querySelector('#confirmDialog')?.open""")
         nav_click(page,'[data-group=tasks]')
         page.wait_for_function("document.querySelector('#automationPrimary').value==='fixture-model'")
         assert page.locator('#automationPrimary').input_value()=='fixture-model'
@@ -193,7 +199,7 @@ with sync_playwright() as p:
         page.wait_for_function("document.querySelector('#sourceDirty').textContent === ''")
         # Notification token is write-only, revisioned, cleared after successful save; 429 does not auto-retry.
         nav_click(page, '#tab-notifications')
-        page.wait_for_function("document.querySelector('#notificationFields').disabled === false")
+        page.wait_for_function("document.querySelector('#notificationFields')?.disabled === false")
         assert page.locator('#notificationToken').input_value() == ''
         page.locator('#notificationToken').fill('123456:synthetic_token_abcdefghijklmnopqrstuvwxyz')
         page.locator('#notificationChat').fill('-10099')
@@ -207,7 +213,7 @@ with sync_playwright() as p:
         assert len(notification_tests) == 1
         capture(page, path=str(OUT / f'notifications-{width}.png'), full_page=True)
         nav_click(page,'[data-group=cinema]');page.wait_for_function("document.querySelector('#cinemaMessage').textContent.includes('选择作品')")
-        page.locator('#cinemaKeyword').fill('测试');page.locator('#cinemaSearch button').click();page.locator('.cinema-poster').first.click();page.locator('#cinemaTitle').wait_for(state='visible')
+        page.locator('#cinemaKeyword').fill('测试');page.locator('#cinemaSearch button.button-primary').click();page.locator('.cinema-item').first.click();page.locator('#cinemaTitle').wait_for(state='visible')
         page.wait_for_function("document.querySelector('#cinemaSeason').options.length===2")
         page.locator('#cinemaSeason').select_option('2');page.wait_for_timeout(100)
         page.locator('#cinemaVariant').select_option('hdr');page.wait_for_timeout(100)
@@ -238,7 +244,7 @@ with sync_playwright() as p:
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         page.wait_for_function("document.querySelector('#cinemaBackgroundTask').textContent.includes('入口已激活')")
         assert page.locator('#cinemaTask').is_hidden()
-        page.locator('.cinema-poster').first.click()
+        page.locator('.cinema-item').first.click()
         page.wait_for_function("document.querySelector('#cinemaSourcesButton').disabled===false")
 
         # Leaving the cinema while a job runs restores the complete work/task without a duplicate banner.
@@ -271,7 +277,7 @@ with sync_playwright() as p:
         assert page.locator('#token').input_value()==''
         # Reconnect and verify an expired session still clears the interface.
         hold_add[0]=False;empty_season[0]=False;page.locator('#token').fill(TOKEN);page.locator('#connect button').click();page.locator('#workspace').wait_for(state='visible')
-        page.locator('#cinemaKeyword').fill('测试');page.locator('#cinemaSearch button').click();page.locator('.cinema-poster').first.click();page.wait_for_function("document.querySelector('#cinemaSourcesButton').disabled===false")
+        page.locator('#cinemaKeyword').fill('测试');page.locator('#cinemaSearch button.button-primary').click();page.locator('.cinema-item').first.click();page.wait_for_function("document.querySelector('#cinemaSourcesButton').disabled===false")
         page.locator('#cinemaSourcesButton').click();page.locator('#cinemaSources .cinema-source').wait_for(state='visible');page.locator('#cinemaSources').get_by_role('button',name='立即点播',exact=True).click();page.wait_for_function("document.querySelector('#cinemaTaskMessage').textContent.includes('入口已激活')")
         page.locator('#cinemaTask').wait_for(state='visible');expired[0]=True;page.locator('#cinemaRetryStatus').click();page.locator('#connection').wait_for(state='visible');assert page.locator('#token').input_value()==''
         assert page.locator('#cinemaWork').is_hidden()

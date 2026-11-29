@@ -24,6 +24,10 @@ def main():
     page = resources.joinpath("static/admin.html").read_text()
     manifest = json.loads(resources.joinpath("static/admin-manifest.json").read_text())
     assert manifest["version"] == 1 and manifest["entry"] == "admin.html"
+    packaged_assets = {entry.name for entry in resources.joinpath("static").iterdir()
+                       if entry.is_file()}
+    assert packaged_assets == {"admin.html", "admin-manifest.json", *manifest["assets"]}, \
+        "Installed distribution contains stale or unexpected frontend assets"
     from quark_vod.admin_assets import manifest as validate_manifest
     assert validate_manifest()["assets"] == tuple(manifest["assets"])
     scripts = "\n".join(resources.joinpath("static/" + name).read_text() for name in manifest["assets"] if name.endswith(".js"))

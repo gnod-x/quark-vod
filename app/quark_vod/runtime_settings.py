@@ -44,6 +44,11 @@ _COMMON_FIELDS = {
     "jellyfin_public_url",
     "jellyfin_api_key",
     "clear_jellyfin_api_key",
+    "ai_enabled",
+    "ai_base_url",
+    "ai_model",
+    "ai_api_key",
+    "clear_ai_api_key",
 }
 _PUT_FIELDS = {"revision"} | _COMMON_FIELDS
 _STORED_FIELDS = {
@@ -63,6 +68,11 @@ _STORED_FIELDS = {
     "jellyfin_api_base",
     "jellyfin_public_url",
     "jellyfin_api_key",
+}
+_OPTIONAL_STORED_FIELDS = {
+    "ai_enabled", "ai_base_url", "ai_model", "ai_api_key",
+    "quark_official_access_token", "quark_official_refresh_token",
+    "quark_official_access_token_expires_at", "quark_official_device_id",
 }
 
 
@@ -310,17 +320,28 @@ def _valid_text(value, maximum, *, allow_empty=True, single_line=True):
 def _validate_stored_doc(saved):
     if (
         type(saved) is not dict
-        or set(saved) != _STORED_FIELDS
+        or not _STORED_FIELDS <= set(saved)
+        or set(saved) - (_STORED_FIELDS | _OPTIONAL_STORED_FIELDS)
         or type(saved.get("schema")) is not int
         or saved["schema"] != 1
         or not _revision_valid(saved.get("revision"))
         or saved["revision"] < 1
         or type(saved.get("jellyfin_enabled")) is not bool
+        or ("ai_enabled" in saved and type(saved["ai_enabled"]) is not bool)
+        or any(
+            key in saved and (type(saved[key]) is not str or len(saved[key]) > 4096)
+            for key in (
+                "quark_official_access_token", "quark_official_refresh_token",
+                "quark_official_access_token_expires_at", "quark_official_device_id",
+            )
+        )
     ):
         raise RuntimeSettingsError("runtime_settings_unavailable", 503)
     try:
+        defaults = _environment_defaults()
         mount = _valid_mount_path(saved["quark_mount"])
         play_mount = _valid_mount_path(saved["quark_play_mount"])
+        ai_enabled = saved.get("ai_enabled", defaults["ai_enabled"])
         return {
             "schema": 1,
             "revision": saved["revision"],
@@ -338,6 +359,26 @@ def _validate_stored_doc(saved):
             "jellyfin_api_base": _valid_http_url(saved["jellyfin_api_base"], optional=not saved["jellyfin_enabled"]),
             "jellyfin_public_url": _valid_http_url(saved["jellyfin_public_url"], optional=True),
             "jellyfin_api_key": _valid_text(saved["jellyfin_api_key"], 256),
+            "ai_enabled": ai_enabled,
+            "ai_base_url": _valid_http_url(
+                saved.get("ai_base_url", defaults["ai_base_url"]), optional=not ai_enabled
+            ),
+            "ai_model": _valid_text(
+                saved.get("ai_model", defaults["ai_model"]), 128, allow_empty=not ai_enabled
+            ),
+            "ai_api_key": _valid_text(saved.get("ai_api_key", ""), 512),
+            "quark_official_access_token": _valid_text(
+                saved.get("quark_official_access_token", defaults["quark_official_access_token"]), 4096
+            ),
+            "quark_official_refresh_token": _valid_text(
+                saved.get("quark_official_refresh_token", defaults["quark_official_refresh_token"]), 4096
+            ),
+            "quark_official_access_token_expires_at": _valid_text(
+                saved.get("quark_official_access_token_expires_at", defaults["quark_official_access_token_expires_at"]), 64
+            ),
+            "quark_official_device_id": _valid_text(
+                saved.get("quark_official_device_id", defaults["quark_official_device_id"]), 256
+            ),
         }
     except RuntimeSettingsError:
         raise RuntimeSettingsError("runtime_settings_unavailable", 503) from None
@@ -444,6 +485,14 @@ def _environment_defaults():
         "jellyfin_api_base": defaults.get("jellyfin_api_base", config.JELLYFIN2_API),
         "jellyfin_public_url": defaults.get("jellyfin_public_url", config._value("VOD_JELLYFIN_PUBLIC_URL")),
         "jellyfin_api_key": defaults.get("jellyfin_api_key", config._secret("JELLYFIN2_KEY")),
+        "ai_enabled": bool(defaults.get("ai_enabled", config.AI_PARSE_ENABLED)),
+        "ai_base_url": defaults.get("ai_base_url", config.AI_PARSE_BASE_URL),
+        "ai_model": defaults.get("ai_model", config.AI_PARSE_MODEL),
+        "ai_api_key": defaults.get("ai_api_key", ""),
+        "quark_official_access_token": defaults.get("quark_official_access_token", config.QUARK_OFFICIAL_ACCESS_TOKEN),
+        "quark_official_refresh_token": defaults.get("quark_official_refresh_token", config.QUARK_OFFICIAL_REFRESH_TOKEN),
+        "quark_official_access_token_expires_at": defaults.get("quark_official_access_token_expires_at", ""),
+        "quark_official_device_id": defaults.get("quark_official_device_id", ""),
     }
 
 
@@ -455,6 +504,15 @@ def _load(directory: int):
     return {**_validate_stored_doc(parsed), "source": "server"}
 
 
+def _has_env_ai_token() -> bool:
+    from . import config
+
+    try:
+        return bool(config.load_cliproxy_token())
+    except Exception:
+        return False
+
+
 def _project_public(doc):
     from . import config, search_plugins
 
@@ -462,14 +520,20 @@ def _project_public(doc):
         cookie_configured = bool(config.get_quark_cookie())
     except ValueError:
         cookie_configured = False
-    reg_status = search_plugins.get_registry().status(refresh=False)
+    reg_status = search_plugins.get_registry().status(refresh=True)
     enabled_count = int(reg_status.get("enabled_count") or 0)
     openlist_pass_ok = bool(doc["openlist_admin_pass"])
     tmdb_ok = bool(doc["tmdb_api_key"])
     jellyfin_key_ok = bool(doc["jellyfin_api_key"])
+    ai_enabled = bool(doc.get("ai_enabled"))
+    ai_base_url = doc.get("ai_base_url", "")
+    ai_model = doc.get("ai_model", "")
+    ai_key_ok = bool(doc.get("ai_api_key")) or _has_env_ai_token()
+    oauth_token_ok = bool(doc.get("quark_official_access_token") or config.QUARK_OFFICIAL_ACCESS_TOKEN)
     openlist_ok = bool(doc["openlist_api"] and doc["openlist_admin_user"] and openlist_pass_ok)
     search_ok = enabled_count > 0
     jellyfin_ok = bool(doc["jellyfin_enabled"] and doc["jellyfin_api_base"] and jellyfin_key_ok)
+    ai_ok = bool(ai_enabled and ai_base_url and ai_model)
     return {
         "revision": doc["revision"],
         "source": doc["source"],
@@ -484,11 +548,17 @@ def _project_public(doc):
         "jellyfin_enabled": doc["jellyfin_enabled"],
         "jellyfin_api_base": doc["jellyfin_api_base"],
         "jellyfin_public_url": doc["jellyfin_public_url"],
+        "ai_enabled": ai_enabled,
+        "ai_base_url": ai_base_url,
+        "ai_model": ai_model,
         "secrets": {
             "openlist_pass_configured": openlist_pass_ok,
             "quark_cookie_configured": cookie_configured,
             "tmdb_key_configured": tmdb_ok,
             "jellyfin_key_configured": jellyfin_key_ok,
+            "ai_key_configured": ai_key_ok,
+            "quark_official_configured": oauth_token_ok,
+            "quark_official_token_source": getattr(config, "QUARK_OFFICIAL_TOKEN_SOURCE", "none"),
         },
         "readiness": {
             "openlist_configured": openlist_ok,
@@ -497,6 +567,7 @@ def _project_public(doc):
             "search_enabled_count": enabled_count,
             "tmdb_configured": tmdb_ok,
             "jellyfin_configured": jellyfin_ok,
+            "ai_configured": ai_ok,
             "core_ready": bool(openlist_ok and cookie_configured and search_ok),
         },
     }
@@ -534,6 +605,9 @@ def validate_update_payload(value):
     if type(jellyfin_enabled) is not bool:
         _invalid()
     current_defaults = _environment_defaults()
+    ai_enabled = value.get("ai_enabled", current_defaults["ai_enabled"])
+    if type(ai_enabled) is not bool:
+        _invalid()
     mount = _valid_mount_path(value.get("quark_mount", current_defaults["quark_mount"]))
     play_mount = _valid_mount_path(value.get("quark_play_mount", current_defaults["quark_play_mount"]))
     return {
@@ -563,6 +637,15 @@ def validate_update_payload(value):
         "jellyfin_public_url": _valid_http_url(value.get("jellyfin_public_url", ""), optional=True),
         "jellyfin_api_key": value.get("jellyfin_api_key", ""),
         "clear_jellyfin_api_key": value.get("clear_jellyfin_api_key", False),
+        "ai_enabled": ai_enabled,
+        "ai_base_url": _valid_http_url(
+            value.get("ai_base_url", current_defaults["ai_base_url"]), optional=not ai_enabled
+        ),
+        "ai_model": _valid_text(
+            value.get("ai_model", current_defaults["ai_model"]), 128, allow_empty=not ai_enabled
+        ),
+        "ai_api_key": value.get("ai_api_key", ""),
+        "clear_ai_api_key": value.get("clear_ai_api_key", False),
     }
 
 
@@ -601,6 +684,16 @@ def update_settings(value):
             "jellyfin_api_key": _merge_secret(
                 cleaned["jellyfin_api_key"], cleaned["clear_jellyfin_api_key"], current["jellyfin_api_key"]
             ),
+            "ai_enabled": cleaned["ai_enabled"],
+            "ai_base_url": cleaned["ai_base_url"],
+            "ai_model": cleaned["ai_model"],
+            "ai_api_key": _merge_secret(
+                cleaned["ai_api_key"], cleaned["clear_ai_api_key"], current.get("ai_api_key", "")
+            ),
+            "quark_official_access_token": current.get("quark_official_access_token", ""),
+            "quark_official_refresh_token": current.get("quark_official_refresh_token", ""),
+            "quark_official_access_token_expires_at": current.get("quark_official_access_token_expires_at", ""),
+            "quark_official_device_id": current.get("quark_official_device_id", ""),
         }
         raw_bytes = (json.dumps(saved, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
         if len(raw_bytes) > MAX_BYTES:
@@ -608,6 +701,46 @@ def update_settings(value):
         _write_atomic(directory, _SETTINGS_FILE, raw_bytes)
     config.apply_runtime_settings()
     legacy_srv.reset_clients()
+    return _project_public({**saved, "source": "server"})
+
+
+def save_official_oauth(*, access_token, refresh_token, expires_at="", device_id=""):
+    """Store OAuth credentials without ever returning them to the caller."""
+    for value, maximum in ((access_token, 4096), (refresh_token, 4096), (expires_at, 64), (device_id, 256)):
+        if type(value) is not str or len(value.strip()) > maximum:
+            _invalid("oauth_invalid")
+    access_token = access_token.strip()
+    refresh_token = refresh_token.strip()
+    if not access_token or not refresh_token:
+        _invalid("oauth_invalid")
+    from . import config
+    with _locked() as directory:
+        current = _load(directory)
+        next_revision = current["revision"] + 1
+        saved = {**current, "revision": next_revision,
+                 "quark_official_access_token": access_token,
+                 "quark_official_refresh_token": refresh_token,
+                 "quark_official_access_token_expires_at": expires_at.strip(),
+                 "quark_official_device_id": device_id.strip()}
+        saved.pop("source", None)
+        raw = (json.dumps(saved, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+        if len(raw) > MAX_BYTES:
+            _invalid("runtime_settings_invalid")
+        _write_atomic(directory, _SETTINGS_FILE, raw)
+    config.apply_runtime_settings()
+    return _project_public({**saved, "source": "server"})
+
+
+def clear_official_oauth():
+    from . import config
+    with _locked() as directory:
+        current = _load(directory)
+        saved = {**current, "revision": current["revision"] + 1,
+                 "quark_official_access_token": "", "quark_official_refresh_token": "",
+                 "quark_official_access_token_expires_at": "", "quark_official_device_id": ""}
+        saved.pop("source", None)
+        _write_atomic(directory, _SETTINGS_FILE, (json.dumps(saved, ensure_ascii=False, separators=(",", ":")) + "\n").encode())
+    config.apply_runtime_settings()
     return _project_public({**saved, "source": "server"})
 
 
@@ -676,7 +809,7 @@ def test_connections():
         except Exception as exc:
             jellyfin_result = {"enabled": True, "ok": False, "detail": f"连接失败（{type(exc).__name__}）"}
 
-    reg_status = search_plugins.get_registry().status(refresh=False)
+    reg_status = search_plugins.get_registry().status(refresh=True)
     enabled_nodes = int(reg_status.get("enabled_count") or 0)
     search_result = {
         "ok": enabled_nodes > 0,
@@ -684,10 +817,34 @@ def test_connections():
         "detail": f"已启用 {enabled_nodes} 个搜索节点" if enabled_nodes > 0 else "尚未启用搜索源，请前往搜索源配置",
     }
 
+    if not config.AI_PARSE_ENABLED:
+        ai_result = {"enabled": False, "ok": True, "detail": "未启用（使用拼音与规则检索）"}
+    elif not config.AI_PARSE_BASE_URL or not config.AI_PARSE_MODEL:
+        ai_result = {"enabled": True, "ok": False, "detail": "请先填写 AI 接口地址与模型名称"}
+    else:
+        try:
+            ai_tok = config.load_cliproxy_token()
+        except ValueError:
+            ai_tok = ""
+        try:
+            req = urllib.request.Request(config.AI_PARSE_BASE_URL.rstrip("/") + "/models")
+            if ai_tok:
+                req.add_header("Authorization", f"Bearer {ai_tok}")
+            with urllib.request.urlopen(req, timeout=4) as resp:
+                if resp.status == 200:
+                    ai_result = {"enabled": True, "ok": True, "detail": f"AI 接口可达（模型: {config.AI_PARSE_MODEL[:32]}）"}
+                else:
+                    ai_result = {"enabled": True, "ok": False, "detail": f"HTTP {resp.status}"}
+        except urllib.error.HTTPError as exc:
+            ai_result = {"enabled": True, "ok": False, "detail": f"HTTP {exc.code}"}
+        except Exception as exc:
+            ai_result = {"enabled": True, "ok": False, "detail": f"连接失败（{type(exc).__name__}）"}
+
     return {
         "openlist": openlist_result,
         "quark": quark_result,
         "jellyfin": jellyfin_result,
         "search": search_result,
+        "ai": ai_result,
         "ok": bool(openlist_result["ok"] and quark_result["ok"] and search_result["ok"]),
     }

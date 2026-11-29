@@ -114,8 +114,12 @@ export function ConnectScreen() {
   };
 
   return <section id="connection" className="connect-panel" aria-labelledby="connectionTitle">
+    <div className="connect-brand">
+      <span className="brand-mark"><Icon name="cinema" /></span>
+      <span>Quark VOD 影视工作台</span>
+    </div>
     <div className="connection-symbol"><Icon name="lock" /></div>
-    <h1 id="connectionTitle">{setupMode ? '首次部署初始化' : '连接影视工作台'}</h1>
+    <h1 id="connectionTitle">{setupMode ? '首次部署初始化' : '连接管理工作台'}</h1>
     <p>{setupMode ? '尚未设置管理员令牌。创建后将写入服务端私密文件并立即锁定此入口，随后可在管理台配置全部必需项。' : '查找作品、核对维护范围，跟进每一次执行。'}</p>
     <form id="connect" onSubmit={(event) => void submit(event)}>
       <label htmlFor="token">{setupMode ? '设置管理员令牌（至少 16 位）' : '管理员令牌'}</label>

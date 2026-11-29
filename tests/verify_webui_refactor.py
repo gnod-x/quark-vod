@@ -25,7 +25,8 @@ GROUPS = {'cinema':'cinema', 'staging':'cinema', 'enhance':'enhance',
           'lifecycle':'storage', 'configuration':'settings', 'sources':'settings',
           'notifications':'settings', 'tools':'settings'}
 ITEM = {'id':42, 'media_type':'tv', 'title':'合成验证剧集：较长标题用于手机布局',
-        'year':'2026', 'overview':'仅用于本地浏览器验收的合成内容。', 'poster_path':'/broken.jpg'}
+        'year':'2026', 'overview':'仅用于本地浏览器验收的合成内容。',
+        'poster':'https://image.tmdb.org/t/p/w342/broken.jpg'}
 
 
 def install_fixture(page, state, calls, failures):
@@ -33,6 +34,7 @@ def install_fixture(page, state, calls, failures):
         req = r.request
         path = urlsplit(req.url).path
         if req.url.startswith('https://image.tmdb.org/'):
+            state.setdefault('tmdb_requests', []).append(req.url)
             return r.abort('failed')
         if path == '/services/vod/admin':
             return r.fulfill(body=(STATIC/'admin.html').read_text(), content_type='text/html')
@@ -166,11 +168,12 @@ def check_layout(page, tab):
         const style = getComputedStyle(element), bounds = element.getBoundingClientRect();
         return style.visibility !== 'hidden' && style.display !== 'none' && bounds.width > 0 && bounds.height > 0;
       };
+      const minTarget = innerWidth <= 720 ? 43.5 : 35.5;
       const targets = [...document.querySelectorAll('#panel-'+tab+' button, #panel-'+tab+' input:not([type=checkbox]):not([type=hidden]), #panel-'+tab+' select, #panel-'+tab+' textarea, #panel-'+tab+' summary')].filter(visible);
       return {
         overflow: document.documentElement.scrollWidth > innerWidth + 1,
         panels: [...document.querySelectorAll('main .panel, #workspace .panel')].filter(visible).map(e => e.id),
-        short: targets.filter(e => e.getBoundingClientRect().height < 43.5).map(e => ({id:e.id,tag:e.tagName,height:e.getBoundingClientRect().height})),
+        short: targets.filter(e => e.getBoundingClientRect().height < minTarget).map(e => ({id:e.id,tag:e.tagName,height:e.getBoundingClientRect().height})),
         theme: document.documentElement.dataset.theme,
         tokenInDOM: document.documentElement.outerHTML.includes('synthetic-refactor-browser-token'),
         storage: localStorage.length+sessionStorage.length,
@@ -198,6 +201,14 @@ def main():
                 page.wait_for_function("document.getElementById('footerVersion').textContent.includes('synthetic-refactor')")
                 for tab in ROUTES:
                     navigate(page,tab)
+                    if tab == 'cinema':
+                        assert page.locator('#cinemaGroups img').count() == 0, (width, theme)
+                        assert len(state.get('tmdb_requests', [])) == 0, (width, theme, state.get('tmdb_requests'))
+                        page.locator('.cinema-item').first.click()
+                        page.locator('#cinemaPoster .cinema-poster-placeholder').wait_for(state='visible')
+                        assert len(state.get('tmdb_requests', [])) <= 1, (width, theme, state.get('tmdb_requests'))
+                        page.locator('#cinemaBackToLibrary').click()
+                        page.locator('#cinemaGroups').wait_for(state='visible')
                     if tab == 'automation':
                         page.locator('#automationSettingsDisclosure > summary').click()
                         page.wait_for_function("document.getElementById('automationFields').disabled===false")

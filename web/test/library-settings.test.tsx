@@ -69,11 +69,15 @@ const runtimeConfiguration = {
   jellyfin_enabled: false,
   jellyfin_api_base: 'http://127.0.0.1:8097',
   jellyfin_public_url: '',
+  ai_enabled: false,
+  ai_base_url: '',
+  ai_model: '',
   secrets: {
     openlist_pass_configured: false,
     quark_cookie_configured: false,
     tmdb_key_configured: false,
-    jellyfin_key_configured: false
+    jellyfin_key_configured: false,
+    ai_key_configured: false
   },
   readiness: {
     openlist_configured: false,
@@ -82,6 +86,7 @@ const runtimeConfiguration = {
     search_enabled_count: 0,
     tmdb_configured: false,
     jellyfin_configured: false,
+    ai_configured: false,
     core_ready: false
   }
 };
@@ -461,17 +466,21 @@ describe('影院隔离和任务恢复',
             };
           });
         render(<CinemaPage />);
-        const poster = await screen.findByRole('button',
+        const workRow = await screen.findByRole('button',
           {
             name: /测试剧集/
           });
-        fireEvent.error(poster.querySelector('img')!);
-        expect(poster.querySelector('.cinema-poster-placeholder')).not.toBeNull();
-        fireEvent.click(poster);
+        expect(workRow.classList.contains('cinema-item')).toBe(true);
+        expect(document.querySelectorAll('img').length).toBe(0);
+        fireEvent.click(workRow);
         await screen.findByRole('button',
           {
             name: '第 2 集 第二集'
           });
+        const posterImg = document.querySelector('#cinemaPoster img');
+        expect(posterImg?.getAttribute('src')).toBe(item.poster);
+        fireEvent.error(posterImg!);
+        expect(document.querySelector('#cinemaPoster .cinema-poster-placeholder')).not.toBeNull();
         fireEvent.click(document.querySelector('#cinemaSourcesButton')!);
         await waitFor(() => expect(resolveSources).toBeDefined());
         fireEvent.change(document.querySelector('#cinemaSeason')!,
@@ -497,9 +506,29 @@ describe('影院隔离和任务恢复',
               watching: [],
               trending: []
             };
+            if (path.startsWith('/api/admin/cinema/search?')) return {
+              data: [item],
+              meta: {
+                original_query: '测试错误词',
+                corrected_query: '测试剧集',
+                correction_source: 'ai',
+                reason: 'AI 纠错'
+              }
+            };
+            if (path.startsWith('/api/admin/cinema/raw-search?')) return {
+              query: '直搜关键词',
+              total: 1,
+              partial: false,
+              items: [{
+                name: '单身即地狱 4K合集',
+                share_url: 'https://pan.quark.cn/s/raw123',
+                sources: ['pansou_local'],
+                quality: { level: '4k', label: '4K 标注·待实测' }
+              }]
+            };
             if (path.endsWith('/catalogue')) return catalogue();
             if (path.endsWith('/sources')) return {
-              candidates: [source]
+              candidates: [{ ...source, ai_reason: '五季合集 4K DV' }]
             };
             if (path.endsWith('/add')) return {
               job: 'synthetic-job',
@@ -513,6 +542,15 @@ describe('影院隔离和任务恢复',
             };
           });
         const first = render(<CinemaPage />);
+        await screen.findByRole('button', { name: /测试剧集/ });
+        const kwInput = document.querySelector<HTMLInputElement>('#cinemaKeyword')!;
+        fireEvent.input(kwInput, { target: { value: '单身既地狱' } });
+        fireEvent.click(document.querySelector('#cinemaSmartSearch')!);
+        await waitFor(() => expect(document.querySelector('#cinemaCorrectionNotice')?.textContent).toContain('AI 智能纠错'));
+        fireEvent.click(document.querySelector('#cinemaRawSearch')!);
+        await waitFor(() => expect(document.querySelector('#cinemaRawResults')?.textContent).toContain('单身即地狱 4K合集'));
+        fireEvent.click(document.querySelector('#cinemaClearSearch')!);
+        await screen.findByRole('button', { name: /测试剧集/ });
         fireEvent.click(await screen.findByRole('button',
             {
               name: /测试剧集/
@@ -522,6 +560,7 @@ describe('影院隔离和任务恢复',
             name: '第 2 集 第二集'
           });
         fireEvent.click(document.querySelector('#cinemaSourcesButton')!);
+        await waitFor(() => expect(document.querySelector('#cinemaSources')?.textContent).toContain('五季合集 4K DV'));
         fireEvent.click(await screen.findByRole('button',
             {
               name: '立即点播'
@@ -536,5 +575,35 @@ describe('影院隔离和任务恢复',
         session.disconnect();
         restored.unmount();
         expect(backgroundJob.value).toBeNull();
+      });
+    it('按 / 快速聚焦搜索框且不干扰输入框或弹窗',
+      async () => {
+        request.mockImplementation(async (path: string) => {
+            if (path.endsWith('/discovery')) return {
+              saved: [item],
+              watching: [],
+              trending: []
+            };
+            return {};
+          });
+        render(<CinemaPage />);
+        await screen.findByRole('button', { name: /测试剧集/ });
+        const kw = document.querySelector<HTMLInputElement>('#cinemaKeyword')!;
+        expect(document.activeElement).not.toBe(kw);
+        fireEvent.keyDown(document.body, { key: '/' });
+        expect(document.activeElement).toBe(kw);
+        const other = document.createElement('input');
+        document.body.appendChild(other);
+        other.focus();
+        fireEvent.keyDown(other, { key: '/' });
+        expect(document.activeElement).toBe(other);
+        other.remove();
+        const dlg = document.createElement('dialog');
+        dlg.setAttribute('open', '');
+        document.body.appendChild(dlg);
+        document.body.focus();
+        fireEvent.keyDown(document.body, { key: '/' });
+        expect(document.activeElement).not.toBe(kw);
+        dlg.remove();
       });
   });

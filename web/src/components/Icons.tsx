@@ -12,6 +12,15 @@ const paths: Record<string, string> = {
   warning: 'm12 3 10 18H2L12 3Zm0 6v5m0 3h.01',
   arrow: 'M5 12h14m-6-6 6 6-6 6',
   theme: 'M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9Z',
+  search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm10 17-4.35-4.35',
+  chevron: 'm9 6 6 6-6 6',
+  back: 'M15 6 9 12l6 6',
+  refresh: 'M3 12a9 9 0 0 1 15.36-6.36L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.36 6.36L3 16M3 21v-5h5',
+  external: 'M14 4h6v6M10 14 20 4M19 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h6',
+  copy: 'M9 9h11v11H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1',
+  play: 'm7 5 12 7-12 7V5Z',
+  film: 'M4 5h16v14H4zM8 5v14M16 5v14M4 9h4M4 15h4M16 9h4M16 15h4',
+  tv: 'M3 7h18v12H3zM8 21h8M9 3l3 4 3-4',
 };
 export function Icon({ name, ...props }: { name: string } & JSX.SVGAttributes<SVGSVGElement>) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"

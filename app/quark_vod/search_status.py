@@ -161,6 +161,14 @@ def freshness_status() -> dict | None:
         "failed_sites": _nonneg_int(raw_summary.get("failed_sites"), maximum=128),
         "preserved_on_failure": bool(raw_summary.get("preserved_on_failure", False)),
     }
+    raw_config_error = str(doc.get("config_error", "")).strip().lower()
+    config_error = raw_config_error if raw_config_error in {
+        "invalid_path",
+        "unreadable",
+        "invalid_json",
+        "unsupported_version",
+        "invalid_schema",
+    } else ""
 
     sites: list[dict] = []
     raw_sites = doc.get("sites")
@@ -214,6 +222,7 @@ def freshness_status() -> dict | None:
         "source_file": raw_source,
         "status": sync_status,
         "config_updated": bool(doc.get("config_updated", False)),
+        "config_error": config_error,
         "summary": summary,
         "sites": sites,
         "pansou": pansou,

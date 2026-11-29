@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo } from 'preact/hooks';
 import { api } from './http';
 import { combineSignals, createSequence, staleSession } from './sequence';
 import { dirtyRegistry } from '../state/dirty';
@@ -47,5 +47,5 @@ export function usePageScope(): { request: Requester } {
   return scope;
 }
 export function useDirty(tab: string, dirty: boolean): void {
-  useEffect(() => { dirtyRegistry.set(tab, dirty); return () => dirtyRegistry.clear(tab); }, [tab, dirty]);
+  useLayoutEffect(() => { dirtyRegistry.set(tab, dirty); return () => dirtyRegistry.clear(tab); }, [tab, dirty]);
 }

@@ -1,5 +1,6 @@
 """Unit and API tests for search sidecar/freshness reporting and host freshness sync."""
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -188,6 +189,7 @@ class SearchStatusTests(unittest.TestCase):
                 "updated_ts": 1795885200,
                 "source_file": "/secret/path/xiaosa.json",
                 "status": "ok",
+                "config_error": "invalid_json",
                 "config_updated": True,
                 "summary": {"probed_sites": 2, "alive_html_nodes": 1, "failed_sites": 1, "preserved_on_failure": False},
                 "sites": [
@@ -209,6 +211,7 @@ class SearchStatusTests(unittest.TestCase):
                 parsed = search_status.freshness_status()
             self.assertIsNotNone(parsed)
             self.assertEqual(parsed["source_file"], "")
+            self.assertEqual(parsed["config_error"], "invalid_json")
             self.assertEqual(len(parsed["sites"]), 1)
             self.assertEqual(parsed["sites"][0]["name"], "kuaiying")
             self.assertNotIn("leak.invalid", json.dumps(parsed))
@@ -246,6 +249,7 @@ class SearchStatusTests(unittest.TestCase):
                         "updated_ts": 1795885200,
                         "source_file": "xiaosa.json",
                         "status": "unchanged",
+                        "config_error": "invalid_json",
                         "summary": {"probed_sites": 1, "alive_html_nodes": 1, "failed_sites": 0, "preserved_on_failure": False},
                         "sites": [{"id": "labi", "name": "蜡笔•4K", "status": "alive", "latency_ms": 300, "redirected": False, "detail_count": 3, "quark_links": 1, "reason": "ok"}],
                     }
@@ -264,6 +268,7 @@ class SearchStatusTests(unittest.TestCase):
             self.assertEqual(len(body["sidecars"]), 1)
             self.assertEqual(body["sidecars"][0]["active_plugins"], 2)
             self.assertEqual(body["freshness"]["status"], "unchanged")
+            self.assertEqual(body["freshness"]["config_error"], "invalid_json")
             self.assertEqual(body["freshness"]["sites"][0]["id"], "labi")
             self.assertNotIn(self.base, resp.text)
 
@@ -341,6 +346,146 @@ class SearchStatusTests(unittest.TestCase):
             degraded = json.loads(status_file.read_text(encoding="utf-8"))
             self.assertEqual(degraded["status"], "degraded")
             self.assertTrue(degraded["summary"]["preserved_on_failure"])
+
+            # A malformed or unsupported config must remain byte-for-byte intact.
+            xiaosa.write_text(
+                json.dumps({"sites": [{"name": "蜡笔 • 4K", "api": "csp_PanWebShare", "ext": {"site": [self.base]}}]}),
+                encoding="utf-8",
+            )
+            healthy = {
+                "reachable": True,
+                "plugin_total": 10,
+                "active_plugins": 10,
+                "failing_plugins": 0,
+                "zero_yield_plugins": 0,
+                "failing_names": [],
+                "channel_total": 10,
+                "ok_channels": 10,
+                "zero_yield_channels": 0,
+                "tg_reachable": True,
+            }
+            probe = {
+                "alive": True,
+                "origin": "https://search.example.test",
+                "redirected": False,
+                "latency_ms": 10,
+                "detail_count": 1,
+                "quark_links": 1,
+                "reason": "ok",
+            }
+            for bad_config, expected_error in (
+                (b"{broken json", "invalid_json"),
+                (b'{"version":2,"nodes":[]}', "unsupported_version"),
+                (b'{"version":1,"nodes":[null]}', "invalid_schema"),
+            ):
+                with self.subTest(config_error=expected_error):
+                    search_cfg.write_bytes(bad_config)
+                    search_cfg.chmod(0o640)
+                    with patch.object(mod, "probe_candidate_url", return_value=probe), \
+                            patch.object(mod, "collect_pansou_health", return_value=healthy):
+                        self.assertEqual(mod.run_sync(args), 0)
+                    self.assertEqual(search_cfg.read_bytes(), bad_config)
+                    self.assertEqual(search_cfg.stat().st_mode & 0o777, 0o640)
+                    status_doc = json.loads(status_file.read_text(encoding="utf-8"))
+                    self.assertEqual(status_doc["status"], "degraded")
+                    self.assertEqual(status_doc["config_error"], expected_error)
+                    self.assertFalse(status_doc["summary"]["preserved_on_failure"])
+
+    def test_host_probe_rejects_non_global_targets_and_pins_dns(self):
+        script_path = ROOT.parent / "hometheater" / "scripts" / "sync_quark_search_sources.py"
+        if not script_path.is_file():
+            self.skipTest("host sync script absent in portable package test")
+        spec = importlib.util.spec_from_file_location("sync_quark_search_security", script_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        for target in (
+            "http://127.0.0.1/",
+            "http://100.64.0.1/",
+            "http://192.0.2.1/",
+            "http://[::1]/",
+            "http://[fd00::1]/",
+            "http://[fe80::1]/",
+            "http://[::ffff:192.168.1.1]/",
+        ):
+            with self.subTest(target=target), self.assertRaises(mod.UnsafeTargetError):
+                mod._resolve_target(target)
+
+        mixed_answers = [
+            (mod.socket.AF_INET, mod.socket.SOCK_STREAM, mod.socket.IPPROTO_TCP, "", ("93.184.216.34", 80)),
+            (mod.socket.AF_INET, mod.socket.SOCK_STREAM, mod.socket.IPPROTO_TCP, "", ("127.0.0.1", 80)),
+        ]
+        with patch.object(mod.socket, "getaddrinfo", return_value=mixed_answers):
+            with self.assertRaises(mod.UnsafeTargetError):
+                mod._resolve_target("http://search.example.test/")
+
+        first_answer = [
+            (
+                mod.socket.AF_INET,
+                mod.socket.SOCK_STREAM,
+                mod.socket.IPPROTO_TCP,
+                "",
+                ("127.0.0.1", self.server.server_port),
+            )
+        ]
+        changed_answer = [
+            (
+                mod.socket.AF_INET,
+                mod.socket.SOCK_STREAM,
+                mod.socket.IPPROTO_TCP,
+                "",
+                ("127.0.0.2", self.server.server_port),
+            )
+        ]
+        with patch.object(mod.socket, "getaddrinfo", side_effect=[first_answer, changed_answer]) as resolver:
+            status, _, _, body = mod._http_get_once(
+                f"http://search.example.test:{self.server.server_port}/index.php/vod/search.html?wd=test",
+                timeout=2.0,
+                max_bytes=4096,
+                ssl_ctx=None,
+                allow_private=True,
+            )
+        self.assertEqual(status, 200)
+        self.assertIn("搜索结果", body)
+        self.assertEqual(resolver.call_count, 1)
+
+    def test_host_health_and_notification_helpers_fail_safely(self):
+        script_path = ROOT.parent / "hometheater" / "scripts" / "sync_quark_search_sources.py"
+        if not script_path.is_file():
+            self.skipTest("host sync script absent in portable package test")
+        spec = importlib.util.spec_from_file_location("sync_quark_search_helpers", script_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        for payload in (b"[]",):
+            with patch.object(mod.urllib.request, "urlopen", return_value=io.BytesIO(payload)):
+                result = mod.collect_pansou_health("http://127.0.0.1:8888/api/health")
+            self.assertFalse(result["reachable"])
+        malformed_count = {
+            "status": "ok",
+            "plugins": ["alpha"],
+            "plugin_count": "invalid",
+            "liveness": {"plugin_total": "broken", "failing_plugin_count": True},
+        }
+        with patch.object(
+            mod.urllib.request,
+            "urlopen",
+            return_value=io.BytesIO(json.dumps(malformed_count).encode()),
+        ):
+            result = mod.collect_pansou_health("http://127.0.0.1:8888/api/health")
+        self.assertTrue(result["reachable"])
+        self.assertEqual(result["plugin_total"], 1)
+        self.assertEqual(result["failing_plugins"], 0)
+
+        with patch.object(mod.subprocess, "run", return_value=type("Result", (), {"returncode": 0})()) as run:
+            mod._send_alert(
+                "synthetic health summary",
+                runtime_env=Path("/nonexistent/test-runtime-env"),
+                service_file=Path("/nonexistent/test-service-unit"),
+            )
+        child_code = run.call_args.args[0][3]
+        compile(child_code, "<notification-helper>", "exec")
+        self.assertIn("finally:", child_code)
 
 
 if __name__ == "__main__":
