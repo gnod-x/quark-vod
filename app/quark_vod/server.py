@@ -218,7 +218,9 @@ def _resolve_once(work):
                 # transfer validates the target file before saving it.
                 tid, remote = tr.transfer(*work.args, candidate.share_url, **work.options)
             except Exception as exc:
-                from .transfer import TransferNotReady
+                from .transfer import TransferNotReady, TransferNeedsReview
+                if isinstance(exc, TransferNeedsReview):
+                    raise PlaybackUnavailable(str(exc), 'transfer_manual_review') from exc
                 if isinstance(exc, TransferNotReady):
                     raise PlaybackUnavailable(str(exc), 'transfer_unconfirmed') from exc
                 state = db.get_transfer(*work.args, **work.options)

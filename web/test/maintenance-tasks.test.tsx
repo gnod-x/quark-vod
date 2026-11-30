@@ -174,6 +174,39 @@ mocks.request.mockImplementation(async (path: string) => path === '/api/admin/au
 });
 
 describe('transfer scope confirmations', () => {
+  it('requires a frozen inspection and explicit duplicate consent before recovery', async () => {
+    const item = { id: 17, title: '合成剧集', cat: '欧美剧集', season: 1, episode: 1, status: 'failed', recovery_available: true };
+    mocks.request.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path.endsWith('/recovery')) return options?.method === 'POST' ? { transfer_id: 18, preserved_transfer_id: 17 } : {
+        preview_id: 'frozen-recovery', revision: 'a'.repeat(64), expires_at: Date.now() / 1000 + 600,
+        action: 'restart', duplicate_risk: true, summary: '旧任务保留，可能产生重复文件。',
+      };
+      return { items: [item], total: 1, page: 1, size: 30 };
+    });
+    mocks.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    render(<TransfersPage />);
+    fireEvent.click(await screen.findByText('核验并恢复')); await settle();
+    expect(mocks.request.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+    fireEvent.click(await screen.findByText('核验并恢复'));
+    await screen.findByText(/原任务 #17 继续保留/);
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      tone: 'danger', confirmText: '接受重复文件风险并转存',
+      details: expect.arrayContaining([{ label: '原任务 ID', value: '17' }]),
+    }));
+    const call = mocks.request.mock.calls.find(([, options]) => options?.method === 'POST');
+    expect(JSON.parse(call?.[1]?.body as string)).toMatchObject({
+      preview_id: 'frozen-recovery', revision: 'a'.repeat(64), accept_duplicate_risk: true,
+    });
+  });
+  it('does not execute a recovery whose preview expired while confirming', async () => {
+    mocks.request.mockImplementation(async (path: string) => path.endsWith('/recovery') ? {
+      preview_id: 'expired-recovery', revision: 'a'.repeat(64), expires_at: 1,
+      action: 'restart', duplicate_risk: true, summary: 'synthetic',
+    } : { items: [{ id: 17, title: '合成剧集', status: 'failed', recovery_available: true }], total: 1, page: 1, size: 30 });
+    render(<TransfersPage />); fireEvent.click(await screen.findByText('核验并恢复'));
+    await screen.findByText('核验已过期，请重新核验。');
+    expect(mocks.request.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+  });
   it('shows concrete ID/version/protection context and filters back to page one', async () => {
     mocks.request.mockImplementation(async (_path: string, options?: RequestInit) => options?.method ? {} : { items: [{ id: 42, title: '合成电影', cat: '电影', season: 0, episode: 0, variant: 'hdr', status: 'done', protected: true }], total: 1, page: 1, size: 30 });
     render(<TransfersPage />); await screen.findByText('合成电影'); fireEvent.click(screen.getByText('核查并强制重置'));

@@ -96,6 +96,8 @@ def install_fixture(page, state, calls, failures):
                                    'readiness':{'openlist_configured':False,'quark_cookie_configured':False,
                                                 'search_sources_configured':False,'search_enabled_count':0,
                                                 'tmdb_configured':False,'jellyfin_configured':False,'core_ready':False}})
+        if suffix == '/api/admin/quark-official/oauth':
+            return r.fulfill(json={'configured':False, 'source':'none', 'active':0})
         if suffix == '/api/admin/workbench/features':
             features = [
                 {'id':'identity','title':'NFO 身份校准','group':'enhance','domain':'metadata','scope':'work','scope_mode':'work',

@@ -896,6 +896,52 @@ def admin_replace(req: ResolveRequest):
         return JSONResponse(status_code=503,content={"error":"新源保存或激活尚未完成；旧文件已保留，可重试原选择","type":type(exc).__name__, "code": "replacement_not_ready"})
 
 
+class RecoveryRequest(BaseModel):
+    preview_id: str = Field(min_length=16, max_length=128)
+    revision: str = Field(min_length=64, max_length=64)
+    idempotency_key: str = Field(min_length=8, max_length=128)
+    accept_duplicate_risk: bool = False
+
+
+def _recovery_call(callback):
+    from quark_vod.transfer_recovery import RecoveryUnavailable
+    from quark_vod.replacement import ReplacementUnavailable
+    from quark_vod.transfer import _request_context
+    prior = getattr(_request_context, 'deadline', None)
+    _request_context.deadline = time.monotonic() + config.TRANSFER_TIMEOUT
+    try:
+        return callback()
+    except (RecoveryUnavailable, ReplacementUnavailable) as exc:
+        return JSONResponse(status_code=exc.status, content={'error': str(exc), 'code': exc.code})
+    except coordination.Busy:
+        raise
+    except Exception as exc:
+        return JSONResponse(status_code=503, content={
+            'error': '核验或恢复尚未完成，原任务和已有恢复任务均已保留，请重新核验后继续',
+            'code': 'recovery_not_ready', 'type': type(exc).__name__})
+    finally:
+        _request_context.deadline = prior
+
+
+@app.get('/api/admin/transfer/{transfer_id}/recovery')
+def admin_recovery_preview(transfer_id: int):
+    from quark_vod.transfer_recovery import preview
+    transfer = legacy_srv.get_transfer()
+    if transfer is None:
+        return JSONResponse(status_code=503, content={'error': '存储未就绪', 'code': 'storage_backend_not_ready'})
+    return _recovery_call(lambda: preview(transfer_id, transfer))
+
+
+@app.post('/api/admin/transfer/{transfer_id}/recovery')
+@coordination.maintenance
+def admin_recovery_execute(transfer_id: int, req: RecoveryRequest):
+    from quark_vod.transfer_recovery import execute
+    transfer = legacy_srv.get_transfer()
+    if transfer is None:
+        return JSONResponse(status_code=503, content={'error': '存储未就绪', 'code': 'storage_backend_not_ready'})
+    return _recovery_call(lambda: execute(transfer_id, req, transfer, legacy_srv._finish, legacy_srv.invalidate_transfer_cache))
+
+
 @app.get("/api/admin/transfers")
 def admin_transfers(status: str="", q: str="", page: int=Query(1,ge=1), size: int=Query(30,ge=1,le=100)):
     where=[];args=[]
@@ -907,8 +953,17 @@ def admin_transfers(status: str="", q: str="", page: int=Query(1,ge=1), size: in
     clause=(" WHERE "+" AND ".join(where)) if where else ""
     con=db._conn()
     total=con.execute("SELECT COUNT(*) FROM transfers"+clause,args).fetchone()[0]
-    rows=con.execute("SELECT id,cat,title,season,episode,variant,status,error,file_size,created_at,updated_at,(SELECT COUNT(*) FROM plays p WHERE p.transfer_id=transfers.id) AS play_count FROM transfers"+clause+" ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?",[*args,size,(page-1)*size])
-    return {"items":[dict(row) for row in rows],"total":total,"page":page,"size":size}
+    rows=con.execute("SELECT id,cat,title,season,episode,variant,status,error,file_size,created_at,updated_at,(save_started_at IS NOT NULL AND save_started_at<>0) AS recovery_available,(SELECT COUNT(*) FROM plays p WHERE p.transfer_id=transfers.id) AS play_count FROM transfers"+clause+" ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?",[*args,size,(page-1)*size])
+    from quark_vod.transfer_recovery import recovery_origin
+    items = []
+    for row in rows:
+        item = dict(row)
+        origin = recovery_origin(item)
+        if origin is not None:
+            item['recovery_origin_id'] = origin
+            item['recovery_available'] = True
+        items.append(item)
+    return {"items":items,"total":total,"page":page,"size":size}
 
 
 @app.get("/api/admin/lifecycle")

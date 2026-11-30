@@ -123,6 +123,10 @@ class TransferTaskFailed(Exception):
     """The official task explicitly reported a terminal failure."""
 
 
+class TransferNeedsReview(TransferNotReady):
+    """An unidentifiable submission needs an explicit administrator decision."""
+
+
 class TransferFailed(Exception):
     """转存过程失败。"""
 
@@ -244,7 +248,9 @@ class QuarkTransfer:
                 _request_context.rate_attempt=attempt+1
                 try:return self._request(url,payload,method,timeout)
                 finally:_request_context.rate_attempt=attempt
-            raise TransferFailed(f'upstream HTTP {code}') from None
+            failure = TransferFailed(f'upstream HTTP {code}')
+            failure.code = code
+            raise failure from None
         except Exception as e:
             raise TransferFailed(type(e).__name__) from None
 
@@ -856,6 +862,8 @@ class QuarkTransfer:
                 if item is None:
                     time.sleep(1)
         if item is None:
+            if not previous.get('save_task_id'):
+                raise TransferNeedsReview('原提交缺少任务 ID 且目标文件不存在，请在转存任务页核验并人工恢复')
             raise TransferNotReady('上次提交尚未确认，未重复转存；请稍后重试')
         expected = previous.get('file_size') or 0
         if expected and item['size'] != expected:
@@ -1092,7 +1100,10 @@ class QuarkTransfer:
             return self._resume_save(work, previous, _transfer_id=_transfer_id)
         tid = db.upsert_transfer(*work.args, **state_options, status='searching', share_url=share_url, share_pwd=share_pwd,
                                  pan_type='quark', error=None)
+        phase = 'inspect_source'
         try:
+            from .transfer_recovery import recovery_selection
+            selected_fid = recovery_selection(work, tid, selected_fid)
             stoken, pwd_id, root_items = self.resolve_share(share_url)
             files = self.share_files(stoken, pwd_id, root_items, season=season if episode else None)
             search_title, aliases = strm_manager.library_search_identity(work.cat, work.title, work.season)
@@ -1112,7 +1123,10 @@ class QuarkTransfer:
                 selected=dict(verified[0],parent_fid=main_parent,relative_path=selected.get('relative_path',''))
                 stoken,pwd_id=main_token,main_pwd
             identity = repr((work.cat, work.title, season, episode, variant, pwd_id, selected.get('fid'))).encode()
+            from .transfer_recovery import isolated_identity
+            identity = isolated_identity(work, tid, identity)
             slot = config.QUARK_VOD_ROOT + '/vod_' + hashlib.sha256(identity).hexdigest()[:24]
+            phase = 'prepare_target'
             self.ensure_vod_dir()
             if not self.storage.mkdir(slot):
                 raise TransferFailed('远程存储后端未确认创建转存目录')
@@ -1138,6 +1152,9 @@ class QuarkTransfer:
                 if not ok:
                     raise TransferFailed('网盘剩余空间不足以保存所选视频')
                 db.upsert_transfer(*work.args, **state_options,status='saving',save_target=target,save_started_at=db.now(),save_task_id=None,save_file_fid=None,file_size=best['size'])
+                phase = 'submit_save'
+                from .transfer_audit import record
+                record(tid, phase, outcome='started')
                 if official:
                     from .quark_official import OfficialQuarkError
                     try:
@@ -1145,16 +1162,21 @@ class QuarkTransfer:
                             pwd_id=pwd_id,
                             stoken=stoken,
                             fid=selected['fid'],
-                            fid_token=selected.get('share_fid_token', ''),
+                            # Cookie share_fid_token is not an OAuth file token.
+                            # The official API permits omitting this field.
+                            fid_token='',
                             to_pdir_fid=str(fid),
                         )
                     except OfficialQuarkError as exc:
+                        record(tid, phase, outcome='unknown' if exc.uncertain else 'rejected', code=exc.code)
                         if exc.uncertain:
                             raise TransferNotReady('官方转存提交结果尚未确认，稍后重试时先核对目标目录') from exc
                         db.upsert_transfer(*work.args, **state_options,save_started_at=None,save_target=None,save_task_id=None,save_file_fid=None)
                         raise TransferFailed('官方转存请求被拒绝: ' + str(exc)[:180]) from exc
                     stored_task_id = self._official_task_id(task_id)
                     db.upsert_transfer(*work.args, **state_options,save_task_id=stored_task_id)
+                    phase = 'query_task'
+                    record(tid, phase, outcome='accepted')
                     self._wait_saved_task(stored_task_id)
                 else:
                     payload = {'pwd_id':pwd_id,'stoken':stoken,'to_pdir_fid':str(fid),
@@ -1168,7 +1190,9 @@ class QuarkTransfer:
                     if task_id:
                         db.upsert_transfer(*work.args, **state_options,save_task_id=str(task_id))
                     if task_id:
+                        phase = 'query_task'
                         self._wait_saved_task(str(task_id))
+                phase = 'verify_target'
                 deadline = time.monotonic() + min(30, config.PROBE_VERIFY_TIMEOUT)
                 while time.monotonic() < deadline:
                     saved = existing()
@@ -1194,6 +1218,8 @@ class QuarkTransfer:
                     raise TransferNotReady("转存文件格式尚未确认，请稍后重试")
                 target = fixed["path"]
             tid = db.complete_transfer(*work.args, target, best['size'], db.now()+config.KEEP_DAYS*86400, _staged=_transfer_id is not None, **state_options)
+            from .transfer_audit import record
+            record(tid, 'verify_target', outcome='saved')
             try:
                 from .subtitles import queue_companions
                 queue_companions(self,work,tid,files,selected,share_url,slot)
@@ -1205,6 +1231,8 @@ class QuarkTransfer:
                 pass
             return tid,target
         except Exception as exc:
+            from .transfer_audit import record
+            record(tid, phase, outcome='failed', code=getattr(exc, 'code', None), error_type=type(exc).__name__)
             if isinstance(exc, TransferTaskFailed):
                 db.upsert_transfer(*work.args, **state_options,save_started_at=None,save_target=None,save_task_id=None,save_file_fid=None)
             db.upsert_transfer(*work.args, **state_options,status='failed',error=type(exc).__name__ + ': ' + str(exc)[:180])

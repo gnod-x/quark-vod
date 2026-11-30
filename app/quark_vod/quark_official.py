@@ -135,12 +135,20 @@ class OfficialQuarkApi:
         except OfficialQuarkError:
             raise
         except urllib.error.HTTPError as exc:
-            # A POST may have been accepted before a proxy returned an error;
-            # callers must preserve save intent and must not blindly resubmit.
+            # Only a documented save validation rejection proves non-acceptance.
+            # An arbitrary 4xx/5xx or proxy body still leaves a POST uncertain.
             try:
-                exc.close()
+                rejected = exc.read(MAX_RESPONSE_BYTES + 1)
+                result = json.loads(rejected) if len(rejected) <= MAX_RESPONSE_BYTES else None
+            except (ValueError, OSError):
+                result = None
             finally:
-                pass
+                exc.close()
+            if (path == "/open/v1/share/saveas" and exc.code == 400
+                    and isinstance(result, dict) and result.get("status") == -1
+                    and result.get("errno") == 41020
+                    and not (result.get("data") or {})):
+                raise OfficialQuarkError("官方转存文件 token 校验失败", code=41020) from None
             raise OfficialQuarkError(
                 f"官方夸克接口 HTTP {exc.code}", uncertain=True, code=exc.code
             ) from None
@@ -272,10 +280,11 @@ class OfficialQuarkApi:
     @staticmethod
     def _error(result, fallback):
         code = result.get("errno")
-        detail = result.get("error_info") or result.get("agent_msg") or fallback
-        # Do not copy server response bodies into logs or state; only a bounded
-        # API message is used for the user-facing task error.
-        return OfficialQuarkError(str(detail)[:180], code=code)
+        # Upstream text may repeat file tokens or signed URLs. Keep only a
+        # numeric code and fixed local copy in exceptions, state and reports.
+        code = code if isinstance(code, int) else None
+        detail = "官方转存文件 token 校验失败" if code == 41020 else fallback
+        return OfficialQuarkError(detail + (f"（业务码 {code}）" if code is not None else ""), code=code)
 
     def save_as(self, *, pwd_id, stoken, fid, fid_token="", to_pdir_fid=""):
         """Submit one exact share file to a destination directory."""

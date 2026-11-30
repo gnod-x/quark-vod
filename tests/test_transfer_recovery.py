@@ -1,0 +1,262 @@
+"""Recovery contracts using real state/STRM and synthetic cloud responses only."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+BOOT = tempfile.TemporaryDirectory(prefix='vod-recovery-')
+os.environ.update(VOD_BASE_DIR=BOOT.name, VOD_DATA_DIR=BOOT.name + '/data',
+                  VOD_CINEMA2_DIR=BOOT.name + '/cinema2', VOD_JELLYFIN_ENABLED='1',
+                  VOD_MAINTENANCE_ENABLED='1', AI_PARSE_ENABLED='0', SELFHEAL_ENABLED='0',
+                  VOD_STARTUP_SCAN='0', VOD_STARTUP_WRITE_PROBE='0')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
+from quark_vod import config, coordination, db, replacement, server, strm_manager
+from quark_vod import transfer_recovery as recovery
+from quark_vod.identity import Work
+from quark_vod.quark_official import OfficialQuarkError
+from quark_vod.transfer import QuarkTransfer, TransferNotReady
+
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        db.close()
+        db.init_db()
+        with db._conn() as con:
+            for name in ('transfers', 'strm_map', 'cleanup_queue', 'replacement_commits', 'source_audits', 'plays', 'playback_access'):
+                con.execute('DELETE FROM ' + name)
+        for path in (Path(config.DATA_DIR) / 'replacement_intents').glob('*.json'):
+            path.unlink()
+        recovery._previews.clear()
+        self.work = Work('欧美剧集', '恢复剧 (2026)', 1, 1)
+        self.name = '恢复剧.2026.S01E01.2160p.mkv'
+        self.size = 2 * 1024**3
+        self.share = 'https://pan.quark.cn/s/synthetic'
+        self.old_target = config.QUARK_VOD_ROOT + '/vod_original/' + self.name
+        self.old_id = db.upsert_transfer(*self.work.args, status='failed', share_url=self.share,
+                                         save_started_at=1, save_target=self.old_target,
+                                         file_size=self.size, error='TransferFailed: upstream HTTP 403')
+        self.old = dict(db.get_transfer_by_id(self.old_id))
+        self.path = Path(strm_manager.strm_path_for(*self.work.args))
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(strm_manager.PENDING_PREFIX + '?cat=欧美剧集&t=恢复剧+(2026)&s=1&e=1')
+        self.old_strm = self.path.read_text()
+        db.save_strm_map(*self.work.args, str(self.path))
+        self.file = {'file_name': self.name, 'relative_path': '恢复剧 (2026)/' + self.name,
+                     'size': self.size, 'fid': 'source-file', 'parent_fid': '0', 'share_fid_token': 'synthetic-cookie-file-token'}
+        self.folders = {'original': []}
+        self.tr = QuarkTransfer(storage=Mock())
+        self.tr.ensure_ready = Mock()
+        self.tr.ensure_vod_dir = Mock()
+        self.tr.resolve_share = Mock(return_value=('synthetic-share-token', 'synthetic', [self.file]))
+        self.tr.share_files = Mock(return_value=[self.file])
+        self.tr._get_quark_fid = Mock(side_effect=self.folder)
+        self.tr._quark_list_fid = Mock(side_effect=lambda fid: list(self.folders.get(fid, [])))
+        self.tr._check_capacity = Mock(return_value=(True, 10**12))
+        self.tr._wait_saved_task = Mock()
+        self.tr.delete_remote = Mock(side_effect=AssertionError('recovery must never delete'))
+        self.official = Mock()
+        self.official.save_as.side_effect = self.save
+        self.tr._official_writer = Mock(return_value=self.official)
+        self.mode = 'success'
+        self.invalidate = Mock()
+        for target, kwargs in (
+            ('quark_vod.subtitles.queue_companions', {}),
+            ('quark_vod.subtitles.schedule_pending', {}),
+            ('quark_vod.strm_manager.trigger_jellyfin_refresh_item', {}),
+            ('quark_vod.server._wait_direct_url_ready', {'return_value': True}),
+            ('quark_vod.server.cleaner.clean_url_if_obfuscated', {'side_effect': lambda url: url}),
+        ):
+            item = patch(target, **kwargs)
+            item.start()
+            self.addCleanup(item.stop)
+        self.addCleanup(db.close)
+
+    def folder(self, path):
+        return 'original' if path == self.old_target.rsplit('/', 1)[0] else path
+
+    def save(self, **kwargs):
+        self.assertEqual(kwargs['fid_token'], '')
+        self.assertNotEqual(kwargs['to_pdir_fid'], 'original')
+        if self.mode == 'rejected':
+            raise OfficialQuarkError('synthetic rejection', code=41020)
+        if self.mode != 'unknown_empty':
+            self.folders[kwargs['to_pdir_fid']] = [self.saved()]
+        if self.mode.startswith('unknown'):
+            raise OfficialQuarkError('synthetic response lost', uncertain=True)
+        return 'synthetic-task', {}
+
+    def saved(self):
+        return {'name': self.name, 'size': self.size, 'fid': 'saved-file', 'is_dir': False}
+
+    def request(self, preview=None):
+        info = preview or recovery.preview(self.old_id, self.tr)
+        return SimpleNamespace(preview_id=info['preview_id'], revision=info['revision'],
+                               accept_duplicate_risk=True, idempotency_key='synthetic-recovery-key')
+
+    def execute(self, req):
+        with coordination.playback_lease():
+            return recovery.execute(self.old_id, req, self.tr, server._finish, self.invalidate)
+
+    def assert_old_untouched(self):
+        self.assertEqual(dict(db.get_transfer_by_id(self.old_id)), self.old)
+        self.tr.delete_remote.assert_not_called()
+
+    def test_preview_is_read_only_and_freezes_no_credentials_in_response(self):
+        preview = recovery.preview(self.old_id, self.tr)
+        self.assertEqual(preview['action'], 'restart')
+        self.assertTrue(preview['duplicate_risk'])
+        self.assertNotIn(self.share, json.dumps(preview))
+        self.assertNotIn('synthetic-cookie-file-token', json.dumps(preview))
+        self.assertEqual(self.path.read_text(), self.old_strm)
+        self.official.save_as.assert_not_called()
+        self.assert_old_untouched()
+
+    def test_expired_missing_consent_and_changed_directory_never_submit(self):
+        req = self.request()
+        req.accept_duplicate_risk = False
+        with self.assertRaises(recovery.RecoveryUnavailable):
+            self.execute(req)
+        req.accept_duplicate_risk = True
+        recovery._previews[req.preview_id]['expires_at'] = 0
+        with self.assertRaises(recovery.RecoveryUnavailable):
+            self.execute(req)
+        req = self.request()
+        self.folders['original'] = [self.saved()]
+        with self.assertRaises(recovery.RecoveryUnavailable):
+            self.execute(req)
+        self.official.save_as.assert_not_called()
+        self.assert_old_untouched()
+
+    def test_incomplete_enumeration_and_changed_entry_stop_before_submission(self):
+        self.tr._quark_list_fid.side_effect = OSError('synthetic listing failure')
+        with self.assertRaises(OSError):
+            self.request()
+        self.official.save_as.assert_not_called()
+        self.tr._quark_list_fid.side_effect = lambda fid: list(self.folders.get(fid, []))
+        req = self.request()
+        self.path.write_text(self.old_strm + '&changed=1')
+        with self.assertRaises(recovery.RecoveryUnavailable):
+            self.execute(req)
+        self.assert_old_untouched()
+
+    def test_success_uses_new_slot_and_retains_original_and_receipt(self):
+        req = self.request()
+        result = self.execute(req)
+        self.assertEqual(result['preserved_transfer_id'], self.old_id)
+        candidate = dict(db.get_transfer_by_id(result['transfer_id']))
+        normal = repr((*self.work.args, self.work.variant, 'synthetic', self.file['fid'])).encode()
+        default_slot = config.QUARK_VOD_ROOT + '/vod_' + hashlib.sha256(normal).hexdigest()[:24]
+        self.assertFalse(candidate['remote_path'].startswith(default_slot + '/'))
+        self.assertEqual(candidate['status'], 'done')
+        self.assertIsNone(candidate['save_started_at'])
+        self.assertTrue(db._conn().execute('SELECT 1 FROM replacement_commits WHERE candidate_id=?', (candidate['id'],)).fetchone())
+        self.assertEqual(self.execute(req)['transfer_id'], candidate['id'])
+        self.official.save_as.assert_called_once()
+        self.assert_old_untouched()
+        audit = (Path(config.DATA_DIR) / 'transfer_audits' / (str(candidate['id']) + '.json')).read_text()
+        self.assertIn('verify_target', audit)
+        self.assertNotIn('synthetic-cookie-file-token', audit)
+
+    def test_unknown_candidate_is_resumed_after_restart_without_resubmitting(self):
+        req = self.request()
+        self.mode = 'unknown_saved'
+        with self.assertRaises(TransferNotReady):
+            self.execute(req)
+        self.assertEqual(self.path.read_text(), self.old_strm)
+        recovery._previews.clear()
+        new_preview = recovery.preview(self.old_id, self.tr)
+        self.assertEqual(new_preview['action'], 'resume_recovery')
+        result = self.execute(self.request(new_preview))
+        self.assertEqual(result['transfer_id'], new_preview['candidate_id'])
+        self.official.save_as.assert_called_once()
+        self.assert_old_untouched()
+
+    def test_unknown_empty_candidate_does_not_spawn_another_candidate(self):
+        self.mode = 'unknown_empty'
+        with self.assertRaises(TransferNotReady):
+            self.execute(self.request())
+        with self.assertRaises(TransferNotReady):
+            self.execute(self.request())
+        self.assertEqual(db._conn().execute('SELECT COUNT(*) FROM transfers').fetchone()[0], 2)
+        self.official.save_as.assert_called_once()
+        self.assert_old_untouched()
+
+    def test_explicit_rejection_can_retry_same_candidate_and_stable_slot(self):
+        req = self.request()
+        self.mode = 'rejected'
+        with self.assertRaises(Exception):
+            self.execute(req)
+        candidate = dict(db.get_transfer(*self.work.args))
+        self.assertIsNone(candidate['save_started_at'])
+        self.mode = 'success'
+        # Normal playback also retains the isolated directory and exact selection.
+        tid, _ = self.tr.transfer(*self.work.args, self.share)
+        self.assertEqual(tid, candidate['id'])
+        slots = [call.kwargs['to_pdir_fid'] for call in self.official.save_as.call_args_list]
+        self.assertEqual(slots[0], slots[1])
+        self.assert_old_untouched()
+
+    def test_file_found_resumes_original_without_creating_candidate(self):
+        self.folders['original'] = [self.saved()]
+        preview = recovery.preview(self.old_id, self.tr)
+        self.assertEqual(preview['action'], 'resume')
+        self.assertFalse(preview['duplicate_risk'])
+        result = self.execute(self.request(preview))
+        self.assertEqual(result['transfer_id'], self.old_id)
+        self.official.save_as.assert_not_called()
+        self.assertEqual(db._conn().execute('SELECT COUNT(*) FROM transfers').fetchone()[0], 1)
+
+    def test_known_task_never_opens_a_new_submission(self):
+        db.upsert_transfer(*self.work.args, save_task_id='official:original-task')
+        preview = recovery.preview(self.old_id, self.tr)
+        self.assertEqual(preview['action'], 'resume')
+        self.assertFalse(preview['duplicate_risk'])
+        def completed(task):
+            self.folders['original'] = [self.saved()]
+        self.tr._wait_saved_task.side_effect = completed
+        self.execute(self.request(preview))
+        self.tr._wait_saved_task.assert_called_once_with('official:original-task')
+        self.official.save_as.assert_not_called()
+
+    def test_late_original_file_is_preserved_after_recovery(self):
+        result = self.execute(self.request())
+        self.folders['original'] = [self.saved()]
+        self.assertEqual(recovery.recovery_origin(dict(db.get_transfer_by_id(result['transfer_id']))), self.old_id)
+        self.execute(self.request())
+        self.assertEqual(len(self.folders['original']), 1)
+        self.official.save_as.assert_called_once()
+        self.assert_old_untouched()
+
+    def test_successful_recovery_does_not_block_a_future_source_replacement(self):
+        first = self.execute(self.request())
+        req = SimpleNamespace(cat=self.work.cat, title=self.work.title, season=1, episode=1,
+                              variant='', share_url='https://pan.quark.cn/s/otherfixture',
+                              selected_fid=self.file['fid'], reason='manual source replacement')
+        with coordination.playback_lease():
+            result = replacement.replace(req, self.tr, server._finish, self.invalidate)
+        self.assertNotEqual(first['transfer_id'], result['transfer_id'])
+        self.assertEqual(dict(db.get_transfer_by_id(self.old_id)), self.old)
+        self.assertTrue(list((Path(config.DATA_DIR) / 'replacement_intents').glob('*.preserved-*.json')))
+        self.assertNotIn(self.old_target, [call.args[0] for call in self.tr.delete_remote.call_args_list])
+
+    def test_authentication_and_maintenance_guard_precede_execution(self):
+        from fastapi.testclient import TestClient
+        import main
+        with TestClient(main.app) as client, patch.object(config, 'get_admin_token', return_value='synthetic-admin'):
+            for method in ('get', 'post'):
+                self.assertEqual(getattr(client, method)('/api/admin/transfer/1/recovery', **({'json': {}} if method == 'post' else {})).status_code, 401)
+            with patch.object(coordination, 'ensure_idle', side_effect=coordination.Busy('synthetic active session')):
+                req = vars(self.request())
+                response = client.post('/api/admin/transfer/' + str(self.old_id) + '/recovery',
+                                       json=req, headers={'Authorization': 'Bearer synthetic-admin'})
+                self.assertEqual(response.status_code, 409)
+        self.official.save_as.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

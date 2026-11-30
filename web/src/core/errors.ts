@@ -1,5 +1,11 @@
 /** Public error messages are fixed copy; untrusted server text is never echoed. */
 export const catalog: Record<string, string> = {
+  "transfer_manual_review": "原转存缺少任务 ID，请在转存任务页核验并人工恢复。",
+  "recovery_unavailable": "恢复核验未通过，原任务已保留。",
+  "recovery_conflict": "任务、源文件或播放入口已变化，请重新核验。",
+  "recovery_preview_expired": "恢复核验已失效，请重新核验。",
+  "recovery_consent_required": "请先确认本次恢复的范围和重复文件风险。",
+  "recovery_not_ready": "恢复尚未完成，原任务与已有恢复任务已保留；请重新核验后继续。",
   "workbench_calendar_source_unavailable": "追更日历来源当前不可用。",
   "invalid_lifecycle_action": "生命周期操作不在允许范围内。",
   "invalid_transfer_status": "转存状态筛选无效。",

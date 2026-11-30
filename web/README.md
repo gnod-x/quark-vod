@@ -1,6 +1,6 @@
 # Quark VOD WebUI V3
 
-`web/src/` 是唯一前端源码。3.5.1 使用 **Vite 8 + Preact + TypeScript strict**，11 个业务页均为声明式 TSX。Preact、Signals 与开发测试依赖由 `package-lock.json` 锁定；Node 仅用于开发、类型检查、测试和构建，运行态由 Python API 提供同源静态资源。
+`web/src/` 是唯一前端源码。3.5.2 使用 **Vite 8 + Preact + TypeScript strict**，11 个业务页均为声明式 TSX。Preact、Signals 与开发测试依赖由 `package-lock.json` 锁定；Node 仅用于开发、类型检查、测试和构建，运行态由 Python API 提供同源静态资源。
 
 ## 构建与检查
 
@@ -45,7 +45,7 @@ Vite dev server 仅用于开发，`/api`、`/health`、`/preheat` 与 `/play` �
 | `components/` | Shell、连接、Toast、原生 Dialog、ObiStrip、Gauge、ResponsiveTable、ReportViewer、InlineNotice |
 | `pages/cinema/` | 片库/详情、海报降级、季集、查源/换源、任务恢复和试播，以及孵化/追更日历 |
 | `pages/enhance/` | 单一作品范围、28 能力、参数编辑、冻结预检、识别记忆和跳过规则 |
-| `pages/tasks/` | 执行记录、深链详情、阶段事件、计划/AI 设置、转存状态筛选和受保护重置 |
+| `pages/tasks/` | 执行记录、深链详情、阶段事件、计划/AI 设置、转存状态筛选、受保护重置和冻结核验恢复 |
 | `pages/storage/` | 服务能力/巡检/活动全景、存储标尺、到期、保护与黑名单 |
 | `pages/settings/` | 集成偏好、Sources CAS、通知只写设置、账号与五维搜索诊断 |
 | `styles/00`–`05` | Token、基础、壳层、组件、业务和响应式六层 CSS |
@@ -62,6 +62,7 @@ Vite dev server 仅用于开发，`/api`、`/health`、`/preheat` 与 `/play` �
 - 通知 token 不从响应回填，成功保存清空新输入；测试只用已保存且就绪配置，429 显示 `Retry-After` 且不自动重试。更新 Cookie 提交立即清空。
 - 影院切作品/季集/版本立即暂停并卸载旧视频与片源。离页的未完成任务保留内存上下文，回页恢复完整作品/任务；登出后不得恢复旧任务。网页试播仅接受同源 `/play` 并保留 BASE 前缀。
 - 可见且有活动记录时任务中心低频轮询。隐藏/卸载停止页面计时器；定时任务是否运行由独立 worker 与服务端设置决定。
+- 转存「核验并恢复」先获取只读冻结预检，展示原任务/候选和重复文件风险，确认后提交同一 preview、revision 与幂等 key；取消/Escape 不写入，过期后须重新核验。旧任务和对象保留，成功后显示新任务 ID，协议见[转存恢复](../docs/transfer-recovery.md)。
 
 ## 组件与可访问性
 

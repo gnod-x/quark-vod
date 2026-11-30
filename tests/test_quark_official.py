@@ -1,11 +1,13 @@
 """Offline contract tests for the official Quark Open API adapter."""
 
 import hashlib
+import io
 import json
 from pathlib import Path
 import sys
 import unittest
 import urllib.parse
+import urllib.error
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
@@ -35,6 +37,36 @@ class _Response:
 
 
 class OfficialQuarkTests(unittest.TestCase):
+    def test_http_validation_rejection_is_distinct_from_unknown_post(self):
+        for http, body, uncertain in (
+            (400, {'status': -1, 'errno': 41020, 'error_info': 'synthetic-private-token'}, False),
+            (403, {'status': -1, 'errno': 41020}, True),
+            (500, {'status': -1, 'errno': 41020}, True),
+            (400, {'status': -1, 'errno': 99999}, True),
+            (400, {'status': -1, 'errno': 41020, 'data': {'task_id': 'task'}}, True),
+            (400, '<html>proxy</html>', True),
+        ):
+            with self.subTest(http=http, body=body):
+                stream = io.BytesIO((body if isinstance(body, str) else json.dumps(body)).encode())
+                def opener(request, **kwargs):
+                    raise urllib.error.HTTPError(request.full_url, http, 'synthetic-private-token', {}, stream)
+                api = OfficialQuarkApi('synthetic-oauth', opener=opener)
+                with self.assertRaises(OfficialQuarkError) as caught:
+                    api.save_as(pwd_id='p', stoken='s', fid='f')
+                self.assertEqual(caught.exception.uncertain, uncertain)
+                self.assertNotIn('synthetic-private-token', str(caught.exception))
+                self.assertTrue(stream.closed)
+
+    def test_business_error_never_echoes_upstream_tokens(self):
+        api = OfficialQuarkApi('synthetic-oauth', opener=lambda *_args, **_kw: _Response({
+            'status': -1, 'errno': 41020, 'error_info': 'synthetic-private-token https://private.invalid/?access_token=x',
+        }))
+        with self.assertRaises(OfficialQuarkError) as caught:
+            api.save_as(pwd_id='p', stoken='s', fid='f')
+        self.assertFalse(caught.exception.uncertain)
+        self.assertEqual(caught.exception.code, 41020)
+        self.assertNotIn('private', str(caught.exception))
+
     def test_official_save_uses_signed_oauth_request(self):
         calls = []
 

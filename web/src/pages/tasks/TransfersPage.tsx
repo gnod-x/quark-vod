@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { usePageScope } from '../../core/hooks';
 import { date, bytes, number } from '../../core/format';
-import { state } from '../../core/model';
+import { state, newRequestKey } from '../../core/model';
 import { confirmDialog } from '../../state/dialog';
 import { notify } from '../../state/feedback';
 import ResponsiveTable from '../../components/ResponsiveTable';
@@ -22,6 +22,17 @@ interface Transfer {
   error?: string;
   protected?: boolean;
   protection_reason?: string;
+  recovery_available?: boolean;
+  recovery_origin_id?: number;
+}
+interface RecoveryPreview {
+  preview_id: string;
+  revision: string;
+  expires_at: number;
+  summary: string;
+  action: 'restart' | 'resume' | 'resume_recovery';
+  candidate_id?: number;
+  duplicate_risk: boolean;
 }
 interface TransferPage { items: Transfer[]; total: number; page: number; size: number }
 interface Filters { status: string; query: string; page: number }
@@ -51,6 +62,45 @@ export default function TransfersPage() {
   }, [request]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => { void load(filters); }, [filters, load]);
+  async function recover(item: Transfer) {
+    if (busyId) return;
+    setBusyId(String(item.id)); setFailed(false);
+    try {
+      const originId = item.recovery_origin_id ?? item.id;
+      const path = '/api/admin/transfer/' + encodeURIComponent(originId) + '/recovery';
+      const preview = await request<RecoveryPreview>(path, { sequenceKey: 'transfer-recovery' });
+      if (!mounted.current) return;
+      const accepted = await confirmDialog({
+        title: preview.duplicate_risk ? '保留旧任务并重新转存？' : '接续已有转存任务？',
+        body: preview.summary,
+        details: [
+          { label: '作品', value: item.title },
+          { label: '原任务 ID', value: String(originId) },
+          { label: '季集与版本', value: scopes(item) },
+          ...(preview.candidate_id ? [{ label: '恢复任务 ID', value: String(preview.candidate_id) }] : []),
+        ],
+        confirmText: preview.duplicate_risk ? '接受重复文件风险并转存' : '接续原任务',
+        tone: preview.duplicate_risk ? 'danger' : 'normal',
+      });
+      if (!accepted || !mounted.current) return;
+      if (Date.now() >= preview.expires_at * 1000) {
+        setMessage('核验已过期，请重新核验。'); setFailed(true); return;
+      }
+      const result = await request<{ transfer_id: number; preserved_transfer_id?: number }>(path, {
+        method: 'POST', sequenceKey: 'transfer-recovery', body: JSON.stringify({
+          preview_id: preview.preview_id, revision: preview.revision,
+          idempotency_key: newRequestKey(), accept_duplicate_risk: true,
+        }),
+      });
+      if (!mounted.current) return;
+      setMessage(`转存 #${result.transfer_id} 已核验并接续播放。` + (result.preserved_transfer_id ? ` 原任务 #${result.preserved_transfer_id} 继续保留，未自动删除云文件。` : ''));
+      setFailed(false);
+      await load(filterRef.current);
+    } catch (error) {
+      const text = taskError(error);
+      if (text && mounted.current) { setMessage(text); setFailed(true); }
+    } finally { if (mounted.current) setBusyId(null); }
+  }
   async function action(item: Transfer, kind: 'preheat' | 'pin' | 'reset' | 'force') {
     if (busyId) return;
     const force = kind === 'force';
@@ -86,6 +136,7 @@ if (!await confirmDialog({ title: force ? '核查并强制重置这条转存？'
     { key: 'plays', label: '播放次数', render: (item: Transfer) => number(item.play_count || 0, 0) },
 { key: 'actions', label: '操作', render: (item: Transfer) => <div class="row-actions"><button type="button" class="button-secondary" disabled={busyId !== null} onClick={() => void action(item, 'preheat')}>预热</button>
       <button type="button" class="button-secondary" disabled={busyId !== null} onClick={() => void action(item, 'pin')}>置顶</button><button type="button" class="button-secondary" disabled={busyId !== null} onClick={() => void action(item, 'reset')}>重置</button>
+      {item.recovery_available && <button type="button" class="button-secondary" disabled={busyId !== null} onClick={() => void recover(item)}>{busyId === String(item.id) ? '正在核验或恢复…' : '核验并恢复'}</button>}
       <details class="actions"><summary>更多操作</summary><button type="button" class="button-danger" disabled={busyId !== null} onClick={() => void action(item, 'force')}>核查并强制重置</button></details></div> },
   ];
   const page = data?.page || filters.page;

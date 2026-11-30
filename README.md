@@ -2,7 +2,7 @@
 
 Quark-VOD 是可独立部署的夸克网盘点播与影视管理服务：自动多源搜索夸克分享、精确核对电影或剧集季集身份、安全转存单集/单片，并通过稳定的 `/play` 入口与有界 HTTP Range 代理提供流畅播放；同时提供基于 Preact/TypeScript 的同源管理工作台（WebUI V3）。
 
-当前源码版本为 **3.5.0**（SQLite 状态 schema 为 **3**）。
+当前源码版本为 **3.5.2**（SQLite 状态 schema 为 **3**）。本版修复官方转存参数与明确拒绝后的重试，并提供保留旧任务的管理员隔离恢复，详见[发行说明](docs/releases/3.5.2.md)。
 
 ## 快速开始（推荐：All-in-One 一键全家桶 + WebUI 全配置）
 
@@ -71,6 +71,7 @@ Quark-VOD 是可独立部署的夸克网盘点播与影视管理服务：自动�
 
 - [安装、配置与运维](docs/quickstart.md)：All-in-One、独立 Compose、原生安装与备份升级指南
 - [系统架构说明](docs/architecture.md)：搜索、转存、状态库、存储边界与 WebUI V3 架构
+- [转存失败与人工恢复](docs/transfer-recovery.md)：明确拒绝重试、未知提交核验与保留旧任务的隔离恢复
 - [搜索插件与存储边界](docs/plugins.md)：搜索节点 JSON 规范、协议与 `RemoteStore` 契约
 - [自动化与任务中心](docs/automation.md)：独立 Worker 调度、模型路由与任务队列
 - [安全边界](SECURITY.md)：认证范围、初始化锁定、`/clean` 代理边界与密钥保存规则

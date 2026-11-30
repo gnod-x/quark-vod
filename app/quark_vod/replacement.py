@@ -121,13 +121,15 @@ def replace(req, transfer, finish, invalidate):
         return _replace_locked(work, req, transfer, finish, invalidate)
 
 
-def _replace_locked(work, req, transfer, finish, invalidate):
+def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=None):
     path = _journal_path(work)
     state = json.loads(path.read_text()) if path.exists() else None
     if state:
         candidate = db.get_transfer_by_id(state["candidate_id"])
         if not candidate:
             raise ReplacementUnavailable("换源恢复记录不完整，已保留旧源")
+        if recovery_from is not None and (not state.get('preserve_old') or state.get('old_id') != recovery_from):
+            raise ReplacementUnavailable('已有其他换源任务，不能开始恢复', 'replacement_in_progress')
         different = (canonical_share(candidate["share_url"]) != canonical_share(req.share_url)
                      or state["selected_fid"] != req.selected_fid)
         terminal_empty = (candidate["status"] in ("failed", "cleaned") and not any(
@@ -136,6 +138,12 @@ def _replace_locked(work, req, transfer, finish, invalidate):
             path.unlink()
             return _replace_locked(work, req, transfer, finish, invalidate)
         if different and state["phase"] == "committed":
+            if state.get('preserve_old'):
+                # Preserve the original unknown submission without permanently
+                # preventing a later replacement of the now-playable candidate.
+                archive = path.parent / (path.stem + '.preserved-' + str(state['old_id']) + '-' + str(state['candidate_id']) + '.json')
+                os.replace(path, archive)
+                return _replace_locked(work, req, transfer, finish, invalidate)
             if _retire_old(state, transfer):
                 path.unlink()
             else:
@@ -149,14 +157,18 @@ def _replace_locked(work, req, transfer, finish, invalidate):
             raise ReplacementUnavailable("此集有尚未结束的换源任务，请先重试原选择或核查候选任务", "replacement_in_progress")
         old = db.get_transfer_by_id(state.get("old_id")) if state.get("old_id") else None
     else:
-        old = db.find_done_transfer(*work.args, **work.options) or db.get_transfer(*work.args, **work.options)
-        if old and canonical_share(old["share_url"]) == canonical_share(req.share_url) and not req.selected_fid:
+        old = (db.get_transfer_by_id(recovery_from) if recovery_from is not None else
+               db.find_done_transfer(*work.args, **work.options) or db.get_transfer(*work.args, **work.options))
+        if recovery_from is not None and (not old or not old['save_started_at'] or old['save_task_id']):
+            raise ReplacementUnavailable('旧任务状态已改变，请重新核验', 'recovery_conflict')
+        if recovery_from is None and old and canonical_share(old["share_url"]) == canonical_share(req.share_url) and not req.selected_fid:
             raise ReplacementUnavailable("新旧片源相同，请选择其他分享")
-        if old and (old["save_started_at"] or old["save_task_id"] or old["save_target"]):
+        if recovery_from is None and old and (old["save_started_at"] or old["save_task_id"] or old["save_target"]):
             raise ReplacementUnavailable("当前保存意图尚未确认，不能换源", "save_intent_unconfirmed")
         try:
-            checked = transfer.inspect_share_video(req.share_url, req.title, req.season, req.episode,
-                                                  selected_fid=req.selected_fid, **work.options)
+            search_title, aliases = strm_manager.library_search_identity(*work.args[:3])
+            checked = transfer.inspect_share_video(req.share_url, search_title, req.season, req.episode,
+                                                  aliases=aliases, selected_fid=req.selected_fid, **work.options)
         except Exception as exc:
             raise ReplacementUnavailable("新片源尚未通过身份与季集校验", status=422) from exc
         if not checked:
@@ -176,6 +188,9 @@ def _replace_locked(work, req, transfer, finish, invalidate):
         state = {"candidate_id": tid, "old_id": old["id"] if old else None,
                  "phase": "preparing", "selected_fid": req.selected_fid,
                  "reason": req.reason, "strm": snapshots}
+        if recovery_from is not None:
+            state['preserve_old'] = True
+            state['duplicate_risk_accepted'] = True
         _write(path, state)
         candidate = db.get_transfer_by_id(tid)
     tid, remote = state["candidate_id"], candidate["remote_path"]
@@ -229,6 +244,9 @@ def _replace_locked(work, req, transfer, finish, invalidate):
     if state.get("old_id"):
         invalidate(state["old_id"])
     invalidate(tid)
+    if state.get('preserve_old'):
+        return {'ok': True, 'transfer_id': tid, 'state': 'ready',
+                'preserved_transfer_id': state['old_id'], 'cleanup_pending': True}
     retired = _retire_old(state, transfer)
     if retired:
         path.unlink()
