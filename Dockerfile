@@ -6,11 +6,12 @@ COPY app/ ./app/
 RUN python -m pip wheel --no-cache-dir --wheel-dir /wheels .
 
 FROM python:3.12-slim
-ARG VOD_VERSION=3.6.1
+ARG VOD_VERSION=3.6.2
 ARG VCS_REF=unknown
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    MALLOC_ARENA_MAX=2 \
     VOD_HOST=0.0.0.0 \
     VOD_PORT=8099 \
     VOD_BASE_DIR=/data

@@ -1,19 +1,24 @@
 """Bounded Range cache for MP4 files with widely separated audio/video chunks.
 
 The cache never downloads a complete movie. It retains at most 24 MiB for five
-minutes, coalesces identical block reads and allows four upstream reads at once.
+minutes, coalesces identical block reads, pipelines bounded sequential read-ahead
+across multiple blocks and reserves upstream slots for immediate foreground seeks.
 The HTTP adapter accepts a saved transfer ID and version, never an arbitrary URL.
 """
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import re
 import threading
 import time
 from . import cleaner, config, download_http
 
-BLOCK_SIZE = 512 * 1024
+BLOCK_SIZE = 2 * 1024 * 1024
 MAX_BYTES = 24 * 1024**2
 TTL = 300
+PREFETCH_BLOCKS = 3
+PREFETCH_WORKERS = 3
+FETCH_SLOTS = 5
 
 
 def version(row):
@@ -25,11 +30,25 @@ def playback_url(row, skip=0):
 
 
 class RangeCache:
-    def __init__(self, block_size=BLOCK_SIZE, max_bytes=MAX_BYTES, ttl=TTL):
+    def __init__(self, block_size=BLOCK_SIZE, max_bytes=MAX_BYTES, ttl=TTL,
+                 prefetch_blocks=PREFETCH_BLOCKS, prefetch_workers=PREFETCH_WORKERS,
+                 fetch_slots=FETCH_SLOTS):
         self.block_size=block_size;self.max_bytes=max_bytes;self.ttl=ttl
+        self.prefetch_blocks=max(0,int(prefetch_blocks))
+        self.prefetch_workers=max(1,int(prefetch_workers))
         self._entries=OrderedDict();self._bytes=0;self._lock=threading.Lock()
         self._stripes=[threading.Lock() for _ in range(64)]
-        self._fetch_slots=threading.BoundedSemaphore(4)
+        self._fetch_slots=threading.BoundedSemaphore(max(1,int(fetch_slots)))
+        self._prefetching=set()
+        self._prefetch_pool=None
+        self._closed=False
+
+    def _prefetch_ahead(self):
+        if self.prefetch_blocks<=0 or self.block_size<=0:
+            return 0
+        # Keep at least two cache slots free of read-ahead so audio/video/moov
+        # blocks are not evicted before the consumer reads them.
+        return min(self.prefetch_blocks,max(0,(self.max_bytes//self.block_size)-2))
 
     def _lookup(self,key):
         with self._lock:
@@ -44,7 +63,7 @@ class RangeCache:
         key=(identity,skip,index)
         cached=self._lookup(key)
         if cached is not None:return cached
-        with self._stripes[hash(key)%len(self._stripes)]:
+        with self._stripes[index%len(self._stripes)]:
             cached=self._lookup(key)
             if cached is not None:return cached
             start=index*self.block_size
@@ -73,6 +92,64 @@ class RangeCache:
                     self._entries[key]=(now+self.ttl,data,total);self._bytes+=len(data)
             return data,total
 
+    def _prefetch_one(self,identity,url,skip,index):
+        key=(identity,skip,index)
+        try:
+            self.block(identity,url,skip,index)
+        except Exception:
+            pass
+        finally:
+            with self._lock:
+                self._prefetching.discard(key)
+
+    def _schedule_prefetch(self,identity,url,skip,start_index,end_index):
+        ahead=self._prefetch_ahead()
+        if ahead<=0 or start_index>end_index:
+            return
+        max_inflight=self.prefetch_workers*2
+        to_submit=[]
+        with self._lock:
+            if self._closed:
+                return
+            now=time.monotonic()
+            for idx in range(start_index,min(start_index+ahead,end_index+1)):
+                if len(self._prefetching)>=max_inflight:
+                    break
+                key=(identity,skip,idx)
+                entry=self._entries.get(key)
+                if entry and entry[0]>now:
+                    continue
+                if key in self._prefetching:
+                    continue
+                self._prefetching.add(key)
+                to_submit.append(idx)
+            if to_submit and self._prefetch_pool is None:
+                self._prefetch_pool=ThreadPoolExecutor(
+                    max_workers=self.prefetch_workers,
+                    thread_name_prefix='media-prefetch',
+                )
+            pool=self._prefetch_pool
+        if not to_submit or pool is None:
+            return
+        for idx in to_submit:
+            try:
+                pool.submit(self._prefetch_one,identity,url,skip,idx)
+            except Exception:
+                with self._lock:
+                    self._prefetching.discard((identity,skip,idx))
+
+    def start(self):
+        with self._lock:
+            self._closed=False
+
+    def close(self):
+        with self._lock:
+            self._closed=True
+            pool=self._prefetch_pool
+            self._prefetch_pool=None
+        if pool is not None:
+            pool.shutdown(wait=False,cancel_futures=True)
+
     def open(self,identity,url,skip,range_header=''):
         selected=cleaner.parse_range_header(range_header)
         # Fetch the requested block first when possible. A suffix/whole request
@@ -86,10 +163,15 @@ class RangeCache:
             raise cleaner.CleanStreamError(416,'range not satisfiable',{'Content-Range':f'bytes */{total}'})
         headers={'Accept-Ranges':'bytes','Content-Type':'video/mp4','Content-Length':str(end-start+1),'Cache-Control':'private, no-store'}
         if selected is not None:headers['Content-Range']=f'bytes {start}-{end}/{total}'
+        end_block=end//self.block_size
         def chunks():
             position=start
+            prefetched_for=None
             while position<=end:
                 current=position//self.block_size
+                if current!=prefetched_for:
+                    self._schedule_prefetch(identity,url,skip,current+1,end_block)
+                    prefetched_for=current
                 data,size=(first,total) if current==index else self.block(identity,url,skip,current)
                 if size!=total:raise OSError('media size changed during playback')
                 offset=position%self.block_size

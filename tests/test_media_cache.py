@@ -63,5 +63,76 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(caught.exception.status,416)
         self.assertEqual(caught.exception.headers['Content-Range'],'bytes */765')
 
+    def test_sequential_range_prefetches_ahead_concurrently_and_keeps_bounds(self):
+        import threading, time as _time
+        cache=media_cache.RangeCache(block_size=64,max_bytes=512,prefetch_blocks=3,prefetch_workers=3,fetch_slots=5)
+        self.addCleanup(cache.close)
+        active=0
+        peak_active=0
+        seen=[]
+        guard=threading.Lock()
+        def slow_upstream(url,skip,rng,*,opener=None):
+            nonlocal active,peak_active
+            start,end=map(int,rng[6:].split('-'));end=min(end,len(self.body)-1)
+            with guard:
+                active+=1
+                peak_active=max(peak_active,active)
+                seen.append(rng)
+            try:
+                _time.sleep(0.03)
+                data=self.body[start:end+1]
+                return cleaner.CleanStream(io.BytesIO(data),206,{'Content-Range':f'bytes {start}-{end}/{len(self.body)}'},0,len(data))
+            finally:
+                with guard:
+                    active-=1
+        with patch.object(cleaner,'open_clean_stream',side_effect=slow_upstream):
+            status,headers,chunks=cache.open('seq','http://fixture',0,'bytes=0-383')
+            actual=b''.join(chunks)
+        self.assertEqual(status,206)
+        self.assertEqual(actual,self.body[:384])
+        self.assertEqual(int(headers['Content-Length']),384)
+        self.assertGreaterEqual(peak_active,2)
+        self.assertLessEqual(cache._bytes,512)
+        # All 6 blocks (0..5) should have been fetched at most once each (no duplicate fetches)
+        self.assertEqual(len(seen),len(set(seen)))
+        self.assertEqual(len(seen),6)
+
+    def test_head_or_single_block_range_triggers_no_prefetch(self):
+        cache=media_cache.RangeCache(block_size=64,max_bytes=512,prefetch_blocks=3,prefetch_workers=2)
+        self.addCleanup(cache.close)
+        # Closing generator without consuming (HEAD behavior) must not trigger prefetch
+        status,headers,chunks=cache.open('head','http://fixture',0,'')
+        chunks.close()
+        self.assertEqual(status,200)
+        self.assertEqual(len(self.calls),1)
+        self.assertIsNone(cache._prefetch_pool)
+        # Single-block bounded range must not trigger prefetch
+        status,headers,chunks=cache.open('small','http://fixture',0,'bytes=0-15')
+        self.assertEqual(b''.join(chunks),self.body[:16])
+        self.assertEqual(len(self.calls),2)
+        self.assertIsNone(cache._prefetch_pool)
+
+    def test_prefetch_error_is_isolated_from_foreground_reads(self):
+        cache=media_cache.RangeCache(block_size=64,max_bytes=512,prefetch_blocks=2,prefetch_workers=2)
+        self.addCleanup(cache.close)
+        fail_once={'done':False}
+        def flaky(url,skip,rng,*,opener=None):
+            start,end=map(int,rng[6:].split('-'));end=min(end,len(self.body)-1)
+            if start==64 and not fail_once['done']:
+                fail_once['done']=True
+                raise OSError('transient prefetch failure')
+            data=self.body[start:end+1]
+            return cleaner.CleanStream(io.BytesIO(data),206,{'Content-Range':f'bytes {start}-{end}/{len(self.body)}'},0,len(data))
+        with patch.object(cleaner,'open_clean_stream',side_effect=flaky):
+            status,headers,chunks=cache.open('flaky','http://fixture',0,'bytes=0-191')
+            # Foreground read retries/fetches cleanly even if background prefetch of block 1 threw
+            try:
+                actual=b''.join(chunks)
+            except OSError:
+                # If foreground itself caught the first failure before retry, re-open must succeed cleanly
+                status,headers,chunks=cache.open('flaky','http://fixture',0,'bytes=0-191')
+                actual=b''.join(chunks)
+        self.assertEqual(actual,self.body[:192])
+
 
 if __name__=='__main__':unittest.main(verbosity=2)

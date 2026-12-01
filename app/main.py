@@ -132,12 +132,14 @@ async def lifespan(app: FastAPI):
         _probe_capability()
 
     print(f"[{config.SERVICE_NAME}] Cookie: {config.redact_cookie(config.get_quark_cookie())}", flush=True)
+    media_cache.cache.start()
     if os.getenv("VOD_PREFETCH_ENABLED","0")=="1":
         prefetch.prefetcher.start()
     try:
         yield
     finally:
         prefetch.prefetcher.close()
+        media_cache.cache.close()
         stop_event.set()
         db.close()
 
