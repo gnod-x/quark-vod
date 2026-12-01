@@ -321,8 +321,12 @@ class LegacyWorkbenchTests(unittest.TestCase):
             server.shutdown();server.server_close();thread.join(timeout=2)
 
     def test_tree_rejects_symlink_and_detects_changes(self):
-        media=self.root/'media';media.mkdir();(media/'movie.nfo').write_text('one')
-        first=l._tree(media);(media/'movie.nfo').write_text('two')
+        media=self.root/'media';media.mkdir();metadata=media/'movie.nfo'
+        metadata.write_text('one');before=metadata.stat()
+        first=l._tree(media);metadata.write_text('two')
+        # Filesystems can reuse timestamps for rapid same-size writes. Make the
+        # inventory metadata change explicit instead of relying on clock speed.
+        os.utime(metadata,ns=(before.st_atime_ns,before.st_mtime_ns+1_000_000_000))
         self.assertNotEqual(first,l._tree(media))
         (media/'outside').symlink_to(self.root)
         with self.assertRaises(WorkbenchError):l._tree(media)

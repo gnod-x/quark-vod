@@ -102,6 +102,10 @@ export const stageNames: Record<string, string> = {
 };
 
 export const stateNames: Record<string, string> = {
+  checking: '核对文件',
+  preparing: '准备播放',
+  submitted: '等待转存结果',
+  preserved: '保留原入口',
   pending: '待处理',
   searching: '搜索中',
   found: '已找到',

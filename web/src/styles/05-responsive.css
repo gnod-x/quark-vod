@@ -1,4 +1,10 @@
 @layer responsive {
+  @media (max-width: 1100px) {
+    .cinema-workspace { grid-template-columns: minmax(0, 1fr); }
+    .cinema-selection, .cinema-playback, .cinema-candidates { grid-column: 1; grid-row: auto; }
+    .cinema-playback { position: static; }
+  }
+
   @media (max-width: 1180px) {
     :root { --rail-width: 208px; }
     .workspace-content { padding: 24px; }
@@ -7,7 +13,7 @@
     .metrics-grid dd, .metrics dd { font-size: 20px; }
   }
   @media (max-width: 1023px) {
-    .cinema-detail-header { grid-template-columns: 152px minmax(0, 1fr); gap: 18px; }
+    .cinema-detail-header { grid-template-columns: 96px minmax(0, 1fr); gap: 18px; }
   }
   @media (max-width: 900px) {
     .topbar { padding-inline: 16px; min-height: 56px; }
@@ -41,7 +47,7 @@
     .theme-toggle { padding: 8px; width: 44px; min-width: 44px; }
     #disconnect { padding-inline: 10px; font-size: 12px; }
     .workspace-content { padding: 16px 16px 36px; }
-    h1 { font-size: 19px; }
+    h1 { font-size: 23px; }
     .tabs { gap: 2px; margin-bottom: 16px; }
     .tabs button { padding: 8px 12px; }
     #cinemaSearch, #workSearch, .search-form {
@@ -54,10 +60,14 @@
     .form-grid, .split, .source-body, #memoryFields { grid-template-columns: minmax(0, 1fr); gap: 16px; }
     .enhance-layout, .feature-workspace, .workbench-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
     #featureList { max-height: 300px; }
-    .cinema-detail-header { grid-template-columns: 88px minmax(0, 1fr); gap: 12px 16px; }
-    .cinema-detail-summary { display: contents; }
+    .cinema-detail-header { grid-template-columns: 72px minmax(0, 1fr); gap: 12px 16px; }
+    .cinema-detail-summary { min-width: 0; }
     .cinema-detail-summary h2 { align-self: center; margin: 0; }
-    #cinemaMeta, #cinemaOverview { grid-column: 1 / -1; }
+    .cinema-detail-summary h2 { font-size: 19px; }
+    .cinema-page, #cinemaWork, .cinema-selection { gap: 16px; }
+    .cinema-detail-toolbar { margin-bottom: 0; }
+    .cinema-breadcrumb { display: none; }
+    #cinemaOverview { -webkit-line-clamp: 2; font-size: 12px; }
     .cinema-poster-placeholder strong { font-size: 20px; }
     .obi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .obi-strip > div { padding: 10px 12px; border-bottom: 1px solid var(--line); }
@@ -67,7 +77,13 @@
     .metrics-grid > div, .metrics > div { border-bottom: 1px solid var(--line); }
     .metrics-grid > div:nth-child(2n), .metrics > div:nth-child(2n) { border-right: 0; }
     .metrics-grid > div:nth-last-child(-n + 2), .metrics > div:nth-last-child(-n + 2) { border-bottom: 0; }
-    .surface, .section, #runDetail { padding: 16px; }
+    .surface, .section, #runDetail, .cinema-workspace .section { padding: 16px; }
+    .cinema-page #cinemaSearch { padding: 16px; gap: 8px; }
+    .cinema-primary-action > button { width: 100%; }
+    .cinema-stage-icon { width: 28px; height: 28px; flex-basis: 28px; }
+    .cinema-workspace { gap: 16px; }
+    .cinema-playback { gap: 16px; }
+    #workbenchNav .rail-page { min-height: 44px; }
     .structured-report > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
     .table-wrap { overflow: visible; border: 0; border-radius: 0; background: transparent; }
     table.responsive, table.responsive tbody { display: block; }
@@ -80,6 +96,31 @@
     table.responsive td + td { border-top: 1px solid var(--line); }
     table.responsive td.empty-cell { display: block; text-align: center; padding: 16px 0; }
     table.responsive td.empty-cell::before { display: none; }
+    .cinema-page table.responsive :is(.cinema-work-record, .cinema-source) {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px;
+      padding: 16px 0; margin: 0; border: 0; border-bottom: 1px solid var(--line);
+      border-radius: 0; background: transparent;
+    }
+    .cinema-page table.responsive :is(.cinema-work-record, .cinema-source):last-child { border-bottom: 0; padding-bottom: 0; }
+    .cinema-page table.responsive :is(.cinema-work-record, .cinema-source):first-child { padding-top: 0; }
+    .cinema-page table.responsive .cinema-source { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cinema-page table.responsive :is(.cinema-work-record, .cinema-source) > td {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 0; border: 0;
+    }
+    .cinema-page table.responsive :is(.cinema-work-record, .cinema-source) > :is(
+      td[data-label="片名"], td[data-label="资源名称"], td[data-label="更新日期"], td[data-label="操作"]) {
+      grid-column: 1 / -1;
+    }
+    .cinema-page table.responsive :is(.cinema-work-record, .cinema-source) > :is(
+      td[data-label="片名"], td[data-label="资源名称"]) { display: grid; gap: 2px; }
+    .cinema-page table.responsive .cinema-source > :is(td[data-label="画质"], td[data-label="大小"]) { grid-column: span 1; }
+    .cinema-page table.responsive .cinema-no-update > td[data-label="更新日期"] { display: none; }
+    .cinema-page table.responsive :is(.cinema-work-record, .cinema-source) > td[data-label="操作"]::before { display: none; }
+    .cinema-page table.responsive td[data-label="操作"] > .cell-value { width: 100%; }
+    .cinema-page table.responsive .cinema-row-action { width: 100%; margin: 0; }
+    .cinema-source .row-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cinema-source .row-actions > .button-primary { grid-column: 1 / -1; }
+    .cinema-source .row-actions > button { width: 100%; padding-inline: 8px; }
     .report-file { padding: 12px; }
     .report-file table.responsive tr { border-radius: 0; }
     .source { padding-inline: 16px; }

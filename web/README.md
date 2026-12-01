@@ -19,7 +19,7 @@ make test PYTHON=/path/to/project/python
 
 `npm ci` 是唯一锁文件安装入口；不要在不同任务中并发安装同一 `node_modules`。`make web-typecheck`、`web-test`、`web-build` 和 `web-check` 分别透传 package scripts。`lint-format` 检查源码正常多行、无 tab/行尾空白、单行不超过 300 字符且有末尾换行。
 
-Vite dev server 仅用于开发，`/api`、`/health`、`/preheat` 与 `/play` 可代理到 `127.0.0.1:18199` 的隔离 fixture。不要将开发服务器作为生产服务或公开端口。
+Vite dev server 仅用于开发，默认代理端口使用前须确认属于自己的隔离 fixture；one 本轮使用独立 19099/19199，不占旧 18199。`/api`、`/health`、`/preheat` 与 `/play` 可代理到 `127.0.0.1:18199` 的隔离 fixture。不要将开发服务器作为生产服务或公开端口。
 
 ## 确定性资源
 
@@ -66,7 +66,7 @@ Vite dev server 仅用于开发，`/api`、`/health`、`/preheat` 与 `/play` �
 
 ## 组件与可访问性
 
-视觉以 `DESIGN.md` 为准：企业影视运维控制台的冷灰/炭黑主题、无图表格列表、详情单海报与精密标尺。普通交互采用标准按钮、表单、表格和 disclosure。所有表格接入 `ResponsiveTable`，窄屏呈现带字段名的记录；局部持续状态使用 `InlineNotice`，瞬态反馈使用 Toast。
+视觉以 `DESIGN.md` 为准：深蓝导航与冷白/炭黑工作区、无图表格列表、详情单海报与精密标尺。普通交互采用标准按钮、表单、表格和 disclosure。所有表格接入 `ResponsiveTable`，窄屏呈现带字段名的记录；局部持续状态使用 `InlineNotice`，瞬态反馈使用 Toast。
 
 确认框使用原生 `<dialog id="confirmDialog">` 及稳定 Accept/Cancel ID，包含业务对象、范围/标识、后果和具体动词。重读未保存输入用 normal，取消保护/换源/强制重置等风险动作用 danger。支持取消、Escape、焦点约束与回退。
 
@@ -91,6 +91,10 @@ Chromium 使用合成凭据/状态/媒体。矩阵要求 1440 / 1024 / 820 / 768
 
 Python 包包含已生成资源、TS/TSX 源码及锁文件，不包含 `node_modules`、构建缓存、证据或真实凭据。无 Node 或未安装 Vite 的 sdist 离线 Python 回归跳过前端重建，不能误称其已验证前端构建。API/worker、wheel/sdist、受限容器、实际代理与设备播放各有独立门禁，见[验收记录](../docs/web-ui-acceptance.md)。
 
-## V3 列表与密度
+## V3 点播流程与列表
 
-3.5.1 使用无图表格片库与搜索结果，只有详情页按需加载单张海报；手机搜索输入独占一行。识别记忆结果使用可收缩的单列网格，长文件名与片名在按钮内完整换行，避免撑出页面。五组 11 路由、稳定 ID、同源 CSP 和 API 语义保留。精细指针桌面控件至少 36px（含 `a.button` 与表格行内 `<details>` 摘要），触屏与窄屏至少 44px；复选框通过完整标签提供点击区域。
+当前开发重构围绕找片、选集、转存和播放。`CinemaPage.tsx` 负责呈现，`useCinema.ts` 是唯一影院交互实现，`types.ts` 定义 DTO，`PlaybackStatus.tsx` 解释当前阶段与播放入口。同步 operation ref 在首次点击即占用；结束只释放自己持有的操作，切范围作废旧操作。智能链在同一门禁中检索首个候选并提交，不会自动遍历失败源。任务活动期间阻止重复提交，仍允许切集浏览和恢复后台任务。
+
+候选匹配不等于已验证；服务端 `ready` 后可网页试播，`preserved` 明确未重新转存或重验。轮询失败使用独立 `pollError`，保留最后服务端状态；未知云写不得自动重试。网页媒体错误与剪贴板拒绝都有本地反馈。桌面选择/状态并列，1100px 以下状态紧随操作、先于候选列表。
+
+当前使用无图表格片库与搜索结果，只有详情页按需加载单张海报；手机搜索输入独占一行。识别记忆结果使用可收缩的单列网格，长文件名与片名在按钮内完整换行，避免撑出页面。五组 11 路由、稳定 ID、同源 CSP 和 API 语义保留。精细指针桌面控件至少 36px（含 `a.button` 与表格行内 `<details>` 摘要），触屏与窄屏至少 44px；复选框通过完整标签提供点击区域。

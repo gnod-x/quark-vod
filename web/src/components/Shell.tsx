@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { groups, groupFor, pageInfo } from '../core/model';
+import { groups, groupFor, pageInfo, state } from '../core/model';
 import { route, navigate } from '../state/router';
 import { authenticated, disconnect, health, theme, toggleTheme, backgroundJob } from '../state/session';
 import { dirtyRegistry, dirtyTabs } from '../state/dirty';
@@ -107,15 +107,23 @@ export function Shell({ children }: { children?: ComponentChildren }) {
         aria-label="关闭工作台导航" onClick={() => setDrawer(false)} />}
       <aside id="workspaceRail" ref={rail} className={'workspace-rail' + (drawer ? ' is-open' : '')}
         aria-label="工作台导航" role={drawer ? 'dialog' : undefined} aria-modal={drawer ? true : undefined}>
-        <div className="rail-heading"><span>工作台</span><button id="mobileNavClose" type="button"
+        <div className="rail-heading"><span>工作空间</span><button id="mobileNavClose" type="button"
           className="icon-button" aria-label="关闭导航" onClick={() => setDrawer(false)}><Icon name="close" /></button></div>
         <nav id="workbenchNav">{groups.map(([id, title, tabs]) => {
           const changed = tabs.some((tab) => dirty.includes(tab));
-          return <button key={id} data-group={id} data-dirty={String(changed)} type="button"
+          return <div key={id} className="rail-group"><button data-group={id} data-dirty={String(changed)} type="button"
             className={changed ? 'is-dirty' : undefined} aria-current={activeGroup === id ? 'page' : undefined}
             aria-label={title + (changed ? '，有未保存的更改' : '')} onClick={() => void move(tabs[0])}>
-            <Icon name={id} /><span>{title}</span>{changed && <span className="dirty-dot" aria-hidden="true" />}
-          </button>;
+            <Icon name={id} /><span className="rail-group-label">{title}<small>{({
+              cinema: '找片 · 选集 · 播放', enhance: '元数据与字幕', tasks: '转存进度与计划',
+              storage: '容量与观看保护', settings: '服务接入与诊断',
+            } as Record<string, string>)[id]}</small></span>{changed && <span className="dirty-dot" aria-hidden="true" />}
+          </button>
+          {activeGroup === id && <div className="rail-pages">{tabs.map(tab => <button key={tab} type="button"
+            className="rail-page" aria-current={current === tab ? 'page' : undefined} onClick={() => void move(tab)}>
+            {pageInfo[tab]?.[0]}{dirty.includes(tab) && <span className="dirty-dot" aria-hidden="true" />}
+          </button>)}</div>}
+          </div>;
         })}</nav>
       </aside>
       <main id="workspaceHeading" className="workspace-content" ref={content} tabIndex={-1} aria-label={info[0]}>
@@ -126,7 +134,7 @@ export function Shell({ children }: { children?: ComponentChildren }) {
             className={dirty.includes(tab) ? 'is-dirty' : undefined} onClick={() => void move(tab)}>
             {pageInfo[tab]?.[0]}{dirty.includes(tab) && <span className="dirty-dot" aria-hidden="true" />}
           </button>)}</nav>
-        {backgroundJob.value && <div className="background-job"><span>{backgroundJob.value.title} · {backgroundJob.value.status ?? '运行中'}</span>
+        {backgroundJob.value && <div className="background-job"><span>{backgroundJob.value.title} · {state(backgroundJob.value.status ?? 'running')}</span>
           <button type="button" className="button-secondary" onClick={() => void navigate('#cinema')}>查看任务</button></div>}
         <section id={'panel-' + current} className="panel" aria-labelledby={'tab-' + current}>{children}</section>
       </main>

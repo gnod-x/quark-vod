@@ -518,9 +518,82 @@ def verify_quota_320():
     print(json.dumps({'status': 'passed', 'manifest': str(path), 'cases': len(results)}, ensure_ascii=False))
 
 
+def verify_one_preview(origin):
+    parsed = urlsplit(origin)
+    assert parsed.scheme == 'http' and parsed.hostname in ('127.0.0.1', 'localhost')
+    assert not parsed.username and not parsed.password and parsed.path in ('', '/')
+    assert not parsed.query and not parsed.fragment
+    global OUT
+    OUT = ROOT / 'evidence/ui-rebuild/preview-visual'
+    OUT.mkdir(parents=True, exist_ok=True)
+    rows = []
+    synthetic_token = 'jellyfin2-one-synthetic-acceptance'
+    from playwright.sync_api import expect
+    expect.set_options(timeout=15000)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path='/usr/bin/chromium', headless=True, args=['--no-sandbox'])
+        for width in (1440, 390):
+            for theme in ('light', 'dark'):
+                context = browser.new_context(viewport={'width': width, 'height': 1000 if width > 500 else 844},
+                    color_scheme=theme, reduced_motion='reduce')
+                page = context.new_page()
+                page.set_default_timeout(15000)
+                errors, calls, external = [], [], []
+                page.on('pageerror', lambda error: errors.append(str(error)))
+                page.on('request', lambda request: calls.append({'path': urlsplit(request.url).path}))
+                page.goto(origin + '/admin#cinema')
+                assert 'one 合成预览' in page.locator('body').inner_text()
+                page.locator('#token').fill(synthetic_token)
+                page.locator('#connect button').click()
+                page.locator('.cinema-item').first.wait_for()
+                def record(name, target, texts):
+                    assert synthetic_token not in page.content()
+                    rows.append(snapshot(page, name, width, theme, errors, calls, external, target, texts))
+                record('global-preview-library', '#panel-cinema', ['群山回响'])
+                page.locator('.cinema-item').first.click()
+                expect(page.locator('#cinemaSmart')).to_be_enabled()
+                record('global-preview-detail', '#cinemaWork', ['选择季集', '智能择源并点播'])
+                if width == 390:
+                    for selector in ('#cinemaTitle', '#cinemaSeason', '#cinemaVariant',
+                                     '#cinemaEpisodes [aria-pressed="true"]', '#cinemaSmart'):
+                        bounds = page.locator(selector).bounding_box()
+                        assert bounds and bounds['y'] >= 0 and bounds['y'] + bounds['height'] <= 844, (selector, bounds)
+                    assert page.locator('#cinemaSmart').bounding_box()['height'] >= 44
+                page.locator('#cinemaSmart').click()
+                expect(page.locator('#cinemaSmart')).to_have_attribute('aria-busy', 'true')
+                record('cinema-searching', '#cinemaPlaybackStatus', ['正在检索片源'])
+                expect(page.locator('#cinemaTaskMessage')).to_contain_text('入口已就绪')
+                record('cinema-ready', '#cinemaPlaybackStatus', ['播放入口已就绪', '静音样本'])
+                page.locator('#cinemaPreview').click()
+                for attempt in range(50):
+                    if page.evaluate("() => document.getElementById('cinemaPlayer').currentTime > 0"):
+                        break
+                    page.wait_for_timeout(100)
+                else:
+                    raise AssertionError('Synthetic browser sample did not start')
+                record('cinema-playing', '#cinemaPlaybackStatus', ['浏览器已开始播放'])
+                page.get_by_role('button', name='第 2 集 保留原入口', exact=True).click()
+                page.locator('#cinemaSmart').click()
+                expect(page.locator('#cinemaTaskMessage')).to_contain_text('已保持原入口')
+                record('cinema-preserved', '#cinemaPlaybackStatus', ['保留原有播放入口', '没有重新验证入口可读性'])
+                page.get_by_role('button', name='第 3 集 失败与恢复', exact=True).click()
+                page.locator('#cinemaSmart').click()
+                expect(page.locator('#cinemaTaskMessage')).to_contain_text('转存结果需要核实')
+                record('cinema-failed', '#cinemaPlaybackStatus', ['点播未完成', '查看转存记录'])
+                assert len([call for call in calls if call['path'].endswith('/add')]) == 3
+                assert not errors
+                context.close()
+        browser.close()
+    report = {'status': 'passed', 'synthetic': True, 'cloud_write': False, 'real_movie_playback': False,
+              'browser_silent_sample_played': True, 'screenshots': rows}
+    (OUT / 'manifest.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
+    print(json.dumps({'status': 'passed', 'preview_visual_cases': len(rows), 'browser_silent_sample_played': True}))
+
+
 def main():
     global OUT
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--one-preview', help='Exercise an explicitly synthetic private preview origin.')
     parser.add_argument('--quota-only', action='store_true',
                         help='Recapture only four quota states and preserve other evidence.')
     parser.add_argument('--global-only', action='store_true',
@@ -530,6 +603,9 @@ def main():
     parser.add_argument('--task-320-only', action='store_true',
                         help='Verify 320px task value-column and two-column Obi geometry without screenshots.')
     arguments = parser.parse_args()
+    if arguments.one_preview:
+        verify_one_preview(arguments.one_preview)
+        return
     assert sum((arguments.quota_only, arguments.global_only, arguments.quota_320_only,
                 arguments.task_320_only)) <= 1, 'Choose one focused capture scope'
     if arguments.task_320_only:

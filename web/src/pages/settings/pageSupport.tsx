@@ -30,6 +30,11 @@ export function date(value: string | number | null | undefined): string {
 }
 const states: Record<string,
 string> = {
+  checking: '正在核对文件',
+  preparing: '正在准备播放',
+  submitted: '等待转存结果',
+  submitting: '正在提交',
+  idle: '空闲',
   pending: '等待处理',
   searching: '正在搜索',
   found: '已找到',
@@ -73,7 +78,7 @@ export function LocalNotice({
   tabIndex={
     -1
   }
-  role="status" aria-live="polite">
+  hidden={!value.text}>
   <InlineNotice message={
     value.text
   }

@@ -225,7 +225,8 @@ def main():
                     assert len([p for p in result['panels'] if p.startswith('panel-')]) == 1, result
                     results.append({'width':width,'theme':theme,'route':tab,'result':'passed'})
                     if os.environ.get('VOD_UI_SCREENSHOTS')=='1' and width in (1440,390) and tab in ('cinema','enhance','automation','overview','configuration'):
-                        page.screenshot(path=str(OUT/f'{tab}-{width}-{theme}.png'),full_page=True)
+                        page.evaluate('window.scrollTo(0, 0)')
+                        page.screenshot(path=str(OUT/f'{tab}-{width}-{theme}.png'),full_page=True,animations='disabled')
                 assert not unexpected, unexpected
                 context.close()
         browser.close()

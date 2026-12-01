@@ -38,19 +38,24 @@
   .workspace { display: grid; grid-template-columns: var(--rail-width) minmax(0, 1fr); min-height: calc(100vh - 108px); }
   .workspace-rail { position: sticky; top: var(--topbar-height); align-self: start;
     min-height: calc(100dvh - var(--topbar-height)); max-height: calc(100dvh - var(--topbar-height)); overflow-y: auto;
-    background: var(--bg-rail); color: var(--rail-text); border-right: 1px solid var(--line); padding: 16px 12px; }
+    background: var(--bg-rail); color: var(--rail-text); border-right: 1px solid var(--bg-rail); padding: 24px 14px; }
   .rail-heading { display: flex; justify-content: space-between; align-items: center; padding: 4px 10px 10px;
-    color: var(--ink-muted); font-size: 12px; font-weight: 600; }
+    color: var(--rail-text); font-size: 12px; font-weight: 500; letter-spacing: .04em; }
   #mobileNavClose, .mobile-nav-toggle { display: none; }
-  #workbenchNav { display: grid; gap: 4px; }
+  #workbenchNav { display: grid; gap: 12px; }
   #workbenchNav button { width: 100%; justify-content: flex-start; min-height: 36px; padding: 6px 12px;
     border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--rail-text);
-    font-size: 13.5px; font-weight: 500; position: relative; }
-  #workbenchNav button[aria-current="page"] { background: var(--rail-active); color: var(--accent); font-weight: 600; }
-  #workbenchNav button[aria-current="page"]::before { content: ""; position: absolute; inset: 6px auto 6px 0;
-    width: 3px; border-radius: 2px; background: var(--rail-indicator); }
+    font-size: 14px; font-weight: 500; position: relative; }
+  #workbenchNav button[aria-current="page"] { background: var(--rail-active); color: #ffffff; font-weight: 600; }
+  .rail-group-label { display: grid; gap: 1px; text-align: left; }
+  .rail-group-label small { font-size: 11px; font-weight: 400; color: var(--rail-text); }
+  .rail-pages { display: grid; gap: 2px; margin: 6px 0 0 30px; }
+  #workbenchNav .rail-page { min-height: 36px; padding: 6px 10px; font-size: 13px; }
+  #workbenchNav .rail-page[aria-current="page"] { background: #20354d; color: #b8d3ff; }
+  #workbenchNav button:hover:not(:disabled) { background: var(--rail-active); border-color: transparent; }
+  .rail-heading .icon-button { color: var(--rail-text); background: transparent; border-color: #3e536b; }
   #workbenchNav svg { width: 18px; height: 18px; flex: 0 0 auto; }
-  .workspace-content { min-width: 0; width: 100%; max-width: 1440px; padding: 24px 32px 48px; }
+  .workspace-content { min-width: 0; width: 100%; max-width: 1440px; padding: 28px 32px 48px; }
   .workspace-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
   .workspace-heading p { margin: 0; color: var(--ink-muted); font-size: 13px; }
   .tabs {
@@ -59,7 +64,7 @@
     overflow-x: auto;
     overflow-y: hidden;
     gap: 4px;
-    margin: 0 0 20px;
+    margin: 0 0 24px;
     padding: 0;
     border-bottom: 1px solid var(--line);
   }

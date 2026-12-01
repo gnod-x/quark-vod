@@ -34,3 +34,5 @@ evidence/
 web/node_modules/
 web/.build-tmp/
 web/dist/
+
+/.impeccable/review/

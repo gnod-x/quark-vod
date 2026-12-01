@@ -1,23 +1,22 @@
 ---
-name: Quark VOD 企业影视运维控制台
-description: 围绕作品范围、冻结预检与执行结果的日常管理界面
+name: "Quark VOD 影视工作台"
+description: "以清楚的作品范围和真实状态串联找片、选集、转存与播放"
 colors:
-  bg-canvas: "#f5f6f8"
+  bg-canvas: "#f4f7fa"
   bg-surface: "#ffffff"
-  bg-subtle: "#f0f2f5"
+  bg-subtle: "#edf2f7"
   bg-field: "#ffffff"
-  bg-rail: "#ffffff"
-  rail-text: "#3d4552"
-  rail-active: "#edf2fe"
-  rail-indicator: "#2f5bd3"
-  ink: "#161a21"
-  ink-muted: "#4f5764"
-  ink-subtle: "#687080"
-  line: "#e4e7ec"
-  line-strong: "#cdd2da"
-  accent: "#2f5bd3"
-  accent-hover: "#2449b4"
-  accent-soft: "#edf2fe"
+  bg-rail: "#152334"
+  rail-text: "#c4d0dd"
+  rail-active: "#263b53"
+  ink: "#1b2a3a"
+  ink-muted: "#516174"
+  ink-subtle: "#687b8f"
+  line: "#dfe6ed"
+  line-strong: "#c6d1dc"
+  accent: "#2c62cc"
+  accent-hover: "#2454b0"
+  accent-soft: "#e9f0ff"
   accent-ink: "#ffffff"
   good: "#18794e"
   good-soft: "#e7f5ee"
@@ -25,15 +24,14 @@ colors:
   warn-soft: "#fdf4e3"
   danger: "#c4323f"
   danger-soft: "#fdeced"
-  focus: "#2f5bd3"
+  focus: "#2c62cc"
   dark-bg-canvas: "#0e1014"
   dark-bg-surface: "#15181e"
   dark-bg-subtle: "#1c2028"
   dark-bg-field: "#111419"
-  dark-bg-rail: "#121419"
-  dark-rail-text: "#b4bac4"
-  dark-rail-active: "#1d2638"
-  dark-rail-indicator: "#6b8ff0"
+  dark-bg-rail: "#111c29"
+  dark-rail-text: "#bdcbdb"
+  dark-rail-active: "#263b53"
   dark-ink: "#e7e9ed"
   dark-ink-muted: "#a4abb6"
   dark-ink-subtle: "#8d95a1"
@@ -50,20 +48,18 @@ colors:
   dark-danger: "#f0727c"
   dark-danger-soft: "#321a1d"
   dark-focus: "#85a3f4"
-  overlay: "#0f172a8c"
-  gauge-shadow: "#0f172a0f"
-  video-background: "#05080c"
 typography:
   headline:
     fontFamily: "-apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif"
-    fontSize: "20px"
+    fontSize: "25px"
     fontWeight: 600
-    lineHeight: 1.3
+    lineHeight: 1.35
+    letterSpacing: "-.015em"
   title:
     fontFamily: "-apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif"
-    fontSize: "15px"
+    fontSize: "16px"
     fontWeight: 600
-    lineHeight: 1.4
+    lineHeight: 1.45
   subtitle:
     fontFamily: "-apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif"
     fontSize: "14px"
@@ -73,79 +69,28 @@ typography:
     fontFamily: "-apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif"
     fontSize: "14px"
     fontWeight: 400
-    lineHeight: 1.6
+    lineHeight: 1.65
   label:
     fontFamily: "-apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif"
     fontSize: "13px"
     fontWeight: 550
-    lineHeight: 1.6
-  local-0:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif'
+    lineHeight: 1.65
+  meta:
+    fontFamily: "-apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif"
     fontSize: "12px"
-    fontWeight: 500
-    lineHeight: 1.5
-  local-1:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif'
-    fontSize: "13px"
-    fontWeight: 500
-    lineHeight: 1.5
-  local-2:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif'
-    fontSize: "13.5px"
-    fontWeight: 500
-    lineHeight: 1.5
-  local-3:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif'
-    fontSize: "14px"
-    fontWeight: 500
-    lineHeight: 1.5
-  local-4:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif'
-    fontSize: "15px"
-    fontWeight: 500
-    lineHeight: 1.5
-  local-5:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif'
-    fontSize: "16px"
-    fontWeight: 500
-    lineHeight: 1.5
-  local-6:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif'
-    fontSize: "18px"
-    fontWeight: 500
-    lineHeight: 1.5
-  local-7:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif'
-    fontSize: "19px"
-    fontWeight: 500
-    lineHeight: 1.5
-  local-8:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif'
-    fontSize: "20px"
-    fontWeight: 500
-    lineHeight: 1.5
-  local-9:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif'
-    fontSize: "24px"
-    fontWeight: 500
-    lineHeight: 1.5
-  local-10:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif'
-    fontSize: "28px"
-    fontWeight: 500
-    lineHeight: 1.5
+    lineHeight: 1.65
+  data:
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+    fontSize: "12px"
 rounded:
-  control: "6px"
-  surface: "8px"
+  control: "8px"
+  surface: "12px"
   dialog: "12px"
-  status: "4px"
-  indicator: "2px"
-  pill: "999px"
 spacing:
-  related: "8px"
-  field: "16px"
-  group: "24px"
-  page: "32px"
+  space-1: "8px"
+  space-2: "16px"
+  space-3: "24px"
+  space-4: "32px"
 components:
   button-primary:
     backgroundColor: "{colors.accent}"
@@ -155,51 +100,190 @@ components:
     height: "44px"
   button-primary-hover:
     backgroundColor: "{colors.accent-hover}"
+  button-secondary:
+    backgroundColor: "{colors.bg-surface}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.control}"
+    padding: "8px 14px"
+    height: "44px"
+  button-danger:
+    backgroundColor: "{colors.bg-surface}"
+    textColor: "{colors.danger}"
+    rounded: "{rounded.control}"
+    padding: "8px 14px"
+    height: "44px"
   input:
     backgroundColor: "{colors.bg-field}"
     textColor: "{colors.ink}"
     rounded: "{rounded.control}"
     padding: "8px 12px"
+    height: "44px"
+  navigation-group:
+    backgroundColor: "{colors.bg-rail}"
+    textColor: "{colors.rail-text}"
+    rounded: "{rounded.control}"
+    padding: "6px 12px"
+  chip:
+    backgroundColor: "{colors.bg-subtle}"
+    textColor: "{colors.ink-muted}"
+    padding: "2px 8px"
+    height: "24px"
+  surface:
+    backgroundColor: "{colors.bg-surface}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.surface}"
+    padding: "20px"
+  inline-notice:
+    backgroundColor: "{colors.accent-soft}"
+    textColor: "{colors.ink}"
+    padding: "12px 16px"
+  obi-strip:
+    backgroundColor: "{colors.bg-surface}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.surface}"
+  playback-status:
+    backgroundColor: "{colors.bg-surface}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.surface}"
+    padding: "20px"
 ---
-# Quark VOD 设计系统（WebUI V3）
+# Design System: Quark VOD 影视工作台
 
 ## Overview
 
-**Creative North Star:「企业影视运维控制台」**
+**Creative North Star: "放映日程"**
 
-以作品表格、明确范围、冻结预检和执行记录支持日常点播与维护。浅色冷灰画布、纯白工作面和企业蓝动作色；深色采用炭黑与亮蓝。沿用系统中文字体栈，不加载外部字体。
+以深蓝导航固定工作空间，以冷白或炭黑工作区承载作品、范围和真实状态。它是适合日常找片与管理的操作界面：标题清楚，信息紧凑但不挤压，主要动作和下一步始终容易找到。沿用系统中文字体栈，不加载外部字体或装饰性位图。
+
+完整细边框、克制蓝色和就近反馈构成共同语言。作品列表优先对齐和扫描，详情只保留一张海报；状态通过图标、文字和语义底色共同表达。维护页继续沿用冻结预检、范围、冲突和危险确认的可见层级，视觉更新不改变保护边界。
+
+**Key Characteristics:**
+
+- 深蓝分组导航与浅深工作区形成稳定分区。
+- 无图列表与单张详情海报保持信息密度。
+- 主动作、阶段说明与恢复入口在同一操作上下文中。
+- 完整边框、语义图标和文字承担状态表达。
+
+本文件以 `web/src/styles/00-tokens.css` 至 `05-responsive.css`、共享组件和影院状态组件为依据。frontmatter 记录复用原语；响应式、动效和组件完整示例由 `.impeccable/design.json` 扩展。页面方向保留在 `.impeccable/surfaces/web-src-index-html.md`，功能和发布验收分别以 `PRODUCT.md` 与对应验收记录为准。
 
 ## Colors
 
-唯一颜色来源为 `web/src/styles/00-tokens.css`，上方记录对应浅深主题。主要动作、选中与焦点采用 accent；成功、警告和危险同时显示文字。未知状态保留未知。
+主动作采用克制蓝色，深蓝导航是稳定的结构背景；工作区由冷白、灰蓝分隔和清楚的墨色文字组成。深色保留相同角色，以炭黑表面和较亮的蓝色维持层级。
 
-**The 真实状态 Rule.** 代码支持、依赖配置、当前开启与最近验证分别呈现；目录可见不代表设备和外部服务已验证。
+### Primary
+
+- **操作蓝**（`accent` / `dark-accent`）：主按钮、可点击文本、已选季集和当前页签；`accent-hover` 承担精细指针悬停。
+- **蓝色浅底与反色**（`accent-soft`、`accent-ink` 及深色对应值）：区分选中和信息反馈，确保主按钮的文字与背景配对。
+- **焦点蓝**（`focus` / `dark-focus`）：键盘可见轮廓，不以仅改色代替轮廓。
+
+### Neutral
+
+- **冷白画布与操作面**（`bg-canvas`、`bg-surface`、`bg-subtle`、`bg-field`）：分别用于页面、面板、辅助区与输入面；深色使用对应 `dark-` 角色。
+- **深蓝导航**（`bg-rail`、`rail-text`、`rail-active`）：固定工作空间的主次层级；浅深主题均保留深色导航。
+- **墨色层级**（`ink`、`ink-muted`、`ink-subtle`）：依次承载主要内容、解释和占位/辅助信息。
+- **灰蓝边界**（`line`、`line-strong`）：完整细边框与分隔；强边界用于输入、按钮和浮层边缘。
+
+### Semantic states
+
+成功、警告和危险分别使用 `good`、`warn`、`danger` 与对应 `-soft` 底色。每个状态必须伴随文字；提示使用前导 SVG 图标，紧凑状态可使用圆点或语义图标。语义色不是额外的品牌强调色。
+
+**The 真实状态 Rule.** 代码支持、依赖配置、当前开启与最近验证分别呈现；未知、未采样和未重验不能显示成成功。
 
 ## Typography
 
-页面标题 20px（720px 以下 19px），二级 15px、三级 14px、正文 14px、标签 13px、辅助信息 12px。正文最大 72ch，数值使用 tabular-nums；等宽字体仅用于标识、数值与原始报告。
+正文和标题共用 `font-ui` 的系统中文无衬线栈；`font-data` 等宽栈仅用于原始报告、标识或需要逐字核对的数值。没有独立展示字体或装饰性大字角色。
+
+### Hierarchy
+
+- **Headline**：页面标题（600），桌面取 frontmatter 的 headline；窄屏降低到（23px），保留短标题和紧随其后的说明。
+- **Title**：工作面标题（600），用于面板、对话框和状态段落。
+- **Subtitle**：工作面内小节（600），不与页面标题争夺注意力。
+- **Body**：常规叙述（400）；正文最大行长（72ch），表格数值与标尺使用 `tabular-nums`。
+- **Label**：字段标签（550），与输入保持（6px）局部间距；帮助说明采用同字号的次级墨色。
+- **Meta / Data**：辅助信息与等宽数据，保持从属关系，不把它们扩展成全局展示层级。
+
+作品详情标题、数据指标与连接页标题有各自局部字号；这些不另造共享字号 token。
 
 ## Layout
 
-六层级联：tokens、base、shell、components、pages、responsive。顶栏最小 56px，随正文滚动吸附页面顶部，使用实色工作面及原分隔线；层级低于导航遮罩、抽屉和原生 dialog。浅色导航轨 232px，1180px 以下 208px；桌面侧栏在顶栏下方吸附，视口不足时自身滚动。`--topbar-height` 对齐精细指针桌面 56px、触屏桌面 61px、720px 以下 57px，锚点滚动另留 16px 间距。正文最大 1440px，桌面左右 32px、紧凑桌面 24px。900px 以下导航为固定遮罩抽屉，720px 以下单列表单、左右 16px、表格转带字段名的记录。搜索输入在手机独占一行，操作按钮另行排列。
+壳层使用顶栏、导航轨和流式工作区。顶栏吸附顶部，桌面导航在顶栏下方吸附并独立滚动。导航默认宽（216px），（1180px）以下为（208px）。工作区最大宽（1440px），桌面内边距为（28px 32px 48px）；紧凑桌面改为（24px）。顶栏锚点偏移随精细指针桌面（56px）、触屏桌面（61px）和窄屏（57px）变化，并保留额外滚动间距。
 
-保留五组导航和 11 路由，组内页签采用下划线。片库分已保存、正在追更、热门影视；片库、TMDB 搜索、网盘直搜、片源与包文件均为无图列表。仅作品详情按需加载一张 2:3 海报（桌面 200px、手机 88px），失败显示文字占位。`/` 快捷键聚焦作品搜索，输入与弹窗内不劫持按键。
+共享间距 scale 保留 token 中的四档；组件内部还有有据可查的局部间距，不强行量化成新的全局档位。常规表单两列、字段间距（16px 20px），工作面默认内边距（20px），窄屏为（16px）。
 
-## Shapes and Density
+（900px）以下导航变为不推动正文的遮罩抽屉，宽（268px）且不超过视口减（48px）；（720px）以下工作区左右留（16px），表单单列，搜索输入独占一行，操作换行。表格转为带字段名的记录；长文件名、片名和标识可换行。影院记录将短元数据并排呈现，仅在更新日期为空时省去该无值字段，其他字段和操作保留。
 
-控件圆角 6px、工作面 8px、dialog 12px。精细指针且宽度大于 720px 时按钮（含 `a.button`）/输入最小 36px；触屏与窄屏最小 44px。复选框/单选框视觉为 18px，由至少 44px（精细指针桌面 36px）的完整 label 提供点击区域。表格按字段对齐；内部段落靠标题、分隔与留白组织。
+保留五组、11 路由与组内横向页签。当前组在侧栏展开子页，分组带简短用途说明；侧栏和页签指向同一路由状态。片库与搜索是无图表格，详情只按需加载一张（2:3）海报，桌面宽（96px）、（720px）以下宽（72px），失败呈现文字占位。
 
-## Components and Motion
+影院详情直接以返回入口、作品摘要和季集操作起始，不重复片库的通用页头、刷新按钮或非错误顶部说明；窄屏隐藏重复面包屑，保留返回按钮和作品标题。桌面按选择区与状态区并列，候选列表占满下一行；（1100px）以下按“选择与操作 → 点播状态 → 候选列表”流式排列。桌面状态区吸附在顶栏下方，单列时恢复静态定位。窄屏影院页、作品与选择区的纵向间隔保持（16px）；范围字段以局部（120px）flex basis 自适应。`/` 仅在非输入、非弹窗场景聚焦作品搜索。
 
-使用共享 Shell、ResponsiveTable、InlineNotice、ObiStrip、CalibratedGauge、ReportViewer、ConfirmDialog 和 ToastRegion。状态徽标含 6px 圆点（或 14px 图标）及文字；`a.button` 与 `<button>` 共用边框与图标尺寸；ObiStrip 与通知延续已确认方向的语义侧线。空间与源健康率标尺仅展示真实数据，未知不伪装为零。
+## Elevation & Depth
 
-颜色与按压 140ms，dialog 180ms，抽屉 220ms；reduced-motion 去除位移缩放。选择色、caret、滚动条和焦点从 tokens 派生。跳转链接默认裁切，键盘聚焦可见，完整页面截图不会误展示。
+界面以实色表面、完整边框和留白组织深度，普通工作面不靠阴影悬浮。Toast 与原生 dialog 使用 `shadow-float`；对话框和导航抽屉以同一半透明深色遮罩隔开背景。影院分类分段器的选中项有局部极轻阴影，不将其扩展成新的全局 elevation 等级。
 
-原生 dialog 写明操作、对象和影响，支持取消、Escape 与焦点回退。抽屉约束焦点并屏蔽背景；脏表单守卫覆盖点击、Back、Forward 与 beforeunload。令牌、主题和活动任务上下文只存当前页面内存；请求受 epoch、abort 和 per-key sequence 隔离。
+### Shadow Vocabulary
+
+- **轻浮层**（`shadow-float`）：Toast 与 dialog 共用；浅色与深色的精确值记录在 sidecar，深色增强透明度。
+
+**The 就近反馈 Rule.** 状态和恢复动作靠近触发它们的操作；持续状态留在页面，短暂确认才使用 Toast。
+
+颜色、边界与按压过渡（140ms），表格悬停（120ms），dialog 入场（180ms），抽屉位移（220ms）；处理中图标单圈（1.2s）。不自动滚动打断选集，`prefers-reduced-motion` 去除位移缩放并压缩动画时长。状态文字须即时更新，动画不能充当进度事实。
+
+## Shapes
+
+控件、表面与 dialog 采用 frontmatter 的三类圆角；它们来自当前 CSS token，不能恢复旧的控件和表面值。输入与按钮使用完整细边框。状态徽标保留紧凑局部圆角（4px），在线状态使用胶囊；这是明确组件语境，不新增全局圆角档位。
+
+触屏与窄屏交互目标至少（44px），精细指针且宽于（720px）时常规控件至少（36px）。复选框和单选框视觉为（18px），由完整 label 提供目标区域。影院主动作保留更高的局部目标；不要把局部强调尺寸写成全站默认。
+
+## Components
+
+### Buttons
+
+主要动作使用蓝色填充、反色文字与控制圆角；次要动作是表面色、强边框和主墨色；危险动作用危险色文字与边框，不用大面积危险填充。默认内边距见 frontmatter，精细指针桌面改为（6px 12px）。SVG 图标通常为（16px），和文字间隔（8px）。
+
+精细指针悬停主按钮加深、次按钮转辅助底色、危险按钮转危险浅底；键盘焦点为（2px）实线并外移（2px）。按下轻缩放，禁用时降低不透明度且阻止动作。`a.button` 与按钮共享尺寸和视觉。
+
+### Chips
+
+紧凑状态徽标使用语义底色、文字及圆点或（14px）SVG；静态徽标不能伪装成按钮。可操作筛选使用标准按钮点击区域；选中态使用操作蓝、蓝色浅底及明确的 `aria-pressed`，季集选择沿用相同状态语言。
+
+### Cards / Containers
+
+工作面使用表面色、细边框和 surface 圆角。普通内部小节依靠分隔、标题和留白，避免重复嵌套容器；影院的独立选择区和状态区保留明确边界。数据表格使用灰蓝表头、行分隔和悬停底色；移动记录保留字段名。通用表格继续使用独立边框记录；影院片库和候选列表在（720px）以下使用单层记录，不再在外层面板内重复圆框，以底部分隔线组织条目。标题占整行，片库的短元数据三列并排，候选的画质与大小两列并排；无更新日期不占行。片库操作全宽，候选主操作跨整行，次操作两列排列。此结构仅适用于这两类影院记录。
+
+### Inputs / Fields
+
+输入使用 field 表面、强边框和 control 圆角，文字与 caret 分别使用主墨色和操作蓝；placeholder 使用辅助墨色。聚焦沿用全局可见轮廓。错误、冲突和 429 反馈留在相关表单附近，并保留用户可恢复的输入；令牌和 Cookie 提交后清空，不以视觉改造改变只写约定。
+
+### Navigation
+
+深蓝分组导航使用线性 SVG、组名和用途说明；当前组使用较亮导航底色并展开子页，悬停时仍以白色文字保持对比；白色是此组件的反色，不引用浅深主题含义不同的 `accent-ink`。组内页签保留底部选中线。不要把子页的局部选中色复制为通用品牌色。窄屏抽屉支持遮罩、Escape、焦点约束与回退，并屏蔽背景；未保存标记和离开守卫在侧栏、页签与浏览器历史导航中一致。
+
+### InlineNotice / ObiStrip
+
+InlineNotice 使用前导语义图标、完整边框和对应底色，信息图标与文字顶部对齐；错误为 `alert`，常规反馈为 `status`。持续反馈不会仅靠 Toast。
+
+ObiStrip 用描述列表把标签和值分组，格间分隔线和语义底色说明范围、指标及风险，窄屏转双列。当前实现没有旧的（3px）语义侧线；不要复活该装饰。数值未知时显示未知，不伪装为零或满刻度。
+
+### PlaybackStatus
+
+点播状态面板以图标、阶段标题、解释与恢复动作串联检索、提交、服务端排队/转存及播放准备；没有假百分比。`ready` 表示入口读取检查通过，`preserved` 明确保留旧入口且未重验，`pollError` 独立说明状态读取失败并保留上次服务端状态。网页试播和 Jellyfin 入口只在服务端提供并达到可用状态后显示；网页试播仅使用同源 `/play`。
+
+### ConfirmDialog / Reports / Gauges
+
+原生 dialog 写明对象、范围或 ID、后果与具体动词；危险确认、冻结预检、CAS 冲突和显式恢复继续沿用原有安全语义。支持取消、Escape 和焦点回退。报告采用结构化描述列表，原始内容才用等宽；空间与健康率标尺仅展示真实采样和明确阈值。
 
 ## Do's and Don'ts
 
-- 在相邻位置呈现范围、差异、到期、显式确认和恢复动作。
-- 保留全部加载、空态、失败、冲突与只写凭据状态。
-- 不在列表发海报请求，不因视觉重写改变 API、队列、schema 或写入保护。
-- 不把凭据放入 URL、浏览器存储、DOM 属性、日志或报告。
+### Do:
+
+- Do 复用共享按钮、表格、局部提示、结构化报告、标尺和确认框，使新页面沿用同一套状态语言。
+- Do 在主操作附近保留范围、当前阶段、失败原因和下一步；冲突保留输入，预检显示冻结范围与有效性。
+- Do 为浅深主题、键盘焦点、加载、空态、失败、只写凭据和窄屏逐一保留可理解的呈现。
+- Do 用标准表单、真实表格与描述列表承载结构；长名称和标识允许换行。
+
+### Don't:
+
+- Don't 在片库、作品搜索、片源或包内文件列表请求海报；详情之外不扩展海报墙。
+- Don't 把候选匹配、目录可见、preserved 或读取状态失败包装成已转存、已重验或转存失败，也不制造进度百分比。
+- Don't 用旧的语义侧线替代当前完整边框或底色，也不把一个页面的局部值擅自加入共享 token。
+- Don't 把管理令牌放入 URL、浏览器存储、DOM 属性、日志或报告；只写凭据不得回填。

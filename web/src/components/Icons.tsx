@@ -1,6 +1,8 @@
 import type { JSX } from 'preact';
 
 const paths: Record<string, string> = {
+  check: 'm5 12 4 4L19 6',
+  info: 'M12 8h.01M12 11v6M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
   cinema: 'M3 5h18v14H3zM8 5v14m8-14v14M3 9h5m8 0h5M3 15h5m8 0h5',
   enhance: 'm14 4 6 6M4 20l9-9m-3-5 2-2 8 8-2 2-8-8ZM4 20l1-5 4 4-5 1Z',
   tasks: 'M8 5h12M8 12h12M8 19h12M3 5h1M3 12h1M3 19h1',

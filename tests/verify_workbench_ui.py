@@ -47,6 +47,7 @@ with sync_playwright() as p:
      return r.fulfill(json={'revision':state['memory_revision'],'items':state['memory'],'total':len(state['memory'])})
     if suffix=='/api/admin/workbench/skip-rules':return r.fulfill(json={'revision':7,'rules':[],'intents':[{'status':'unknown','work_key':'safe-work-1','revision':7}]})
     if suffix=='/api/admin/workbench/skip-rules/reconcile':assert body=={'work_key':'safe-work-1','revision':7};return r.fulfill(json={'status':'complete','revision':8,'work_key':'safe-work-1'})
+    if suffix=='/api/admin/quark-official/oauth':return r.fulfill(json={'configured':False,'source':'none','active':0})
     if suffix=='/api/admin/overview':return r.fulfill(json={})
     if suffix=='/api/admin/workbench/features':
      if state['fail_features']:return r.fulfill(status=503,json={'detail':'unavailable'})
