@@ -1,0 +1,24 @@
+{
+  "source_machine": "one",
+  "source_path": "/data/workspace/quark-vod-public-ui-preview-20261130/site",
+  "original_date": "2026-11-30",
+  "recovered_at": "2026-12-01",
+  "purpose": "Original synthetic visual references selected by the user; separate from production UI.",
+  "files_sha256": {
+    "concepts/editorial/README.md": "8d36f07e0f635dd4b515f98d1e9f06d93dd5ebad70c2a4f5a65ce5edf6d4dce9",
+    "concepts/editorial/index.html": "26d9f6e0cfd87637013817d8aa5728cc4ff79794f9123221dcb528b4c63d518b",
+    "concepts/editorial/script.js": "4beee5934950c1614e57151812c134ef3bd1a35d071cdfcd9a1d7cfc8175066e",
+    "concepts/editorial/style.css": "15c7b5964cb7242396036c7648cd9fe0dbdbf7f7d449e8528e16db15d1615d83",
+    "concepts/media/README.md": "7d7ff0fe0e3db0a6dab78f5880fe829703ec0d54806ac5409c5de35691d17a1d",
+    "concepts/media/app.js": "77810ec1d08fe3e8a3baa03d93fc4a495acfdb63ef95398aadfc2272b0b49cf0",
+    "concepts/media/index.html": "43247e90cffcf64d63c8f9c7f8c7d4153e370665447cccb1e583822185bc19a5",
+    "concepts/media/styles.css": "59a4a67cf0795146f80af0620eacc8399f4edcdd3531c814bccca92cbf90990e",
+    "concepts/ops/PLAN.md": "71af0ac69255fd338c5ebb1aedc17a1afb9a3c1a50e31a044d498b39c32588d2",
+    "concepts/ops/README.md": "ebc7140c300377c435913e3dfd0fb2c409d877c542ac52065d55824ced78fc2e",
+    "concepts/ops/index.html": "115fdb14efe30edc4a94c8e54a47ce7a619c7562b228a647f72456067ee65396",
+    "favicon.svg": "d53857130f246c3ec448eacde7775e6b4aeaf3a2db56161a5b4b55a01bbf9cef",
+    "index.html": "2eda66477be2def30bbd91b8e060cfe7c4b1f05365ebf9f53fafab037dc973dd",
+    "preview.css": "3ea54ce0fd799014038bab1e7f721e97d8253f659d964162039b3474be6d603f",
+    "preview.js": "826a1a4415b5e8d3ea605c2c2370d15623c926e234b9e6a79979c43103f59c91"
+  }
+}

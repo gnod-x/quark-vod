@@ -11,6 +11,7 @@ import { Icon } from './Icons';
 
 export function Shell({ children }: { children?: ComponentChildren }) {
   const [drawerRoute, setDrawerRoute] = useState<string | null>(null);
+  const [narrow, setNarrow] = useState(() => matchMedia('(max-width: 900px)').matches);
   const rail = useRef<HTMLElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const content = useRef<HTMLElement>(null);
@@ -19,13 +20,16 @@ export function Shell({ children }: { children?: ComponentChildren }) {
   const setDrawer = (open: boolean) => setDrawerRoute(open ? route.value.tab : null);
   const activeGroup = groupFor(current);
   const activeGroupEntry = groups.find(([id]) => id === activeGroup);
-  const activeGroupTitle = activeGroupEntry?.[1] ?? '影视';
   const info = pageInfo[current] ?? pageInfo.cinema;
   const dirty = dirtyTabs.value;
   useEffect(() => { document.documentElement.dataset.theme = theme.value; }, [theme.value]);
   useLayoutEffect(() => {
     const media = matchMedia('(max-width: 900px)');
-    const resize = () => { if (!media.matches) setDrawer(false); if (rail.current) rail.current.inert = media.matches && !drawer; };
+    const resize = () => {
+      setNarrow(media.matches);
+      if (!media.matches) setDrawer(false);
+      if (rail.current) rail.current.inert = media.matches && !drawer;
+    };
     resize(); media.addEventListener('change', resize);
     return () => media.removeEventListener('change', resize);
   }, [drawer, authenticated.value]);
@@ -72,6 +76,22 @@ export function Shell({ children }: { children?: ComponentChildren }) {
     disconnect(); cancelDialogs(); dirtyRegistry.clear(); setDrawer(false); clearNotifications();
     notify('已退出管理，当前页面令牌已清除。');
   };
+  const navigation = <nav id="workbenchNav" aria-label="工作台分组">{groups.map(([id, title, tabs]) => {
+    const changed = tabs.some((tab) => dirty.includes(tab));
+    return <div key={id} className="rail-group"><button data-group={id} data-dirty={String(changed)} type="button"
+      className={changed ? 'is-dirty' : undefined} aria-current={activeGroup === id ? 'page' : undefined}
+      aria-label={title + (changed ? '，有未保存的更改' : '')} onClick={() => void move(tabs[0])}>
+      <Icon name={id} /><span className="rail-group-label">{title}<small>{({
+        cinema: '找片 · 选集 · 播放', enhance: '元数据与字幕', tasks: '转存进度与计划',
+        storage: '容量与观看保护', settings: '服务接入与诊断',
+      } as Record<string, string>)[id]}</small></span>{changed && <span className="dirty-dot" aria-hidden="true" />}
+    </button>
+    {activeGroup === id && <div className="rail-pages">{tabs.map(tab => <button key={tab} type="button"
+      className="rail-page" aria-current={current === tab ? 'page' : undefined} onClick={() => void move(tab)}>
+      {pageInfo[tab]?.[0]}{dirty.includes(tab) && <span className="dirty-dot" aria-hidden="true" />}
+    </button>)}</div>}
+    </div>;
+  })}</nav>;
   return <>
     <a className="skip-link" href="#workspaceHeading">跳转到主要内容</a>
     <header className="topbar">
@@ -80,18 +100,11 @@ export function Shell({ children }: { children?: ComponentChildren }) {
           type="button" aria-label={drawer ? '收起工作台导航' : '展开工作台导航'}
           aria-controls="workspaceRail" aria-expanded={drawer} onClick={() => setDrawer(!drawer)}><Icon name="menu" /></button>}
         <a className="brand" href="#cinema" onClick={(event) => { event.preventDefault(); void move('cinema'); }}>
-          <span className="brand-mark"><Icon name="cinema" /></span>
+          <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>
           <span>Quark <strong>VOD</strong><small>影视工作台</small></span>
         </a>
-        {authenticated.value && <>
-          <span className="topbar-divider" aria-hidden="true" />
-          <span className="topbar-breadcrumb" aria-label="当前位置">
-            <span>{activeGroupTitle}</span>
-            <span aria-hidden="true">/</span>
-            <strong>{info[0]}</strong>
-          </span>
-        </>}
       </div>
+      {authenticated.value && !narrow && <div className="desktop-navigation">{navigation}</div>}
       <div className="top-actions">
         <span id="health" className={'health ' + (health.value.version ? 'online' : '')}
           aria-label={health.value.status} title={health.value.status}><i aria-hidden="true" /><span>{health.value.status}</span></span>
@@ -109,22 +122,7 @@ export function Shell({ children }: { children?: ComponentChildren }) {
         aria-label="工作台导航" role={drawer ? 'dialog' : undefined} aria-modal={drawer ? true : undefined}>
         <div className="rail-heading"><span>工作空间</span><button id="mobileNavClose" type="button"
           className="icon-button" aria-label="关闭导航" onClick={() => setDrawer(false)}><Icon name="close" /></button></div>
-        <nav id="workbenchNav">{groups.map(([id, title, tabs]) => {
-          const changed = tabs.some((tab) => dirty.includes(tab));
-          return <div key={id} className="rail-group"><button data-group={id} data-dirty={String(changed)} type="button"
-            className={changed ? 'is-dirty' : undefined} aria-current={activeGroup === id ? 'page' : undefined}
-            aria-label={title + (changed ? '，有未保存的更改' : '')} onClick={() => void move(tabs[0])}>
-            <Icon name={id} /><span className="rail-group-label">{title}<small>{({
-              cinema: '找片 · 选集 · 播放', enhance: '元数据与字幕', tasks: '转存进度与计划',
-              storage: '容量与观看保护', settings: '服务接入与诊断',
-            } as Record<string, string>)[id]}</small></span>{changed && <span className="dirty-dot" aria-hidden="true" />}
-          </button>
-          {activeGroup === id && <div className="rail-pages">{tabs.map(tab => <button key={tab} type="button"
-            className="rail-page" aria-current={current === tab ? 'page' : undefined} onClick={() => void move(tab)}>
-            {pageInfo[tab]?.[0]}{dirty.includes(tab) && <span className="dirty-dot" aria-hidden="true" />}
-          </button>)}</div>}
-          </div>;
-        })}</nav>
+        {narrow && navigation}
       </aside>
       <main id="workspaceHeading" className="workspace-content" ref={content} tabIndex={-1} aria-label={info[0]}>
         <nav className="tabs" role="tablist" aria-label="当前分组页面">{activeGroupEntry?.[2].map((tab) =>

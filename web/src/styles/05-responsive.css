@@ -6,18 +6,17 @@
   }
 
   @media (max-width: 1180px) {
-    :root { --rail-width: 208px; }
     .workspace-content { padding: 24px; }
     .enhance-layout, .feature-workspace, .workbench-grid { grid-template-columns: 230px minmax(0, 1fr); gap: 16px; }
     .metrics-grid > div, .metrics > div { padding: 14px 16px; }
     .metrics-grid dd, .metrics dd { font-size: 20px; }
   }
   @media (max-width: 1023px) {
-    .cinema-detail-header { grid-template-columns: 96px minmax(0, 1fr); gap: 18px; }
+    .cinema-detail-header { grid-template-columns: 112px minmax(0, 1fr); gap: 18px; }
   }
   @media (max-width: 900px) {
+    :root { --topbar-height: 56px; }
     .topbar { padding-inline: 16px; min-height: 56px; }
-    .topbar-divider, .topbar-breadcrumb { display: none; }
     .workspace { display: block; }
     .workspace-content { max-width: none; padding: 20px 24px 40px; }
     .mobile-nav-toggle { display: inline-flex; }
@@ -27,7 +26,7 @@
       transition: transform 220ms var(--ease-drawer); padding-top: 14px; border-right: 1px solid var(--line); }
     .workspace-rail.is-open { visibility: visible; transform: translateX(0); }
     .navigation-backdrop { position: fixed; inset: 0; z-index: 60; width: 100%; height: 100dvh;
-      border: 0; border-radius: 0; background: rgb(15 23 42 / .55); }
+      border: 0; border-radius: 0; background: var(--backdrop); }
     .navigation-backdrop:active { transform: none; }
     .rail-heading { padding-bottom: 12px; }
     .foot { padding-inline: 20px; }
@@ -38,7 +37,6 @@
     .topbar { padding: 6px 12px; gap: 8px; }
     .brand { font-size: 14px; gap: 8px; }
     .brand-mark { width: 26px; height: 26px; }
-    .brand-mark svg { width: 15px; height: 15px; }
     .brand small { display: none; }
     .top-actions { gap: 6px; }
     .health { padding: 4px 8px; min-width: 24px; justify-content: center; }
@@ -60,14 +58,14 @@
     .form-grid, .split, .source-body, #memoryFields { grid-template-columns: minmax(0, 1fr); gap: 16px; }
     .enhance-layout, .feature-workspace, .workbench-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
     #featureList { max-height: 300px; }
-    .cinema-detail-header { grid-template-columns: 72px minmax(0, 1fr); gap: 12px 16px; }
+    .cinema-detail-header { grid-template-columns: 96px minmax(0, 1fr); gap: 12px 16px; }
     .cinema-detail-summary { min-width: 0; }
     .cinema-detail-summary h2 { align-self: center; margin: 0; }
-    .cinema-detail-summary h2 { font-size: 19px; }
+    .cinema-detail-summary h2 { font-size: clamp(24px, 7vw, 30px); }
     .cinema-page, #cinemaWork, .cinema-selection { gap: 16px; }
     .cinema-detail-toolbar { margin-bottom: 0; }
     .cinema-breadcrumb { display: none; }
-    #cinemaOverview { -webkit-line-clamp: 2; font-size: 12px; }
+    #cinemaOverview { -webkit-line-clamp: 2; font-size: 13px; }
     .cinema-poster-placeholder strong { font-size: 20px; }
     .obi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .obi-strip > div { padding: 10px 12px; border-bottom: 1px solid var(--line); }
@@ -144,7 +142,11 @@
     .topbar { padding-inline: 10px; gap: 6px; }
     .brand-area { gap: 4px; }
     .brand { font-size: 14px; }
-    .brand-mark { display: none; }
+    .brand-mark { padding: 5px; gap: 2px; }
+    .brand-mark i { width: 3px; flex-basis: 3px; }
+    .brand-mark i:nth-child(1) { height: 6px; }
+    .brand-mark i:nth-child(2) { height: 10px; }
+    .brand-mark i:nth-child(3) { height: 7px; }
     .connect-panel { padding-inline: 18px; }
     .foot { padding-inline: 16px; gap: 8px 16px; }
     .foot span:last-child { flex-basis: 100%; }

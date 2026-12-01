@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f2f3ee" />
+    <title>影院 · 媒体产品方向</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#top" aria-label="Quark VOD 影院首页">
+        <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+        <span>片场</span>
+      </a>
+      <nav class="main-nav" aria-label="主导航">
+        <a class="active" href="#cinema">影院</a>
+        <a href="#tasks" data-demo-link>任务</a>
+        <a href="#settings" data-demo-link>设置</a>
+      </nav>
+      <div class="preview-state"><i></i>交互演示</div>
+      <button class="avatar" type="button" aria-label="演示账户">D</button>
+    </header>
+
+    <main id="top" class="page-shell">
+      <div class="breadcrumb"><a href="#cinema">影视</a><span>/</span><span>作品详情</span></div>
+
+      <section class="work-hero" aria-labelledby="work-title">
+        <div class="hero-art" aria-label="合成封面示意图">
+          <div class="art-orbit orbit-one"></div>
+          <div class="art-orbit orbit-two"></div>
+          <div class="art-glow"></div>
+          <div class="art-caption"><span>Q / CINEMA</span><span>样例画面</span></div>
+          <div class="art-title"><span>夜色</span><span>仍有回声</span></div>
+          <div class="art-index">01 <i></i> 08</div>
+        </div>
+        <div class="hero-copy">
+          <div class="work-kicker"><span>国产剧集</span><span class="dot"></span><span>演示作品</span></div>
+          <h1 id="work-title">爱你</h1>
+          <p class="hero-description">选择一集，逐条核验候选资源。确认文件匹配后才会出现点播动作。</p>
+          <div class="work-facts">
+            <div><span>当前季</span><strong>第 1 季</strong></div>
+            <div><span>当前集</span><strong id="current-episode">第 1 集</strong></div>
+            <div><span>片源状态</span><strong class="fact-status"><i></i><span id="available-count">1 个已确认</span></strong></div>
+          </div>
+          <div class="episode-picker" aria-label="选择集数">
+            <div class="episode-head"><span>选择集数</span><button type="button" id="next-episode">下一集 <span aria-hidden="true">→</span></button></div>
+            <div class="episodes" role="group" aria-label="剧集">
+              <button class="episode selected" type="button" aria-pressed="true" data-episode="1">01</button>
+              <button class="episode" type="button" aria-pressed="false" data-episode="2">02</button>
+              <button class="episode" type="button" aria-pressed="false" data-episode="3">03</button>
+              <button class="episode unavailable" type="button" aria-pressed="false" data-episode="4" title="暂无候选资源">04</button>
+            </div>
+            <p class="episode-note" id="episode-note">第 1 集 · 2 个候选待核验，1 个已确认</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="source-section" id="cinema" aria-labelledby="source-heading">
+        <div class="section-heading">
+          <div>
+            <div class="eyebrow">来源与可用性</div>
+            <h2 id="source-heading">候选资源 <span>03</span></h2>
+          </div>
+          <div class="source-tools">
+            <div class="filters" role="group" aria-label="筛选资源">
+              <button type="button" class="filter active" aria-pressed="true" data-filter="all">全部 <span>3</span></button>
+              <button type="button" class="filter" aria-pressed="false" data-filter="unchecked">待核验 <span>1</span></button>
+              <button type="button" class="filter" aria-pressed="false" data-filter="ready">可点播 <span>1</span></button>
+              <button type="button" class="filter" aria-pressed="false" data-filter="rejected">不匹配 <span>1</span></button>
+            </div>
+            <button class="icon-button" type="button" id="refresh-sources" aria-label="重新查找候选资源" title="重新查找">↻</button>
+          </div>
+        </div>
+
+        <div class="source-grid" id="source-grid">
+          <article class="source-card source-unchecked" data-status="unchecked" data-id="a">
+            <div class="source-card-top">
+              <div class="source-logo logo-cloud">云</div>
+              <span class="state-pill state-unchecked"><i></i>尚未核验</span>
+            </div>
+            <div class="source-title-row"><h3>样例资源 A</h3><span class="source-order">来源 01</span></div>
+            <p class="file-name">爱你.S01E01.1080p.WEB-DL.mkv</p>
+            <div class="file-meta"><span>视频文件 · 1.8 GiB</span><span>夸克分享</span></div>
+            <div class="source-divider"></div>
+            <div class="source-result" data-result>
+              <span class="result-mark">?</span>
+              <span>目录和集数尚未检查</span>
+            </div>
+            <div class="source-actions">
+              <button class="button button-quiet verify-source" type="button">核验此资源</button>
+              <button class="more-button" type="button" aria-label="资源 A 更多信息" data-expand>详情 <span>⌄</span></button>
+            </div>
+            <div class="source-details" hidden>
+              <span>作品名与目标季集均需服务端确认</span>
+              <span>核验失败不会提交转存</span>
+            </div>
+          </article>
+
+          <article class="source-card source-ready" data-status="ready" data-id="b">
+            <div class="source-card-top">
+              <div class="source-logo logo-drive">盘</div>
+              <span class="state-pill state-ready"><i></i>可点播</span>
+            </div>
+            <div class="source-title-row"><h3>样例资源 B</h3><span class="source-order">来源 02</span></div>
+            <p class="file-name">爱你_01_正片_1080P.mp4</p>
+            <div class="file-meta"><span>视频文件 · 2.1 GiB</span><span>夸克分享</span></div>
+            <div class="source-divider"></div>
+            <div class="source-result result-ready" data-result>
+              <span class="result-mark">✓</span>
+              <span>已确认：第 1 季 · 第 1 集</span>
+            </div>
+            <div class="source-actions">
+              <button class="button button-primary play-source" type="button">演示点播</button>
+              <button class="more-button" type="button" aria-label="资源 B 更多信息" data-expand>详情 <span>⌄</span></button>
+            </div>
+            <div class="source-details" hidden>
+              <span>匹配依据：作品、季集、视频类型</span>
+              <span>该“可点播”状态仅属于合成演示</span>
+            </div>
+          </article>
+
+          <article class="source-card source-rejected" data-status="rejected" data-id="c">
+            <div class="source-card-top">
+              <div class="source-logo logo-folder">集</div>
+              <span class="state-pill state-rejected"><i></i>不匹配</span>
+            </div>
+            <div class="source-title-row"><h3>样例资源 C</h3><span class="source-order">来源 03</span></div>
+            <p class="file-name">爱你.S01E03.2160p.WEB-DL.mkv</p>
+            <div class="file-meta"><span>视频文件 · 6.4 GiB</span><span>夸克分享</span></div>
+            <div class="source-divider"></div>
+            <div class="source-result result-rejected" data-result>
+              <span class="result-mark">!</span>
+              <span>不匹配：分享内找到第 3 集</span>
+            </div>
+            <div class="source-actions">
+              <button class="button button-disabled" type="button" disabled>不能点播</button>
+              <button class="more-button" type="button" aria-label="资源 C 更多信息" data-expand>详情 <span>⌄</span></button>
+            </div>
+            <div class="source-details" hidden>
+              <span>目标：第 1 季 · 第 1 集</span>
+              <span>找到：第 1 季 · 第 3 集；未提交转存</span>
+            </div>
+          </article>
+        </div>
+
+        <div class="flow-note">
+          <div class="flow-icon" aria-hidden="true"><span></span><span></span><span></span></div>
+          <p><strong>搜索结果是候选，不是可用承诺。</strong>只有“可点播”表示演示中已核验作品和目标集；未核验的资源仍需检查分享内容。</p>
+          <button type="button" id="reset-demo">重置演示</button>
+        </div>
+      </section>
+
+      <footer class="page-footer"><span>Quark VOD · 影院概念稿</span><span>所有资源与状态均为虚构示例</span></footer>
+    </main>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <dialog class="play-dialog" id="play-dialog" aria-labelledby="dialog-title">
+      <div class="dialog-mark"><span></span><span></span><span></span></div>
+      <p class="eyebrow">演示流程</p>
+      <h2 id="dialog-title">准备点播</h2>
+      <p id="dialog-copy">只展示交互流程，不连接真实服务。</p>
+      <div class="dialog-steps" id="dialog-steps">
+        <span class="step-done">文件已核验</span><span>模拟转存</span><span>播放入口</span>
+      </div>
+      <button class="button button-primary dialog-close" type="button" id="close-dialog">关闭演示</button>
+    </dialog>
+  </body>
+</html>

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#111b1a" />
+    <meta name="description" content="Quark-VOD 影院界面重构的三套交互概念预览。全部使用静态合成数据。" />
+    <title>影院界面概念预览 · Quark-VOD</title>
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./preview.css" />
+    <script src="./preview.js" defer></script>
+  </head>
+  <body>
+    <header class="preview-header">
+      <a class="brand" href="./index.html" aria-label="Quark-VOD 概念预览首页">
+        <span class="brand-mark">Q</span>
+        <span><strong>Quark-VOD</strong><small>影院界面 · 概念预览</small></span>
+      </a>
+      <span class="public-badge"><i></i>公开交互预览</span>
+    </header>
+
+    <main>
+      <section class="intro">
+        <div class="intro-copy">
+          <p class="eyebrow">三个不同方向 · 同一条找片流程</p>
+          <h1>从“搜到”到“能点播”，<br />状态应该一眼看明白。</h1>
+          <p class="lede">选择一个界面方向，试试季集切换、候选验源和任务演示。这里是交互概念稿，不是现役 WebUI。</p>
+        </div>
+        <aside class="notice" role="note">
+          <span class="notice-icon" aria-hidden="true">i</span>
+          <div>
+            <strong>纯静态演示</strong>
+            <p>作品、资源、文件名和任务都是合成示例。此页面不会连接夸克、Quark API 或生产账户。</p>
+          </div>
+        </aside>
+      </section>
+
+      <nav class="concept-tabs" aria-label="选择界面方向" role="tablist">
+        <button class="concept-tab active" role="tab" aria-selected="true" aria-controls="conceptFrame"
+          data-concept="editorial">
+          <span class="tab-number">01</span>
+          <span class="tab-copy"><strong>选片简报</strong><small>编辑式影库 · 浅色留白</small></span>
+          <span class="tab-arrow" aria-hidden="true">↗</span>
+        </button>
+        <button class="concept-tab" role="tab" aria-selected="false" aria-controls="conceptFrame"
+          data-concept="ops" tabindex="-1">
+          <span class="tab-number">02</span>
+          <span class="tab-copy"><strong>验源操作台</strong><small>阶段流程 · 任务上下文</small></span>
+          <span class="tab-arrow" aria-hidden="true">↗</span>
+        </button>
+        <button class="concept-tab" role="tab" aria-selected="false" aria-controls="conceptFrame"
+          data-concept="media" tabindex="-1">
+          <span class="tab-number">03</span>
+          <span class="tab-copy"><strong>片场详情</strong><small>媒体体验 · 集数与来源</small></span>
+          <span class="tab-arrow" aria-hidden="true">↗</span>
+        </button>
+      </nav>
+
+      <section class="preview-meta" aria-live="polite">
+        <div><span class="meta-label">当前方向</span><strong id="activeTitle">选片简报</strong><span id="activeDescription">把作品范围、候选和验源结论放在同一条阅读线上。</span></div>
+        <a id="openStandalone" href="./concepts/editorial/index.html" target="_blank" rel="noopener noreferrer">单独打开 ↗</a>
+      </section>
+
+      <section class="frame-shell" aria-label="交互概念演示">
+        <iframe id="conceptFrame" title="选片简报交互概念" src="./concepts/editorial/index.html"
+          sandbox="allow-scripts allow-forms" loading="eager"></iframe>
+      </section>
+      <footer class="page-footer">
+        <span>Quark-VOD · 界面探索</span>
+        <span>概念稿与现役服务隔离 · 不包含真实资源或账号信息</span>
+      </footer>
+    </main>
+  </body>
+</html>

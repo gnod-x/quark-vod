@@ -1,0 +1,883 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#172523">
+  <meta name="description" content="Quark-VOD 影院操作台视觉与交互方向演示">
+  <title>逐阶段验源 · Quark-VOD 原型</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #182321;
+      --muted: #62716c;
+      --faint: #89958f;
+      --canvas: #eef1ed;
+      --paper: #fbfcf9;
+      --line: #d8dfd9;
+      --line-dark: #c5d0c8;
+      --rail: #172523;
+      --rail-soft: #2c403b;
+      --rail-ink: #e8f0e9;
+      --accent: #17695c;
+      --accent-ink: #f4faf5;
+      --accent-soft: #e2eee8;
+      --pending: #a9582e;
+      --pending-soft: #f6e9df;
+      --bad: #a7443f;
+      --bad-soft: #f5e5e3;
+      --good: #24724f;
+      --good-soft: #e1efe5;
+      --radius: 10px;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+        "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      background: var(--canvas);
+      color: var(--ink);
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      min-width: 320px;
+      margin: 0;
+      background: var(--canvas);
+    }
+
+    button, a { font: inherit; }
+
+    button:focus-visible,
+    a:focus-visible {
+      outline: 3px solid #2b8b78;
+      outline-offset: 3px;
+    }
+
+    .topbar {
+      min-height: 66px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      padding: 0 max(24px, calc((100vw - 1260px) / 2));
+      color: var(--rail-ink);
+      background: var(--rail);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      color: inherit;
+      text-decoration: none;
+    }
+
+    .brand-mark {
+      width: 31px;
+      height: 31px;
+      display: grid;
+      place-items: center;
+      border: 1px solid #668078;
+      border-radius: 9px;
+      color: #b5d7c7;
+      font-size: 17px;
+      line-height: 1;
+    }
+
+    .brand-name { font-size: 14px; font-weight: 650; letter-spacing: .01em; }
+    .brand-caption { margin-left: 9px; color: #a8b8b1; font-size: 12px; font-weight: 450; }
+
+    .topbar-meta {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      color: #b8c6bf;
+      font-size: 12px;
+    }
+
+    .demo-badge {
+      padding: 6px 9px;
+      border: 1px solid #49615a;
+      border-radius: 6px;
+      color: #c1dfd0;
+      background: #233a34;
+      white-space: nowrap;
+    }
+
+    main {
+      width: min(1260px, calc(100% - 48px));
+      margin: 0 auto;
+      padding: 35px 0 60px;
+    }
+
+    .eyebrow {
+      margin: 0 0 8px;
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 650;
+      letter-spacing: .035em;
+    }
+
+    h1, h2, h3, p { margin-top: 0; }
+
+    h1 {
+      margin-bottom: 8px;
+      font-size: clamp(25px, 3vw, 34px);
+      font-weight: 660;
+      letter-spacing: -.035em;
+      line-height: 1.22;
+    }
+
+    .lede {
+      max-width: 700px;
+      margin-bottom: 0;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.65;
+    }
+
+    .workflow {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      margin: 26px 0 22px;
+      padding: 16px 18px;
+      overflow: hidden;
+      border: 1px solid #314842;
+      border-radius: 12px;
+      color: var(--rail-ink);
+      background: var(--rail);
+    }
+
+    .step {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 37px;
+      color: #9aaba4;
+      font-size: 12px;
+    }
+
+    .step:not(:last-child)::after {
+      position: absolute;
+      top: 18px;
+      left: 40px;
+      right: 12px;
+      height: 1px;
+      background: #43564f;
+      content: "";
+    }
+
+    .step-number {
+      position: relative;
+      z-index: 1;
+      width: 28px;
+      height: 28px;
+      display: grid;
+      flex: 0 0 auto;
+      place-items: center;
+      border: 1px solid #566a62;
+      border-radius: 50%;
+      color: #b2c1ba;
+      background: var(--rail);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .step-label { position: relative; z-index: 1; padding-right: 10px; background: var(--rail); }
+    .step.is-complete { color: #bed9c9; }
+    .step.is-complete .step-number { border-color: #71a38b; color: #dff4e7; background: #294d40; }
+    .step.is-active { color: #fff; font-weight: 650; }
+    .step.is-active .step-number { border-color: #9bc8ae; color: #17382f; background: #b9ddc6; }
+
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 322px;
+      align-items: start;
+      gap: 20px;
+    }
+
+    .primary-column { min-width: 0; }
+
+    .work-scope {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      align-items: center;
+      gap: 18px;
+      margin-bottom: 17px;
+      padding: 20px 22px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--paper);
+    }
+
+    .work-title {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 7px;
+    }
+
+    .work-title h2 { margin-bottom: 0; font-size: 22px; font-weight: 650; letter-spacing: -.025em; }
+
+    .work-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin: 0;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .meta-pill {
+      padding: 4px 8px;
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      background: #f5f7f3;
+    }
+
+    .episode-picker {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #f3f5f1;
+    }
+
+    .episode-picker span { padding: 0 7px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+
+    .episode {
+      min-width: 36px;
+      height: 36px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      color: #53635c;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    .episode[aria-pressed="true"] {
+      border-color: #236657;
+      color: #fff;
+      background: var(--accent);
+    }
+
+    .section-heading {
+      display: flex;
+      align-items: end;
+      justify-content: space-between;
+      gap: 14px;
+      margin: 24px 0 12px;
+    }
+
+    .section-heading h2 { margin: 0 0 4px; font-size: 17px; font-weight: 650; }
+    .section-heading p { margin: 0; color: var(--muted); font-size: 12px; }
+
+    .result-count {
+      flex: 0 0 auto;
+      padding: 5px 8px;
+      border-radius: 5px;
+      color: #4c5d56;
+      background: #e0e6e0;
+      font-size: 12px;
+    }
+
+    .source-list { display: grid; gap: 11px; }
+
+    .source-card {
+      display: grid;
+      grid-template-columns: 5px minmax(0, 1fr);
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--paper);
+      transition: border-color 140ms ease, background-color 140ms ease;
+    }
+
+    .source-card[data-status="verified"] { border-color: #acd0b9; }
+    .source-card[data-status="failed"] { border-color: #dfb8b3; background: #fffaf8; }
+    .source-mark { background: #ca7c42; }
+    .source-card[data-status="verified"] .source-mark { background: #398262; }
+    .source-card[data-status="failed"] .source-mark { background: #b64d45; }
+
+    .source-content { min-width: 0; padding: 16px 18px 15px; }
+
+    .source-head {
+      display: flex;
+      align-items: start;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .source-head h3 { margin: 0 0 5px; font-size: 15px; font-weight: 650; line-height: 1.45; overflow-wrap: anywhere; }
+    .source-subtitle { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+
+    .state {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex: 0 0 auto;
+      padding: 6px 8px;
+      border-radius: 5px;
+      color: #86481f;
+      background: var(--pending-soft);
+      font-size: 11px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+
+    .state::before { width: 6px; height: 6px; border-radius: 50%; background: currentColor; content: ""; }
+    .source-card[data-status="verified"] .state { color: #246a49; background: var(--good-soft); }
+    .source-card[data-status="failed"] .state { color: #9c403a; background: var(--bad-soft); }
+
+    .source-facts {
+      display: grid;
+      grid-template-columns: 1.35fr .8fr .8fr;
+      gap: 0;
+      margin: 14px 0 0;
+      padding: 11px 0 0;
+      border-top: 1px solid #e8ece7;
+    }
+
+    .source-facts div { min-width: 0; padding-right: 12px; }
+    .source-facts dt { margin-bottom: 4px; color: var(--faint); font-size: 10px; }
+    .source-facts dd { margin: 0; color: #3f5049; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+    .source-facts .match-fact dd { color: var(--pending); font-weight: 600; }
+    .source-card[data-status="verified"] .match-fact dd { color: var(--good); }
+    .source-card[data-status="failed"] .match-fact dd { color: var(--bad); }
+
+    .source-detail {
+      display: none;
+      margin: 12px 0 0;
+      padding: 10px 12px;
+      border-left: 2px solid #73a88c;
+      color: #42634f;
+      background: #edf5ef;
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    .source-card[data-status="verified"] .source-detail,
+    .source-card[data-status="failed"] .source-detail { display: block; }
+
+    .source-card[data-status="failed"] .source-detail {
+      border-left-color: #bc655d;
+      color: #7b403a;
+      background: #faeeeb;
+    }
+
+    .source-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 13px;
+    }
+
+    .button {
+      min-height: 37px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 7px 12px;
+      border: 1px solid var(--line-dark);
+      border-radius: 6px;
+      color: #31423b;
+      background: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
+    }
+
+    .button:hover:not(:disabled) { border-color: #98aaa0; background: #f2f5f1; }
+    .button:active:not(:disabled) { transform: translateY(1px); }
+    .button-primary { border-color: var(--accent); color: var(--accent-ink); background: var(--accent); }
+    .button-primary:hover:not(:disabled) { border-color: #105749; color: #fff; background: #105749; }
+    .button:disabled { color: #8e9993; background: #f0f2ef; cursor: not-allowed; }
+    .button-text { min-height: 36px; padding-inline: 5px; border-color: transparent; color: #586861; background: transparent; }
+    .button-text:hover:not(:disabled) { border-color: transparent; color: var(--accent); background: transparent; }
+
+    .why-disabled { margin: 0 0 0 auto; color: #8a6a55; font-size: 11px; }
+    .source-card[data-status="verified"] .why-disabled { color: var(--good); }
+    .source-card[data-status="failed"] .why-disabled { color: var(--bad); }
+
+    .status-panel {
+      position: sticky;
+      top: 18px;
+      overflow: hidden;
+      border: 1px solid #ccd7cf;
+      border-radius: var(--radius);
+      background: var(--paper);
+    }
+
+    .status-top {
+      padding: 18px 18px 16px;
+      color: #e8f0e9;
+      background: #223831;
+    }
+
+    .status-top h2 { margin: 0 0 5px; font-size: 15px; font-weight: 630; }
+    .status-top p { margin: 0; color: #b8c9c0; font-size: 12px; line-height: 1.55; }
+
+    .status-body { padding: 17px 18px 18px; }
+
+    .current-phase {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      margin-bottom: 16px;
+      padding-bottom: 15px;
+      border-bottom: 1px solid #e3e8e3;
+    }
+
+    .phase-icon {
+      width: 33px;
+      height: 33px;
+      display: grid;
+      flex: 0 0 auto;
+      place-items: center;
+      border: 1px solid #e7c7ae;
+      border-radius: 8px;
+      color: #9b562d;
+      background: #f8eee6;
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .current-phase[data-phase="verified"] .phase-icon,
+    .current-phase[data-phase="ready"] .phase-icon { border-color: #b9d6c3; color: #28684a; background: #e7f2e9; }
+    .current-phase[data-phase="failed"] .phase-icon { border-color: #e3c0bb; color: #9c403a; background: #f8eae7; }
+    .phase-copy strong { display: block; margin-bottom: 3px; font-size: 13px; }
+    .phase-copy span { display: block; color: var(--muted); font-size: 11px; line-height: 1.4; }
+
+    .summary-list { display: grid; gap: 12px; margin: 0; }
+    .summary-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 12px; }
+    .summary-row dt { color: var(--muted); }
+    .summary-row dd { margin: 0; color: #34463e; font-weight: 600; text-align: right; }
+    .summary-row dd.is-waiting { color: var(--pending); }
+    .summary-row dd.is-good { color: var(--good); }
+    .summary-row dd.is-bad { color: var(--bad); }
+
+    .status-next {
+      margin-top: 17px;
+      padding: 12px;
+      border: 1px solid #ead2c0;
+      border-radius: 7px;
+      color: #744b35;
+      background: #faf2ea;
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    .status-next[data-tone="good"] { border-color: #bfdbc8; color: #305a40; background: #edf5ef; }
+    .status-next[data-tone="bad"] { border-color: #e7c4bf; color: #7b403a; background: #faeeeb; }
+    .status-next strong { display: block; margin-bottom: 3px; font-size: 12px; }
+
+    .status-action { width: 100%; margin-top: 13px; }
+
+    .safety-note {
+      display: flex;
+      gap: 9px;
+      margin-top: 14px;
+      padding: 12px;
+      border-top: 1px solid #e3e8e3;
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1.6;
+    }
+
+    .safety-note span:first-child { color: var(--accent); font-weight: 700; }
+
+    .toast {
+      position: fixed;
+      right: 24px;
+      bottom: 24px;
+      max-width: min(390px, calc(100vw - 32px));
+      padding: 13px 16px;
+      border: 1px solid #29453a;
+      border-radius: 8px;
+      color: #f0f8f2;
+      background: #203a31;
+      box-shadow: 0 8px 26px #17252324;
+      font-size: 13px;
+      line-height: 1.5;
+      opacity: 0;
+      transform: translateY(7px);
+      pointer-events: none;
+      transition: opacity 160ms ease, transform 160ms ease;
+    }
+
+    .toast.is-visible { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 900px) {
+      main { width: min(760px, calc(100% - 36px)); padding-top: 27px; }
+      .workspace { grid-template-columns: 1fr; }
+      .status-panel { position: static; grid-row: 1; }
+      .status-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, .9fr); gap: 0 18px; }
+      .current-phase { grid-column: 1 / -1; }
+      .status-next { margin-top: 0; }
+      .status-action { grid-column: 2; grid-row: 2; align-self: end; }
+      .safety-note { grid-column: 1 / -1; }
+    }
+
+    @media (max-width: 620px) {
+      .topbar { min-height: 58px; padding: 0 18px; }
+      .brand-caption, .topbar-meta > span:first-child { display: none; }
+      .topbar-meta { gap: 0; }
+      main { width: calc(100% - 28px); padding: 22px 0 40px; }
+      h1 { font-size: 27px; }
+      .lede { font-size: 13px; }
+      .workflow { grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 20px 0 14px; padding: 12px 9px; }
+      .step { justify-content: center; gap: 0; }
+      .step-label { position: absolute; top: 38px; left: 50%; width: 72px; padding: 0; color: inherit; background: transparent; font-size: 10px; text-align: center; transform: translateX(-50%); }
+      .step:not(:last-child)::after { top: 14px; left: calc(50% + 15px); right: calc(-50% + 15px); }
+      .step-number { width: 26px; height: 26px; font-size: 11px; }
+      .workflow { padding-bottom: 29px; }
+      .work-scope { grid-template-columns: 1fr; gap: 14px; padding: 16px; }
+      .work-title h2 { font-size: 20px; }
+      .episode-picker { justify-content: space-between; width: 100%; }
+      .episode { min-width: 40px; }
+      .section-heading { align-items: start; }
+      .source-content { padding: 14px 13px; }
+      .source-head { display: grid; gap: 9px; }
+      .state { justify-self: start; }
+      .source-facts { grid-template-columns: 1fr 1fr; row-gap: 10px; }
+      .source-facts .match-fact { grid-column: 1 / -1; }
+      .source-actions { align-items: stretch; }
+      .source-actions .button-primary { flex: 1; }
+      .why-disabled { width: 100%; margin: 0; }
+      .status-body { grid-template-columns: 1fr; }
+      .current-phase { grid-column: auto; }
+      .status-next { margin-top: 14px; }
+      .status-action { grid-column: auto; grid-row: auto; }
+      .safety-note { grid-column: auto; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#main" aria-label="片场操作台首页">
+      <span class="brand-mark" aria-hidden="true">映</span>
+      <span><span class="brand-name">片场</span><span class="brand-caption">Quark-VOD 影院</span></span>
+    </a>
+    <div class="topbar-meta">
+      <span>影院工作台 / 点播</span>
+      <span class="demo-badge">交互演示 · 合成数据</span>
+    </div>
+  </header>
+
+  <main id="main">
+    <section aria-labelledby="page-title">
+      <p class="eyebrow">影院 · 单集点播</p>
+      <h1 id="page-title">先核对文件，再开始点播</h1>
+      <p class="lede">搜索结果只是分享候选。下面会逐条检查分享是否可读、是否包含当前集；确认后才开放转存操作。</p>
+    </section>
+
+    <nav class="workflow" aria-label="点播流程">
+      <div class="step is-complete" data-step="1"><span class="step-number">✓</span><span class="step-label">作品与集数</span></div>
+      <div class="step is-active" data-step="2"><span class="step-number">2</span><span class="step-label">找到分享</span></div>
+      <div class="step" data-step="3"><span class="step-number">3</span><span class="step-label">验证文件</span></div>
+      <div class="step" data-step="4"><span class="step-number">4</span><span class="step-label">转存</span></div>
+      <div class="step" data-step="5"><span class="step-number">5</span><span class="step-label">播放</span></div>
+    </nav>
+
+    <div class="workspace">
+      <section class="primary-column" aria-label="当前作品与候选来源">
+        <section class="work-scope" aria-labelledby="work-title">
+          <div>
+            <div class="work-title"><h2 id="work-title">潮汐来信</h2></div>
+            <p class="work-meta">
+              <span class="meta-pill">合成剧集</span>
+              <span class="meta-pill">2025</span>
+              <span class="meta-pill">都市剧情</span>
+            </p>
+          </div>
+          <div class="episode-picker" role="group" aria-label="选择集数">
+            <span>第 1 季</span>
+            <button class="episode" type="button" aria-pressed="false" data-episode="1">01</button>
+            <button class="episode" type="button" aria-pressed="false" data-episode="2">02</button>
+            <button class="episode" type="button" aria-pressed="true" data-episode="3">03</button>
+            <button class="episode" type="button" aria-pressed="false" data-episode="4">04</button>
+          </div>
+        </section>
+
+        <div class="section-heading">
+          <div>
+            <h2>候选分享</h2>
+            <p>搜索命中 ≠ 文件已确认；每条来源单独检查。</p>
+          </div>
+          <span class="result-count">3 条候选</span>
+        </div>
+
+        <div class="source-list">
+          <article class="source-card" data-status="unchecked" data-source="harbor" aria-labelledby="source-harbor">
+            <span class="source-mark" aria-hidden="true"></span>
+            <div class="source-content">
+              <div class="source-head">
+                <div>
+                  <h3 id="source-harbor">潮汐来信 全 24 集 1080P 中文字幕</h3>
+                  <p class="source-subtitle">来自示例索引 · 最近收录 2 天前</p>
+                </div>
+                <span class="state" data-state-label>待验源</span>
+              </div>
+              <dl class="source-facts">
+                <div><dt>搜索判断</dt><dd>标题与作品相符</dd></div>
+                <div><dt>分享可读性</dt><dd data-readable>尚未检查</dd></div>
+                <div class="match-fact"><dt>第 03 集文件</dt><dd data-match>尚未确认</dd></div>
+              </dl>
+              <p class="source-detail" data-detail aria-live="polite"></p>
+              <div class="source-actions">
+                <button class="button verify-button" type="button" data-action="verify" data-outcome="verified">检查分享内容</button>
+                <button class="button button-primary save-button" type="button" data-action="save" disabled>点播此源</button>
+                <p class="why-disabled" data-why>先确认分享可读且包含第 03 集</p>
+              </div>
+            </div>
+          </article>
+
+          <article class="source-card" data-status="unchecked" data-source="mirror" aria-labelledby="source-mirror">
+            <span class="source-mark" aria-hidden="true"></span>
+            <div class="source-content">
+              <div class="source-head">
+                <div>
+                  <h3 id="source-mirror">潮汐来信 S01 4K 高码率</h3>
+                  <p class="source-subtitle">来自示例索引 · 多节点重复收录</p>
+                </div>
+                <span class="state" data-state-label>待验源</span>
+              </div>
+              <dl class="source-facts">
+                <div><dt>搜索判断</dt><dd>标题与作品相符</dd></div>
+                <div><dt>分享可读性</dt><dd data-readable>尚未检查</dd></div>
+                <div class="match-fact"><dt>第 03 集文件</dt><dd data-match>尚未确认</dd></div>
+              </dl>
+              <p class="source-detail" data-detail aria-live="polite"></p>
+              <div class="source-actions">
+                <button class="button verify-button" type="button" data-action="verify" data-outcome="unavailable">检查分享内容</button>
+                <button class="button button-primary save-button" type="button" data-action="save" disabled>点播此源</button>
+                <p class="why-disabled" data-why>先确认分享可读且包含第 03 集</p>
+              </div>
+            </div>
+          </article>
+
+          <article class="source-card" data-status="unchecked" data-source="pack" aria-labelledby="source-pack">
+            <span class="source-mark" aria-hidden="true"></span>
+            <div class="source-content">
+              <div class="source-head">
+                <div>
+                  <h3 id="source-pack">潮汐来信 第 01–02 集 1080P</h3>
+                  <p class="source-subtitle">来自示例索引 · 文件包内容待核对</p>
+                </div>
+                <span class="state" data-state-label>待验源</span>
+              </div>
+              <dl class="source-facts">
+                <div><dt>搜索判断</dt><dd>标题与作品相符</dd></div>
+                <div><dt>分享可读性</dt><dd data-readable>尚未检查</dd></div>
+                <div class="match-fact"><dt>第 03 集文件</dt><dd data-match>尚未确认</dd></div>
+              </dl>
+              <p class="source-detail" data-detail aria-live="polite"></p>
+              <div class="source-actions">
+                <button class="button verify-button" type="button" data-action="verify" data-outcome="wrong-episode">检查分享内容</button>
+                <button class="button button-primary save-button" type="button" data-action="save" disabled>点播此源</button>
+                <p class="why-disabled" data-why>先确认分享可读且包含第 03 集</p>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <aside class="status-panel" aria-labelledby="status-heading">
+        <div class="status-top">
+          <h2 id="status-heading">这次点播进行到哪一步</h2>
+          <p>流程状态只根据已完成的检查更新，不把搜索结果当作播放资源。</p>
+        </div>
+        <div class="status-body">
+          <div class="current-phase" data-phase="waiting">
+            <span class="phase-icon" aria-hidden="true" data-phase-icon>?</span>
+            <div class="phase-copy">
+              <strong data-phase-title>等待验源</strong>
+              <span data-phase-caption>已找到分享，尚未读取包内文件</span>
+            </div>
+          </div>
+          <dl class="summary-list">
+            <div class="summary-row"><dt>作品 / 集数</dt><dd>潮汐来信 · S01E03</dd></div>
+            <div class="summary-row"><dt>已检查来源</dt><dd data-checked-count>0 / 3</dd></div>
+            <div class="summary-row"><dt>可点播来源</dt><dd class="is-waiting" data-usable-count>0 条</dd></div>
+          </dl>
+          <div class="status-next" data-tone="pending" data-next>
+            <strong data-next-title>下一步：检查一条分享</strong>
+            <span data-next-copy>确认分享可读，并找到第 03 集的实际视频文件。</span>
+          </div>
+          <button class="button button-primary status-action" type="button" data-action="play" hidden>打开演示播放入口</button>
+          <div class="safety-note"><span aria-hidden="true">i</span><span>公开预览中的来源、错误和播放状态都是合成示例。按钮不会访问夸克或任何真实服务。</span></div>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <div class="toast" role="status" aria-live="polite" data-toast></div>
+
+  <script>
+    const cards = [...document.querySelectorAll('.source-card')];
+    const steps = [...document.querySelectorAll('.step')];
+    const checkedCount = document.querySelector('[data-checked-count]');
+    const usableCount = document.querySelector('[data-usable-count]');
+    const phase = document.querySelector('[data-phase]');
+    const nextBox = document.querySelector('[data-next]');
+    const saveButton = document.querySelector('[data-action="play"]');
+    const toast = document.querySelector('[data-toast]');
+    let activeStage = 2;
+    let currentSource = null;
+    let toastTimer = 0;
+    const inspected = new Map();
+
+    const outcomeCopy = {
+      verified: {
+        status: 'verified', label: '文件已匹配', readable: '可读取', match: '第 03 集已确认',
+        detail: '已在分享中找到「潮汐来信 S01E03 · 1080P.mkv」，作品与季集匹配。现在可以提交点播。',
+        phase: 'verified', icon: '✓', title: '目标文件已确认', caption: '匹配到潮汐来信 S01E03 · 1080P',
+        nextTone: 'good', nextTitle: '可以点播此源', nextCopy: '目标集已核对。演示按钮只会推进本地界面状态。',
+      },
+      unavailable: {
+        status: 'failed', label: '分享不可读', readable: '请求失败', match: '未读取到文件列表',
+        detail: '模拟结果：读取分享时返回 HTTP 404。没有提交保存请求，重新查找或检查分享链接后再试。',
+        phase: 'failed', icon: '!', title: '分享内容未能读取', caption: '没有进入转存阶段',
+        nextTone: 'bad', nextTitle: '换一个候选再检查', nextCopy: '此来源无法列出文件，系统没有发起转存。',
+      },
+      'wrong-episode': {
+        status: 'failed', label: '缺少目标集', readable: '可读取', match: '仅包含第 01–02 集',
+        detail: '分享可读，但文件列表里没有第 03 集。没有提交保存请求；请选择包含目标集的另一条分享。',
+        phase: 'failed', icon: '!', title: '这条分享不含目标集', caption: '可读取，但季集不匹配',
+        nextTone: 'bad', nextTitle: '请选择包含第 03 集的来源', nextCopy: '可读不等于匹配；不符合的来源不能点播。',
+      },
+    };
+
+    function announce(message) {
+      toast.textContent = message;
+      toast.classList.add('is-visible');
+      window.clearTimeout(toastTimer);
+      toastTimer = window.setTimeout(() => toast.classList.remove('is-visible'), 2800);
+    }
+
+    function setStage(stage) {
+      activeStage = Math.max(1, Math.min(5, stage));
+      for (const step of steps) {
+        const number = Number(step.dataset.step);
+        step.classList.toggle('is-complete', number < activeStage);
+        step.classList.toggle('is-active', number === activeStage);
+        const badge = step.querySelector('.step-number');
+        badge.textContent = number < activeStage ? '✓' : String(number);
+      }
+    }
+
+    function updateCounts() {
+      const checked = inspected.size;
+      const usable = [...inspected.values()].filter(result => result === 'verified').length;
+      checkedCount.textContent = `${checked} / ${cards.length}`;
+      usableCount.textContent = `${usable} 条`;
+      usableCount.className = usable ? 'is-good' : 'is-waiting';
+    }
+
+    function selectCard(card) {
+      currentSource = card;
+      const result = inspected.get(card.dataset.source);
+      if (result) applyOutcome(card, outcomeCopy[result], false);
+      else {
+        phase.dataset.phase = 'waiting';
+        document.querySelector('[data-phase-icon]').textContent = '?';
+        document.querySelector('[data-phase-title]').textContent = '等待验源';
+        document.querySelector('[data-phase-caption]').textContent = '已找到分享，尚未读取包内文件';
+        nextBox.dataset.tone = 'pending';
+        document.querySelector('[data-next-title]').textContent = '下一步：检查这条分享';
+        document.querySelector('[data-next-copy]').textContent = '确认分享可读，并找到第 03 集的实际视频文件。';
+        setStage(2);
+      }
+    }
+
+    function applyOutcome(card, outcome, announceResult = true) {
+      card.dataset.status = outcome.status;
+      card.querySelector('[data-state-label]').textContent = outcome.label;
+      card.querySelector('[data-readable]').textContent = outcome.readable;
+      card.querySelector('[data-match]').textContent = outcome.match;
+      card.querySelector('[data-detail]').textContent = outcome.detail;
+      const save = card.querySelector('[data-action="save"]');
+      const verify = card.querySelector('[data-action="verify"]');
+      const why = card.querySelector('[data-why]');
+      save.disabled = outcome.status !== 'verified';
+      verify.textContent = outcome.status === 'verified' ? '重新检查分享' : '再次检查';
+      why.textContent = outcome.status === 'verified'
+        ? '文件身份已确认，可以点播'
+        : outcome.status === 'failed' ? '此来源未通过核对，点播保持关闭' : '先确认分享可读且包含第 03 集';
+      phase.dataset.phase = outcome.phase;
+      document.querySelector('[data-phase-icon]').textContent = outcome.icon;
+      document.querySelector('[data-phase-title]').textContent = outcome.title;
+      document.querySelector('[data-phase-caption]').textContent = outcome.caption;
+      nextBox.dataset.tone = outcome.nextTone;
+      document.querySelector('[data-next-title]').textContent = outcome.nextTitle;
+      document.querySelector('[data-next-copy]').textContent = outcome.nextCopy;
+      document.querySelector('[data-action="play"]').hidden = outcome.status !== 'verified' || activeStage < 4;
+      setStage(outcome.status === 'verified' ? 3 : 2);
+      updateCounts();
+      if (announceResult) announce(outcome.label + '。当前演示不会发起真实请求。');
+    }
+
+    for (const card of cards) {
+      card.addEventListener('click', event => {
+        const button = event.target.closest('button');
+        if (!button) return;
+        selectCard(card);
+        if (button.dataset.action === 'verify') {
+          const result = button.dataset.outcome;
+          inspected.set(card.dataset.source, result);
+          applyOutcome(card, outcomeCopy[result]);
+        }
+        if (button.dataset.action === 'save' && !button.disabled) {
+          phase.dataset.phase = 'saving';
+          document.querySelector('[data-phase-icon]').textContent = '…';
+          document.querySelector('[data-phase-title]').textContent = '演示转存已提交';
+          document.querySelector('[data-phase-caption]').textContent = '本地状态模拟，不连接网盘';
+          nextBox.dataset.tone = 'good';
+          document.querySelector('[data-next-title]').textContent = '下一步：准备播放入口';
+          document.querySelector('[data-next-copy]').textContent = '演示已完成转存阶段。继续可查看就绪状态。';
+          setStage(4);
+          document.querySelector('[data-action="play"]').hidden = false;
+          document.querySelector('[data-action="play"]').textContent = '完成演示并打开入口';
+          announce('演示转存完成；真实云端没有任何变化。');
+        }
+      });
+    }
+
+    document.querySelector('[data-action="play"]').addEventListener('click', () => {
+      phase.dataset.phase = 'ready';
+      document.querySelector('[data-phase-icon]').textContent = '✓';
+      document.querySelector('[data-phase-title]').textContent = '播放入口已就绪';
+      document.querySelector('[data-phase-caption]').textContent = '这是模拟状态，没有实际媒体地址';
+      nextBox.dataset.tone = 'good';
+      document.querySelector('[data-next-title]').textContent = '演示流程已结束';
+      document.querySelector('[data-next-copy]').textContent = '真实系统还需要读取确认、STRM 发布和播放器验收。';
+      document.querySelector('[data-action="play"]').textContent = '演示完成';
+      document.querySelector('[data-action="play"]').disabled = true;
+      setStage(5);
+      announce('当前为静态原型，不会打开影片。');
+    });
+
+    document.querySelectorAll('.episode').forEach(button => {
+      button.addEventListener('click', () => {
+        document.querySelectorAll('.episode').forEach(item => item.setAttribute('aria-pressed', 'false'));
+        button.setAttribute('aria-pressed', 'true');
+        const number = button.dataset.episode;
+        document.querySelector('#work-title').textContent = '潮汐来信';
+        document.querySelector('.summary-row dd').textContent = `潮汐来信 · S01E${number.padStart(2, '0')}`;
+        if (number !== '3') announce(`已切换到第 ${number} 集；该页面展示的验源结果为合成演示。`);
+      });
+    });
+  </script>
+</body>
+</html>

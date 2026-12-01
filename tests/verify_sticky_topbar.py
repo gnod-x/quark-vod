@@ -16,10 +16,19 @@ def geometry(page):
     return page.evaluate("""() => {
         const header = document.querySelector('.topbar').getBoundingClientRect();
         const rail = document.querySelector('#workspaceRail').getBoundingClientRect();
-        const first = document.querySelector('#workbenchNav button').getBoundingClientRect();
+        const desktopNav = document.querySelector('.desktop-navigation');
+        const navigation = document.querySelector('#workbenchNav');
+        const first = navigation.querySelector('button').getBoundingClientRect();
+        const desktop = innerWidth > 900;
         return {
             scroll: scrollY, headerTop: header.top, headerBottom: header.bottom,
             railTop: rail.top, firstNavTop: first.top,
+            firstNavBottom: first.bottom,
+            desktopNavigationVisible: Boolean(desktopNav && getComputedStyle(desktopNav).display !== 'none'),
+            navigationInTopbar: Boolean(desktopNav && desktopNav.contains(navigation)),
+            navigationGroupCount: navigation.querySelectorAll('.rail-group').length,
+            railDisplay: getComputedStyle(document.querySelector('#workspaceRail')).display,
+            desktop,
             overflow: document.documentElement.scrollWidth > innerWidth + 1,
         };
     }""")
@@ -67,7 +76,16 @@ def main():
                         assert abs(state['headerTop']) < 1, (width, touch, theme, state)
                         assert not state['overflow'], (width, touch, theme, state)
                         if width > 900:
-                            assert state['firstNavTop'] >= state['headerBottom'] - 1, (width, touch, theme, state)
+                            assert state['desktopNavigationVisible'], (width, touch, theme, state)
+                            assert state['navigationInTopbar'], (width, touch, theme, state)
+                            assert state['navigationGroupCount'] == 5, (width, touch, theme, state)
+                            assert state['railDisplay'] == 'none', (width, touch, theme, state)
+                            assert state['firstNavTop'] >= state['headerTop'] - 1, (width, touch, theme, state)
+                            assert state['firstNavBottom'] <= state['headerBottom'] + 1, (width, touch, theme, state)
+                        else:
+                            assert not state['desktopNavigationVisible'], (width, touch, theme, state)
+                            assert state['navigationGroupCount'] == 5, (width, touch, theme, state)
+                            assert state['railDisplay'] != 'none', (width, touch, theme, state)
                         samples.append(state)
 
                     settle_scroll(page, 240)
@@ -110,7 +128,8 @@ def main():
     report = {
         'result': 'passed', 'cases': len(results), 'results': results,
         'page_errors': errors, 'unexpected_endpoints': unexpected,
-        'checks': ['header-visible-through-document-scroll', 'desktop-navigation-clear-of-header',
+        'checks': ['header-visible-through-document-scroll', 'desktop-navigation-contained-in-sticky-header',
+                   'five-group-navigation-switches-at-drawer-breakpoint',
                    'drawer-layer-focus-and-scroll-preserved', 'native-dialog-above-header',
                    'no-horizontal-overflow', 'no-browser-storage'],
     }

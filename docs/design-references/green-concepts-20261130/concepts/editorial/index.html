@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Quark-VOD 选片简报交互原型，合成数据预览" />
+  <title>选片简报 · Quark-VOD 原型</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="prototype-note"><span>ONE 合成预览</span><span>只展示交互概念 · 不连接真实网盘</span></div>
+  <header class="topbar">
+    <a class="wordmark" href="#top" aria-label="返回选片简报首页"><span class="wordmark-mark">Q</span><span>QUARK<br><i>VOD</i></span></a>
+    <nav class="primary-nav" aria-label="主导航">
+      <a class="active" href="#library">片库</a>
+      <a href="#brief">点播简报</a>
+      <a href="#history">任务记录</a>
+    </nav>
+    <div class="topbar-right"><button class="icon-button" id="themeToggle" type="button" aria-label="切换深色模式">◐</button><span class="avatar">D</span></div>
+  </header>
+
+  <main id="top">
+    <section class="intro" id="library">
+      <div>
+        <p class="section-label">电影与剧集 / 影院工作台</p>
+        <h1>选片简报<span class="period">。</span></h1>
+        <p class="lede">先确认作品，再确认文件。每个候选源都把“搜到”和“可点播”分开说清楚。</p>
+      </div>
+      <div class="intro-meta"><span class="live-dot"></span><span>搜索节点 4 / 4 在线</span><span class="rule"></span><span>最后同步 2 分钟前</span></div>
+    </section>
+
+    <section class="workspace" id="brief">
+      <aside class="work-rail" aria-label="作品范围">
+        <div class="rail-head"><span>当前作品</span><button class="plain-button" type="button">编辑</button></div>
+        <div class="work-card selected">
+          <div class="poster poster-love" aria-hidden="true"><span>爱<br />你</span></div>
+          <div class="work-copy"><strong>爱你</strong><span>2025 · 国产剧集</span><span class="muted">第一季 · 24 集</span></div>
+        </div>
+        <div class="work-switcher">
+          <div class="work-row"><span class="mini-poster mini-summer">夏</span><span><b>长安的荔枝</b><small>电影 · 未点播</small></span><span class="work-more">···</span></div>
+          <div class="work-row"><span class="mini-poster mini-blue">海</span><span><b>海天雄鹰</b><small>第一季 · 进行中</small></span><span class="work-more">···</span></div>
+        </div>
+        <button class="add-work" type="button"><span>+</span> 添加作品</button>
+        <div class="rail-foot"><span class="rail-mark"></span><span>本页只使用合成数据</span></div>
+      </aside>
+
+      <div class="brief-main">
+        <div class="brief-header">
+          <div><p class="section-label">正在处理</p><h2>爱你 <span class="year">2025</span></h2></div>
+          <div class="brief-actions"><button class="outline-button" type="button" id="refreshButton">重新查找</button><button class="solid-button" type="button" id="smartButton">智能择源</button></div>
+        </div>
+        <div class="scope-bar" aria-label="播放范围">
+          <div class="scope-item"><span class="scope-label">季</span><div class="pills" id="seasonPills"><button type="button" class="pill active">S01</button><button type="button" class="pill">S02</button></div></div>
+          <div class="scope-item"><span class="scope-label">集</span><div class="pills" id="episodePills"><button type="button" class="pill active">E01</button><button type="button" class="pill">E02</button><button type="button" class="pill">E03</button><button type="button" class="pill">E04</button><button type="button" class="pill muted-pill">全部</button></div></div>
+          <div class="scope-note"><span class="check-icon">✓</span> 已选择 1 集</div>
+        </div>
+
+        <div class="source-heading">
+          <div><h3>候选源 <span class="count">4</span></h3><p>搜索结果只是线索；点播前需要打开分享，确认文件和集数。</p></div>
+          <div class="legend" aria-label="候选源状态图例"><span><i class="legend-dot unverified"></i>未验源</span><span><i class="legend-dot verified"></i>已确认</span><span><i class="legend-dot mismatch"></i>不匹配</span></div>
+        </div>
+
+        <div class="source-grid" id="sourceGrid">
+          <article class="source-card" data-status="unverified" data-id="1">
+            <div class="source-top"><span class="source-index">01</span><span class="status-chip unverified-chip"><i></i> 未验源</span></div>
+            <h4>爱你.Love.You.S01.2025</h4><p class="source-sub">WEB-DL · 1080p · 24 集</p>
+            <div class="source-details"><span>夸克</span><span>8.6 GiB</span><span>刚刚</span></div>
+            <div class="source-actions"><button class="verify-button" type="button">检查文件</button><button class="source-play" type="button" disabled>立即点播</button></div>
+            <div class="source-message" role="status"></div>
+          </article>
+
+          <article class="source-card source-featured" data-status="verified" data-id="2">
+            <div class="source-top"><span class="source-index">02</span><span class="status-chip verified-chip"><i></i> 已确认</span></div>
+            <h4>爱你 S01 纯净版 / 4K</h4><p class="source-sub">WEB-DL · 2160p · 文件匹配 E01</p>
+            <div class="source-details"><span>夸克</span><span>18.2 GiB</span><span>已核验</span></div>
+            <div class="source-actions"><button class="verify-button" type="button">重新检查</button><button class="source-play primary-play" type="button">立即点播</button></div>
+            <div class="source-message" role="status"></div>
+          </article>
+
+          <article class="source-card" data-status="mismatch" data-id="3">
+            <div class="source-top"><span class="source-index">03</span><span class="status-chip mismatch-chip"><i></i> 不匹配</span></div>
+            <h4>爱你 2025 全集珍藏</h4><p class="source-sub">名称命中 · 分享内未找到 S01E01</p>
+            <div class="source-details"><span>夸克</span><span>22.4 GiB</span><span>检查过</span></div>
+            <div class="source-actions"><button class="verify-button" type="button">查看原因</button><button class="source-play" type="button" disabled>无法点播</button></div>
+            <div class="source-message" role="status">目录有文件，但季集与目标不符。</div>
+          </article>
+
+          <article class="source-card" data-status="failed" data-id="4">
+            <div class="source-top"><span class="source-index">04</span><span class="status-chip failed-chip"><i></i> 点播失败</span></div>
+            <h4>爱你 4K 高码收藏版</h4><p class="source-sub">上次尝试 · 源文件暂时不可读</p>
+            <div class="source-details"><span>夸克</span><span>—</span><span>18:32</span></div>
+            <div class="source-actions"><button class="verify-button" type="button">重新验源</button><button class="source-play" type="button" disabled>暂不可用</button></div>
+            <div class="source-message" role="status">未提交转存：源检查阶段没有确认文件。</div>
+          </article>
+        </div>
+
+        <div class="empty-hint" id="emptyHint"><span class="empty-mark">i</span><div><strong>为什么搜到却不能点播？</strong><p>公开搜索只确认“有分享链接”。只有状态变成“已确认”，才会提交转存。</p></div></div>
+      </div>
+    </section>
+
+    <section class="activity" id="history">
+      <div class="activity-head"><div><p class="section-label">最近活动</p><h2>任务记录</h2></div><button class="plain-button" type="button">查看全部</button></div>
+      <div class="timeline"><div class="timeline-item"><span class="timeline-dot error-dot"></span><div><strong>爱你 · S01E01</strong><p>源检查失败 · 未提交转存</p></div><time>18:32</time></div><div class="timeline-item"><span class="timeline-dot success-dot"></span><div><strong>各取所需 · S01E01</strong><p>已完成 · 播放入口已就绪</p></div><time>昨天</time></div><div class="timeline-item"><span class="timeline-dot neutral-dot"></span><div><strong>长安的荔枝</strong><p>已保存候选源，等待选择</p></div><time>周一</time></div></div>
+    </section>
+  </main>
+  <footer class="footer"><span>Quark-VOD / 选片简报原型</span><span>合成数据 · 2026</span></footer>
+  <script src="script.js"></script>
+</body>
+</html>

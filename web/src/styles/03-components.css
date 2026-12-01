@@ -7,7 +7,7 @@
 
   .btn-primary, .primary, .button, .button-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 550; }
   .btn-danger, .danger, .button-danger { color: var(--danger); border: 1px solid var(--danger); background: var(--bg-surface); }
-  .btn-secondary, .secondary, .button-secondary { background: var(--bg-surface); border-color: var(--line-strong); color: var(--ink); }
+  .btn-secondary, .secondary, .button-secondary { background: var(--bg-surface); border-color: var(--control-border); color: var(--ink); }
   .icon-button { width: 44px; min-width: 44px; padding: 8px; }
   @media (pointer: fine) and (min-width: 721px) {
     .icon-button { width: 36px; min-width: 36px; padding: 6px; }
@@ -38,7 +38,7 @@
   .pill, .chip, .run-state { display: inline-flex; align-items: center; gap: 6px; min-height: 24px;
     padding: 2px 8px; background: var(--bg-subtle); color: var(--ink-muted); border-radius: 4px; font-size: 12px; font-weight: 550; line-height: 1.4; white-space: nowrap; }
   .chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: 0 0 auto; }
-  button.pill, button.chip { min-height: 44px; padding: 6px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-control); background: var(--bg-surface); }
+  button.pill, button.chip { min-height: 44px; padding: 6px 12px; border: 1px solid var(--control-border); border-radius: var(--radius-control); background: var(--bg-surface); }
   button.chip::before { display: none; }
   .chip svg { width: 14px; height: 14px; flex: 0 0 auto; }
   .chip:has(svg)::before { display: none; }
@@ -66,7 +66,7 @@
     background: var(--accent-soft); color: var(--ink); overflow-wrap: anywhere; font-size: 13px; }
   .notice.warning { background: var(--warn-soft); border-color: var(--warn); }
   .notice.error { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
-  .notice.success { background: var(--good-soft); background: var(--good-soft); }
+  .notice.success { background: var(--good-soft); border-color: var(--good); color: var(--good); }
   .obi-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
     margin: 16px 0 20px; border: 1px solid var(--line); border-radius: var(--radius-surface); background: var(--bg-surface); overflow: hidden; }
   .obi-strip > div { padding: 12px 14px; min-width: 0; border-right: 1px solid var(--line); }
@@ -125,16 +125,16 @@
   details[open] > summary { margin-bottom: 12px; }
   .toast-region { position: fixed; bottom: 24px; right: 24px; z-index: 70; display: grid; gap: 8px; width: min(440px, calc(100% - 32px)); pointer-events: none; }
   .toast { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 8px 8px 16px;
-    border: 1px solid var(--line-strong); border-radius: var(--radius-surface); background: var(--bg-surface); color: var(--ink); pointer-events: auto;
-    box-shadow: var(--shadow-float); }
+    border: 1px solid var(--control-border); border-radius: var(--radius-surface); background: var(--bg-surface); color: var(--ink); pointer-events: auto;
+    box-shadow: none; }
   .toast.error { border-color: var(--danger); color: var(--danger); }
   .toast.success { border-color: var(--good); }
   .toast .icon-button { border-color: transparent; background: transparent; }
   dialog { width: min(500px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 0; margin: auto;
-    border: 1px solid var(--line-strong); border-radius: var(--radius-dialog); background: var(--bg-surface); color: var(--ink);
+    border: 0; border-radius: var(--radius-dialog); background: var(--bg-surface); color: var(--ink);
     box-shadow: var(--shadow-float); }
   dialog[open] { animation: dialog-in 180ms var(--ease-out); }
-  dialog::backdrop { background: rgb(15 23 42 / .55); }
+  dialog::backdrop { background: var(--backdrop); }
   .dialog-content { padding: 24px; }
   .dialog-content h2 { display: flex; gap: 10px; align-items: center; font-size: 16px; }
   .dialog-content h2 svg { width: 20px; height: 20px; color: var(--danger); }
@@ -144,17 +144,14 @@
   .dialog-details > div { display: grid; grid-template-columns: 96px 1fr; gap: 12px; padding: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
   @keyframes dialog-in { from { opacity: .3; transform: scale(.98); } to { opacity: 1; transform: scale(1); } }
   @media (hover: hover) and (pointer: fine) {
-    button:hover:not(:disabled), a.button:hover { border-color: var(--ink-subtle); background: var(--bg-subtle); }
+    button:where(:not(#workbenchNav button, .tabs button, .navigation-backdrop)):hover:not(:disabled),
+    a.button:hover { border-color: var(--ink-subtle); background: var(--bg-subtle); }
     .btn-primary:hover:not(:disabled), .primary:hover:not(:disabled), .button:not(.button-secondary):not(.button-danger):hover:not(:disabled),
     .button-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
     .btn-secondary:hover:not(:disabled), .secondary:hover:not(:disabled),
     .button-secondary:hover:not(:disabled) { border-color: var(--ink-subtle); background: var(--bg-subtle); color: var(--ink); }
     .btn-danger:hover:not(:disabled), .danger:hover:not(:disabled),
     .button-danger:hover:not(:disabled) { background: var(--danger-soft); border-color: var(--danger); }
-    .tabs button:hover:not(:disabled) { color: var(--ink); background: transparent; border-color: transparent; }
-    .tabs button[aria-current="page"]:hover:not(:disabled) { color: var(--accent); border-bottom-color: var(--accent); }
-    #workbenchNav button:hover { background: var(--bg-subtle); border-color: transparent; color: var(--ink); }
-    #workbenchNav button[aria-current="page"]:hover { background: var(--rail-active); color: #ffffff; }
     tbody tr:hover { background: var(--bg-subtle); }
   }
 }

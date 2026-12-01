@@ -115,7 +115,7 @@ export function ConnectScreen() {
 
   return <section id="connection" className="connect-panel" aria-labelledby="connectionTitle">
     <div className="connect-brand">
-      <span className="brand-mark"><Icon name="cinema" /></span>
+      <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>
       <span>Quark VOD 影视工作台</span>
     </div>
     <div className="connection-symbol"><Icon name="lock" /></div>
