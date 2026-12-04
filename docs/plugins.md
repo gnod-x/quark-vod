@@ -79,12 +79,14 @@ PanSou 应独立容器、限制 128 MiB，只暴露可信内部端点。示例 1
 Jar、JavaScript、Python Spider。当前内置适配器为：
 
 - `panwebshare`：PanWebShare 系搜索页/详情页解析，详情 ID 只接受该节点同源的规范相对路径。
-- `panwebshare_hj`：使用独立的 `a.hj-title` 搜索卡与 `div.hj-download-row` 详情行 selector，并提取详情行内所有锚点后筛出夸克候选；已有合成 fixture 和低频协议探测记录，但尚未完成真实站点身份/播放验收，必须保持关闭。
-- `dsl_html`：源码内审核的有限 HTML 规则运行时；当前只有合成 fixture 规则，暂时没有可用于真实来源的规则，因此管理 API 与 WebUI 不会把它显示为可选适配器。
+- `panwebshare_hj`：保留独立的 HJ 搜索卡与下载行解析，并兼容已审核的花卷模块卡结构；提取详情行内多个锚点后筛出夸克候选。示例中的两个 HJ 节点默认关闭，候选提取成功不代替作品身份、文件和播放验收。
+- `dsl_html`：源码内审核的有限 HTML 规则运行时。当前有一条真实站点规则 `huajuan_mx@1`，管理 API 与 WebUI 可列出该适配器及规则引用；内置规则不代表节点已经启用。
 - `cms_json`：type=1 CMS JSON，默认按 `wd/quick/extend/pg` 搜索，以 `vod_id` 调用详情；也可引用源码内审核的有限 JSON 字段路径规则。
 - `cms_xml`：type=0 RSS/XML CMS，默认按同一分页与详情协议抓取；拒绝 DTD/ENTITY 声明，也可引用源码内审核的有限 XML 字段路径规则。
 
-适配器共用 HTTP 连接、响应大小、截止时间和不跟随重定向限制。详情返回缺项、错 ID、
+适配器共用 HTTP 连接、响应大小、截止时间和不跟随重定向限制。`Spider.request` 统一使用
+公共请求模式：在合并客户端默认头与 CookieJar 后删除 Cookie、Authorization，发送时显式
+禁用客户端认证和重定向；上游 Set-Cookie 不会带到后续 Spider 请求。详情返回缺项、错 ID、
 坏行或挑战页会标记 partial，不会把不匹配详情的标题套到候选上。来源结果仍只是候选，
 会继续经过 Quark-VOD 的作品身份、季集和包内文件核验。
 
@@ -100,33 +102,51 @@ PanWebShare/PanWebShareHJ 目前实现首页分类、首页视频和分类分页
 `https://pan.quark.cn/s/<ASCII 分享码>[#pwd=四位字符]` 形式，拒绝额外路径、端口、query 和其他片段。
 `GET /api/admin/plugins` 的 `spider_capabilities` 逐适配器说明搜索、详情、首页、分类、
 本地索引搜索和候选播放接口；`play_resolution=false` 表示不打开分享页或解析媒体直链。
-只有源码规则显式标记为非 fixture 专用时，规则元数据才会出现在管理 API 和 WebUI。
+只有源码内 `tier=production` 的规则元数据会出现在管理 API 和 WebUI。
 
 管理台读取 `/api/admin/plugins` 返回的 `spiders` 与 `spider_rules` 只作为能力清单：
 规则清单公开 `name`、`version`、`adapter` 三个引用字段，不返回规则正文或内部摘要。
-因此没有经源码审核的 `dsl_html` 规则时，管理台不会提供该适配器选项；
-`panwebshare_hj` 作为独立适配器显示，仍需它自己的 fixture 和低频验证。
+当前清单包含 `huajuan_mx`、版本 `1`、适配器 `dsl_html`；`panwebshare_hj` 继续作为
+独立原生适配器显示。API 不接受新增规则、selector 或规则正文。
 
 `app/quark_vod/spider_dsl.py` 提供声明式解析原语：有限 CSS 子集、按容器分组提取 HTML 行标题与多个链接、JSON/XML 路径、固定 VOD 字段映射、同源相对 URL 模板和公开请求头白名单。规则可使用 GET，或发送
 受限 JSON POST：请求头只允许公开表示字段，body 是最多 32 个扁平标量字段、最多 16 KiB，
 模板变量仅有 `{keyword}`、`{page}`、`{id}`、`{tid}`，敏感凭据字段名会被拒绝；单次替换不会递归展开用户输入里的花括号。
+有限 `id_template` 只从审核过的固定同源详情路径提取标识符，不接受表达式或任意路径匹配。
+HTML 的 `all=true` 仅用于分享字段，每行最多选中 30 个节点、合计 16 KiB，超限报错而非
+静默截断；详情响应还必须与请求 ID 严格对齐，不能借用另一作品的标题或分享。
 Spider 配置与底层共享 HTTP 入口都会拒绝 `pan.quark.cn` 分享域作为请求目标。
-它不执行表达式或脚本，
-不支持 Cookie/Authorization；不会把 `xiaosa.json` 的专用 `csp_*` 规则自动导入或映射为启用节点。
+它不执行表达式或脚本，不支持 Cookie/Authorization；不会把 `xiaosa.json` 的专用
+`csp_*` 规则自动导入或映射为启用节点。
 `app/quark_vod/spider_registry.py` 只接受源码内的
-`name/version/adapter/rule` 声明，在加载时校验 adapter 专属 selector/path、DSL schema、
-版本和规则大小，再保存规范化摘要；解析时按精确版本返回独立副本。HTML、JSON 与 XML
+`name/version/adapter/rule` 及分级、审核 origin 声明，在加载时校验 adapter 专属 selector/path、
+DSL schema、版本和规则大小，再保存包含分级与 origin 的规范化摘要；解析时按精确版本返回
+独立副本。HTML、JSON 与 XML
 规则分别由 `dsl_html`、`cms_json` 与 `cms_xml` 执行；文档规则声明 `search/detail.path`、
 固定 VOD 字段路径映射、相对 URL 模板及可选页数/partial 路径。当前清单中的
 `fixture_cards@1`、`fixture_json_cards@1`、`fixture_json_post_cards@1` 和
-`fixture_xml_cards@1` 只用于合成 fixture，
-不对应已启用的真实来源。注册表没有文件、网络、
-管理 API 或搜索配置加载入口。新增站点规则必须先提交合成 fixture，
-完成审核后再作为源码定义加入；搜索 JSON 不能注入规则正文或选择未知 rule。
+`fixture_xml_cards@1` 均属于 `fixture_only`，只用于合成 fixture，不暴露给管理 API/WebUI，
+也不能写入持久配置，即使节点禁用或使用 `.invalid` 地址也不例外；仅离线合成快照可使用它们。
+真实规则 `huajuan_mx@1` 属于 `production`，固定绑定 `https://www.huanjuanwp.shop`，
+其它 origin 在配置校验和运行前都会拒绝。配置只能通过 `spider_rule` 与
+`spider_rule_version` 引用这类源码白名单规则，不能覆盖 selector、origin 或请求模板。
+注册表没有文件、网络、管理 API 或搜索配置注入入口。新增真实规则必须有独立脱敏合成
+fixture、安全回归和严格低频搜索加首条详情的真实证据，完成源码审核后才能加入。
+
+本轮花卷原生解析以《爱你》获得 16 条搜索行、首条详情 1 个规范夸克候选；该已通站点
+以唯一补测词《庆余年》验证 `huajuan_mx@1`，获得 3 条搜索行，首条详情 ID 对齐率 1.0、
+2 个规范候选。该结果只证明公开协议与候选提取；作品身份、文件可用性和播放仍待独立核验。
+其它候选未达到新增真实 DSL 的门槛，本轮没有凑出额外生产规则；2–3 条真实 DSL 的阶段目标
+尚未达到。
 
 候选配置模板 [`spider-cms-catalog.example.json`](../examples/spider-cms-catalog.example.json)
 和 [`spider-panwebshare-catalog.example.json`](../examples/spider-panwebshare-catalog.example.json)
-均默认关闭，避免未经核验的节点自动请求；PanWebShare 模板当前列出 14 个 HTTPS 候选（12 个 `panwebshare`、2 个 `panwebshare_hj`）。当前本地 `xiaosa.json` 快照有 116 个条目，其中 6 个 type=1、110 个 type=3；PanWebShare 家族包含 7 个 `csp_PanWebShare` 和 1 个 `csp_PanWebShareHJ` 站点。type=3 条目多数使用专用 `csp_*`，不能仅凭 `api/ext` 自动转换成 Spider。新增某站前须为它
+均默认关闭，避免未经核验的节点自动请求；PanWebShare 模板当前列出 19 个 HTTPS 审查候选
+（17 个 `panwebshare`、2 个 `panwebshare_hj`），清单包含失败或待核验项，不是可靠性排名。
+[`spider-dsl-catalog.example.json`](../examples/spider-dsl-catalog.example.json) 仅列出默认关闭的
+花卷 DSL 节点。当前本地 `xiaosa.json` 快照有 115 个条目（109 个 type=3、6 个 type=1）；PanWebShare 家族包含 6 个
+`csp_PanWebShare` 和 1 个 `csp_PanWebShareHJ`，没有八零条目；示例中的八零候选来自历史
+独立审查。type=3 条目多数使用专用 `csp_*`，不能仅凭 `api/ext` 自动转换成 Spider。新增某站前须为它
 实现并验证具名适配器。6 个标准 CMS JSON API 可用 `cms_json` 搜索，但搜索有返回不代表
 详情包含夸克分享；逐站测速并核实候选后再启用。旧 `fongmi` provider 仍为 type=1 JSON
 兼容入口，现有配置可继续使用。
@@ -134,13 +154,19 @@ Spider 配置与底层共享 HTTP 入口都会拒绝 `pan.quark.cn` 分享域作
 ## 并发、截止时间、健康度与缓存
 
 HTTP 使用按 origin 隔离 CookieJar 的持久 httpx.Client，最多 64 origin，
-每 origin 最多 4 个 Keep-Alive 连接、全局 24 HTTP 槽。单响应最多 2 MiB，
+每 origin 最多 4 个 Keep-Alive 连接、全局 24 HTTP 槽。旧非 Spider provider 保留原池行为；
+Spider 公共请求在发送前移除凭据并禁用客户端认证，仍复用同一连接和 HTTP 槽。
+原生 PanWebShare 的首页、分类、搜索和详情遇到挑战标记即停止，即使响应夹带有效卡片或分享链接，也不继续解析、记入本地索引或请求详情。
+单响应最多 2 MiB，
 连接/读取/总读取均有预算，不跟随任何跳转或自动解浏览器挑战。301/302/303/307/308
 保留原始 http_status 与 redirect=true，绝不请求 Location 或回传其内容。TG 多频道报告
 还保留 http_status_counts，混合成功/失败不会将已见 302 抹成 0。0 只代表没有可用状态，
 不代表已经证明上游未响应。
 
-矩阵最多 2 组同时搜索，每组 5 节点；直接调用矩阵默认硬上限 22 秒。
+矩阵最多 2 组同时搜索，每组默认及硬上限均为 5 节点；直接调用矩阵默认硬上限 22 秒。
+派发按 `pansou`、`spider`、`html`、`tg_web`、`json`、`fongmi` 及扩展 provider 轮询，
+同一 provider 内保留配置顺序。配置末尾的首个 Spider 能在首轮获得名额，不会被前面
+同一 provider 的多条旧节点占满首批槽。
 高层调用传入共享绝对截止，取得搜索槽前的排队时间也计入预算，不在排队后重新计时。
 槽等待最多 2 秒且不超过剩余预算；失败保留每个未执行节点的 SearchCapacity 或
 SearchDeadline 诊断，不能当作成功空结果。
@@ -162,7 +188,13 @@ Unicode/独立 ASCII 罗马数字、年份以及调用方传入的多语别名�
 首批并发前 2 词，每词最多 6.5 秒；不足才补剩余词，每词最多 7 秒、两路。
 所有阶段共享默认 7.5 秒整轮预算：查询、排队与补召回不会各自获得新一轮时间。
 这以潜在 partial 和候选覆盖下降换取前台延迟边界，不代表 95% 召回或完整来源复核。
-至少 5 个高身份相关候选且含 4K 时可早停，已有实质节点故障仍保留 partial。
+至少 5 个标题得分 ≥85 的候选且其中有匹配标题标注 4K，才满足候选阈值。
+当启用了至少两个独立节点且仍有节点排队或在途时，还要求匹配候选来自至少两个不同
+节点 ID；同 provider 的不同节点可分别计数，重复查询与 `daily_hot` 不增加来源数。
+只有一个符合分类的启用节点，或其他节点已经全部完成时，保留单源终止能力。
+候选合并保留内部 `source_names` 标题到节点证据，某节点的高分标题不能给另一节点的
+无关标题记分，也不能借用无关标题的 4K 标签。矩阵与外层查询聚合都设门禁；deadline
+仍可截断等待，预算耗尽后不会改记为 sufficient 早停，已有实质节点故障仍保留 partial。
 
 需要更完整复核时，Python 调用方显式使用
 search_report(title, ..., deadline_seconds=22)。deadline_seconds 接受 0.05～22 的有限
@@ -180,19 +212,31 @@ SearchDeadline/ProviderTimeout 节点诊断，budget_seconds 是请求的整轮�
 trusted_initial_alias 使用 pypinyin，只在候选明确年份与唯一 SxxExx 同时吻合时
 提供拼音首字母辅助。缩写不能放宽年份、季集或异名冲突，最终仍须转存身份核验。
 
-分享按 canonical URL 合并，保留标题、来源和提取码，返回前过滤 dead_sources。
+分享按 canonical URL 合并，保留标题、来源、标题来源对应和提取码，返回前过滤 dead_sources。
 内存 128 项真 LRU（命中移动到末尾），磁盘原子写入。键隔离配置、分类、分页、
 limit、截止预算和早停模式。非空且非 partial 缓存 1800 秒，空或 partial 45 秒。
 显式大于默认快搜预算的高层调用会读取但绕过 partial 缓存并重新请求来源；
 不会让快搜短预算的 partial 阻止 22 秒深搜复核。完整缓存仍可复用。
 达到页数或候选上限会统一视为 partial 并缩短 TTL；degraded 单独不缩短 TTL；
-配置错误即使命中缓存也标 partial。
+配置错误即使命中缓存也标 partial。内部缓存格式为 8，旧格式 7 的单源早停缓存失效，
+不会遮蔽本轮来源多样性修复。
 
 节点报告只保留 node/provider、pages/details/errors/candidates/result_state/seconds、
 truncated/partial/degraded、http_status/redirect/http_status_counts/rate_limited 等安全字段，不返回上游 URL、
 异常正文或任意自定义插件字段。`result_state` 为 `found`、`not_found`、`partial` 或
 `unavailable`，用来区分本节点完整空结果、部分结果与请求未完成；提前停止时尚未启动的节点标为
 `skipped`。这些状态只描述本轮与本节点，不代表全网结论。整组新增 degraded_nodes 和 early_stopped。
+
+## 逐站低频 canary
+
+`tools/spider_canary.py` 只读取显式传入的关闭状态 HTTPS 候选目录，支持原生适配器及
+源码内已审核的 `production` DSL 引用，不加载生产搜索配置或远程规则。每站最多一页搜索，
+必要时只请求首条安全详情；站点之间及搜索到详情之间每次请求至少间隔 3 秒，严格串行，
+0 重试、0 跟随重定向，遇 429、任何 3xx、挑战页、超时或断连立即停止该站。
+低频休眠与单站网络 deadline 分离：休眠计入审计墙钟耗时，但不挤占最多 14 秒的单站
+网络预算；单请求仍受节点 timeout 约束且最多 7 秒。报告分别记录网络与 pacing 耗时。
+不访问夸克、不登录、不云写，不记录完整分享 URL、口令或凭据；HTTP 200 和候选数量
+不代替文件可用性。各站实测及淘汰原因见[站点台账](spider-site-catalog.md)。
 
 ## 管理与可信 Python 插件
 
@@ -231,12 +275,20 @@ point 发现或热加载。夸克分享解析、官方目录核验、转存任�
 
 ## 验证
 
-分别运行 python -I tests/test_search_plugins.py、tests/test_search_evolution.py、
-tests/test_search_quality.py，再执行 make test 和 python -m build。
+分别运行 `tests/test_search_plugins.py`、`tests/test_search_evolution.py`、
+`tests/test_search_scheduling.py`、`tests/test_search_quality.py`、`tests/test_spider_dsl.py`、
+`tests/test_search_spiders.py`、`tests/test_spider_public_transport.py` 和
+`tests/test_spider_canary.py`，再按 Makefile 独立子进程执行完整 `make test-offline`。
+包改动还需 wheel/sdist 非 editable 安装和受限容器门禁；各门禁的最终状态见 Phase C 报告，
+不能用旧版本包证据代替本轮源码验收。
 专项使用 loopback HTTP、临时状态和合成分享，不触及真实账号或 AI，覆盖 TG/PanSou
-协议与密码、HTTP连接/Cookie复用、软拦截、非夸克忽略、熔断半开、插件硬截止、
+协议与密码、旧 provider 的 HTTP/Cookie 复用及 Spider 凭据隔离、软拦截、非夸克忽略、熔断半开、插件硬截止、
 搜索槽释放与排队预算、多变体共享截止/保留候选、显式深搜与参数验证、全部内置 provider
-的重定向状态与不跟随跳转、LRU、并发早停、S00 和强证据缩写。
+的重定向状态与不跟随跳转、LRU、来源多样性早停、5 槽公平派发、S00 和强证据缩写。
+
+Phase A 的 `3.6.4` 已公开发布并部署；Phase C 只修改待审源码与关闭状态示例，现役
+9/9 节点及唯一 Spider 配置保持本轮进入时的状态。本阶段不提交、不推送、不升版、
+不部署或重启服务；监督审阅后才进入 Phase D 的 `3.6.5` 发布部署。
 
 真实 30 作品召回率、P95 耗时、外挂字幕落盘和生产 TG/PanSou 连通需另行实测，
 不能用合成测试代替。实际搜索不达目标时应报告实测值。

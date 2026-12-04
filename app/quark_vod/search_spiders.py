@@ -349,9 +349,9 @@ class Spider:
         if remaining <= .02:
             raise TimeoutError("Spider deadline")
         if method == "GET" and not safe_headers:
-            return _http_request(target, remaining)
+            return _http_request(target, remaining, public=True)
         return _http_request(target, remaining, method=method,
-                             json_body=json_body, headers=safe_headers or None)
+                             json_body=json_body, headers=safe_headers or None, public=True)
 
     def request_rule(self, section, *, keyword="", page=1, id="", tid=""):
         from .spider_dsl import render_json_body, render_url
@@ -457,9 +457,9 @@ class PanWebShareSpider(Spider):
         if not isinstance(filter, bool):
             raise ValueError("invalid Spider home filter flag")
         body = self.request("/")
-        classes = _pan_category_rows(body)
-        if _soft_block(body) and not classes:
+        if _soft_block(body):
             raise ProviderRateLimited("upstream challenge", http_status=200)
+        classes = _pan_category_rows(body)
         return SpiderHome(classes=classes)
 
     def homeVideoContent(self):
@@ -467,10 +467,10 @@ class PanWebShareSpider(Spider):
         from .panshare_matrix import ProviderRateLimited, _soft_block
 
         body = self.request("/")
+        if _soft_block(body):
+            raise ProviderRateLimited("upstream challenge", http_status=200)
         rows = _pan_video_rows(body)
         self._remember(rows)
-        if _soft_block(body) and not rows:
-            raise ProviderRateLimited("upstream challenge", http_status=200)
         return SpiderPage(rows=rows, page=1, page_count=1)
 
     def categoryContent(self, tid, page, filter=None, extend=None):
@@ -498,13 +498,13 @@ class PanWebShareSpider(Spider):
         if not current:
             return SpiderPage([], page=page_number, page_count=page_number)
         body = self.request(current)
+        if _soft_block(body):
+            raise ProviderRateLimited("upstream challenge", http_status=200)
         rows = _pan_video_rows(body)
         self._remember(rows)
         self._category_next_url = _pan_category_next(body, current, self.base)
         if page_number > 1:
             self._category_next_page_number += 1
-        if _soft_block(body) and not rows:
-            raise ProviderRateLimited("upstream challenge", http_status=200)
         return SpiderPage(rows=rows, page=page_number,
                           page_count=page_number + 1 if self._category_next_url else page_number)
 
@@ -523,10 +523,10 @@ class PanWebShareSpider(Spider):
         if not current:
             return SpiderPage([], page=page_number, page_count=page_number)
         body = self.request(current)
+        if _soft_block(body):
+            raise ProviderRateLimited("upstream challenge", http_status=200)
         cards = _pan_video_rows(body)
         paths = [row["vod_id"] for row in cards] or detail_paths(body)
-        if _soft_block(body) and not paths:
-            raise ProviderRateLimited("upstream challenge", http_status=200)
         self.next_url = next_page(body, current, self.base)
         if page_number > 1:
             self._next_page_number += 1
@@ -545,10 +545,10 @@ class PanWebShareSpider(Spider):
         from .panshare_matrix import (ProviderRateLimited, _soft_block,
                                       extract_quark_links_and_pwd, parse_download_rows)
 
+        if _soft_block(body):
+            raise ProviderRateLimited("upstream challenge", http_status=200)
         rows = parse_download_rows(body)
         links = extract_quark_links_and_pwd(body)
-        if _soft_block(body) and not links:
-            raise ProviderRateLimited("upstream challenge", http_status=200)
         if not rows:
             title_match = re.search(r"<title[^>]*>(.*?)</title>", body, re.S | re.I)
             title = " ".join(re.sub(r"<[^>]+>", "", title_match.group(1)).split()) if title_match else ""
@@ -606,7 +606,7 @@ class PanWebShareHJSpider(PanWebShareSpider):
 
     def searchContent(self, keyword, quick, page):
         from .panshare_matrix import ProviderRateLimited, _soft_block, next_page
-        from .spider_dsl import select_html
+        from .spider_dsl import extract_html_rows, select_html
 
         keyword, quick, page_number = _validate_search_inputs(keyword, quick, page)
         if page_number == 1:
@@ -624,7 +624,16 @@ class PanWebShareHJSpider(PanWebShareSpider):
         paths = select_html(body, "a.hj-title", "href", limit=100)
         titles = select_html(body, "a.hj-title", "text", limit=100)
         if not paths:
-            cards = _pan_video_rows(body)
+            # MX cards separate poster notes from the actual title anchor.
+            # Scope extraction to each card so navigation/empty posters cannot
+            # consume the generic anchor limit or supply an update-note title.
+            cards = extract_html_rows(body, "div.module-card-item", {
+                "vod_id": {"selector": "div.module-card-item-title a",
+                           "extract": "attr", "attr": "href"},
+                "vod_name": {"selector": "div.module-card-item-title a"},
+            }, limit=100)
+            cards = [row for row in cards if self._DETAIL_PATH.fullmatch(row["vod_id"])
+                     and row["vod_name"].strip()] or _pan_video_rows(body)
             paths = [row["vod_id"] for row in cards]
             titles = [row.get("vod_name", "") for row in cards]
         rows = []
@@ -632,7 +641,7 @@ class PanWebShareHJSpider(PanWebShareSpider):
             if not isinstance(path, str) or not self._DETAIL_PATH.fullmatch(path):
                 continue
             rows.append({"vod_id": path, "vod_name": " ".join(title.split())[:1000]})
-        if _soft_block(body) and not rows:
+        if _soft_block(body):
             raise ProviderRateLimited("upstream challenge", http_status=200)
         self.next_url = next_page(body, current, self.base)
         if page_number > 1:
@@ -732,11 +741,12 @@ class DslHtmlSpider(Spider):
             node.get("spider_rule", ""),
             node.get("spider_rule_version"),
             adapter="dsl_html",
+            base=node["base"],
         )
 
     def searchContent(self, keyword, quick, page):
         from .panshare_matrix import ProviderRateLimited, _soft_block
-        from .spider_dsl import extract_html_rows, select_html
+        from .spider_dsl import extract_html_rows, extract_url_identifier, select_html
 
         keyword, quick, page_number = _validate_search_inputs(keyword, quick, page)
         search_rule = self.rule["search"]
@@ -751,6 +761,13 @@ class DslHtmlSpider(Spider):
         malformed = 0
         for row in rows:
             identifier = row.get("vod_id", "").strip()
+            if search_rule.get("id_template"):
+                try:
+                    identifier = extract_url_identifier(
+                        identifier, search_rule["id_template"], self.base)
+                except ValueError:
+                    malformed += 1
+                    continue
             name = " ".join(row.get("vod_name", "").split())[:1000]
             if (not identifier or len(identifier) > 128 or
                     not re.fullmatch(r"[A-Za-z0-9_.:-]+", identifier) or ".." in identifier or
@@ -792,7 +809,10 @@ class DslHtmlSpider(Spider):
                 results.append({"vod_id": detail_id, "vod_name": title,
                                 "vod_play_url": "\n".join(dict.fromkeys(links)),
                                 "_spider_titles": [title] if title else []})
-        return results
+        aligned, errors = _align_detail_rows([identifier], results)
+        if errors:
+            raise ValueError("invalid Spider detail identity")
+        return aligned
 
     def detailContent(self, ids):
         from .panshare_matrix import ProviderRateLimited, _error_status, _start_task
@@ -849,6 +869,7 @@ class _DocumentRuleSpider(Spider):
             _, self.rule = get_rule(
                 node["spider_rule"], node.get("spider_rule_version"),
                 adapter=self.rule_adapter,
+                base=node["base"],
             )
 
     def _rule_search(self, keyword, page):
@@ -898,7 +919,10 @@ class _DocumentRuleSpider(Spider):
         )
         if malformed:
             raise ValueError("invalid Spider detail rows")
-        return rows
+        aligned, errors = _align_detail_rows([identifier], rows)
+        if errors:
+            raise ValueError("invalid Spider detail identity")
+        return aligned
 
     def _rule_details(self, ids):
         from .panshare_matrix import ProviderRateLimited, _error_status

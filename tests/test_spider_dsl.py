@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from quark_vod.spider_dsl import (
     RuleError,
     extract_html_fields,
+    extract_html_rows,
+    extract_url_identifier,
     render_json_body,
     render_url,
     select_html,
@@ -91,6 +93,140 @@ class SpiderDslTests(unittest.TestCase):
             with self.subTest(template=template):
                 with self.assertRaises(RuleError):
                     render_url(template, keyword="ok", id="../bad")
+
+    def test_identifier_template_extracts_literal_same_origin_paths(self):
+        base = "https://reviewed.example"
+        template = "/index.php/vod/detail/id/{id}.html"
+        for identifier in ("42", "item-A_9", "season.1:episode-2"):
+            path = template.replace("{id}", identifier)
+            self.assertEqual(extract_url_identifier(path, template, base), identifier)
+            self.assertEqual(extract_url_identifier(base + path, template, base), identifier)
+        self.assertEqual(extract_url_identifier(
+            "/detail/item/42/view", "/detail/item/{id}/view", base), "42")
+        self.assertEqual(extract_url_identifier(
+            "https://REVIEWED.example/item-42", "/item-{id}", base), "42")
+
+    def test_identifier_templates_reject_dynamic_or_ambiguous_extraction(self):
+        _, fixture = get_rule("fixture_cards", 1)
+        invalid_templates = (
+            "/detail/no-variable", "/detail/{id}/{id}", "/detail/{keyword}",
+            "/detail/{id.__class__}", "/detail/{id!r}", "/detail/{{id}}",
+            "/detail/{id}?page=1", "/detail/{id}#section", "/detail/{id}?",
+            "https://reviewed.example/detail/{id}", "//reviewed.example/{id}",
+            "/detail/../{id}", "/detail/./{id}", "/detail/%2e%2e/{id}",
+            "/detail/{id}.*", "/detail/(item-{id})", "/detail//{id}",
+            "/detail/\\{id}", "/detail/{other}-{id}",
+        )
+        for template in invalid_templates:
+            with self.subTest(template=template):
+                with self.assertRaises(RuleError):
+                    extract_url_identifier("/detail/42", template, "https://reviewed.example")
+                with self.assertRaises(RuleError):
+                    validate_rule({**fixture, "search": {
+                        **fixture["search"], "id_template": template}})
+        self.assertEqual(validate_rule({**fixture, "search": {
+            **fixture["search"], "id_template": "/detail/{id}.html"}})
+            ["search"]["id_template"], "/detail/{id}.html")
+
+    def test_identifier_links_reject_cross_origin_encoding_traversal_and_extra_data(self):
+        template = "/detail/{id}.html"
+        base = "https://reviewed.example"
+        for value in (
+            None, True, "detail/42.html", "//reviewed.example/detail/42.html",
+            "http://reviewed.example/detail/42.html",
+            "https://outside.example/detail/42.html",
+            "https://reviewed.example:443/detail/42.html",
+            "https://user:pass@reviewed.example/detail/42.html",
+            "/detail/42.html?", "/detail/42.html#", "/detail/42.html?q=1",
+            "/detail/42.html#section", "/detail/%34%32.html",
+            "/detail/../42.html", "/detail/42/../43.html", "/detail//42.html",
+            "/detail/%2e%2e.html", "/detail/4..2.html", "/detail/42.html/extra",
+            "/other/42.html", "/detail/.html", "/detail/42\n.html",
+            "/detail/42 .html", "/detail/42\\.html", "/detail/42\x7f.html",
+            "/detail/" + "a" * 129 + ".html", "/detail/影视.html",
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(RuleError):
+                    extract_url_identifier(value, template, base)
+        for invalid_base in ("http://reviewed.example", "https://reviewed.example:443",
+                             "https://user:pass@reviewed.example", "https://pan.quark.cn",
+                             "https://reviewed.example?", "https://reviewed.example#"):
+            with self.subTest(base=invalid_base):
+                with self.assertRaises(RuleError):
+                    extract_url_identifier("/detail/42.html", template, invalid_base)
+
+    def test_html_all_mapping_collects_row_scoped_values_and_preserves_default_first(self):
+        html = (
+            '<div class="record"><span class="item-id">1</span>'
+            '<a class="share" href="https://pan.quark.cn/s/syntheticA">A</a>'
+            '<a class="share" href="https://pan.quark.cn/s/syntheticB">B</a></div>'
+            '<div class="record"><span class="item-id">2</span>'
+            '<a class="share" href="https://pan.quark.cn/s/syntheticC">C</a></div>')
+        mapping = {"vod_id": {"selector": "span.item-id"},
+                   "vod_play_url": {"selector": "a.share", "extract": "attr", "attr": "href"}}
+        self.assertEqual(extract_html_rows(html, "div.record", mapping)[0]["vod_play_url"],
+                         "https://pan.quark.cn/s/syntheticA")
+        all_mapping = {**mapping, "vod_play_url": {**mapping["vod_play_url"], "all": True}}
+        rows = extract_html_rows(html, "div.record", all_mapping)
+        self.assertEqual(rows[0]["vod_play_url"],
+                         "https://pan.quark.cn/s/syntheticA\nhttps://pan.quark.cn/s/syntheticB")
+        self.assertEqual(rows[1]["vod_play_url"], "https://pan.quark.cn/s/syntheticC")
+        self.assertEqual(extract_html_rows('<div class="record"></div>', "div.record", all_mapping),
+                         [{"vod_id": "", "vod_play_url": ""}])
+        self.assertEqual(extract_html_fields('<a>A</a><a>B</a>', {
+            "vod_play_url": {"selector": "a", "all": True}}), [{"vod_play_url": "A\nB"}])
+
+    def test_html_all_mapping_is_only_explicit_true_for_play_urls(self):
+        _, fixture = get_rule("fixture_cards", 1)
+        for mapping in (
+            {"vod_id": {"selector": "a", "all": True}},
+            {"vod_name": {"selector": "a", "all": True}},
+            *({"vod_play_url": {"selector": "a", "all": value}}
+              for value in (False, 1, "true", None, [])),
+        ):
+            with self.subTest(mapping=mapping):
+                with self.assertRaises(RuleError):
+                    extract_html_rows('<div><a>A</a></div>', "div", mapping)
+                with self.assertRaises(RuleError):
+                    extract_html_fields('<a>A</a>', mapping)
+                with self.assertRaises(RuleError):
+                    validate_rule({**fixture, "detail": {
+                        **fixture["detail"], "fields": mapping}})
+
+    def test_html_all_mapping_rejects_node_and_byte_overflow_without_truncation(self):
+        mapping = {"vod_play_url": {
+            "selector": "a.share", "extract": "attr", "attr": "href", "all": True}}
+        thirty = '<a class="share" href="synthetic"></a>' * 30
+        self.assertEqual(len(extract_html_rows('<div>' + thirty + '</div>', "div", mapping)
+                             [0]["vod_play_url"].splitlines()), 30)
+        for content in (
+            thirty + '<a class="share" href="overflow"></a>',
+            '<a class="share" href="' + 'a' * (16 * 1024 + 1) + '"></a>',
+            '<a class="share" href="' + '界' * (16 * 1024 // 3 + 1) + '"></a>',
+            '<a class="share" href="' + 'a' * (16 * 1024) + '"></a><a class="share"></a>',
+        ):
+            with self.subTest(length=len(content)):
+                with self.assertRaises(RuleError):
+                    extract_html_rows('<div>' + content + '</div>', "div", mapping)
+                with self.assertRaises(RuleError):
+                    extract_html_fields(content, mapping)
+        exact = 'a' * (16 * 1024)
+        self.assertEqual(extract_html_fields('<a class="share" href="' + exact + '"></a>', mapping),
+                         [{"vod_play_url": exact}])
+        text_mapping = {"vod_play_url": {"selector": "a", "all": True}}
+        self.assertEqual(extract_html_rows('<div><a>' + exact + '</a></div>', "div", text_mapping),
+                         [{"vod_play_url": exact}])
+        with self.assertRaises(RuleError):
+            extract_html_rows('<div><a>' + exact + 'x</a></div>', "div", text_mapping)
+
+    def test_html_all_mapping_does_not_truncate_intermediate_selector_containers(self):
+        mapping = {"vod_play_url": {"selector": "div a.share", "all": True}}
+        content = '<div></div>' * 1005 + '<div><a class="share">value</a></div>' * 31
+        with self.assertRaises(RuleError):
+            extract_html_rows('<body>' + content + '</body>', "body", mapping)
+        self.assertEqual(extract_html_rows(
+            '<body><div><div><a class="share">one</a></div></div></body>', "body", mapping),
+            [{"vod_play_url": "one"}])
 
     def test_rule_and_header_validation(self):
         rule = {
@@ -199,7 +335,7 @@ class SpiderDslTests(unittest.TestCase):
         rule["search"]["selector"] = "script"
         _, again = registry.resolve("fixture_panwebshare", 1)
         self.assertEqual(again["search"]["selector"], "li.video")
-        self.assertEqual(REGISTRY.names(), (
+        self.assertEqual(tuple(ref.name for ref in REGISTRY.references() if ref.fixture_only), (
             "fixture_cards", "fixture_json_cards", "fixture_json_post_cards",
             "fixture_xml_cards"))
         builtin_ref, builtin_rule = get_rule("fixture_cards", 1, adapter="dsl_html")

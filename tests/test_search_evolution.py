@@ -267,19 +267,20 @@ class EvolutionTests(unittest.TestCase):
         self.assertEqual(len(calls),2)
         self.assertNotIn("Unused alias",calls)
 
-    def test_early_stop_reports_every_unstarted_node_as_skipped(self):
+    def test_early_stop_waits_for_two_sources_and_reports_unstarted_nodes(self):
         nodes = [{"id": "fixture-" + str(index), "provider": "json", "base": self.base}
                  for index in range(3)]
         snapshot = plugins.snapshot_from_nodes(nodes)
 
         def fetch(node, keyword, limit, max_pages):
-            if node["key"] == "fixture-0":
-                return ([{"name": "Sample", "share_url": "https://pan.quark.cn/s/early"}],
+            if node["key"] in {"fixture-0", "fixture-1"}:
+                return ([{"source": node["key"], "name": "Sample",
+                          "share_url": "https://pan.quark.cn/s/early" + node["key"][-1]}],
                         {"node": node["key"], "provider": "json", "errors": 0,
                          "pages": 1, "details": 0, "truncated": False,
                          "partial": False, "candidates": 1,
                          "result_state": "found"})
-            self.fail("one-worker early stop should not dispatch queued nodes")
+            self.fail("diverse early stop should not dispatch the remaining queued node")
 
         with patch.object(matrix, "_fetch_provider", side_effect=fetch):
             result = matrix.PanshareMatrix.search_report(
@@ -290,8 +291,8 @@ class EvolutionTests(unittest.TestCase):
         self.assertTrue(result["early_stopped"])
         self.assertEqual(set(reports), {"fixture-0", "fixture-1", "fixture-2"})
         self.assertEqual(reports["fixture-0"]["result_state"], "found")
-        self.assertTrue(all(reports[key]["result_state"] == "skipped"
-                            for key in ("fixture-1", "fixture-2")))
+        self.assertEqual(reports["fixture-1"]["result_state"], "found")
+        self.assertEqual(reports["fixture-2"]["result_state"], "skipped")
         self.assertFalse(result["partial"])
 
     def test_dead_4k_candidates_cannot_trigger_sufficient_early_stop(self):
@@ -323,7 +324,7 @@ class EvolutionTests(unittest.TestCase):
         with patch.object(matrix, "_fetch_provider", side_effect=fetch), \
              patch.object(matrix.db, "get_dead_sources_set", return_value=dead_urls):
             result = matrix.PanshareMatrix.search_report(
-                "Sample", snapshot=snapshot, use_cache=False, max_workers=6,
+                "Sample", snapshot=snapshot, use_cache=False,
                 stop_when=lambda rows: len(rows) >= 5)
         self.assertTrue(result["early_stopped"])
         self.assertEqual(len(result["items"]), 5)

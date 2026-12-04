@@ -102,12 +102,13 @@ class SearchSpiderTests(unittest.TestCase):
         catalog = json.loads((Path(__file__).resolve().parents[1] /
                               "examples/spider-panwebshare-catalog.example.json").read_text())
         snapshot = plugins.snapshot_from_nodes(catalog["nodes"])
-        self.assertEqual(len(snapshot.nodes), 14)
+        self.assertEqual(len(snapshot.nodes), 19)
         self.assertEqual([node.spider for node in snapshot.nodes], [
             "panwebshare", "panwebshare", "panwebshare", "panwebshare",
             "panwebshare", "panwebshare", "panwebshare", "panwebshare",
             "panwebshare", "panwebshare", "panwebshare", "panwebshare_hj",
-            "panwebshare", "panwebshare_hj"])
+            "panwebshare", "panwebshare_hj", "panwebshare", "panwebshare",
+            "panwebshare", "panwebshare", "panwebshare"])
         self.assertTrue(all(not node.enabled for node in snapshot.nodes))
         self.assertEqual(snapshot.nodes[-1].path, "/index.php/vod/search.html")
 
@@ -395,7 +396,8 @@ class SearchSpiderTests(unittest.TestCase):
     def test_json_spider_searches_pages_and_matches_details_by_id(self):
         calls = []
 
-        def fake_request(url, timeout):
+        def fake_request(url, timeout, *, public=False):
+            self.assertTrue(public)
             query = parse_qs(urlsplit(url).query, keep_blank_values=True)
             calls.append(query)
             if query.get("ac") == ["detail"]:
@@ -431,7 +433,8 @@ class SearchSpiderTests(unittest.TestCase):
     def test_unknown_cms_page_count_is_reported_truncated_at_page_limit(self):
         calls = []
 
-        def fake_request(url, timeout):
+        def fake_request(url, timeout, *, public=False):
+            self.assertTrue(public)
             query = parse_qs(urlsplit(url).query, keep_blank_values=True)
             calls.append(query)
             if query.get("ac") == ["detail"]:
@@ -457,7 +460,8 @@ class SearchSpiderTests(unittest.TestCase):
         self.assertEqual(calls[2]["pg"], ["2"])
 
     def test_candidate_limit_marks_spider_result_partial(self):
-        def fake_request(url, timeout):
+        def fake_request(url, timeout, *, public=False):
+            self.assertTrue(public)
             query = parse_qs(urlsplit(url).query, keep_blank_values=True)
             if query.get("ac") == ["detail"]:
                 return json.dumps({"list": [{
@@ -479,7 +483,8 @@ class SearchSpiderTests(unittest.TestCase):
         self.assertTrue(report["partial"])
 
     def test_wrong_and_missing_detail_ids_make_result_partial(self):
-        def fake_request(url, timeout):
+        def fake_request(url, timeout, *, public=False):
+            self.assertTrue(public)
             query = parse_qs(urlsplit(url).query, keep_blank_values=True)
             if query.get("ac") == ["detail"]:
                 return json.dumps({"list": [{
@@ -499,7 +504,8 @@ class SearchSpiderTests(unittest.TestCase):
         self.assertGreaterEqual(report["errors"], 2)
 
     def test_duplicate_detail_ids_are_not_counted_as_aligned(self):
-        def fake_request(url, timeout):
+        def fake_request(url, timeout, *, public=False):
+            self.assertTrue(public)
             query = parse_qs(urlsplit(url).query, keep_blank_values=True)
             if query.get("ac") == ["detail"]:
                 return json.dumps({"list": [
@@ -522,7 +528,8 @@ class SearchSpiderTests(unittest.TestCase):
         self.assertGreater(report["errors"], 0)
 
     def test_upstream_partial_page_remains_partial(self):
-        def fake_request(url, timeout):
+        def fake_request(url, timeout, *, public=False):
+            self.assertTrue(public)
             query = parse_qs(urlsplit(url).query, keep_blank_values=True)
             if query.get("ac") == ["detail"]:
                 return json.dumps({"list": [{
@@ -541,7 +548,8 @@ class SearchSpiderTests(unittest.TestCase):
     def test_panwebshare_search_paginates_then_extracts_detail(self):
         calls = []
 
-        def fake_request(url, timeout):
+        def fake_request(url, timeout, *, public=False):
+            self.assertTrue(public)
             calls.append(url)
             if "/detail/" in url:
                 return (
@@ -580,7 +588,8 @@ class SearchSpiderTests(unittest.TestCase):
         self.assertTrue(spider.capabilities().as_dict()["home"])
         calls = []
 
-        def fake_request(url, timeout):
+        def fake_request(url, timeout, *, public=False):
+            self.assertTrue(public)
             calls.append(url)
             parsed = urlsplit(url)
             self.assertEqual(parsed.scheme, "https")
@@ -634,7 +643,8 @@ class SearchSpiderTests(unittest.TestCase):
         node = self.node("panwebshare", path="/index.php/vod/search.html",
                          query_param="wd")
         calls = []
-        def request(url, timeout):
+        def request(url, timeout, *, public=False):
+            self.assertTrue(public)
             calls.append(url)
             if "page=2" in url:
                 raise TimeoutError("synthetic later-page timeout")
@@ -700,7 +710,8 @@ class SearchSpiderTests(unittest.TestCase):
             adapter._detail("https://other.example.invalid/detail/1")
 
     def test_redirect_and_detail_throttle_are_partial_and_keep_completed_candidates(self):
-        def redirect_request(url, timeout):
+        def redirect_request(url, timeout, *, public=False):
+            self.assertTrue(public)
             raise matrix.ProviderRateLimited("redirect", http_status=302, redirect=True)
 
         with patch.object(matrix, "_http_request", side_effect=redirect_request):
@@ -712,7 +723,8 @@ class SearchSpiderTests(unittest.TestCase):
 
         pan_node = self.node("panwebshare")
 
-        def throttled_detail(url, timeout):
+        def throttled_detail(url, timeout, *, public=False):
+            self.assertTrue(public)
             if "/detail/id/3." in url:
                 raise matrix.ProviderRateLimited("rate limit", http_status=429)
             if "/detail/id/2." in url:
@@ -739,6 +751,60 @@ class SearchSpiderTests(unittest.TestCase):
         self.assertEqual(rows, [])
         self.assertTrue(report["partial"])
         self.assertTrue(report["rate_limited"])
+
+    def test_panwebshare_browse_challenges_with_valid_markup_never_enter_local_index(self):
+        content = (
+            '<a href="/index.php/vod/type/id/1.html">电影</a>'
+            '<a href="/index.php/vod/detail/id/7.html">Synthetic Series</a>'
+            '<a href="https://pan.quark.cn/s/syntheticChallenge">合成分享</a>')
+        for factory, adapter in (
+            (PanWebShareSpider, "panwebshare"),
+            (PanWebShareHJSpider, "panwebshare_hj"),
+        ):
+            for marker in ('<div class="cf-chl-widget">challenge</div>', '<title>安全验证</title>'):
+                for method, arguments in (("homeContent", ()), ("homeVideoContent", ()),
+                                          ("categoryContent", ("1", 1))):
+                    with self.subTest(adapter=adapter, marker=marker, method=method):
+                        spider = factory()
+                        spider.init(self.node(adapter), 9999999999)
+                        with patch.object(matrix, "_http_request", return_value=marker + content) as request:
+                            with self.assertRaises(matrix.ProviderRateLimited):
+                                getattr(spider, method)(*arguments)
+                        request.assert_called_once()
+                        self.assertTrue(request.call_args.kwargs["public"])
+                        with self.assertRaises(UnsupportedSpiderCapability):
+                            spider.localSearch("Synthetic Series")
+
+    def test_panwebshare_search_challenge_with_valid_card_stops_before_detail(self):
+        response = (
+            '<div class="cf-chl-widget">challenge</div>'
+            '<a href="/index.php/vod/detail/id/7.html">Synthetic Series</a>'
+            '<a rel="next" href="/index.php/vod/search.html?wd=Series&amp;page=2">下一页</a>')
+        for adapter in ("panwebshare", "panwebshare_hj"):
+            with self.subTest(adapter=adapter):
+                with patch.object(matrix, "_http_request", return_value=response) as request:
+                    rows, report = matrix._fetch_provider(self.node(adapter), "Series", 10, 3)
+                self.assertEqual(rows, [])
+                self.assertTrue(report["partial"])
+                self.assertTrue(report["rate_limited"])
+                self.assertEqual(report["details"], 0)
+                request.assert_called_once()
+
+    def test_panwebshare_detail_challenge_with_valid_share_never_returns_candidate(self):
+        search_html = '<a href="/index.php/vod/detail/id/7.html">Synthetic Series</a>'
+        challenged_detail = (
+            '<div class="cf-chl-widget">challenge</div>'
+            '<div class="module-row-title"><h4>Synthetic Series 4K</h4>'
+            '<a href="https://pan.quark.cn/s/syntheticChallenge">合成分享</a></div>')
+        for adapter in ("panwebshare", "panwebshare_hj"):
+            with self.subTest(adapter=adapter):
+                with patch.object(matrix, "_http_request", side_effect=[search_html, challenged_detail]) as request:
+                    rows, report = matrix._fetch_provider(self.node(adapter), "Series", 10, 1)
+                self.assertEqual(rows, [])
+                self.assertTrue(report["partial"])
+                self.assertTrue(report["rate_limited"])
+                self.assertEqual(report["details"], 0)
+                self.assertEqual(request.call_count, 2)
 
     def test_successful_empty_search_is_not_found_not_unavailable(self):
         node = self.node("cms_json")
@@ -771,7 +837,8 @@ class SearchSpiderTests(unittest.TestCase):
         registry = spider_registry.audit_registry([self.dsl_definition()])
         calls = []
 
-        def fake_request(url, timeout):
+        def fake_request(url, timeout, *, public=False):
+            self.assertTrue(public)
             calls.append(url)
             parsed = urlsplit(url)
             self.assertEqual(parsed.netloc, "spider.example.invalid")
@@ -812,7 +879,8 @@ class SearchSpiderTests(unittest.TestCase):
             '<h4 class="title">Wrong result</h4>'
             '<a class="share" href="https://pan.quark.cn/s/wrong-id">share</a></div></main>')
 
-        def fake_request(url, timeout):
+        def fake_request(url, timeout, *, public=False):
+            self.assertTrue(public)
             if "/search?" in url:
                 return '<li class="card"><a class="title" data-id="1">Sample</a></li>'
             return wrong_detail
@@ -891,7 +959,8 @@ class SearchSpiderTests(unittest.TestCase):
         }
         calls = []
 
-        def fake_request(url, timeout):
+        def fake_request(url, timeout, *, public=False):
+            self.assertTrue(public)
             calls.append(url)
             parsed = urlsplit(url)
             self.assertEqual(parsed.netloc, "spider.example.invalid")
@@ -975,7 +1044,8 @@ class SearchSpiderTests(unittest.TestCase):
             '"play_url":"Wrong$https://pan.quark.cn/s/wrong"}]}'
         )
 
-        def fake_request(url, timeout):
+        def fake_request(url, timeout, *, public=False):
+            self.assertTrue(public)
             if urlsplit(url).path.endswith("/json/search"):
                 return search_page
             return wrong_detail
@@ -999,7 +1069,8 @@ class SearchSpiderTests(unittest.TestCase):
         }
         calls = []
 
-        def fake_request(url, timeout):
+        def fake_request(url, timeout, *, public=False):
+            self.assertTrue(public)
             calls.append(url)
             parsed = urlsplit(url)
             self.assertEqual(parsed.netloc, "spider.example.invalid")
@@ -1083,7 +1154,8 @@ class SearchSpiderTests(unittest.TestCase):
                     partial = spider.searchContent("Sample 2024", False, 1)
                 self.assertTrue(partial.partial)
 
-                def wrong_detail(url, timeout):
+                def wrong_detail(url, timeout, *, public=False):
+                    self.assertTrue(public)
                     return search_body if urlsplit(url).path == search_path else detail_body
 
                 with patch.object(matrix, "_http_request", side_effect=wrong_detail):

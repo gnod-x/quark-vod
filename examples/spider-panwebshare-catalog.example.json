@@ -154,6 +154,61 @@
       "query_param": "wd",
       "timeout": 4,
       "enabled": false
+    },
+    {
+      "id": "panws_labi_tvpanpan_candidate",
+      "name": "蜡笔 tvpanpan HTTPS（本轮断连，关闭）",
+      "provider": "spider",
+      "spider": "panwebshare",
+      "base": "https://www.tvpanpan.site",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "panws_kuaiying_https_candidate",
+      "name": "快映 HTTPS（本轮超时，关闭）",
+      "provider": "spider",
+      "spider": "panwebshare",
+      "base": "https://xsayang.fun",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "panws_huban_https_candidate",
+      "name": "虎斑 HTTPS（本轮超时，关闭）",
+      "provider": "spider",
+      "spider": "panwebshare",
+      "base": "https://xhban.xyz",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "panws_shandian_sd_https_candidate",
+      "name": "闪电 sd HTTPS（本轮断连，关闭）",
+      "provider": "spider",
+      "spider": "panwebshare",
+      "base": "https://sd.sduc.site",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "panws_shandian_oo_https_candidate",
+      "name": "闪电 oo HTTPS（本轮断连，关闭）",
+      "provider": "spider",
+      "spider": "panwebshare",
+      "base": "https://oo.sduc.site",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
     }
   ]
 }

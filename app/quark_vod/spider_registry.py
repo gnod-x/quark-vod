@@ -8,6 +8,7 @@ import hashlib
 import json
 from types import MappingProxyType
 import re
+from urllib.parse import urlsplit
 
 from .spider_dsl import RuleError, validate_rule
 
@@ -16,6 +17,11 @@ _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 _ADAPTERS = frozenset({"dsl_html", "cms_json", "cms_xml", "panwebshare"})
 _MAX_RULES = 128
 _MAX_RULE_BYTES = 32 * 1024
+_RULE_TIERS = frozenset({"fixture_only", "production"})
+_HOST = re.compile(
+    r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+    r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z"
+)
 
 
 class RegistryError(ValueError):
@@ -28,7 +34,13 @@ class RuleRef:
     version: int
     adapter: str
     sha256: str
-    fixture_only: bool = False
+    tier: str = "fixture_only"
+    origins: tuple[str, ...] = ()
+
+    @property
+    def fixture_only(self):
+        """Compatibility flag for existing offline adapter tests."""
+        return self.tier == "fixture_only"
 
 
 class StaticRuleRegistry:
@@ -52,7 +64,7 @@ class StaticRuleRegistry:
     def references(self):
         return tuple(self._entries[key][0] for key in sorted(self._entries))
 
-    def resolve(self, name, version, *, adapter=None):
+    def resolve(self, name, version, *, adapter=None, base=None):
         if (not isinstance(name, str) or not _NAME.fullmatch(name) or
                 isinstance(version, bool) or not isinstance(version, int) or version < 1):
             raise RegistryError("invalid static rule reference")
@@ -62,28 +74,34 @@ class StaticRuleRegistry:
         ref, payload = entry
         if adapter is not None and adapter != ref.adapter:
             raise RegistryError("static rule adapter mismatch")
+        if base is not None:
+            validate_rule_origin(ref, base)
         return ref, json.loads(payload.decode("utf-8"))
 
 
 def _audit_definition(definition):
-    if (not isinstance(definition, dict) or
-            set(definition) not in (
-                {"name", "version", "adapter", "rule"},
-                {"name", "version", "adapter", "rule", "fixture_only"},
-            )):
+    required = {"name", "version", "adapter", "rule"}
+    if (not isinstance(definition, dict) or not required <= set(definition) or
+            set(definition) - required - {"fixture_only", "tier", "origins"}):
         raise RegistryError("invalid static rule definition")
     name = definition["name"]
     version = definition["version"]
     adapter = definition["adapter"]
-    fixture_only = definition.get("fixture_only", False)
+    tier = definition.get("tier", "fixture_only")
     if not isinstance(name, str) or not _NAME.fullmatch(name):
         raise RegistryError("invalid static rule name")
     if isinstance(version, bool) or not isinstance(version, int) or not 1 <= version <= 9999:
         raise RegistryError("invalid static rule version")
     if not isinstance(adapter, str) or adapter not in _ADAPTERS:
         raise RegistryError("unsupported static rule adapter")
-    if not isinstance(fixture_only, bool):
+    if not isinstance(tier, str) or tier not in _RULE_TIERS:
         raise RegistryError("invalid static rule scope")
+    if "fixture_only" in definition:
+        legacy_scope = definition["fixture_only"]
+        if (not isinstance(legacy_scope, bool) or
+                legacy_scope != (tier == "fixture_only")):
+            raise RegistryError("conflicting static rule scope")
+    origins = _audit_origins(definition, tier)
     try:
         field_kind = "html" if adapter in {"dsl_html", "panwebshare"} else adapter.split("_", 1)[1]
         rule = validate_rule(definition["rule"],
@@ -98,10 +116,74 @@ def _audit_definition(definition):
         raise RegistryError("static rule failed DSL audit") from exc
     if len(payload) > _MAX_RULE_BYTES:
         raise RegistryError("static rule too large")
+    # The snapshot fingerprint must also change when source-code review scope
+    # or allowed origins change, even if the selector payload stays identical.
+    identity = json.dumps({"adapter": adapter, "tier": tier,
+                           "origins": origins, "rule": rule},
+                          sort_keys=True, ensure_ascii=False,
+                          separators=(",", ":")).encode("utf-8")
     ref = RuleRef(name=name, version=version, adapter=adapter,
-                  sha256=hashlib.sha256(payload).hexdigest(),
-                  fixture_only=fixture_only)
+                  sha256=hashlib.sha256(identity).hexdigest(),
+                  tier=tier, origins=origins)
     return ref, payload
+
+
+def _https_origin(value, *, allow_path=False):
+    """Return a canonical HTTPS origin without accepting URL credentials."""
+    if (not isinstance(value, str) or not value or len(value) > 2048 or
+            any(ord(char) < 33 or ord(char) == 127 for char in value) or
+            any(char in value for char in ("\\", "?", "#"))):
+        raise RegistryError("invalid static rule origin")
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname
+        if (parsed.scheme != "https" or not host or len(host) > 253 or
+                not _HOST.fullmatch(host) or parsed.port is not None or
+                parsed.username is not None or parsed.password is not None or
+                parsed.netloc.casefold() != host or
+                (not allow_path and parsed.path not in ("", "/")) or
+                host == "pan.quark.cn" or host.endswith(".pan.quark.cn")):
+            raise RegistryError("invalid static rule origin")
+    except ValueError:
+        raise RegistryError("invalid static rule origin") from None
+    return "https://" + host
+
+
+def _audit_origins(definition, tier):
+    if tier == "fixture_only":
+        if "origins" in definition:
+            raise RegistryError("fixture rules cannot declare production origins")
+        return ()
+    declared = definition.get("origins")
+    if (not isinstance(declared, (list, tuple)) or not 1 <= len(declared) <= 16 or
+            any(not isinstance(value, str) for value in declared)):
+        raise RegistryError("production rules need reviewed HTTPS origins")
+    origins = []
+    for value in declared:
+        origin = _https_origin(value)
+        host = urlsplit(origin).hostname
+        if (value != origin or host.endswith((".invalid", ".localhost", ".local")) or
+                origin in origins):
+            raise RegistryError("invalid reviewed HTTPS origin")
+        origins.append(origin)
+    return tuple(sorted(origins))
+
+
+def validate_rule_origin(ref, base):
+    """Bind a static mapping to its reviewed origins before any network call.
+
+    Synthetic fixture rules retain their reserved .invalid test-origin escape
+    hatch; production configurations cannot use these rules against real hosts.
+    """
+    if ref.tier == "production":
+        if _https_origin(base) not in ref.origins:
+            raise RegistryError("static rule origin mismatch")
+    elif ref.tier == "fixture_only":
+        origin = _https_origin(base, allow_path=True)
+        if not urlsplit(origin).hostname.endswith(".invalid"):
+            raise RegistryError("fixture rule origin mismatch")
+    else:
+        raise RegistryError("invalid static rule scope")
 
 
 def _audit_adapter_shape(adapter, rule):
@@ -163,5 +245,5 @@ def rule_names():
     return REGISTRY.names()
 
 
-def get_rule(name, version, *, adapter=None):
-    return REGISTRY.resolve(name, version, adapter=adapter)
+def get_rule(name, version, *, adapter=None, base=None):
+    return REGISTRY.resolve(name, version, adapter=adapter, base=base)

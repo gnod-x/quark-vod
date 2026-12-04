@@ -57,3 +57,7 @@ class Stage2DiagnosticsTests(unittest.TestCase):
         })
         self.assertEqual(set(row), {"endpoint", "http_status", "business_code", "rejection"})
         self.assertNotIn("synthetic", json.dumps(row))
+
+
+if __name__ == "__main__":
+    unittest.main()

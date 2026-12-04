@@ -3,7 +3,7 @@
 
 The command reads only the supplied catalog.  It never loads production search
 settings, opens Quark shares, enables nodes, or executes downloaded site code.
-Only reviewed native adapters are available to this audit entry point.
+Only native adapters and source-reviewed production DSL references are allowed.
 """
 
 import argparse
@@ -28,6 +28,7 @@ from quark_vod.panshare_matrix import ProviderRateLimited, _soft_block
 from quark_vod.search_spiders import (
     CmsJsonSpider,
     CmsXmlSpider,
+    DslHtmlSpider,
     PanWebShareHJSpider,
     PanWebShareSpider,
     SpiderPage,
@@ -39,6 +40,7 @@ from quark_vod.search_spiders import (
 SCHEMA_VERSION = 1
 MAX_CATALOG_BYTES = 256 * 1024
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+MIN_REQUEST_PAUSE_SECONDS = 3.0
 POLICY = {
     "max_search_pages": 1,
     "max_details": 1,
@@ -46,12 +48,14 @@ POLICY = {
     "follow_redirects": False,
     "quark_requests": 0,
     "cloud_writes": 0,
+    "min_request_pause_seconds": MIN_REQUEST_PAUSE_SECONDS,
 }
 _ADAPTERS = {
     "cms_json": CmsJsonSpider,
     "cms_xml": CmsXmlSpider,
     "panwebshare": PanWebShareSpider,
     "panwebshare_hj": PanWebShareHJSpider,
+    "dsl_html": DslHtmlSpider,
 }
 _TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
 _SHARE_TEXT = re.compile(r"https://pan\.quark\.cn/[^\s\"'<>，；]+", re.I)
@@ -133,13 +137,23 @@ def _validate_catalog(catalog, site_ids):
             raise CanaryInputError("selected site is missing")
         parts = urlsplit(node.base)
         if (node.enabled or node.provider != "spider" or node.spider not in _ADAPTERS
-                or node.spider_rule or parts.scheme != "https"
+                or parts.scheme != "https"
                 or not node.base.isascii()
                 or re.fullmatch(r"[A-Za-z0-9.-]+", parts.hostname or "") is None
                 or not _is_public_probe_host(parts.hostname)
                 or parts.port is not None
                 or search_plugins._is_quark_share_host(parts.hostname)):
-            raise CanaryInputError("selected site is not a disabled HTTPS native candidate")
+            raise CanaryInputError("selected site is not a disabled HTTPS candidate")
+        if node.spider_rule:
+            from quark_vod.spider_registry import get_rule
+
+            try:
+                ref, _ = get_rule(node.spider_rule, node.spider_rule_version,
+                                  adapter=node.spider, base=node.base)
+            except ValueError:
+                raise CanaryInputError("selected rule is not reviewed for this origin") from None
+            if ref.tier != "production":
+                raise CanaryInputError("fixture rules cannot be probed")
         selected.append(node.as_dict())
     return selected
 
@@ -171,22 +185,57 @@ def _challenge_reason(text):
     return None
 
 
+class _RequestPacer:
+    """One serial audit run pauses between requests, including across sites."""
+
+    def __init__(self):
+        self.has_requested = False
+
+    def wait(self):
+        if not self.has_requested:
+            return 0.0
+        started = time.monotonic()
+        time.sleep(MIN_REQUEST_PAUSE_SECONDS)
+        return time.monotonic() - started
+
+    def completed(self):
+        self.has_requested = True
+
+
 class _BoundedTransport:
     """Instance-local synchronous transport; no global patches or worker pool."""
 
-    def __init__(self, node, deadline, report, transport):
+    def __init__(self, node, deadline, report, transport, pacer):
         self.node = node
         self.deadline = deadline
         self.report = report
         self.transport = transport
+        self.pacer = pacer
+        self.spider = None
         self.stage = "search"
 
     def request(self, path, params=None, *, method="GET", json_body=None, headers=None):
         record = self.report[self.stage]
         if record["attempted"]:
             raise CanaryStop("budget_violation")
-        if method != "GET" or json_body is not None or headers:
+        from quark_vod.spider_dsl import validate_headers
+
+        try:
+            safe_headers = validate_headers({} if headers is None else headers)
+        except ValueError:
+            raise CanaryStop("unsafe_target") from None
+        reviewed = bool(self.node.get("spider_rule"))
+        if (method not in {"GET", "POST"} or
+                (not reviewed and (method != "GET" or json_body is not None or safe_headers)) or
+                (method == "GET" and json_body is not None)):
             raise CanaryStop("unsafe_target")
+        if method == "POST":
+            from quark_vod.spider_dsl import _validate_json_body
+
+            try:
+                _validate_json_body(json_body)
+            except ValueError:
+                raise CanaryStop("unsafe_target") from None
         try:
             target = urljoin(self.node["base"].rstrip("/") + "/", path)
             origin = urlsplit(self.node["base"])
@@ -200,11 +249,22 @@ class _BoundedTransport:
             raise CanaryStop("unsafe_target") from None
         if params:
             target += ("&" if "?" in target else "?") + urlencode(params)
+        if self.deadline - time.monotonic() <= .02:
+            raise CanaryStop("timeout")
+        # Pacing belongs to the audit's wall-clock duration, not the site's
+        # network budget. Preserve the same bounded remaining budget across
+        # the pause, including when the previous request was another site.
+        paused = self.pacer.wait()
+        self.deadline += paused
+        self.report["pacing_elapsed_ms"] += paused * 1000
+        if self.spider is not None:
+            self.spider.deadline = self.deadline
         remaining = min(self.node["timeout"], self.deadline - time.monotonic())
         if remaining <= .02:
             raise CanaryStop("timeout")
         record["attempted"] = True
         started = time.monotonic()
+        request_deadline = min(self.deadline, started + remaining)
         # A fresh client for each request cannot carry Set-Cookie into detail.
         # trust_env=False also excludes proxy credentials and netrc auth.
         transport = self.transport or httpx.HTTPTransport(retries=0)
@@ -214,8 +274,11 @@ class _BoundedTransport:
                               headers={"User-Agent": "Quark-VOD-Spider-Canary/1",
                                        "Accept": "text/html,application/json,application/xml",
                                        "Accept-Encoding": "identity"}) as client:
-                with client.stream("GET", target, timeout=remaining,
+                with client.stream(method, target, timeout=remaining,
+                                   json=json_body, headers=safe_headers,
                                    follow_redirects=False) as response:
+                    if time.monotonic() >= request_deadline:
+                        raise CanaryStop("timeout")
                     record["http_status"] = response.status_code
                     content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
                     record["content_type"] = content_type if content_type in _CONTENT_TYPES else "other"
@@ -236,13 +299,17 @@ class _BoundedTransport:
                     if length.isdecimal() and (len(length) > 16 or int(length) > MAX_RESPONSE_BYTES):
                         raise CanaryStop("response_too_large")
                     body = bytearray()
-                    for chunk in response.iter_bytes(chunk_size=64 * 1024):
+                    # Check each transport chunk: a fixed output chunk size
+                    # would buffer a slow trickle before checking deadline.
+                    for chunk in response.iter_bytes():
                         record["response_bytes"] += len(chunk)
                         if record["response_bytes"] > MAX_RESPONSE_BYTES:
                             raise CanaryStop("response_too_large")
-                        if time.monotonic() >= self.deadline:
+                        if time.monotonic() >= request_deadline:
                             raise CanaryStop("timeout")
                         body.extend(chunk)
+                    if time.monotonic() >= request_deadline:
+                        raise CanaryStop("timeout")
                     text = body.decode("utf-8", errors="replace")
                     challenge_reason = _challenge_reason(text)
                     if (_soft_block(text) or challenge_reason or re.search(
@@ -257,6 +324,7 @@ class _BoundedTransport:
             raise CanaryStop("connection_error") from None
         finally:
             record["elapsed_ms"] = round((time.monotonic() - started) * 1000, 3)
+            self.pacer.completed()
 
 
 def _candidate_identities(rows):
@@ -278,19 +346,24 @@ def _candidate_identities(rows):
 
 
 def _detail_rows(spider, identifier):
-    """Run exactly one native detail synchronously, avoiding runtime workers."""
+    """Run one reviewed detail synchronously, avoiding runtime workers."""
     if isinstance(spider, PanWebShareSpider):
         _validate_detail_ids([identifier], pan_paths=True)
         rows = spider._detail(identifier)
         return [rows] if isinstance(rows, dict) else rows
+    if isinstance(spider, DslHtmlSpider):
+        _validate_detail_ids([identifier])
+        return spider._detail(identifier)
     return spider.detailContent([identifier])
 
 
-def _probe(node, keyword, fixture_version, transport):
+def _probe(node, keyword, fixture_version, transport, pacer):
     started = time.monotonic()
     report = {
         "site_id": node["id"], "host": urlsplit(node["base"]).hostname,
         "adapter": node["spider"], "query": keyword,
+        "rule_name": node.get("spider_rule") or None,
+        "rule_version": node.get("spider_rule_version"),
         "fixture_version": fixture_version,
         "node_fingerprint": "sha256:" + hashlib.sha256(json.dumps(
             node, sort_keys=True, ensure_ascii=False, separators=(",", ":")
@@ -302,11 +375,14 @@ def _probe(node, keyword, fixture_version, transport):
         "challenge_reason": None,
         "status": "unavailable", "stop_reason": None,
         "identity_verified": False, "quark_usable": False,
+        "network_budget_ms": min(14.0, node["timeout"] * 2) * 1000,
+        "pacing_elapsed_ms": 0.0,
     }
     deadline = started + min(14.0, node["timeout"] * 2)
-    bounded = _BoundedTransport(node, deadline, report, transport)
+    bounded = _BoundedTransport(node, deadline, report, transport, pacer)
     spider = _ADAPTERS[node["spider"]]()
     spider.init(node, deadline)
+    bounded.spider = spider
     # Only this instance uses the canary transport. Production helpers, caches,
     # circuit state and search configuration are never called or patched.
     spider.request = bounded.request
@@ -361,6 +437,9 @@ def _probe(node, keyword, fixture_version, transport):
         report["status"] = "partial"
     report["detail_attempted"] = report["detail"]["attempted"]
     report["elapsed_ms"] = round((time.monotonic() - started) * 1000, 3)
+    report["pacing_elapsed_ms"] = round(report["pacing_elapsed_ms"], 3)
+    report["network_elapsed_ms"] = round(
+        report["search"]["elapsed_ms"] + report["detail"]["elapsed_ms"], 3)
     return report
 
 
@@ -373,8 +452,9 @@ def run_canary(catalog, site_ids, keyword, fixture_version, *, transport=None):
     keyword = _validate_query(keyword, fixture_version)
     nodes = _validate_catalog(catalog, site_ids)
     reports = []
+    pacer = _RequestPacer()
     for node in nodes:
-        reports.append(_probe(node, keyword, fixture_version, transport))
+        reports.append(_probe(node, keyword, fixture_version, transport, pacer))
     return {"schema_version": SCHEMA_VERSION, "policy": dict(POLICY), "sites": reports}
 
 

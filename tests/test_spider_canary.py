@@ -1,5 +1,6 @@
 """Offline canary budget, transport and safe-report regressions."""
 import contextlib
+import copy
 import importlib.util
 import io
 import json
@@ -42,12 +43,221 @@ def row(identifier="7", **values):
 
 
 class SpiderCanaryTests(unittest.TestCase):
+    def setUp(self):
+        # Offline transport tests do not spend real time pacing. Timing
+        # regressions below explicitly advance a synthetic monotonic clock.
+        sleeper = patch.object(canary.time, "sleep")
+        sleeper.start()
+        self.addCleanup(sleeper.stop)
+
     def run_probe(self, handler, *, definition=None, sites=None):
         with patch("quark_vod.panshare_matrix._http_request",
                    side_effect=AssertionError("production HTTP helper must stay unused")):
             return canary.run_canary(
                 definition or catalog(), sites or ["fixture_cms"], "合成作品",
                 "fixture-v1", transport=httpx.MockTransport(handler))
+
+    def test_reviewed_production_html_rule_uses_two_synchronous_public_requests(self):
+        candidate = node("huajuan_reviewed", adapter="dsl_html",
+                         base="https://www.huanjuanwp.shop",
+                         spider_rule="huajuan_mx", spider_rule_version=1)
+        fixtures = ROOT / "tests/fixtures/spider"
+        calls = []
+
+        def handle(request):
+            calls.append(request)
+            self.assertNotIn("cookie", request.headers)
+            self.assertNotIn("authorization", request.headers)
+            stage = "detail" if "/detail/" in request.url.path else "search"
+            return httpx.Response(200, text=(fixtures / (
+                "production-huajuan-" + stage + ".html")).read_text(),
+                headers={"set-cookie": "synthetic=ignored"})
+
+        with patch("quark_vod.panshare_matrix._start_task",
+                   side_effect=AssertionError("canary must remain synchronous")):
+            result = self.run_probe(handle, definition=catalog(candidate),
+                                    sites=["huajuan_reviewed"])
+        report = result["sites"][0]
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(report["stop_reason"], "candidate_found")
+        self.assertEqual(report["detail_id_match_ratio"], 1.0)
+        self.assertEqual(report["rule_name"], "huajuan_mx")
+        self.assertEqual(report["rule_version"], 1)
+        self.assertGreaterEqual(report["candidate_count"], 1)
+        self.assertNotIn("pan.quark.cn", json.dumps(result))
+
+    def test_production_rule_origin_version_and_inline_override_fail_before_network(self):
+        base = node("reviewed", adapter="dsl_html", base="https://www.huanjuanwp.shop",
+                    spider_rule="huajuan_mx", spider_rule_version=1)
+        for override in ({"base": "https://unreviewed.invalid"},
+                         {"spider_rule_version": 2}, {"selector": "script"},
+                         {"rule": {"search": {}}}):
+            with self.subTest(override=override), \
+                    patch.object(httpx.MockTransport, "handle_request",
+                                 side_effect=AssertionError("unexpected network")):
+                with self.assertRaises(canary.CanaryInputError):
+                    self.run_probe(lambda request: None,
+                                   definition=catalog({**base, **override}), sites=["reviewed"])
+
+    def test_reviewed_structured_post_rule_keeps_public_headers_and_no_cookies(self):
+        from quark_vod import spider_registry
+        from quark_vod.spider_rules import STATIC_RULE_DEFINITIONS
+
+        definition = copy.deepcopy(next(item for item in STATIC_RULE_DEFINITIONS
+                                        if item["name"] == "fixture_json_post_cards"))
+        definition.pop("fixture_only")
+        definition.update(name="reviewed_post", tier="production",
+                          origins=("https://reviewed.example",))
+        definition["rule"]["name"] = "reviewed_post"
+        registry = spider_registry.audit_registry([definition])
+        calls = []
+
+        def handle(request):
+            calls.append(request)
+            self.assertNotIn("cookie", request.headers)
+            self.assertNotIn("authorization", request.headers)
+            if request.method == "POST":
+                self.assertEqual(request.headers["accept"], "application/json")
+                self.assertEqual(json.loads(request.content), {"wd": "合成作品", "pg": "1"})
+                return httpx.Response(200, json={"list": [{"id": "7", "name": "合成作品"}]},
+                                      headers={"set-cookie": "synthetic=ignored"})
+            return httpx.Response(200, json={"list": [{"id": "7", "name": "合成作品",
+                "play_url": "https://pan.quark.cn/s/SyntheticPostCanary123"}]})
+
+        candidate = node("post_reviewed", base="https://reviewed.example",
+                         spider_rule="reviewed_post", spider_rule_version=1)
+        with patch.object(spider_registry, "REGISTRY", registry):
+            report = self.run_probe(handle, definition=catalog(candidate),
+                                    sites=["post_reviewed"])["sites"][0]
+        self.assertEqual([request.method for request in calls], ["POST", "GET"])
+        self.assertEqual(report["candidate_count"], 1)
+        self.assertFalse(report["partial"])
+
+    def test_pacing_preserves_remaining_network_budget_for_detail(self):
+        now = [0.0]
+        starts, pauses, timeouts = [], [], []
+
+        def sleep(seconds):
+            pauses.append(seconds)
+            now[0] += seconds
+
+        def handle(request):
+            starts.append(now[0])
+            timeouts.append(request.extensions["timeout"]["read"])
+            now[0] += 1.6
+            share = ("https://pan.quark.cn/s/Abcd1234"
+                     if request.url.params.get("ac") == "detail" else "")
+            return httpx.Response(200, json=listing(row(vod_play_url=share)))
+
+        with patch.object(canary.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(canary.time, "sleep", side_effect=sleep):
+            report = self.run_probe(handle, definition=catalog(node(timeout=2)))["sites"][0]
+        self.assertEqual(report["stop_reason"], "candidate_found")
+        self.assertEqual(pauses, [3.0])
+        self.assertEqual(starts, [0.0, 4.6])
+        self.assertEqual(timeouts, [2.0, 2.0])
+        self.assertEqual(report["network_budget_ms"], 4000)
+        self.assertEqual(report["network_elapsed_ms"], 3200)
+        self.assertEqual(report["pacing_elapsed_ms"], 3000)
+        self.assertEqual(report["elapsed_ms"], 6200)
+
+    def test_pacing_waits_three_seconds_after_each_completed_request_across_sites(self):
+        now = [0.0]
+        starts, ends, sleeps = [], [], []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        def handle(request):
+            starts.append(now[0])
+            now[0] += .2
+            ends.append(now[0])
+            # Each site's empty first page completes without a detail request.
+            return httpx.Response(200, json=listing())
+
+        with patch.object(canary.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(canary.time, "sleep", side_effect=sleep):
+            reports = self.run_probe(
+                handle, definition=catalog(node("first", timeout=.1), node("second", timeout=.1)),
+                sites=["first", "second"])["sites"]
+        self.assertEqual(sleeps, [3.0])
+        self.assertGreaterEqual(starts[1] - ends[0], 3.0)
+        self.assertEqual([item["stop_reason"] for item in reports], ["timeout", "timeout"])
+        self.assertEqual(reports[1]["pacing_elapsed_ms"], 3000)
+
+    def test_site_budget_is_not_reset_between_search_and_detail(self):
+        now = [0.0]
+        calls, timeouts = [], []
+
+        class SlowParse(canary.CmsJsonSpider):
+            def searchContent(self, keyword, quick, page):
+                result = super().searchContent(keyword, quick, page)
+                now[0] += .6
+                return result
+
+        def handle(request):
+            calls.append(request)
+            timeouts.append(request.extensions["timeout"]["read"])
+            now[0] += .8
+            return httpx.Response(200, json=listing(row()))
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        with patch.object(canary.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(canary.time, "sleep", side_effect=sleep), \
+                patch.dict(canary._ADAPTERS, cms_json=SlowParse):
+            report = self.run_probe(handle, definition=catalog(node(timeout=1)))["sites"][0]
+        self.assertEqual(len(calls), 2)
+        self.assertAlmostEqual(timeouts[0], 1)
+        self.assertAlmostEqual(timeouts[1], .6)
+        self.assertEqual(report["stop_reason"], "timeout")
+        self.assertTrue(report["partial"])
+
+    def test_streaming_read_keeps_original_request_deadline(self):
+        now = [0.0]
+        chunks = []
+
+        class TrickleBody(httpx.SyncByteStream):
+            def __iter__(self):
+                for tick in (.4, .8, 1.2, 1.6):
+                    now[0] = tick
+                    chunks.append(tick)
+                    yield b" "
+
+        def handle(request):
+            return httpx.Response(200, stream=TrickleBody())
+
+        with patch.object(canary.time, "monotonic", side_effect=lambda: now[0]):
+            report = self.run_probe(handle, definition=catalog(node(timeout=1)))["sites"][0]
+        self.assertEqual(chunks, [.4, .8, 1.2])
+        self.assertEqual(report["stop_reason"], "timeout")
+        self.assertFalse(report["detail_attempted"])
+
+    def test_failed_site_stops_and_next_site_still_observes_pause(self):
+        now = [0.0]
+        calls, sleeps = [], []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        def handle(request):
+            calls.append(request.url.host)
+            if request.url.host.startswith("first"):
+                raise httpx.ConnectError("synthetic failure", request=request)
+            return httpx.Response(200, json=listing())
+
+        with patch.object(canary.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(canary.time, "sleep", side_effect=sleep):
+            reports = self.run_probe(
+                handle, definition=catalog(node("first"), node("second")),
+                sites=["first", "second"])["sites"]
+        self.assertEqual(calls, ["first.example.invalid", "second.example.invalid"])
+        self.assertEqual(sleeps, [3.0])
+        self.assertEqual(reports[0]["stop_reason"], "connection_error")
+        self.assertEqual(reports[1]["stop_reason"], "search_empty")
 
     def test_one_search_and_one_detail_ignore_extra_pages_and_rows(self):
         calls = []

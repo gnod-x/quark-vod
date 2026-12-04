@@ -15,4 +15,4 @@ __all__ = [
     "strm_manager", "server", "cleanup",
 ]
 
-__version__ = '3.6.4'
+__version__ = '3.6.5'

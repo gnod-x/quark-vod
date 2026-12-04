@@ -1,73 +1,72 @@
 # Spider 站点接入台账
 
-该台账区分“协议可访问”“搜索/详情解析成功”和“确实产出夸克候选”。候选仍需通过作品、年份、季集、版本及文件核验。模板中的未验节点均关闭，不代表生产启用。
+2026-12-04 Phase C 源码审查记录。3.6.4 已公开发布，生产仍是原配置的 9/9 搜索节点、其中 1 个 Spider；本轮没有修改生产配置、升版或重启。协议提取成功只证明拿到候选字符串，未访问分享、未核验文件，也不等于可播放或 `quark_usable`。
 
-## 标准 CMS JSON
+## 本轮固定预算与结果
 
-| 节点 | Host | Adapter | 最近验证 | 当前结论 |
-| --- | --- | --- | --- | --- |
-| `cms_sdzyapi` | `sdzyapi.com` | `cms_json` | 2026-12-03 one 低频单页探测（“爱你”） | HTTP 200、18 bytes、`text/html`，JSON 解析失败；未取详情，不能判为无资源，默认关闭 |
-| `cms_ikun` | `ikunzyapi.com` | `cms_json` | 2026-12-03 one 单页搜索+首条详情（“爱你”） | 搜索返回 20 行、详情 HTTP 200；详情体未发现规范夸克候选；未访问夸克，不能判为全网无源，默认关闭 |
-| `cms_baofeng` | `bfzyapi.com` | `cms_json` | 2026-12-03 one 单页搜索+首条详情（“爱你”） | 搜索返回 20 行、详情 HTTP 200；详情体未发现规范夸克候选；未访问夸克，不能判为全网无源，默认关闭 |
-| `cms_kuaiche` | `caiji.kuaichezy.org` | `cms_json` | 2026-12-03 one 低频单页探测（“爱你”） | HTTP 200、18 bytes、`text/html`，JSON 解析失败；未取详情，默认关闭 |
-| `cms_tianya` | `tyyszy.com` | `cms_json` | 2026-12-03 one 低频单页探测（“爱你”） | HTTP 200、18 bytes、`text/html`，JSON 解析失败；未取详情，默认关闭 |
-| `cms_liangzi` | `cj.lziapi.com` | `cms_json` | 2026-12-03 one 单页搜索+首条详情（“爱你”） | 搜索返回 20 行、详情 HTTP 200；详情体未发现规范夸克候选；未访问夸克，不能判为全网无源，默认关闭 |
+所有候选严格串行，0 重试、0 跟随重定向；搜索与必要详情、不同站之间均至少休眠 3 秒。每站最多一页搜索和首条详情；仅已通的花卷按授权补测一个不同词。共 **13 个 host、14 次 canary、17 次 HTTPS 请求（14 搜索、3 详情）**，夸克请求、登录、转存和云写均为 0。发生超时、断连、非成功状态、重定向或挑战立即停该站，没有请求备用路径或重试。
 
-候选配置：[spider-cms-catalog.example.json](../examples/spider-cms-catalog.example.json)。初始 one canary 覆盖 6 个 CMS 和 5 个 PanWebShare/HJ 候选，共 11 个站点；每站只发一页搜索请求，只有解析到列表行的站点才追加首条详情请求，未重试且未跟随重定向，总共 0 次夸克请求。上述结果只记录协议、列表和首条详情观察，不能推断全网无源。协议通过但没有夸克候选的节点不能标记为 `quark_usable`。
+本轮节点 timeout 显式为 7 秒；单站有效网络预算上限 14 秒，实际休眠不挤占预算，预算不会在详情前重置。同步 HTTPX 的 socket/DNS 阻塞受底层超时约束；如超时后才交付响应，工具立即拒绝解析，不能把已见 HTTP 200 当作完成。此 canary 预算与前台整轮 7.5 秒搜索预算分开。
 
-## PanWebShare 系
+| 站点 / Host | 协议或规则 | 查询 | 搜索 HTTP / 行数 | 首条详情 HTTP | 规范夸克候选 | 本轮结论 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 花卷 `www.huanjuanwp.shop` | 原生 `panwebshare_hj` | 爱你 | 200 / 16 | 200 | 1 | 搜索与详情完整、ID 对齐；通过协议门槛 |
+| 花卷 `www.huanjuanwp.shop` | `dsl_html` / `huajuan_mx@1` | 庆余年 | 200 / 3 | 200 | 2 | 已通站唯一补测词；真实 DSL 跑通、ID 匹配率 100% |
+| 蜡笔 `www.fmcf.fun` | 原生 `panwebshare` | 爱你 | 200 / 10 | 200 | 1 | 独立网络预算下完成；保留原生适配器 |
+| 蜡笔备用 `www.tvpanpan.site` | 原生 `panwebshare` | 爱你 | 无状态 / 0 | 未请求 | 0 | 连接失败，停止；不推荐新增启用 |
+| 快映 `xsayang.fun` | 原生 `panwebshare`，仅 HTTPS | 爱你 | 无状态 / 0 | 未请求 | 0 | 超时，停止；不回退 HTTP |
+| 虎斑 `xhban.xyz` | 原生 `panwebshare`，仅 HTTPS | 爱你 | 无状态 / 0 | 未请求 | 0 | 超时，停止；不回退 HTTP/端口备用 |
+| 闪电 `sd.sduc.site` | 原生 `panwebshare`，仅 HTTPS | 爱你 | 无状态 / 0 | 未请求 | 0 | 连接失败，停止 |
+| 闪电 `oo.sduc.site` | 原生 `panwebshare`，仅 HTTPS | 爱你 | 无状态 / 0 | 未请求 | 0 | 连接失败，停止 |
+| 二小盘 `www.2xiaopan.one` | 公开 HTML GET 契约审查 | 爱你 | 200 / 未完成解析 | 未请求 | 0 | 读取越过单请求 deadline 后拒绝；不重试，不注册规则 |
+| 搜搜 `sousou.pro` | 公开结构化 JSON GET 契约审查 | 爱你 | 567 / 0 | 未请求 | 0 | 非成功 HTTP，停止；不注册规则 |
+| 云搜 `yunsou.xyz` | 公开 HTML GET 契约审查 | 爱你 | 无状态 / 0 | 未请求 | 0 | 连接失败；文档还显示候选主要在 JS 字符串，未解析/执行 JS |
+| 海搜 `haisou.cc` | 公开结构化 JSON GET 契约审查 | 爱你 | 无状态 / 0 | 未请求 | 0 | 连接失败，停止；不注册规则或构造候选 |
+| 蜡笔现用域 `www.mmpanpan.site` | 原生 `panwebshare` | 爱你 | 200 / 0 | 未请求 | 0 | 本页没有可解析结果；不推断全站无源，不新增推荐 |
+| 多多 `tv.yydsys.cc` | 原生 `panwebshare` | 爱你 | 520 / 0 | 未请求 | 0 | 非成功 HTTP，停止；历史通过不覆盖本轮失败 |
 
-本地 `xiaosa.json` 统计到 7 个 `csp_PanWebShare` 与 1 个 `csp_PanWebShareHJ`：快映、木偶、闪电、多多、蜡笔、八零、虎斑、花卷。它们的 `ext` 含不同站点参数或备用地址；本项目只把站点类型映射到独立 Python 适配器，不导入或执行 `ext`。示例目录当前列出 14 个 HTTPS 候选（12 个 `panwebshare`、2 个 `panwebshare_hj`），全部默认关闭；未列为已验证的来源仍需独立低频测试。
+详细字节数、网络/休眠耗时、节点指纹和验证统计见本机 `/tmp/ai-work/quark-vod-phase2-20261204/phaseC-report.md`。原始响应、真实分享 URL、分享码、提取码、Cookie 和敏感头均未保留。
 
-| 节点候选 | Host | Adapter | 最近验证 | 当前结论 |
-| --- | --- | --- | --- | --- |
-| `panws_labi_candidate` | `www.fmcf.fun` | `panwebshare` | 2026-12-03 one 单页精确探测（“爱你的基蒂”） | HTTP 200、24,109 bytes；本轮只做搜索状态探测，未取详情、未访问分享，不能据此判为无资源；默认关闭 |
-| `panws_duoduo_candidate` | `tv.yydsys.top` | `panwebshare` | 2026-12-03 one 单页 GET（“爱你”） | HTTP 403；未重试、未取详情，默认关闭 |
-| `panws_muou_candidate` | `www.muou.site` | `panwebshare` | 2026-12-03 one 单页 GET（“爱你”） | HTTP 302，未跟随重定向；未解析页面、未取详情，默认关闭 |
-| `panws_baling_candidate` | `woog.nxog.eu.org` | `panwebshare` | 2026-12-03 one 单页 GET（“爱你”） | HTTP 200、35,325 bytes；本轮未解析出可安全确认的详情路径，未取详情，默认关闭 |
-| `panws_huajuan_candidate` | `www.hjzhencai.top` | `panwebshare_hj` | 2026-12-03 one 单页 GET（“爱你”） | 连接被 `ConnectionResetError` 中断；未重试、未取详情，默认关闭 |
-| `panws_duoduo_cc_candidate` | `tv.yydsys.cc` | `panwebshare` | 2026-12-03 one 低频单页搜索+首条详情（“爱你”） | 搜索 HTTP 200、详情 HTTP 200；发现 1 个规范夸克候选，但尚未完成作品/年份/季集/版本/文件身份核验，默认关闭 |
-| `panws_duoduo_214521_candidate` | `tv.214521.xyz` | `panwebshare` | 2026-12-03 one 低频单页搜索+首条详情（“爱你”） | 搜索 HTTP 200、详情 HTTP 200；发现 1 个规范夸克候选，但尚未完成身份核验，默认关闭 |
-| `panws_muou_123_candidate` | `123.666291.xyz` | `panwebshare` | 2026-12-03 one 单页 GET（“爱你”） | `RemoteDisconnected`；未重试、未取详情，默认关闭 |
-| `panws_muou_666_candidate` | `666.666291.xyz` | `panwebshare` | 2026-12-03 one 单页 GET（“爱你”） | `RemoteDisconnected`；未重试、未取详情，默认关闭 |
-| `panws_muou_asia_candidate` | `www.muou.asia` | `panwebshare` | 2026-12-03 one 单页 GET（“爱你”） | HTTP 200、5,188 bytes，但未解析出安全详情路径，默认关闭 |
-| `panws_baling_ogkk_candidate` | `ogkk.nxog.eu.org` | `panwebshare` | 2026-12-03 one 单页 GET（“爱你”） | HTTP 520；未重试、未取详情，默认关闭 |
-| `panws_baling_430520_candidate` | `woog.430520.xyz` | `panwebshare` | 2026-12-03 one 单页 GET（“爱你”） | HTTP 520；未重试、未取详情，默认关闭 |
-| `panws_labi_mmpanpan_candidate` | `www.mmpanpan.site` | `panwebshare` | 2026-12-03 one 低频单页搜索+首条详情（“爱你”） | 搜索 HTTP 200、详情 HTTP 200；发现 1 个规范夸克候选，但尚未完成身份核验，默认关闭 |
-| `panws_huajuan_shop_candidate` | `www.huanjuanwp.shop` | `panwebshare_hj` | 2026-12-03 one 低频单页搜索+首条详情（“爱你”） | 搜索 HTTP 200、详情 HTTP 200；发现 1 个规范夸克候选，但尚未完成身份核验，默认关闭 |
-| 快映（本地 type=3 条目） | 仅 HTTP 备用域 | `panwebshare` | 未探测 | HTTP 明文候选不放入 HTTPS 模板；站点类型可映射，仍未验证 |
-| 闪电（本地 type=3 条目） | 仅 HTTP 备用域 | `panwebshare` | 未探测 | HTTP 明文候选不放入 HTTPS 模板；站点类型可映射，仍未验证 |
-| 虎斑（本地 type=3 条目） | 仅 HTTP 备用域 | `panwebshare` | 未探测 | HTTP 明文候选不放入 HTTPS 模板；站点类型可映射，仍未验证 |
+## 审核过的真实 DSL
 
-候选配置：[spider-panwebshare-catalog.example.json](../examples/spider-panwebshare-catalog.example.json)。本轮新增 9 个备用域后，累计覆盖 6 个 CMS 和 14 个 PanWebShare/HJ 候选，共 20 个候选站点。新增备用域仍按每站最多一页串行 GET，并只对解析到安全详情路径的站点请求一条详情；无重试、未跟随重定向，累计夸克请求数为 0。详情中出现规范夸克候选只代表解析成功，不代表作品身份或可播放已核验；同一站点的备用域不并发探测，HTTP 明文站点不进入此 HTTPS 候选模板。
+当前 **1 条 production 规则、4 条 fixture_only 规则**。未达到本阶段期望的 2–3 条真实站点规则；其它公开候选未达到新增真实 DSL 的门槛，已通过且由标准 PanWebShare 覆盖的蜡笔原域保留原生适配器，不能为凑数提升等级。
 
-## 尚未接入的专用 `csp_*`
+| 名称 / 版本 | 适配器 / 固定 origin | 结构与证据 | 状态 |
+| --- | --- | --- | --- |
+| `huajuan_mx@1` | `dsl_html` / `https://www.huanjuanwp.shop` | 搜索 `div.module-card-item` 中独立标题锚点；按固定详情路径提取 ID；详情以 `span.mac_ulog_set[data-id]` 对齐请求，提取 `a.down-card-url` 全部公开链接；独立合成 fixture 与真实补测通过 | 可引用的源码内审核规则；默认关闭，身份/文件/播放未验 |
 
-- 当前本地 `xiaosa.json` 快照统计 116 个条目：6 个 type=1 与 110 个 type=3；type=3 包含大量专用 APP/API、Bilibili、短剧、磁力、音频和影视 HTML 解析器。没有按 `api`/`ext` 字段猜测或自动导入。
-- 两条 XBPQ 规则目前不适合 Quark 搜索自动接入：番社没有显式关键词搜索 URL；果果短剧只有分类 URL 模板。未确认搜索契约前保持 `catalog_only`。
-- 依赖登录、动态签名、验证码、远程 Jar/JavaScript/Python、加密或解混淆的站点不会被通用 DSL 绕过，也不应作为默认启用搜索节点。
+花卷脱敏 DOM 显示海报、更新提示和真正标题分处不同锚点。旧通用回退只看前 200 个锚点，并可能优先取海报更新提示，不能保证卡片标题和召回；本轮原生搜索已解析出 16 行，未复现历史的零行，不能把历史失败全部归因为一种 DOM。现已增加按容器提取标题的 HJ 回退，合成回归明确覆盖 205 个导航锚点、空海报和更新提示；真实规则直接固定卡片结构，不依赖该通用回退。详情 ID 来自静态 DOM，不读取内联脚本中的 ID。
 
-## 探测和启用门槛
+配置只能引用源码白名单的 `name/version`，绑定精确审核 origin。配置和管理 API 不能注入规则正文、selector、headers、origins 或覆盖规则。fixture 规则只能在 `.invalid` 合成 snapshot 中测试，持久配置和管理 API 全部拒绝；API 仅返回 production 的 `name/version/adapter`，不暴露正文/摘要。生产 HTTP 路径与 canary 都禁止 Cookie/Authorization、重定向和夸克请求；原生 PanWebShare 即使在挑战页中见到有效卡片或分享，也在解析和索引更新前拒绝，不继续请求详情。public 响应仅允许 identity 编码、最多 2 MiB，避免预解压越界。DSL 多链接字段最多 30 个节点、16 KiB，超限报错；逐请求对齐详情，错 ID、交换 ID、重复 ID 均不产出候选。
 
-1. 每个站点单独串行验证；每轮最多一页搜索和一条必要详情，不自动重试。收到 429、挑战页或重定向时立即停止该站点。
-2. 不访问 `pan.quark.cn`，不登录夸克，不转存，不触发云写。
-3. 低频 canary 的固定预算字段为 `max_search_pages=1`、`max_details=1`、`retries=0`、`follow_redirects=false`、`quark_requests=0`；它与通用搜索入口的最多 3 页、批量详情和节点并发预算分开，不能用后者证明站点可接入。
-4. 记录 `site_id`、host、adapter、查询词、搜索 HTTP 状态/内容类型/响应字节/耗时、搜索行数、是否取详情、详情 HTTP 状态/内容类型/响应字节/耗时、详情 ID 匹配率、候选数、partial、重定向/限流标志、停止原因和 fixture 版本。候选只写数量或脱敏指纹，不写原始分享地址、提取码、Cookie、令牌或其他凭据。
-5. 只有搜索和必要详情完整、详情 ID 100% 对齐、存在规范夸克候选且 Quark-VOD 身份核验通过，才能标记 `quark_usable`；重定向、挑战页、429、超时、连接中断、协议解析失败、详情缺失/错配、身份核验失败、访问夸克分享、云写或 fixture 冒充真实记录，均拒绝启用并保留 `partial`/`unavailable` 原因。列表一页无候选不能推断全网无源。
-6. 生产 Spider 启用仍需独立部署授权。本工作区的模板和代码不会改写宿主配置。
+模板：[spider-dsl-catalog.example.json](../examples/spider-dsl-catalog.example.json)，全部默认关闭。
 
-## 固定预算 canary 工具
+## 静态淘汰与待覆盖的公开协议
 
-[`tools/spider_canary.py`](../tools/spider_canary.py) 将上述探测预算落实为独立入口。它只读取显式给出的候选目录，要求逐个指定 `--site`；仅接受已关闭的 HTTPS 原生 CMS JSON/XML、PanWebShare 和 PanWebShareHJ 节点，不读取生产搜索注册表，不接受动态规则、脚本、凭据、请求头或代理参数。多个站点按指定顺序完整串行执行，每站最多一页搜索和一条必要详情，不使用通用搜索的详情线程池，不跟随任何 `3xx`，也不重试。每次 HTTP 请求使用独立客户端，禁用环境代理并避免把搜索响应的 Cookie 带入详情请求；响应体上限为 2 MiB，整站受截止时间约束。
+只读取公开文档及 Go 文本作静态审查，未下载远程 Jar/JavaScript/Python，未执行远程代码。以下静态淘汰项没有额外发站点请求：
 
-下面命令会对明确选择的候选发起真实网络请求；`--fixture-version` 是本次审核使用的 fixture 版本标签，不能单独证明站点已通过验收：
+| 站点 | 公开证据 | 结论 |
+| --- | --- | --- |
+| 小酷盘 `xiaokupan.com` | [公开实现](https://github.com/fish2018/pansou/blob/main/plugin/xiaokupan/xiaokupan.go) 使用动态 `/_serverFn/{functionID}`、Seroval 载荷，失效后下载入口 JS 更新 ID 并重试 | 超出固定结构化 GET/JSONPath 边界，淘汰；不发起 canary |
+| 盘搜 `www.pansearch.me` | [公开实现](https://github.com/fish2018/pansou/blob/main/plugin/pansearch/pansearch.go) 依赖动态 Next.js buildId，刷新接口并重试 | 本轮不接入，不下载站点 JS |
+| 盘666 `pan666.net` | [公开实现](https://github.com/fish2018/pansou/blob/main/plugin/pan666/pan666.go) 为公开 Flarum GET，但讨论与帖子需要关系关联 | 当前单行 JSONPath DSL 不支持该 join，保留待覆盖；未 canary，不推荐 |
 
-```bash
-python3 -B tools/spider_canary.py \
-  examples/spider-panwebshare-catalog.example.json \
-  --site panws_duoduo_cc_candidate \
-  --keyword '爱你' \
-  --fixture-version spider-fixtures-v1
-```
+低频请求依据：[二小盘](https://github.com/fish2018/pansou/blob/main/plugin/erxiaopan/README.md)、[搜搜](https://github.com/fish2018/pansou/blob/main/plugin/sousou/json结构分析.md)、[云搜](https://github.com/fish2018/pansou/blob/main/plugin/yunsou/html结构分析.md)、[海搜](https://github.com/fish2018/pansou/blob/main/plugin/haisou/json结构分析.md)。搜搜只公开搜索 API，没有伪造详情 URL；海搜文档返回分享码和口令，当前未获得完整响应，不为它新增 URL 拼接规则。
 
-JSON 报告只保留站点 ID、host、adapter、查询词、节点指纹、fixture 标签、固定预算、搜索/详情 HTTP 元数据、解析行数、详情 ID 匹配率、候选数量和安全停止原因；上游标题、详情 ID、响应头、异常文本、原始分享链接与口令均不输出。`quark_usable` 和 `identity_verified` 固定为 `false`。目录校验还会拒绝 localhost、非公网字面 IP、夸克域名、端口和动态规则；不会做 DNS 解析。退出码 `0` 仅表示本次协议探测完整结束（也可能没有候选），`3` 表示至少一站 partial/unavailable，`2` 表示输入格式错误；任何结果均不会启用节点。离线测试使用 `httpx.MockTransport`，覆盖预算、串行顺序、Cookie 隔离、重定向/429/挑战停止、超时、响应上限、错配详情和脱敏，不访问外网或夸克。
+## 本地目录与历史证据
+
+只读核对当前本地 `xiaosa.json`：**115 项（109 个 type=3、6 个 type=1）**，其中 `csp_PanWebShare` 6 项（快映、木偶、闪电、多多、蜡笔、虎斑），`csp_PanWebShareHJ` 1 项花卷；`ext` 不作为可执行规则导入。八零是历史候选，不应根据历史记录声称仍在本快照中。HTTP 明文地址和带端口/IP 的备用地址不进入本轮 HTTPS canary。
+
+原生模板 [spider-panwebshare-catalog.example.json](../examples/spider-panwebshare-catalog.example.json) 现有 **19 项（17 PanWebShare、2 HJ）**，全部关闭；含历史失败项与本轮 HTTPS 审查项，目录存在不等于推荐。标准 CMS 模板仍有 6 项且全部关闭。本机已有 Spider 节点的生产配置未被这些模板改写。
+
+2026-12-03 one 历史结果仅保留为来源证据，不替代本轮验证：
+
+- 六个 CMS：IKUN、暴风、量子各完成 20 行搜索与首条详情，但没有规范夸克候选；SDZY、快车、天涯返回 HTML 导致 JSON 协议失败。没有一个通过夸克候选门槛。
+- PanWebShare：多多 `.cc`、`tv.214521.xyz`、蜡笔 `www.mmpanpan.site` 与花卷 shop 曾出现规范候选；本轮 `.cc` 失败、mmpanpan 本页零行，已在上表更新，不沿用“高可靠”结论。
+- 多多 `.top` 403；木偶 `.site` 302、两个数字备用域断连、`.asia` 无安全详情路径；历史八零域 `.eu.org` 无安全路径、另外两个备用域 520；花卷原域连接重置后停止。没有跟随重定向或回退 HTTP。
+
+## Phase D 推荐与门槛
+
+本轮只有 **花卷 shop（优先 `huajuan_mx@1`）与蜡笔原域（原生 `panwebshare`）** 完成搜索和首条详情并产生规范候选，可进入 Phase D 的优先验收清单。它们仍未核验作品/年份/季集/版本/文件，不标 `quark_usable`，模板保持关闭；同一站点的备用域不能算独立召回证据，也不应同时凑节点数量。
+
+3.6.5 部署后先以明确配置 diff、原有矩阵/HTTP/任务槽与 7.5 秒预算验证《爱你》《庆余年》：确认 Spider 在首批得到启动机会，单源高分不能把它直接 skipped；记录各节点状态、来源及候选数，不记录真实分享 URL。协议完整后再由监督者授权既有身份/文件核验及剧集、电影真 4K 前 5 秒解码，不能沿用本阶段零夸克请求的证据代替真实播放验收。完整 30 样本召回/精度/P50/P95 基准及更多真实 DSL 规则仍待完成。

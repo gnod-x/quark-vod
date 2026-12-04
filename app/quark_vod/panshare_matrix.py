@@ -1,6 +1,7 @@
 """Bounded multi-node Quark search with pagination and observable failures."""
 import atexit
 from collections import OrderedDict, deque
+from contextlib import closing
 import hashlib
 import html
 import json
@@ -25,7 +26,7 @@ ACTIVE_PAN_NODES = []
 
 SEARCH_CACHE_TTL = 1800
 SEARCH_CACHE_DIR = os.path.join(config.DATA_DIR, "search_cache")
-_CACHE_MAGIC = 7
+_CACHE_MAGIC = 8
 PANSOU_DEFAULT_LIMIT = 180
 _mem_cache = OrderedDict()
 _cache_lock = threading.RLock()
@@ -386,8 +387,9 @@ def cache_purge(keyword=None):
     return len(keys)
 
 
-def _http_request(url, timeout, *, method="GET", json_body=None, headers=None):
-    """Persistent per-origin cookie/connection pool; bounded bytes and time."""
+def _http_request(url, timeout, *, method="GET", json_body=None, headers=None,
+                  public=False):
+    """Bounded persistent pool; public requests strip session credentials."""
     origin = urllib.parse.urlsplit(url)
     if search_plugins._is_quark_share_host(origin.hostname):
         raise ValueError("Quark share origin is forbidden")
@@ -409,20 +411,44 @@ def _http_request(url, timeout, *, method="GET", json_body=None, headers=None):
         raise TimeoutError("search capacity")
     try:
         remaining = max(.01, timeout - (time.monotonic()-started))
-        with client.stream(method, url, timeout=remaining, json=json_body,
-                           headers=headers) as response:
+        if public:
+            # build_request merges the shared client's cookie jar and default
+            # headers. Strip credentials after that merge, and disable client
+            # auth when sending, while reusing the same connection/HTTP slots.
+            request = client.build_request(method, url, timeout=remaining,
+                                           json=json_body, headers=headers)
+            for name in ('Cookie', 'Authorization', 'Proxy-Authorization'):
+                request.headers.pop(name, None)
+            request.headers['Accept-Encoding'] = 'identity'
+            response_context = closing(client.send(
+                request, stream=True, auth=None, follow_redirects=False))
+        else:
+            response_context = client.stream(method, url, timeout=remaining,
+                                             json=json_body, headers=headers)
+        with response_context as response:
             # Reject redirects; never send cookies or requests to Location.
-            if response.status_code in (301, 302, 303, 307, 308):
+            if ((public and 300 <= response.status_code < 400) or
+                    response.status_code in (301, 302, 303, 307, 308)):
                 raise ProviderRateLimited("redirect or challenge",
                     http_status=response.status_code, redirect=True)
             response.raise_for_status()
+            if public:
+                if response.headers.get('content-encoding', 'identity').strip().lower() not in ('', 'identity'):
+                    raise ValueError('unsupported public response encoding')
+                length = response.headers.get('content-length', '')
+                if length.isdecimal() and (len(length) > 16 or int(length) > 2 * 1024 * 1024):
+                    raise ValueError('search response too large')
+            if time.monotonic() - started >= timeout:
+                raise TimeoutError('search response deadline')
             data = bytearray()
             for chunk in response.iter_bytes():
-                data.extend(chunk)
-                if len(data) > 2*1024*1024:
+                if len(data) + len(chunk) > 2*1024*1024:
                     raise ValueError("search response too large")
                 if time.monotonic()-started > timeout:
                     raise TimeoutError("search response deadline")
+                data.extend(chunk)
+            if time.monotonic() - started >= timeout:
+                raise TimeoutError('search response deadline')
             return bytes(data).decode("utf-8", "replace")
     finally:
         _http_slots.release()
@@ -648,20 +674,60 @@ def merge_items(items):
         if not links:continue
         name=item.get('name','').strip()
         if base not in merged:
-            merged[base]={**item,'share_url':links[0],'names':[],'sources':[]}
+            merged[base]={**item,'share_url':links[0],'names':[],'sources':[],
+                          'source_names':{}}
         dst=merged[base]
         for title in item.get('names',[name]):
             if title and title not in dst['names']:dst['names'].append(title)
         for source in item.get('sources',[item.get('source','')]):
             if source and source not in dst['sources']:dst['sources'].append(source)
+        evidence = item.get('source_names')
+        if evidence is None:
+            # A legacy merged row cannot establish which node supplied which
+            # title. Attribute unmerged rows only; never invent provenance.
+            sources = item.get('sources', [item.get('source', '')])
+            evidence = ({sources[0]: item.get('names', [name])}
+                        if len(sources) == 1 and sources[0] else {})
+        for source, titles in evidence.items():
+            if source not in dst['sources']:
+                continue
+            source_titles = dst['source_names'].setdefault(source, [])
+            for title in titles:
+                if title in dst['names'] and title not in source_titles:
+                    source_titles.append(title)
         if '#pwd=' in links[0]:dst['share_url']=links[0]
         dst['name']=max(dst['names'],key=lambda n:(quality_hint(n)['level']=='4k',len(n)))
     return list(merged.values())
 
 
+def _candidate_node_sources(items, node_ids):
+    """Count configured node identities, including deduplicated provenance."""
+    return {source for row in items
+            for source in row.get('sources', [row.get('source', '')])
+            if source in node_ids}
+
+
+def _fair_node_queue(nodes):
+    """Give each provider one turn before dispatching its next node."""
+    families = {}
+    for node in nodes:
+        families.setdefault(node.get('provider', 'html'), deque()).append(node)
+    # Reserve the first round for public provider families. Keep configuration
+    # order within a family, including newly added Spider nodes at the tail.
+    priority = ('pansou', 'spider', 'html', 'tg_web', 'json', 'fongmi')
+    order = [family for family in priority if family in families]
+    order.extend(family for family in families if family not in priority)
+    queue = deque()
+    while any(families.values()):
+        for family in order:
+            if families[family]:
+                queue.append(families[family].popleft())
+    return queue
+
+
 class PanshareMatrix:
     @classmethod
-    def search_report(cls,keyword,limit_per_node=24,max_workers=8,use_cache=True,max_pages=3,
+    def search_report(cls,keyword,limit_per_node=24,max_workers=5,use_cache=True,max_pages=3,
                       *, snapshot=None, configuration_error=None, category=None, deadline_seconds=None,
                       deadline_at=None, stop_when=None, reuse_partial_cache=True):
         caller_limited = deadline_seconds is not None or deadline_at is not None
@@ -711,24 +777,11 @@ class PanshareMatrix:
                     if keyword.casefold() in row.get('clean_name','').casefold():
                         items.append({'source':'daily_hot','name':row.get('title') or row['clean_name'],'share_url':row.get('quark_url','')})
             except (OSError,ValueError,KeyError,TypeError):pass
-            workers = max(1,min(int(max_workers),8,len(nodes)))
+            workers = max(1,min(int(max_workers),5,len(nodes)))
             early_stopped = False
-            # Interleave provider families so a newly added Spider cannot sit
-            # behind a full batch of slow legacy nodes for the whole budget.
-            families = {}
-            for node in nodes:
-                families.setdefault(node.get("provider", "html"), deque()).append(node)
-            family_order = sorted(families, key=lambda family: (
-                family not in {"pansou", "spider"},
-                {"pansou": 0, "spider": 1}.get(family, 2), family))
-            ordered_nodes = []
-            while any(families.values()):
-                for family in family_order:
-                    if families[family]:
-                        ordered_nodes.append(families[family].popleft())
-            queue = iter(ordered_nodes)
+            node_ids = {node['key'] for node in nodes}
+            queue = _fair_node_queue(nodes)
             pending = {}
-            exhausted = False
             def failure(node, reason):
                 return {"node":node["key"], "provider":node.get("provider","html"),
                         "pages":0, "details":0, "errors":1, "partial":True,
@@ -737,7 +790,7 @@ class PanshareMatrix:
                         "budget_exhausted":caller_limited and reason in ("ProviderTimeout", "SearchDeadline"),
                         "seconds":round(time.monotonic()-search_started,3),
                         "candidates":0}
-            while not exhausted or pending:
+            while queue or pending:
                 if time.monotonic() >= deadline_all:
                     for future, (node, _) in pending.items():
                         future.cancel()
@@ -748,11 +801,8 @@ class PanshareMatrix:
                     for node in queue:
                         reports.append(failure(node, "SearchDeadline"))
                     break
-                while not exhausted and len(pending) < workers:
-                    node = next(queue, None)
-                    if node is None:
-                        exhausted = True
-                        break
+                while queue and len(pending) < workers:
+                    node = queue.popleft()
                     if not _admit_node(node):
                         reports.append(failure(node, "CircuitOpen"))
                         continue
@@ -782,7 +832,13 @@ class PanshareMatrix:
                     reports.append(report)
                     _record_node(node, report)
                 filtered = cls._filter_dead({**empty, 'items': merge_items(items)})['items'] if stop_when else merge_items(items)
-                if stop_when and stop_when(filtered):
+                # A fast node's unverified cards must not cancel independent
+                # sources still queued or in flight. Count node IDs rather
+                # than provider names; aliases and daily_hot add no diversity.
+                diverse = (not (queue or pending) or len(node_ids) < 2 or
+                           len(_candidate_node_sources(filtered, node_ids)) >= 2)
+                if (stop_when and time.monotonic() < deadline_all and
+                        diverse and stop_when(filtered) and time.monotonic() < deadline_all):
                     early_stopped = True
                     def skipped_report(node):
                         return {"node":node["key"], "provider":node.get("provider","html"),

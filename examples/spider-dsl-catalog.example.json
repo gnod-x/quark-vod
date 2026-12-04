@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": "spider_huajuan_mx_candidate",
+      "name": "花卷受限 HTML 规则（协议通过，待身份验收）",
+      "provider": "spider",
+      "spider": "dsl_html",
+      "spider_rule": "huajuan_mx",
+      "spider_rule_version": 1,
+      "base": "https://www.huanjuanwp.shop",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 7,
+      "enabled": false
+    }
+  ]
+}

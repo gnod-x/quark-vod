@@ -1,8 +1,8 @@
 """随源码发布、经过 fixture 审核的声明式 Spider 规则。
 
-这里的规则只描述解析结构，不包含代码、凭据或远程脚本。fixture_* 规则
-使用仓库内的合成结构验证 DSL runtime；它们不是生产站点启用声明，真实站点
-仍需单独采样并记录在接入台账中。
+这里的规则只描述解析结构，不包含代码、凭据或远程脚本。production 规则
+固定审核过的 HTTPS origin，并有独立合成回归与低频协议证据；它们仍不是
+生产启用或文件可用声明。fixture_* 规则仅用于合成测试。
 """
 
 
@@ -123,6 +123,48 @@ STATIC_RULE_DEFINITIONS = (
                     "vod_id": {"path": "$.id"},
                     "vod_name": {"path": "$.name"},
                     "vod_play_url": {"path": "$.play_url"},
+                },
+            },
+        },
+    },
+    {
+        "name": "huajuan_mx",
+        "version": 1,
+        "adapter": "dsl_html",
+        "tier": "production",
+        "origins": ("https://www.huanjuanwp.shop",),
+        "rule": {
+            "name": "huajuan_mx",
+            "search": {
+                "selector": "div.module-card-item",
+                "url_template": "/index.php/vod/search.html?wd={keyword}&page={page}",
+                "id_template": "/index.php/vod/detail/id/{id}.html",
+                "next_selector": "a.page-next",
+                "fields": {
+                    "vod_id": {
+                        "selector": "div.module-card-item-title a",
+                        "extract": "attr",
+                        "attr": "href",
+                    },
+                    "vod_name": {"selector": "div.module-card-item-title a"},
+                },
+            },
+            "detail": {
+                "selector": "body",
+                "url_template": "/index.php/vod/detail/id/{id}.html",
+                "fields": {
+                    "vod_id": {
+                        "selector": "span.mac_ulog_set",
+                        "extract": "attr",
+                        "attr": "data-id",
+                    },
+                    "vod_name": {"selector": "div.module-info-heading h1"},
+                    "vod_play_url": {
+                        "selector": "a.down-card-url",
+                        "extract": "attr",
+                        "attr": "href",
+                        "all": True,
+                    },
                 },
             },
         },

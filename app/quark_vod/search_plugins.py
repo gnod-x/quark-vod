@@ -203,20 +203,10 @@ def _node(raw):
             raise PluginConfigError("invalid_spider_rule")
         try:
             from .spider_registry import get_rule
-            ref, _ = get_rule(spider_rule, spider_rule_version, adapter=spider)
+            ref, _ = get_rule(spider_rule, spider_rule_version, adapter=spider,
+                              base=raw.get("base"))
         except ValueError:
             raise PluginConfigError("invalid_spider_rule") from None
-        # Fixture-only mappings may run only against the synthetic .invalid
-        # origin used by repository tests. They are never a live-source DSL
-        # configuration, even if a caller knows the internal rule name.
-        if getattr(ref, "fixture_only", False):
-            candidate_base = raw.get("base")
-            try:
-                host = urlsplit(candidate_base).hostname if isinstance(candidate_base, str) else None
-            except ValueError:
-                host = None
-            if not host or not host.lower().endswith(".invalid"):
-                raise PluginConfigError("invalid_spider_rule")
         spider_rule_sha256 = ref.sha256
     elif spider_rule or spider_rule_version is not None:
         raise PluginConfigError("invalid_spider_rule")
@@ -264,6 +254,25 @@ def snapshot_from_nodes(nodes, generation=0):
     return SearchSnapshot(parsed, fingerprint, generation)
 
 
+def _configured_snapshot(nodes, generation=0):
+    """Persistent/API configs may reference only reviewed production rules.
+
+    ``snapshot_from_nodes`` also constructs synthetic .invalid snapshots for
+    offline parser tests. That narrow test capability is never persisted by
+    the registry or exposed as a selectable rule in management responses.
+    """
+    snapshot = snapshot_from_nodes(nodes, generation)
+    from .spider_registry import get_rule
+
+    for node in snapshot.nodes:
+        if node.spider_rule:
+            ref, _ = get_rule(node.spider_rule, node.spider_rule_version,
+                              adapter=node.spider, base=node.base)
+            if ref.tier != "production":
+                raise PluginConfigError("invalid_spider_rule")
+    return snapshot
+
+
 class SearchRegistry:
     def __init__(self, path=None):
         self.path = Path(path) if path else None
@@ -299,7 +308,7 @@ class SearchRegistry:
         if (not isinstance(document, dict) or set(document) != {"version", "nodes"}
             or type(document["version"]) is not int or document["version"] != 1):
             raise PluginConfigError("search_config_invalid_schema")
-        return snapshot_from_nodes(document["nodes"], self._snapshot.generation + 1)
+        return _configured_snapshot(document["nodes"], self._snapshot.generation + 1)
 
     def reload(self, *, strict=True):
         with self._lock:
@@ -333,13 +342,13 @@ class SearchRegistry:
             if revision is not None:
                 if not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{64}', revision):
                     raise PluginConfigError('invalid_plugin_configuration')
-                current = self._read() if self.path.exists() else snapshot_from_nodes([])
+                current = self._read() if self.path.exists() else _configured_snapshot([])
                 if current.fingerprint != revision:
                     raise PluginConfigError('search_revision_conflict')
             if (not isinstance(document, dict) or set(document) != {'version', 'nodes'}
                     or type(document['version']) is not int or document['version'] != 1):
                 raise PluginConfigError('invalid_plugin_configuration')
-            snapshot_from_nodes(document['nodes'])
+            _configured_snapshot(document['nodes'])
             raw = json.dumps(document, ensure_ascii=False, indent=2).encode()
             if len(raw) > MAX_CONFIG_BYTES:
                 raise PluginConfigError('search_config_too_large')
@@ -381,7 +390,7 @@ class SearchRegistry:
                     "spider_rules": [
                         {"name": ref.name, "version": ref.version, "adapter": ref.adapter}
                         for ref in spider_rule_registry.references()
-                        if not getattr(ref, "fixture_only", False)
+                        if ref.tier == "production"
                     ],
                     "error": self._error,
                     "entrypoint_errors": dict(_ENTRYPOINT_ERRORS)}

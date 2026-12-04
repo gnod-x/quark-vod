@@ -248,7 +248,10 @@ class SearchPluginTests(unittest.TestCase):
     def test_public_status_exposes_only_spider_rule_reference_metadata(self):
         self.write([self.node()])
         refs = [SimpleNamespace(name="reviewed_cards", version=2,
-                                adapter="dsl_html", sha256="private-rule-digest")]
+                                adapter="dsl_html", sha256="private-rule-digest",
+                                tier="production"),
+                SimpleNamespace(name="fixture_hidden", version=1,
+                                adapter="dsl_html", tier="fixture_only")]
         with patch("quark_vod.spider_registry.REGISTRY") as static_registry:
             static_registry.references.return_value = refs
             status = self.registry.status()
@@ -262,7 +265,11 @@ class SearchPluginTests(unittest.TestCase):
         self.write([self.node()])
         status = self.registry.status()
         self.assertTrue(REGISTRY.resolve("fixture_cards", 1)[0].fixture_only)
-        self.assertEqual(status["spider_rules"], [])
+        self.assertEqual(status["spider_rules"], [
+            {"name": ref.name, "version": ref.version, "adapter": ref.adapter}
+            for ref in REGISTRY.references() if ref.tier == "production"])
+        self.assertFalse(any(row["name"].startswith("fixture_")
+                             for row in status["spider_rules"]))
 
         adapters = {row["adapter"]: row for row in status["spider_capabilities"]}
         self.assertEqual(set(adapters), set(status["spiders"]))

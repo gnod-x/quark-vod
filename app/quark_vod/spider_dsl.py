@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 import json
 import re
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlsplit
 import xml.etree.ElementTree as ET
 
 
@@ -52,11 +52,12 @@ class _Node:
 
 
 class _TreeParser(HTMLParser):
-    def __init__(self):
+    def __init__(self, *, preserve_text=False):
         super().__init__(convert_charrefs=True)
         self.root = _Node("root")
         self.stack = [self.root]
         self.count = 0
+        self.preserve_text = preserve_text
 
     def handle_starttag(self, tag, attrs):
         self.count += 1
@@ -84,7 +85,7 @@ class _TreeParser(HTMLParser):
 
     def handle_data(self, data):
         if data.strip():
-            text = data[:2000]
+            text = data if self.preserve_text else data[:2000]
             self.stack[-1].text.append(text)
             self.stack[-1].parts.append(text)
 
@@ -135,16 +136,16 @@ def _select_nodes(root, selector, limit):
     return current
 
 
-def _parse_html_document(document):
+def _parse_html_document(document, *, preserve_text=False):
     if not isinstance(document, str) or len(document) > 2 * 1024 * 1024:
         raise RuleError("HTML document too large")
-    parser = _TreeParser()
+    parser = _TreeParser(preserve_text=preserve_text)
     parser.feed(document)
     parser.close()
     return parser.root
 
 
-def _html_value(node, field):
+def _html_value(node, field, *, maximum=4096):
     if field == "text":
         value = node.plain_text()
     elif field.startswith("attr:"):
@@ -153,7 +154,7 @@ def _html_value(node, field):
         value = node.attrs.get(field, "")
     else:
         raise RuleError("unsupported HTML field")
-    return value[:4096]
+    return value if maximum is None else value[:maximum]
 
 
 def select_html_nodes(document, selector, limit=100):
@@ -254,6 +255,73 @@ def render_url(template, *, keyword="", page=1, id="", tid=""):
     if any(segment in {".", ".."} for segment in route.split("/")):
         raise RuleError("URL template path traversal")
     return rendered
+
+
+def _identifier_template_parts(template):
+    template = _bounded_text(template, 1024, "identifier template")
+    if template.count("{id}") != 1:
+        raise RuleError("identifier template needs one fixed id variable")
+    literal = template.replace("{id}", "")
+    if (not template.startswith("/") or template.startswith("//") or
+            not re.fullmatch(r"[A-Za-z0-9_./:-]*", literal)):
+        raise RuleError("identifier template must be a literal relative path")
+    route = template.replace("{id}", "identifier")
+    if "//" in route or any(segment in {".", ".."} for segment in route.split("/")):
+        raise RuleError("identifier template path traversal")
+    return tuple(template.split("{id}", 1))
+
+
+def _identifier_origin(base):
+    base = _bounded_text(base, 2048, "identifier origin")
+    if (any(ord(char) < 33 for char in base) or
+            any(char in base for char in ("\\", "%", "?", "#"))):
+        raise RuleError("invalid identifier origin")
+    try:
+        parsed = urlsplit(base)
+        host = parsed.hostname
+        if (parsed.scheme != "https" or not host or
+                not re.fullmatch(r"[A-Za-z0-9.-]+", host) or
+                parsed.netloc.casefold() != host or parsed.port is not None or
+                parsed.username is not None or parsed.password is not None or
+                host == "pan.quark.cn" or host.endswith(".pan.quark.cn") or
+                any(segment in {".", ".."} for segment in parsed.path.split("/"))):
+            raise RuleError("invalid identifier origin")
+    except ValueError:
+        raise RuleError("invalid identifier origin") from None
+    return "https://" + host
+
+
+def extract_url_identifier(value, template, base):
+    """Extract one bounded ID using literal path prefixes and suffixes only.
+
+    Paths never undergo decoding or regex replacement. Absolute links must
+    match the configured HTTPS origin before their path is inspected.
+    """
+    prefix, suffix = _identifier_template_parts(template)
+    origin = _identifier_origin(base)
+    value = _bounded_text(value, 2048, "identifier link")
+    if (any(ord(char) < 33 for char in value) or
+            any(char in value for char in ("\\", "%", "?", "#"))):
+        raise RuleError("invalid identifier link")
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme or parsed.netloc:
+            if _identifier_origin(value) != origin:
+                raise RuleError("identifier link outside configured origin")
+        elif not value.startswith("/") or value.startswith("//"):
+            raise RuleError("identifier link must be root relative")
+    except ValueError:
+        raise RuleError("invalid identifier link") from None
+    path = parsed.path
+    if (not path.startswith("/") or "//" in path or
+            any(segment in {".", ".."} for segment in path.split("/")) or
+            not path.startswith(prefix) or (suffix and not path.endswith(suffix))):
+        raise RuleError("identifier path mismatch")
+    end = len(path) - len(suffix) if suffix else len(path)
+    identifier = path[len(prefix):end]
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", identifier) or ".." in identifier:
+        raise RuleError("invalid URL identifier")
+    return identifier
 
 
 def render_json_body(template, *, keyword="", page=1, id="", tid=""):
@@ -362,12 +430,13 @@ def extract_html_fields(document, mapping, limit=100):
     """Map reviewed HTML selectors to a fixed VOD field allow-list."""
     if not isinstance(mapping, dict) or len(mapping) > len(_FIELD_NAMES):
         raise RuleError("invalid field mapping")
+    _validate_field_mapping(mapping)
     result = []
     columns = {}
     for field_name, spec in mapping.items():
         if field_name not in _FIELD_NAMES or not isinstance(spec, dict):
             raise RuleError("invalid field mapping")
-        if set(spec) - {"selector", "extract", "attr"}:
+        if set(spec) - {"selector", "extract", "attr", "all"}:
             raise RuleError("invalid field mapping")
         selector = spec.get("selector")
         extract = spec.get("extract", "text")
@@ -377,11 +446,16 @@ def extract_html_fields(document, mapping, limit=100):
         if extract == "attr":
             if not isinstance(attr, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", attr):
                 raise RuleError("invalid field mapping")
-            values = select_html(document, selector, "attr:" + attr.lower(), limit)
+            field = "attr:" + attr.lower()
         else:
             if attr is not None:
                 raise RuleError("invalid field mapping")
-            values = select_html(document, selector, "text", limit)
+            field = "text"
+        if spec.get("all") is True:
+            root = _parse_html_document(document, preserve_text=field == "text")
+            values = [_collect_html_values(root, selector, field)]
+        else:
+            values = select_html(document, selector, field, limit)
         columns[field_name] = values
     count = max((len(values) for values in columns.values()), default=0)
     if any(len(values) != count for values in columns.values()):
@@ -398,20 +472,56 @@ def extract_html_rows(document, row_selector, mapping, limit=100):
     if not isinstance(mapping, dict) or not mapping or len(mapping) > len(_FIELD_NAMES):
         raise RuleError("invalid field mapping")
     _validate_field_mapping(mapping)
-    root = _parse_html_document(document)
+    preserve_text = any(spec.get("all") is True and spec.get("extract", "text") == "text"
+                        for spec in mapping.values())
+    root = _parse_html_document(document, preserve_text=preserve_text)
     rows = []
     for row_node in _select_nodes(root, row_selector, limit):
         row = {}
         for field_name, spec in mapping.items():
+            extract = spec.get("extract", "text")
+            field = "attr:" + spec["attr"].lower() if extract == "attr" else "text"
+            if spec.get("all") is True:
+                row[field_name] = _collect_html_values(row_node, spec["selector"], field)
+                continue
             found = _select_nodes(row_node, spec["selector"], 1)
             if not found:
                 row[field_name] = ""
                 continue
-            extract = spec.get("extract", "text")
-            field = "attr:" + spec["attr"].lower() if extract == "attr" else "text"
             row[field_name] = _html_value(found[0], field)
         rows.append(row)
     return rows
+
+
+def _collect_html_values(root, selector, field):
+    # Evaluate every final match rather than truncating intermediate selector
+    # columns; otherwise empty containers could hide an over-limit tail.
+    specs = _parse_selector(selector)
+    nodes = []
+
+    def visit(parent, reachable):
+        for child in parent.children:
+            advanced = {index + 1 for index in reachable
+                        if index < len(specs) and _matches(child, specs[index])}
+            if len(specs) in advanced:
+                nodes.append(child)
+                if len(nodes) > 30:
+                    raise RuleError("HTML multi-value field node limit exceeded")
+            visit(child, reachable | advanced)
+
+    visit(root, {0})
+    values = []
+    byte_count = 0
+    for node in nodes:
+        value = _html_value(node, field, maximum=None)
+        try:
+            byte_count += len(value.encode("utf-8")) + bool(values)
+        except UnicodeError:
+            raise RuleError("invalid HTML multi-value field") from None
+        if byte_count > 16 * 1024:
+            raise RuleError("HTML multi-value field size exceeded")
+        values.append(value)
+    return "\n".join(values)
 
 
 def extract_html_link_rows(document, row_selector, title_selector, link_selector,
@@ -483,9 +593,10 @@ def validate_rule(rule, *, path_kind="json", field_kind="html"):
             _parse_selector(value["next_selector"])
         if "path" in value:
             _validate_document_path(value["path"], path_kind)
-        for key in ("id_template", "url_template"):
-            if key in value:
-                render_url(value[key], keyword="test", page=1, id="test-id", tid="test-type")
+        if "id_template" in value:
+            _identifier_template_parts(value["id_template"])
+        if "url_template" in value:
+            render_url(value["url_template"], keyword="test", page=1, id="test-id", tid="test-type")
     return {"name": name, "search": dict(rule.get("search", {})),
             "detail": dict(rule.get("detail", {})), "fields": dict(fields)}
 
@@ -508,9 +619,11 @@ def _validate_field_mapping(fields, kind="html"):
             _validate_document_path(spec["path"], kind)
         return
     if any(key not in _FIELD_NAMES or not isinstance(value, dict) or
-           set(value) - {"selector", "extract", "attr"} for key, value in fields.items()):
+           set(value) - {"selector", "extract", "attr", "all"} for key, value in fields.items()):
         raise RuleError("invalid Spider rule fields")
-    for spec in fields.values():
+    for field_name, spec in fields.items():
+        if "all" in spec and (field_name != "vod_play_url" or spec["all"] is not True):
+            raise RuleError("only play URL fields may collect all matching nodes")
         if not isinstance(spec.get("selector"), str):
             raise RuleError("invalid Spider rule fields")
         _parse_selector(spec["selector"])

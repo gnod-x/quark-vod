@@ -180,19 +180,39 @@ def search_report(title, *, aliases=(), season=0, episode=0, use_cache=True, cat
     started = time.monotonic()
     deadline = started + budget
     snapshot, configuration_error = source_snapshot()
+    node_ids = {node.id for node in snapshot.enabled_nodes
+                if not category or not node.categories or category in node.categories}
     queries = query_variants(title, aliases, season)
     reports, executed, query_reports = [], [], []
     early_stopped = False
     deadline_exhausted = False
 
-    def sufficient(items):
-        matches = []
+    def sufficient(items, *, require_diversity=True):
+        matches, matching_sources, matched_4k = 0, set(), False
         for row in items:
-            result = SearchResult("panshare", row["source"], row["name"], "", "", [],
-                                  share_url=row["share_url"], names=row.get("names"))
-            if score_search_result(result, title, season=season, episode=episode, aliases=aliases) >= 85:
-                matches.append(result)
-        return len(matches) >= 5 and any(quality_hint(row.name)["level"] == "4k" for row in matches)
+            matching_names = set()
+            for name in row.get('names', [row['name']]):
+                if time.monotonic() >= deadline:
+                    return False
+                result = SearchResult('panshare', row['source'], name, '', '', [],
+                                      share_url=row['share_url'])
+                if score_search_result(result, title, season=season, episode=episode, aliases=aliases) >= 85:
+                    matching_names.add(name)
+                    matched_4k |= quality_hint(name)['level'] == '4k'
+            if not matching_names:
+                continue
+            matches += 1
+            # Deduplication keeps title-to-node evidence. A matching title
+            # from one node cannot credit another node's unrelated title or
+            # borrow its 4K label merely because they share the same URL.
+            evidence = row.get('source_names', {})
+            matching_sources.update(source for source, names in evidence.items()
+                                    if source in node_ids and matching_names.intersection(names))
+            diverse = (not require_diversity or len(node_ids) < 2 or
+                       len(matching_sources) >= 2)
+            if diverse and matches >= 5 and matched_4k:
+                return time.monotonic() < deadline
+        return False
 
     def record(query, report, status="completed"):
         # Copy cached reports: adding the query must not mutate shared cache data.
@@ -247,7 +267,13 @@ def search_report(title, *, aliases=(), season=0, episode=0, use_cache=True, cat
                 query = pending.pop(future)
                 record(query, future.result())
             items = merge_items([row for report in reports for row in report["items"]])
-            if sufficient(items):
+            completed_nodes = {node['node'] for report in reports for node in report['nodes']
+                               if not node.get('skipped')}
+            hit_deadline = any(node.get('error_type') in ('SearchDeadline', 'ProviderTimeout')
+                               for report in reports for node in report['nodes'])
+            if (not hit_deadline and time.monotonic() < deadline and
+                    sufficient(items, require_diversity=bool(pending) or bool(node_ids - completed_nodes)) and
+                    time.monotonic() < deadline):
                 early_stopped = True
                 for future, query in pending.items():
                     future.cancel()
