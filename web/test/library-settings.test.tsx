@@ -370,9 +370,44 @@ describe('通知与设置版本保护',
                   node: 'source1',
                   state: 'closed',
                   attempts: 10,
-                  success_rate_24h: 0.8
+                  success_rate_24h: 0.8,
+                  ewma_seconds: 0.45,
+                  p95_seconds: 1.25,
+                  latency_samples: 12,
+                  partial_count: 2,
+                  rate_limited_count: 3,
+                  http_429_count: 1,
+                  redirect_count: 1,
+                  last_http_status: 429,
+                  last_partial: true,
+                  last_rate_limited: true
                 }
-              ]
+              ],
+              spider_capabilities: [{
+                adapter: 'cms_json',
+                search: true,
+                detail: true,
+                home: true,
+                home_video: true,
+                category: true,
+                category_filters: true,
+                play_candidate: true,
+                play_resolution: false,
+                action: false,
+                local_search: true
+              }, {
+                adapter: 'panwebshare',
+                search: true,
+                detail: true,
+                home: false,
+                home_video: false,
+                category: false,
+                category_filters: false,
+                play_candidate: true,
+                play_resolution: false,
+                action: false,
+                local_search: false
+              }]
             };
           });
         render(<SourcesPage />);
@@ -390,9 +425,83 @@ describe('通知与设置版本保护',
               options]) => options?.method === 'PUT');
         expect(JSON.parse(String(put?.[1]?.body)).revision).toBe('a'.repeat(64));
         expect(document.querySelector('#healthRows [role="meter"]')).not.toBeNull();
+        const healthText = document.querySelector('#healthRows')?.textContent || '';
+        expect(healthText).toContain('P95 1.25 秒 · 12 次');
+        expect(healthText).toContain('partial 2 · 429 1 · 跳转 1');
+        expect(healthText).toContain('限流/验证 3 · 最近 HTTP 429');
+        const capabilitiesText = document.querySelector('#spiderCapabilitiesRows')?.textContent || '';
+        expect(capabilitiesText).toContain('cms_json');
+        expect(capabilitiesText).toContain('首页分类');
+        expect(capabilitiesText).toContain('panwebshare');
+        expect(capabilitiesText).toContain('不解析分享页或媒体直链');
         expect(document.querySelector('#sidecarStatus')).toBeNull();
         expect(document.querySelector('#freshnessStatus')).toBeNull();
       });
+    it('Spider 只显示已审核 DSL 规则，并将规则引用写入配置', async () => {
+      let saved: Record<string, unknown> | undefined;
+      const sourceNode = {
+        id: 'spider_source',
+        name: '合成 Spider',
+        provider: 'spider',
+        spider: 'panwebshare',
+        base: 'https://example.invalid',
+        timeout: 4,
+        enabled: true,
+        path: '/index.php/vod/search.html'
+      };
+      request.mockImplementation(async (path: string, options?: RequestInit) => {
+        if (options?.method === 'PUT') {
+          saved = JSON.parse(String(options.body));
+          return {};
+        }
+        if (path.endsWith('/config')) {
+          return { version: 1, revision: 'c'.repeat(64), nodes: [sourceNode] };
+        }
+        return {
+          spiders: ['panwebshare', 'panwebshare_hj', 'cms_json', 'cms_xml', 'dsl_html'],
+          spider_rules: [{ name: 'reviewed_cards', version: 2, adapter: 'dsl_html' }],
+          health: []
+        };
+      });
+      render(<SourcesPage />);
+      const adapter = await screen.findByLabelText('Spider 适配器') as HTMLSelectElement;
+      expect([...adapter.options].map(option => option.value)).toContain('panwebshare_hj');
+      expect([...adapter.options].map(option => option.value)).toContain('dsl_html');
+      fireEvent.change(adapter, { target: { value: 'dsl_html' } });
+      const rule = await screen.findByLabelText('已审核的 HTML 规则') as HTMLSelectElement;
+      expect(rule.value).toBe('reviewed_cards@2');
+      fireEvent.submit(document.querySelector('#sourceForm')!);
+      await waitFor(() => expect(saved).toBeDefined());
+      const serialized = (saved?.nodes as Array<Record<string, unknown>>)[0];
+      expect(serialized.spider).toBe('dsl_html');
+      expect(serialized.spider_rule).toBe('reviewed_cards');
+      expect(serialized.spider_rule_version).toBe(2);
+    });
+    it('静态规则清单为空时不提供不可用的 DSL Spider 选项', async () => {
+      request.mockImplementation(async (path: string) => path.endsWith('/config')
+        ? {
+          version: 1,
+          revision: 'd'.repeat(64),
+          nodes: [{
+            id: 'spider_source',
+            name: '合成 Spider',
+            provider: 'spider',
+            spider: 'panwebshare',
+            base: 'https://example.invalid',
+            timeout: 4,
+            enabled: true
+          }]
+        }
+        : {
+          spiders: ['panwebshare', 'panwebshare_hj', 'cms_json', 'cms_xml', 'dsl_html'],
+          spider_rules: [],
+          health: []
+        });
+      render(<SourcesPage />);
+      const adapter = await screen.findByLabelText('Spider 适配器') as HTMLSelectElement;
+      expect([...adapter.options].map(option => option.value)).toContain('panwebshare_hj');
+      expect([...adapter.options].map(option => option.value)).not.toContain('dsl_html');
+    });
     it('搜索源页渲染聚合引擎活性与自动保鲜明细',
       async () => {
         request.mockImplementation(async (path: string) => {

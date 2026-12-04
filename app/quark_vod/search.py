@@ -204,7 +204,8 @@ def search_report(title, *, aliases=(), season=0, episode=0, use_cache=True, cat
         record(query, {"items": [], "nodes": [
             {"node": node.id, "provider": node.provider, "errors": 1, "partial": True,
              "pages": 0, "details": 0, "candidates": 0, "truncated": True,
-             "error_type": reason, "seconds": round(time.monotonic()-started, 3)}
+             "error_type": reason, "result_state": "unavailable",
+             "seconds": round(time.monotonic()-started, 3)}
             for node in snapshot.enabled_nodes
             if not category or not node.categories or category in node.categories],
             "partial": True, "cached": False}, reason)

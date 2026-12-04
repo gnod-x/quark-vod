@@ -81,6 +81,8 @@ export const catalog: Record<string, string> = {
   "invalid_query_parameter": "搜索查询参数名无效。",
   "invalid_reference_path": "媒体引用路径不合法。",
   "invalid_search_path": "搜索路径必须以单个斜杠开头。",
+  "invalid_spider": "所选 Spider 适配器无效，或与当前解析器不匹配。",
+  "invalid_spider_rule": "所选 Spider 规则不存在、版本无效或与适配器不匹配。",
   "invalid_timeout": "搜索超时超出允许范围。",
   "maintenance_disabled": "服务端维护总开关未启用。",
   "media_origin_not_allowed": "媒体来源不在允许范围内。",

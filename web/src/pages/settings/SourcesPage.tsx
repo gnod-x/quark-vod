@@ -14,6 +14,9 @@ interface SearchNode {
   enabled: boolean;
   path?: string;
   query_param?: string;
+  spider?: string;
+  spider_rule?: string;
+  spider_rule_version?: number;
   channels?: string[];
   categories?: string[]
 }
@@ -27,6 +30,9 @@ interface NodeDraft {
   enabled: boolean;
   path: string;
   query_param: string;
+  spider: string;
+  spider_rule: string;
+  spider_rule_version: string;
   channels: string;
   categories: string
 }
@@ -42,7 +48,35 @@ interface Health {
   attempts?: number;
   success_rate_24h?: number;
   ewma_seconds?: number;
+  p95_seconds?: number | null;
+  latency_samples?: number;
+  partial_count?: number;
+  rate_limited_count?: number;
+  http_429_count?: number;
+  redirect_count?: number;
+  last_http_status?: number;
+  last_partial?: boolean;
+  last_rate_limited?: boolean;
+  last_redirect?: boolean;
   candidates?: number
+}
+interface SpiderRuleRef {
+  name: string;
+  version: number;
+  adapter: string;
+}
+interface SpiderAdapterCapabilities {
+  adapter: string;
+  search: boolean;
+  detail: boolean;
+  home: boolean;
+  home_video: boolean;
+  category: boolean;
+  category_filters: boolean;
+  play_candidate: boolean;
+  play_resolution: boolean;
+  action: boolean;
+  local_search: boolean;
 }
 interface SidecarHealth {
   node: string;
@@ -91,6 +125,9 @@ interface PluginStatus {
   enabled_count?: number;
   generation?: number;
   error?: string;
+  spiders?: string[];
+  spider_rules?: SpiderRuleRef[];
+  spider_capabilities?: SpiderAdapterCapabilities[];
   health?: Health[];
   sidecars?: SidecarHealth[];
   freshness?: FreshnessStatus | null;
@@ -130,20 +167,68 @@ interface TestResult {
 const providers = ['html',
   'json',
   'tg_web',
-  'pansou'];
+  'pansou',
+  'fongmi',
+  'spider'];
+const spiders = ['panwebshare', 'panwebshare_hj', 'cms_json', 'cms_xml'];
+const spiderMethodLabels: Record<string, string> = {
+  search: '搜索',
+  detail: '详情',
+  home: '首页分类',
+  home_video: '首页视频',
+  category: '分类分页',
+  local_search: '本地搜索（搜索后）'
+};
+function spiderCapabilitiesLabel(row: SpiderAdapterCapabilities): string {
+  return Object.entries(spiderMethodLabels)
+    .filter(([key]) => row[key as keyof SpiderAdapterCapabilities])
+    .map(([, label]) => label)
+    .join('、');
+}
+function spiderLimitsLabel(row: SpiderAdapterCapabilities): string {
+  const limits = [];
+  if (row.category && !row.category_filters) limits.push('不支持分类筛选');
+  if (row.play_candidate) limits.push('播放接口只校验候选');
+  if (!row.play_resolution) limits.push('不解析分享页或媒体直链');
+  if (!row.action) limits.push('action 未实现');
+  return limits.join('；');
+}
+function defaultPath(provider: string, spider: string): string {
+  if (provider === 'pansou') return '/api/search';
+  if (spider === 'dsl_html') return '/search';
+  if (provider === 'fongmi' || (provider === 'spider' && ['cms_json', 'cms_xml'].includes(spider))) return '/api.php/provide/vod';
+  if (provider === 'spider') return '/index.php/vod/search.html';
+  return '/search';
+}
+function spiderOptions(status: PluginStatus, current = ''): string[] {
+  const advertised = status.spiders?.length ? status.spiders : spiders;
+  const hasHtmlRules = status.spider_rules?.some(rule => rule.adapter === 'dsl_html') || false;
+  const options = advertised.filter(spider => spider !== 'dsl_html' || hasHtmlRules);
+  const preserveCurrent = Boolean(current && (current !== 'dsl_html' || hasHtmlRules));
+  return preserveCurrent && current && !options.includes(current) ? [...options, current] : options;
+}
+function spiderRuleValue(rule: SpiderRuleRef): string {
+  return `${rule.name}@${rule.version}`;
+}
 function serialize(node: NodeDraft): SearchNode {
-  return {
+  const result: SearchNode = {
     id: node.id.trim(),
     name: node.name.trim() || node.id.trim(),
     provider: node.provider,
     base: node.base.trim(),
     timeout: Number(node.timeout),
     enabled: node.enabled,
-    path: node.path.trim() || (node.provider === 'pansou' ? '/api/search' : '/search'),
-    query_param: node.query_param.trim() || 'q',
+    path: node.path.trim() || defaultPath(node.provider, node.spider),
+    query_param: node.query_param.trim() || (node.provider === 'fongmi' || node.provider === 'spider' ? 'wd' : 'q'),
     channels: splitList(node.channels),
     categories: splitList(node.categories)
   };
+  if (node.provider === 'spider') result.spider = node.spider || 'panwebshare';
+  if (node.provider === 'spider' && node.spider === 'dsl_html') {
+    result.spider_rule = node.spider_rule.trim();
+    result.spider_rule_version = Number(node.spider_rule_version);
+  }
+  return result;
 }
 function toDraft(node: SearchNode,
   index: number): NodeDraft {
@@ -155,8 +240,11 @@ function toDraft(node: SearchNode,
     base: node.base,
     timeout: String(node.timeout || 4),
     enabled: node.enabled !== false,
-    path: node.path || (node.provider === 'pansou' ? '/api/search' : '/search'),
-    query_param: node.query_param || 'q',
+    path: node.path || defaultPath(node.provider, node.spider || 'panwebshare'),
+    query_param: node.query_param || (node.provider === 'fongmi' || node.provider === 'spider' ? 'wd' : 'q'),
+    spider: node.spider || 'panwebshare',
+    spider_rule: node.spider_rule || '',
+    spider_rule_version: node.spider_rule_version ? String(node.spider_rule_version) : '',
     channels: (node.channels || []).join('\n'),
     categories: (node.categories || []).join('、')
   };
@@ -193,14 +281,42 @@ export default function SourcesPage() {
   }
   function setProvider(node: NodeDraft,
     provider: string) {
+    const spider = provider === 'spider' ? node.spider || 'panwebshare' : '';
     setNodes(current => current.map(item => item.key === node.key ? {
           ...item,
           provider,
+          spider,
           path: ['/search',
-            '/api/search'].includes(item.path) ? provider === 'pansou' ? '/api/search' : '/search' : item.path,
+            '/api/search',
+            '/api.php/provide/vod',
+            '/index.php/vod/search.html'].includes(item.path) ? defaultPath(provider, spider) : item.path,
+          query_param: (provider === 'fongmi' || provider === 'spider') && item.query_param === 'q' ? 'wd' : item.query_param,
           base: provider === 'tg_web' && item.base === 'https://example.invalid' ? 'https://t.me' : item.base
         }
         : item));
+  }
+  function setSpider(node: NodeDraft, spider: string) {
+    const rule = spider === 'dsl_html'
+      ? status.spider_rules?.find(item => item.adapter === 'dsl_html')
+      : undefined;
+    setNodes(current => current.map(item => item.key === node.key ? {
+      ...item,
+      spider,
+      path: ['/api.php/provide/vod', '/index.php/vod/search.html', '/search'].includes(item.path)
+        ? defaultPath('spider', spider) : item.path,
+      spider_rule: rule?.name || '',
+      spider_rule_version: rule ? String(rule.version) : ''
+    } : item));
+  }
+  function setSpiderRule(node: NodeDraft, value: string) {
+    const separator = value.lastIndexOf('@');
+    const name = separator >= 0 ? value.slice(0, separator) : '';
+    const version = separator >= 0 ? value.slice(separator + 1) : '';
+    setNodes(current => current.map(item => item.key === node.key ? {
+      ...item,
+      spider_rule: name,
+      spider_rule_version: version
+    } : item));
   }
   async function health() {
     try {
@@ -379,6 +495,9 @@ export default function SourcesPage() {
           enabled: false,
           path: '/search',
           query_param: 'q',
+          spider: 'panwebshare',
+          spider_rule: '',
+          spider_rule_version: '',
           channels: '',
           categories: ''
         }
@@ -544,8 +663,32 @@ export default function SourcesPage() {
       />
       </label>
       {
+        node.provider === 'spider' && <label class="field">Spider 适配器<select value={
+          node.spider
+        }
+        onChange={
+          event => setSpider(node, event.currentTarget.value)
+        }
+        >{spiderOptions(status, node.spider).map(spider => <option key={spider} value={spider}>{spider}</option>)}</select>
+        </label>
+      }
+      {
+        node.provider === 'spider' && node.spider === 'dsl_html' && <label class="field">已审核的 HTML 规则<select required value={
+          node.spider_rule && node.spider_rule_version
+            ? `${node.spider_rule}@${node.spider_rule_version}`
+            : ''
+        }
+        onChange={
+          event => setSpiderRule(node, event.currentTarget.value)
+        }
+        >{(status.spider_rules || []).filter(rule => rule.adapter === 'dsl_html').map(rule => <option key={spiderRuleValue(rule)} value={spiderRuleValue(rule)}>{rule.name} · v{rule.version}</option>)}</select>
+        </label>
+      }
+      {
         ['json',
-          'pansou'].includes(node.provider) && <label class="field">搜索路径（JSON / PanSou）<input value={
+          'pansou',
+          'fongmi',
+          'spider'].includes(node.provider) && !(node.provider === 'spider' && node.spider === 'dsl_html') && <label class="field">搜索路径（JSON / PanSou / FongMi / Spider）<input value={
           node.path
         }
         onInput={
@@ -557,7 +700,9 @@ export default function SourcesPage() {
         </label>
       }
       {
-        node.provider === 'json' && <label class="field">查询参数（JSON）<input value={
+        ['json',
+          'fongmi',
+          'spider'].includes(node.provider) && !(node.provider === 'spider' && node.spider === 'dsl_html') && <label class="field">查询参数（JSON / FongMi / Spider）<input value={
           node.query_param
         }
         onInput={
@@ -704,8 +849,23 @@ export default function SourcesPage() {
       },
       {
         key: 'response',
-        label: '平均响应',
-        render: row => `${number(row.ewma_seconds, 2)} 秒`
+        label: '响应分位',
+        render: row => <><span>平均 {number(row.ewma_seconds, 2)} 秒</span><small>
+          P95 {row.p95_seconds == null ? '未采样' : `${number(row.p95_seconds, 2)} 秒`} · {number(row.latency_samples, 0)} 次
+        </small></>
+      },
+      {
+        key: 'diagnostics',
+        label: '异常诊断',
+        render: row => row.attempts ? <><span>
+          {`partial ${number(row.partial_count, 0)} · 429 ${number(row.http_429_count, 0)} · 跳转 ${number(row.redirect_count, 0)}`}
+        </span><small>
+          {`限流/验证 ${number(row.rate_limited_count, 0)} · 最近 HTTP ${row.last_http_status || '未返回'} · ${[
+            row.last_partial && '部分结果',
+            row.last_rate_limited && '限流/验证',
+            row.last_redirect && '跳转'
+          ].filter(Boolean).join('、') || '最近请求正常'}`}
+        </small></> : '尚无采样'
       },
       {
         key: 'count',
@@ -717,6 +877,38 @@ export default function SourcesPage() {
   }
   />
   </section>
+  {
+    Boolean(status.spider_capabilities?.length) && <section id="spiderCapabilitiesStatus" class="section">
+    <h2>Spider 适配器能力</h2>
+    <p class="muted">显示当前内置生命周期实现；播放候选校验不代表打开夸克分享或解析媒体直链。</p>
+    <ResponsiveTable<SpiderAdapterCapabilities> id="spiderCapabilitiesRows" rows={
+      status.spider_capabilities || []
+    }
+    rowKey={
+      row => row.adapter
+    }
+    columns={
+      [
+        {
+          key: 'adapter',
+          label: '适配器',
+          render: row => <strong>{row.adapter}</strong>
+        },
+        {
+          key: 'methods',
+          label: '已实现',
+          render: row => spiderCapabilitiesLabel(row)
+        },
+        {
+          key: 'limits',
+          label: '边界',
+          render: row => spiderLimitsLabel(row)
+        }
+      ]
+    }
+    />
+    </section>
+  }
   {
     Boolean(status.sidecars?.length) && <section id="sidecarStatus" class="section">
     <h2>聚合引擎与插件活性</h2>

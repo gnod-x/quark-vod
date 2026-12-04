@@ -677,6 +677,9 @@ def admin_search_debug(
         "locked_share": {"url": locked_url, "is_4k": bool(is_4k), "title": l_title} if locked_url else None,
         "total_candidates": len(candidates),
         "qualified_count": sum(1 for c in candidates if c["qualified"]),
+        "nodes": report.get("nodes", []),
+        "query_reports": report.get("query_reports", []),
+        "unexecuted_queries": report.get("unexecuted_queries", []),
         "candidates": candidates,
     }
 
@@ -1002,7 +1005,9 @@ def admin_lifecycle_update(req: LifecycleRequest):
 def admin_plugin_config():
     snapshot=search_plugins.get_registry().snapshot()
     return {"version": 1, "revision": snapshot.fingerprint,
-            "nodes": [{k: v for k, v in node.as_dict().items() if k != "key"} for node in snapshot.nodes]}
+            "nodes": [{k: v for k, v in node.as_dict().items()
+                       if k not in {"key", "_spider_rule_sha256"}}
+                      for node in snapshot.nodes]}
 
 
 @app.put("/api/admin/plugins/config")

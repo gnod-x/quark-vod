@@ -168,6 +168,28 @@ class EvolutionTests(unittest.TestCase):
         self.assertTrue(matrix._admit_node(node))
         self.assertEqual(matrix.node_health()[0]["state"],"CLOSED")
 
+    def test_health_reports_bounded_p95_and_recent_upstream_diagnostics(self):
+        node=self.snapshot().nodes[0].as_dict()
+        self.assertTrue(matrix._admit_node(node))
+        matrix._record_node(node,{"errors":0,"seconds":.2,"candidates":2,"http_status":200})
+        matrix._record_node(node,{"errors":1,"partial":True,"rate_limited":True,
+                                  "seconds":1.0,"candidates":0,"http_status":429})
+        matrix._record_node(node,{"errors":1,"partial":True,"redirect":True,
+                                  "seconds":2.0,"candidates":0,"http_status":302})
+        health=matrix.node_health()[0]
+        self.assertEqual(health["latency_samples"],3)
+        self.assertEqual(health["p95_seconds"],2.0)
+        self.assertEqual(health["partial_count"],2)
+        self.assertEqual(health["rate_limited_count"],1)
+        self.assertEqual(health["http_429_count"],1)
+        self.assertEqual(health["redirect_count"],1)
+        self.assertEqual(health["last_http_status"],302)
+        self.assertTrue(health["last_partial"])
+        self.assertTrue(health["last_redirect"])
+        for _ in range(300):
+            matrix._record_node(node,{"errors":0,"seconds":.01,"candidates":0})
+        self.assertEqual(matrix.node_health()[0]["latency_samples"],256)
+
     def test_hung_plugin_returns_by_deadline_and_releases_search_slots(self):
         release=threading.Event()
         name="evolution-hung"
@@ -244,6 +266,33 @@ class EvolutionTests(unittest.TestCase):
         self.assertTrue(result["early_stopped"])
         self.assertEqual(len(calls),2)
         self.assertNotIn("Unused alias",calls)
+
+    def test_early_stop_reports_every_unstarted_node_as_skipped(self):
+        nodes = [{"id": "fixture-" + str(index), "provider": "json", "base": self.base}
+                 for index in range(3)]
+        snapshot = plugins.snapshot_from_nodes(nodes)
+
+        def fetch(node, keyword, limit, max_pages):
+            if node["key"] == "fixture-0":
+                return ([{"name": "Sample", "share_url": "https://pan.quark.cn/s/early"}],
+                        {"node": node["key"], "provider": "json", "errors": 0,
+                         "pages": 1, "details": 0, "truncated": False,
+                         "partial": False, "candidates": 1,
+                         "result_state": "found"})
+            self.fail("one-worker early stop should not dispatch queued nodes")
+
+        with patch.object(matrix, "_fetch_provider", side_effect=fetch):
+            result = matrix.PanshareMatrix.search_report(
+                "Sample", snapshot=snapshot, use_cache=False, max_workers=1,
+                stop_when=lambda rows: bool(rows))
+
+        reports = {row["node"]: row for row in result["nodes"]}
+        self.assertTrue(result["early_stopped"])
+        self.assertEqual(set(reports), {"fixture-0", "fixture-1", "fixture-2"})
+        self.assertEqual(reports["fixture-0"]["result_state"], "found")
+        self.assertTrue(all(reports[key]["result_state"] == "skipped"
+                            for key in ("fixture-1", "fixture-2")))
+        self.assertFalse(result["partial"])
 
     def test_redirect_codes_are_retained_without_following_location(self):
         for code in (301, 302, 303, 307, 308):

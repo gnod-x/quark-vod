@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": "cms_sdzyapi",
+      "name": "SDZY CMS（待验）",
+      "provider": "spider",
+      "spider": "cms_json",
+      "base": "https://sdzyapi.com",
+      "path": "/api.php/provide/vod",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "cms_ikun",
+      "name": "IKUN CMS（待验）",
+      "provider": "spider",
+      "spider": "cms_json",
+      "base": "https://ikunzyapi.com",
+      "path": "/api.php/provide/vod",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "cms_baofeng",
+      "name": "暴风 CMS（待验）",
+      "provider": "spider",
+      "spider": "cms_json",
+      "base": "https://bfzyapi.com",
+      "path": "/api.php/provide/vod",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "cms_kuaiche",
+      "name": "快车 CMS（待验）",
+      "provider": "spider",
+      "spider": "cms_json",
+      "base": "https://caiji.kuaichezy.org",
+      "path": "/api.php/provide/vod",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "cms_tianya",
+      "name": "天涯 CMS（待验）",
+      "provider": "spider",
+      "spider": "cms_json",
+      "base": "https://tyyszy.com",
+      "path": "/api.php/provide/vod",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "cms_liangzi",
+      "name": "量子 CMS（待验）",
+      "provider": "spider",
+      "spider": "cms_json",
+      "base": "https://cj.lziapi.com",
+      "path": "/api.php/provide/vod",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    }
+  ]
+}

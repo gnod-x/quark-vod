@@ -1,6 +1,6 @@
 # 搜索插件与存储边界
 
-搜索配置只选择已安装的可信 provider 及 HTTP 端点。JSON 不包含可执行代码，不安装插件。
+搜索配置可选择内置 provider、内置 Spider 适配器，或显式安装的可信扩展及其 HTTP 端点。JSON 不包含可执行代码；使用内置 Spider 无需另行安装站点插件。
 所有结果只是候选，作品、年份、类型、季集、相对目录和画质仍由内核核验。
 无配置、网络不完整、当前节点无结果都不能描述为全网无源。
 
@@ -11,13 +11,15 @@
 
 - nodes 最多 32 项，id 唯一，符合 [A-Za-z][A-Za-z0-9_.-]{0,63}。
   旧 key 可兼容，和 id 同时提供时必须一致。name 最多 100 字、不含控制符，默认 id。
-- provider 默认 html；内置为 html/json/tg_web/pansou。enabled 必须是布尔值，
+- provider 默认 html；内置为 html/json/tg_web/pansou/fongmi/spider。enabled 必须是布尔值，
   默认 true；禁用节点可以暂存未安装的 provider。
 - base 必须是 HTTP(S) URL，无用户名、密码、query、fragment、空白或控制符，
   最长 2048 字；私网目标由可信管理员审核。tg_web 默认 https://t.me。
 - timeout 是 0.1～7 秒有限数字，默认 4；拒绝布尔值。
 - path 必须是最长 1024 字的站内绝对路径，不接受 //、空白、query 或 fragment；
-  默认 /search，pansou 默认 /api/search。query_param 默认 q，符合
+  默认 /search，pansou 默认 /api/search，fongmi 默认 /api.php/provide/vod；
+  Spider 按适配器选择默认路径：panwebshare 为 /index.php/vod/search.html，
+  CMS JSON/XML 为 /api.php/provide/vod。query_param 默认 q（fongmi/Spider 默认 wd），符合
   [A-Za-z_][A-Za-z0-9_]{0,63}。
 - channels 最多 64 个 Telegram 频道名，不含 @，符合 [A-Za-z][A-Za-z0-9_]{3,63}。
   空列表使用内置 15 项候选。候选名不保证存活或作品覆盖，运维者需实测替换。
@@ -31,7 +33,7 @@ registry 按设备号、inode、mtime_ns、size 检测修改，完整解析后�
 顺序、channels/categories，不受 JSON 格式化影响。建议临时文件+os.replace，容器
 挂载整个配置目录，以便更换 inode 仍可见。
 
-## 四个内置 provider
+## 六个内置 provider
 
 ### html
 
@@ -69,6 +71,66 @@ POST base+path，请求体为 {"kw":"关键词","cloud_types":["quark"],"res":"m
 PanSou 应独立容器、限制 128 MiB，只暴露可信内部端点。示例 127.0.0.1:8888 仅适合
 共享网络命名空间；跨容器应配置实际可信地址。镜像编排由宿主负责。
 
+### spider
+
+这是本项目自研的 Spider 适配层，沿用 `init`、`searchContent`、`detailContent` 的站点
+生命周期，并统一分页、截止时间、详情 ID 校验、分享链接提取和候选归一化。配置新增
+`spider` 字段，只能选内置白名单适配器；站点 JSON 不携带代码，服务端不下载或执行远程
+Jar、JavaScript、Python Spider。当前内置适配器为：
+
+- `panwebshare`：PanWebShare 系搜索页/详情页解析，详情 ID 只接受该节点同源的规范相对路径。
+- `panwebshare_hj`：使用独立的 `a.hj-title` 搜索卡与 `div.hj-download-row` 详情行 selector，并提取详情行内所有锚点后筛出夸克候选；已有合成 fixture 和低频协议探测记录，但尚未完成真实站点身份/播放验收，必须保持关闭。
+- `dsl_html`：源码内审核的有限 HTML 规则运行时；当前只有合成 fixture 规则，暂时没有可用于真实来源的规则，因此管理 API 与 WebUI 不会把它显示为可选适配器。
+- `cms_json`：type=1 CMS JSON，默认按 `wd/quick/extend/pg` 搜索，以 `vod_id` 调用详情；也可引用源码内审核的有限 JSON 字段路径规则。
+- `cms_xml`：type=0 RSS/XML CMS，默认按同一分页与详情协议抓取；拒绝 DTD/ENTITY 声明，也可引用源码内审核的有限 XML 字段路径规则。
+
+适配器共用 HTTP 连接、响应大小、截止时间和不跟随重定向限制。详情返回缺项、错 ID、
+坏行或挑战页会标记 partial，不会把不匹配详情的标题套到候选上。来源结果仍只是候选，
+会继续经过 Quark-VOD 的作品身份、季集和包内文件核验。
+
+内置生命周期基类还提供可选 `homeContent`、`homeVideoContent`、`categoryContent`、
+`playerContent`、`playContent`、`action` 和 `localSearch` 接口。CMS JSON/XML 和
+PanWebShare/PanWebShareHJ 目前实现首页分类、首页视频和分类分页；其余适配器未声明的能力会显式抛出
+`UnsupportedSpiderCapability`，不能当作“搜索无资源”。PanWebShare 首页和分类只读取同源公开页面，
+识别审核过的数字分类链接、详情卡和顺序分页，分类筛选保持 unsupported；`localSearch` 只读当前适配器实例的内存索引，不会联网。
+`playerContent`/`playContent` 只校验并返回规范夸克候选，不打开分享页、不解析媒体直链，
+也不代替 Quark-VOD 的身份、季集和文件核验。
+生命周期搜索入口统一拒绝空关键词、非布尔 quick、非 ASCII/超范围页码；PanWebShare
+分页只能按搜索页返回的 next 链顺序推进。候选播放 URL 仅接受精确的
+`https://pan.quark.cn/s/<ASCII 分享码>[#pwd=四位字符]` 形式，拒绝额外路径、端口、query 和其他片段。
+`GET /api/admin/plugins` 的 `spider_capabilities` 逐适配器说明搜索、详情、首页、分类、
+本地索引搜索和候选播放接口；`play_resolution=false` 表示不打开分享页或解析媒体直链。
+只有源码规则显式标记为非 fixture 专用时，规则元数据才会出现在管理 API 和 WebUI。
+
+管理台读取 `/api/admin/plugins` 返回的 `spiders` 与 `spider_rules` 只作为能力清单：
+规则清单公开 `name`、`version`、`adapter` 三个引用字段，不返回规则正文或内部摘要。
+因此没有经源码审核的 `dsl_html` 规则时，管理台不会提供该适配器选项；
+`panwebshare_hj` 作为独立适配器显示，仍需它自己的 fixture 和低频验证。
+
+`app/quark_vod/spider_dsl.py` 提供声明式解析原语：有限 CSS 子集、按容器分组提取 HTML 行标题与多个链接、JSON/XML 路径、固定 VOD 字段映射、同源相对 URL 模板和公开请求头白名单。规则可使用 GET，或发送
+受限 JSON POST：请求头只允许公开表示字段，body 是最多 32 个扁平标量字段、最多 16 KiB，
+模板变量仅有 `{keyword}`、`{page}`、`{id}`、`{tid}`，敏感凭据字段名会被拒绝；单次替换不会递归展开用户输入里的花括号。
+Spider 配置与底层共享 HTTP 入口都会拒绝 `pan.quark.cn` 分享域作为请求目标。
+它不执行表达式或脚本，
+不支持 Cookie/Authorization；不会把 `xiaosa.json` 的专用 `csp_*` 规则自动导入或映射为启用节点。
+`app/quark_vod/spider_registry.py` 只接受源码内的
+`name/version/adapter/rule` 声明，在加载时校验 adapter 专属 selector/path、DSL schema、
+版本和规则大小，再保存规范化摘要；解析时按精确版本返回独立副本。HTML、JSON 与 XML
+规则分别由 `dsl_html`、`cms_json` 与 `cms_xml` 执行；文档规则声明 `search/detail.path`、
+固定 VOD 字段路径映射、相对 URL 模板及可选页数/partial 路径。当前清单中的
+`fixture_cards@1`、`fixture_json_cards@1`、`fixture_json_post_cards@1` 和
+`fixture_xml_cards@1` 只用于合成 fixture，
+不对应已启用的真实来源。注册表没有文件、网络、
+管理 API 或搜索配置加载入口。新增站点规则必须先提交合成 fixture，
+完成审核后再作为源码定义加入；搜索 JSON 不能注入规则正文或选择未知 rule。
+
+候选配置模板 [`spider-cms-catalog.example.json`](../examples/spider-cms-catalog.example.json)
+和 [`spider-panwebshare-catalog.example.json`](../examples/spider-panwebshare-catalog.example.json)
+均默认关闭，避免未经核验的节点自动请求；PanWebShare 模板当前列出 14 个 HTTPS 候选（12 个 `panwebshare`、2 个 `panwebshare_hj`）。当前本地 `xiaosa.json` 快照有 116 个条目，其中 6 个 type=1、110 个 type=3；PanWebShare 家族包含 7 个 `csp_PanWebShare` 和 1 个 `csp_PanWebShareHJ` 站点。type=3 条目多数使用专用 `csp_*`，不能仅凭 `api/ext` 自动转换成 Spider。新增某站前须为它
+实现并验证具名适配器。6 个标准 CMS JSON API 可用 `cms_json` 搜索，但搜索有返回不代表
+详情包含夸克分享；逐站测速并核实候选后再启用。旧 `fongmi` provider 仍为 type=1 JSON
+兼容入口，现有配置可继续使用。
+
 ## 并发、截止时间、健康度与缓存
 
 HTTP 使用按 origin 隔离 CookieJar 的持久 httpx.Client，最多 64 origin，
@@ -87,8 +149,10 @@ SearchDeadline 诊断，不能当作成功空结果。
 不会无界建线程。容量耗尽后失败关闭，插件仍须自行遵守请求超时和退出条件。
 
 节点连续 3 轮错误或 partial 熔断 300 秒，到期仅放行一个 HALF_OPEN 探测，
-成功闭合、失败重新冷却。健康度按配置语义隔离，保留 EWMA 延迟、候选数和计数。
-node_health() 返回脱敏摘要及最多 2048 条事件计算的 24 小时成功率。
+成功闭合、失败重新冷却。健康度按配置语义隔离，保留 EWMA 延迟、最近 256 次完成请求的
+P95、候选数和计数；partial、限流、HTTP 429、重定向分别累计，并返回最近一次状态码与标志。
+node_health() 只返回脱敏摘要，以及最多 2048 条事件计算的 24 小时成功率。上述采样在
+进程内存中，不是持久历史；配置变更或进程重启后会重新采样。
 调用方整轮预算耗尽、排队到期或本地容量不足不惩罚上游健康；budget_exhausted
 诊断和 budget_exhaustions 计数保留，不增加节点连续失败。节点自身较早发生的超时、
 明确 HTTP 错误、重定向或反爬仍计失败并可熔断，避免把真正坏源永久视作健康。
@@ -121,11 +185,14 @@ trusted_initial_alias 使用 pypinyin，只在候选明确年份与唯一 SxxExx
 limit、截止预算和早停模式。非空且非 partial 缓存 1800 秒，空或 partial 45 秒。
 显式大于默认快搜预算的高层调用会读取但绕过 partial 缓存并重新请求来源；
 不会让快搜短预算的 partial 阻止 22 秒深搜复核。完整缓存仍可复用。
-truncated/degraded 单独不缩短 TTL；配置错误即使命中缓存也标 partial。
+达到页数或候选上限会统一视为 partial 并缩短 TTL；degraded 单独不缩短 TTL；
+配置错误即使命中缓存也标 partial。
 
-节点报告只保留 node/provider、pages/details/errors/candidates/seconds、
+节点报告只保留 node/provider、pages/details/errors/candidates/result_state/seconds、
 truncated/partial/degraded、http_status/redirect/http_status_counts/rate_limited 等安全字段，不返回上游 URL、
-异常正文或任意自定义插件字段。整组新增 degraded_nodes 和 early_stopped。
+异常正文或任意自定义插件字段。`result_state` 为 `found`、`not_found`、`partial` 或
+`unavailable`，用来区分本节点完整空结果、部分结果与请求未完成；提前停止时尚未启动的节点标为
+`skipped`。这些状态只描述本轮与本节点，不代表全网结论。整组新增 degraded_nodes 和 early_stopped。
 
 ## 管理与可信 Python 插件
 
@@ -137,7 +204,7 @@ reload 失败返回 422 且保留快照。公开摘要不包含 base/path 或凭
 errors/pages/details/truncated/partial。node 包含配置及内部截止提示，
 插件不可依赖内部字段。核心覆盖 source、校验字段并脱敏报告。
 
-仅 VOD_SEARCH_PLUGINS 显式列出的 provider 尝试加载，不得覆盖四个内置 provider；
+仅 VOD_SEARCH_PLUGINS 显式列出的 provider 尝试加载，不得覆盖六个内置 provider；
 失败只记录 entrypoint_load_failed，同进程不重试。代码安装/更新需要重启。
 此为可信代码接口而非沙箱：插件可以使用进程文件、网络与凭据，只能安装可信包。
 

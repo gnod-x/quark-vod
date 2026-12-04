@@ -65,7 +65,7 @@ MP4 播放可走 `/media` 有界 Range 代理：单次读取 2 MiB 块，进程�
 
 ## 搜索与运行时配置集成
 
-搜索配置采用版本化 JSON：管理接口读取同时返回快照 fingerprint 作为 `revision`；WebUI 保存携带该 `revision` 在注册表 `RLock` 内执行 CAS 原子替换，冲突返回 `409`。旧客户端省略 `revision` 仍保持兼容，磁盘文档始终为 `{version,nodes}`。新部署可通过 `VOD_DEFAULT_PANSOU_URL` 在首次启动缺失配置文件时自动写入默认 PanSou 节点。每个搜索请求固定使用同一不可变快照；无效配置文件不会破坏当前内存中的上一有效快照。允许管理员接入可信 Python 插件（`quark_vod.search` + `VOD_SEARCH_PLUGINS` 白名单）。协议细节见[搜索插件与存储边界](plugins.md)。
+搜索配置采用版本化 JSON：管理接口读取同时返回快照 fingerprint 作为 `revision`；WebUI 保存携带该 `revision` 在注册表 `RLock` 内执行 CAS 原子替换，冲突返回 `409`。旧客户端省略 `revision` 仍保持兼容，磁盘文档始终为 `{version,nodes}`。新部署可通过 `VOD_DEFAULT_PANSOU_URL` 在首次启动缺失配置文件时自动写入默认 PanSou 节点。每个搜索请求固定使用同一不可变快照；无效配置文件不会破坏当前内存中的上一有效快照。内置 Spider 以 `init/searchContent/detailContent` 为必需搜索生命周期，并提供可选首页、分类、播放候选、动作和本地搜索接口；仅选择仓库中白名单 Python 适配器，配置不携带代码，也不加载站点 Jar/脚本。独立 DSL 仅解析受限声明式规则，不执行站点代码。另允许管理员接入可信 Python 搜索插件（`quark_vod.search` + `VOD_SEARCH_PLUGINS` 白名单）。协议细节见[搜索插件与存储边界](plugins.md)。
 
 在 WebUI「配置与集成」与 `/api/setup/admin-token`、`/api/admin/runtime-settings` 中提供了**首次部署向导与运行时配置热更新**（`app/quark_vod/runtime_settings.py`）：
 - 未设管理员令牌时允许通过 `/api/setup/admin-token` 完成一次性初始化并写入 `0600` 文件 `DATA_DIR/admin-token`，之后永久锁定返回 `409`；若已在环境中配置令牌则跳过该向导。

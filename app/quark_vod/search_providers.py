@@ -182,3 +182,221 @@ def fetch_pansou(node, keyword, limit, max_pages):
     rows = pansou_rows(body, keyword, node["key"], limit)
     return rows, {"errors": 0, "pages": 1, "details": 0,
                   "truncated": len(rows) >= limit, "partial": bool(body.get("partial"))}
+
+
+def _fongmi_list(body):
+    if not isinstance(body, dict) or not isinstance(body.get("list"), list):
+        raise ValueError("invalid FongMi JSON response")
+    return body["list"]
+
+
+def _fongmi_page_count(body):
+    value = body.get("pagecount") if isinstance(body, dict) else None
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        count = value
+    elif isinstance(value, str) and re.fullmatch(r"[0-9]{1,5}", value):
+        count = int(value)
+    else:
+        return None
+    return count if 0 <= count <= 10000 else None
+
+
+def _fongmi_search_url(node, params):
+    from urllib.parse import urlencode
+    path = node.get("path", "/api.php/provide/vod")
+    query = urlencode(params)
+    return node["base"].rstrip("/") + path + ("?" + query if query else "")
+
+
+def _fongmi_rows_to_shares(rows, source, fallback_names=None):
+    from .panshare_matrix import extract_quark_links_and_pwd
+    fallback_names = fallback_names or {}
+    result = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        raw_name = row.get("vod_name")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raw_id = row.get("vod_id")
+            raw_name = fallback_names.get(str(raw_id), "")
+        name = " ".join(raw_name.split())[:1000] if isinstance(raw_name, str) else ""
+        text_parts = [row.get(key, "") for key in ("vod_content", "vod_play_url", "vod_play_id")]
+        for text in text_parts:
+            if not isinstance(text, str):
+                continue
+            for share_url in extract_quark_links_and_pwd(text):
+                if name:
+                    result.append({"source": source, "name": name, "share_url": share_url})
+    return result
+
+
+def fetch_fongmi(node, keyword, limit, max_pages):
+    """Search a FongMi type-1 JSON API without executing remote Spider code."""
+    from .panshare_matrix import ProviderRateLimited, _error_status, _http_request, _soft_block
+
+    started = time.monotonic()
+    timeout = max(.1, float(node.get("timeout", 4)))
+    deadline = min(started + min(22.0, timeout * 3),
+                   node.get("_request_deadline", float("inf")))
+    report = {"errors": 0, "pages": 0, "details": 0, "truncated": False,
+              "partial": False}
+    search_rows = []
+    advertised_pages = None
+    last_page_count = None
+    last_page_had_rows = False
+    page_limit = max(1, min(int(max_pages), 3))
+    query_param = node.get("query_param", "wd")
+
+    def request_json(params):
+        remaining = min(timeout, deadline - time.monotonic())
+        if remaining <= .02:
+            raise TimeoutError("FongMi search deadline")
+        text = _http_request(_fongmi_search_url(node, params), remaining)
+        try:
+            body = json.loads(text)
+        except ValueError:
+            if _soft_block(text):
+                raise ProviderRateLimited("challenge", http_status=200) from None
+            raise
+        if not isinstance(body, dict):
+            raise ValueError("invalid FongMi JSON response")
+        return body
+
+    for page in range(1, page_limit + 1):
+        params = {query_param: keyword, "quick": "false", "extend": ""}
+        if page > 1:
+            params["pg"] = str(page)
+        try:
+            body = request_json(params)
+            page_rows = _fongmi_list(body)
+            report["pages"] += 1
+            last_page_count = _fongmi_page_count(body)
+            raw_page_count = body.get("pagecount")
+            if raw_page_count is not None and last_page_count is None:
+                report["errors"] += 1
+                report["partial"] = True
+            if last_page_count is not None:
+                if advertised_pages is not None and last_page_count != advertised_pages:
+                    report["errors"] += 1
+                    report["partial"] = True
+                advertised_pages = max(advertised_pages or 0, last_page_count)
+            if "partial" in body and not isinstance(body["partial"], bool):
+                report["errors"] += 1
+                report["partial"] = True
+            elif body.get("partial") is True:
+                report["partial"] = True
+        except Exception as exc:
+            report["errors"] += 1
+            report["partial"] = True
+            report["http_status"] = _error_status(exc)
+            report["redirect"] = bool(getattr(exc, "redirect", False))
+            report["rate_limited"] = (report["http_status"] == 429 or
+                                       isinstance(exc, ProviderRateLimited))
+            break
+        remaining = max(0, int(limit) - len(search_rows))
+        valid_page_rows = [row for row in page_rows if isinstance(row, dict)]
+        malformed_rows = len(page_rows) - len(valid_page_rows)
+        if malformed_rows:
+            report["errors"] += malformed_rows
+            report["partial"] = True
+        last_page_had_rows = bool(valid_page_rows)
+        if valid_page_rows and last_page_count == 0:
+            report["errors"] += 1
+            report["partial"] = True
+        if len(valid_page_rows) > remaining:
+            report["truncated"] = True
+        search_rows.extend(valid_page_rows[:remaining])
+        if len(search_rows) >= limit:
+            report["truncated"] = (report["truncated"] or last_page_count is None or
+                                    bool(advertised_pages and advertised_pages > page))
+            break
+        if not valid_page_rows:
+            if advertised_pages is not None and advertised_pages > page:
+                report["errors"] += 1
+                report["partial"] = True
+            break
+        if advertised_pages is not None and advertised_pages <= page:
+            break
+    if (report["pages"] >= page_limit and last_page_had_rows and
+            (last_page_count is None or last_page_count > report["pages"])):
+        report["truncated"] = True
+
+    direct_rows = []
+    direct_ids = set()
+    for row in search_rows:
+        shares = _fongmi_rows_to_shares([row], node["key"])
+        if not shares:
+            continue
+        direct_rows.extend(shares)
+        if row.get("vod_id") is not None:
+            direct_ids.add(str(row["vod_id"]).strip())
+    detail_ids = []
+    fallback_names = {}
+    for row in search_rows:
+        raw_id = row.get("vod_id")
+        if raw_id is None:
+            continue
+        identifier = str(raw_id).strip()
+        if (not identifier or len(identifier) > 128 or
+                any(ord(char) < 33 or ord(char) == 127 for char in identifier) or
+                "," in identifier or identifier in direct_ids or identifier in detail_ids):
+            if identifier not in direct_ids and identifier not in detail_ids:
+                report["errors"] += 1
+                report["partial"] = True
+            continue
+        detail_ids.append(identifier)
+        name = row.get("vod_name")
+        if isinstance(name, str):
+            fallback_names[identifier] = " ".join(name.split())[:1000]
+        if len(detail_ids) >= min(30, max(1, int(limit))):
+            report["truncated"] = report["truncated"] or len(search_rows) > len(detail_ids)
+            break
+
+    detail_rows = []
+    valid_detail_rows = []
+    if detail_ids and time.monotonic() < deadline:
+        try:
+            body = request_json({"ac": "detail", "ids": ",".join(detail_ids)})
+            detail_rows = _fongmi_list(body)
+            report["details"] = len(detail_rows)
+            requested_ids = set(detail_ids)
+            seen_detail_ids = set()
+            for row in detail_rows:
+                raw_id = row.get("vod_id") if isinstance(row, dict) else None
+                identifier = (str(raw_id).strip()
+                              if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool)
+                              else "")
+                if identifier not in requested_ids or identifier in seen_detail_ids:
+                    report["errors"] += 1
+                    report["partial"] = True
+                    continue
+                seen_detail_ids.add(identifier)
+                valid_detail_rows.append(row)
+            missing_details = len(requested_ids - seen_detail_ids)
+            if missing_details:
+                report["errors"] += missing_details
+                report["partial"] = True
+        except Exception as exc:
+            report["errors"] += 1
+            report["partial"] = True
+            report["http_status"] = _error_status(exc)
+            report["redirect"] = bool(getattr(exc, "redirect", False))
+            report["rate_limited"] = (report.get("rate_limited", False) or
+                                       report["http_status"] == 429 or
+                                       isinstance(exc, ProviderRateLimited))
+    elif detail_ids:
+        report["errors"] += 1
+        report["partial"] = True
+        report["truncated"] = True
+
+    detail_shares = _fongmi_rows_to_shares(valid_detail_rows, node["key"], fallback_names)
+    items = (direct_rows + detail_shares)[:max(1, int(limit))]
+    if len(direct_rows) + len(detail_shares) > len(items):
+        report["truncated"] = True
+    if report["truncated"]:
+        report["partial"] = True
+    report["candidates"] = len(items)
+    report["seconds"] = round(time.monotonic() - started, 3)
+    return items, report

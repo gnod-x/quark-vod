@@ -1,0 +1,159 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": "panws_labi_candidate",
+      "name": "蜡笔 PanWebShare（待验）",
+      "provider": "spider",
+      "spider": "panwebshare",
+      "base": "https://www.fmcf.fun",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "panws_duoduo_candidate",
+      "name": "多多 PanWebShare（待验）",
+      "provider": "spider",
+      "spider": "panwebshare",
+      "base": "https://tv.yydsys.top",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "panws_duoduo_cc_candidate",
+      "name": "多多备用 .cc PanWebShare（待验）",
+      "provider": "spider",
+      "spider": "panwebshare",
+      "base": "https://tv.yydsys.cc",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "panws_duoduo_214521_candidate",
+      "name": "多多备用 214521 PanWebShare（待验）",
+      "provider": "spider",
+      "spider": "panwebshare",
+      "base": "https://tv.214521.xyz",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "panws_muou_candidate",
+      "name": "木偶 PanWebShare（待验）",
+      "provider": "spider",
+      "spider": "panwebshare",
+      "base": "https://www.muou.site",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "panws_muou_123_candidate",
+      "name": "木偶备用 123 PanWebShare（待验）",
+      "provider": "spider",
+      "spider": "panwebshare",
+      "base": "https://123.666291.xyz",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "panws_muou_666_candidate",
+      "name": "木偶备用 666 PanWebShare（待验）",
+      "provider": "spider",
+      "spider": "panwebshare",
+      "base": "https://666.666291.xyz",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "panws_muou_asia_candidate",
+      "name": "木偶备用 .asia PanWebShare（待验）",
+      "provider": "spider",
+      "spider": "panwebshare",
+      "base": "https://www.muou.asia",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "panws_baling_candidate",
+      "name": "八零 PanWebShare（待验）",
+      "provider": "spider",
+      "spider": "panwebshare",
+      "base": "https://woog.nxog.eu.org",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "panws_baling_ogkk_candidate",
+      "name": "八零备用 ogkk PanWebShare（待验）",
+      "provider": "spider",
+      "spider": "panwebshare",
+      "base": "https://ogkk.nxog.eu.org",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "panws_baling_430520_candidate",
+      "name": "八零备用 430520 PanWebShare（待验）",
+      "provider": "spider",
+      "spider": "panwebshare",
+      "base": "https://woog.430520.xyz",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "panws_huajuan_candidate",
+      "name": "花卷 PanWebShareHJ（待验）",
+      "provider": "spider",
+      "spider": "panwebshare_hj",
+      "base": "https://www.hjzhencai.top",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "panws_labi_mmpanpan_candidate",
+      "name": "蜡笔备用 mmpanpan PanWebShare（待验）",
+      "provider": "spider",
+      "spider": "panwebshare",
+      "base": "https://www.mmpanpan.site",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    },
+    {
+      "id": "panws_huajuan_shop_candidate",
+      "name": "花卷备用 shop PanWebShareHJ（待验）",
+      "provider": "spider",
+      "spider": "panwebshare_hj",
+      "base": "https://www.huanjuanwp.shop",
+      "path": "/index.php/vod/search.html",
+      "query_param": "wd",
+      "timeout": 4,
+      "enabled": false
+    }
+  ]
+}

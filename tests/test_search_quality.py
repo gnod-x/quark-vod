@@ -55,6 +55,26 @@ class SearchTests(unittest.TestCase):
         rows=matrix.parse_download_rows("<div class='module-row-title'><h4>A &amp; B - 4K</h4><p>https://pan.quark.cn/s/abc</p>提取码：a123</div>")
         self.assertEqual(rows,[{'title':'A & B - 4K','url':'https://pan.quark.cn/s/abc#pwd=a123'}])
 
+    def test_quark_share_parser_rejects_extra_paths_without_truncating(self):
+        invalid = (
+            'https://pan.quark.cn/s/abc/extra',
+            'https://pan.quark.cn/s/abc.evil',
+            'https://pan.quark.cn/s/abc%2Fextra',
+            'https://pan.quark.cn:443/s/abc',
+            'https://user@pan.quark.cn/s/abc',
+            'https://pan.quark.cn.evil.invalid/s/abc',
+            'https://pan.quark.cn/s/abc?pwd=1234&other=x',
+        )
+        for value in invalid:
+            with self.subTest(value='invalid share URL'):
+                self.assertEqual(matrix.canonical_share(value), '')
+                self.assertEqual(matrix.extract_quark_links_and_pwd(value), [])
+
+        self.assertEqual(
+            matrix.extract_quark_links_and_pwd(
+                '分享：https://pan.quark.cn/s/abc?pwd=1234。'),
+            ['https://pan.quark.cn/s/abc#pwd=1234'])
+
     def test_dead_source_filtered_on_cache_hit(self):
         key=matrix._cache_key('样例')
         matrix._cache_put(key,{'items':[{'share_url':'https://pan.quark.cn/s/dead'}],'nodes':[],'partial':False})

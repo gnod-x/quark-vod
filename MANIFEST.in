@@ -3,9 +3,10 @@ recursive-include app/quark_vod *.py *.html *.js *.css *.json
 recursive-include app/quark_vod/integrations/jellyfin/scripts *
 include app/main.py
 recursive-include examples *.json
+recursive-include tools *.py
 exclude examples/search.json
 recursive-include .github/workflows *.yml *.yaml
-recursive-include tests *.py *.js *.sql *.json
+recursive-include tests *.py *.js *.sql *.json *.html *.xml
 include tests/check_sync.py
 recursive-include tests/fixtures *.sql
 recursive-include docs *.md

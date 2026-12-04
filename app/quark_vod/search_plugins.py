@@ -45,17 +45,34 @@ class SearchNode:
     query_param: str = "q"
     channels: tuple = ()
     categories: tuple = ()
+    spider: str = ""
+    spider_rule: str = ""
+    spider_rule_version: int | None = None
+    spider_rule_sha256: str = ""
 
     def as_dict(self):
-        return {"id": self.id, "key": self.id, "name": self.name,
+        result = {"id": self.id, "key": self.id, "name": self.name,
                 "provider": self.provider, "base": self.base,
                 "timeout": self.timeout, "enabled": self.enabled,
                 "path": self.path, "query_param": self.query_param,
                 "channels": list(self.channels), "categories": list(self.categories)}
+        if self.spider:
+            result["spider"] = self.spider
+        if self.spider_rule:
+            result["spider_rule"] = self.spider_rule
+            result["spider_rule_version"] = self.spider_rule_version
+            result["_spider_rule_sha256"] = self.spider_rule_sha256
+        return result
 
     def public_dict(self):
-        return {"id": self.id, "name": self.name, "provider": self.provider,
-                "timeout": self.timeout, "enabled": self.enabled}
+        result = {"id": self.id, "name": self.name, "provider": self.provider,
+                  "timeout": self.timeout, "enabled": self.enabled}
+        if self.spider:
+            result["spider"] = self.spider
+        if self.spider_rule:
+            result["spider_rule"] = self.spider_rule
+            result["spider_rule_version"] = self.spider_rule_version
+        return result
 
 
 @dataclass(frozen=True)
@@ -71,7 +88,7 @@ class SearchSnapshot:
 
 def provider_names():
     with _PROVIDER_LOCK:
-        return tuple(sorted({"html", "json", "tg_web", "pansou"} | set(_PROVIDERS)))
+        return tuple(sorted({"html", "json", "tg_web", "pansou", "fongmi", "spider"} | set(_PROVIDERS)))
 
 
 def register_provider(name: str, fetch: Callable):
@@ -80,7 +97,7 @@ def register_provider(name: str, fetch: Callable):
     Built-ins cannot be replaced. Registration is startup-only; configuration
     hot reload changes nodes, not the code of an executing provider.
     """
-    if not isinstance(name, str) or not _ID.fullmatch(name) or name in ("html", "json", "tg_web", "pansou") or not callable(fetch):
+    if not isinstance(name, str) or not _ID.fullmatch(name) or name in ("html", "json", "tg_web", "pansou", "fongmi", "spider") or not callable(fetch):
         raise PluginConfigError("invalid_provider_registration")
     with _PROVIDER_LOCK:
         if name in _PROVIDERS and _PROVIDERS[name] is not fetch:
@@ -97,7 +114,7 @@ def load_entrypoints(names=None):
     """Load only names explicitly selected by VOD_SEARCH_PLUGINS."""
     names = names if names is not None else config._value("VOD_SEARCH_PLUGINS").split(",")
     names = tuple(dict.fromkeys(n.strip() for n in names if n.strip()))
-    if any(not _ID.fullmatch(n) or n in ("html", "json", "tg_web", "pansou") for n in names):
+    if any(not _ID.fullmatch(n) or n in ("html", "json", "tg_web", "pansou", "fongmi", "spider") for n in names):
         raise PluginConfigError("invalid_entrypoint_selection")
     if not names:
         return {}
@@ -123,6 +140,13 @@ def load_entrypoints(names=None):
         return {n: _ENTRYPOINT_ERRORS[n] for n in names if n in _ENTRYPOINT_ERRORS}
 
 
+def _is_quark_share_host(hostname):
+    if not isinstance(hostname, str):
+        return False
+    normalized = hostname.casefold().rstrip(".")
+    return normalized == "pan.quark.cn" or normalized.endswith(".pan.quark.cn")
+
+
 def _valid_base(value):
     if not isinstance(value, str) or not value or len(value) > 2048 or any(ord(c) < 33 for c in value):
         raise PluginConfigError("invalid_node_url")
@@ -132,6 +156,8 @@ def _valid_base(value):
             or parts.username is not None or parts.password is not None
             or parts.query or parts.fragment):
             raise PluginConfigError("invalid_node_url")
+        if _is_quark_share_host(parts.hostname):
+            raise PluginConfigError("invalid_node_url")
         if parts.port is not None and not 1 <= parts.port <= 65535:
             raise PluginConfigError("invalid_node_url")
     except ValueError:
@@ -140,7 +166,7 @@ def _valid_base(value):
 
 
 def _node(raw):
-    if not isinstance(raw, dict) or set(raw) - {"id", "key", "name", "provider", "base", "timeout", "enabled", "path", "query_param", "channels", "categories"}:
+    if not isinstance(raw, dict) or set(raw) - {"id", "key", "name", "provider", "base", "timeout", "enabled", "path", "query_param", "channels", "categories", "spider", "spider_rule", "spider_rule_version"}:
         raise PluginConfigError("invalid_node_fields")
     identifier = raw.get("id", raw.get("key"))
     if not isinstance(identifier, str) or not _ID.fullmatch(identifier):
@@ -158,14 +184,55 @@ def _node(raw):
         raise PluginConfigError("invalid_enabled")
     if enabled and provider not in provider_names():
         raise PluginConfigError("unknown_provider")
+    spider = raw.get("spider", "panwebshare" if provider == "spider" else "")
+    if provider == "spider":
+        from .search_spiders import spider_names
+        if not isinstance(spider, str) or spider not in spider_names():
+            raise PluginConfigError("invalid_spider")
+    elif spider:
+        raise PluginConfigError("invalid_spider")
+    spider_rule = raw.get("spider_rule", "")
+    spider_rule_version = raw.get("spider_rule_version")
+    spider_rule_sha256 = ""
+    rule_required = spider == "dsl_html"
+    rule_capable = spider in {"dsl_html", "cms_json", "cms_xml"}
+    if rule_required or (rule_capable and (spider_rule or spider_rule_version is not None)):
+        if (not isinstance(spider_rule, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", spider_rule)
+                or isinstance(spider_rule_version, bool) or
+                not isinstance(spider_rule_version, int) or spider_rule_version < 1):
+            raise PluginConfigError("invalid_spider_rule")
+        try:
+            from .spider_registry import get_rule
+            ref, _ = get_rule(spider_rule, spider_rule_version, adapter=spider)
+        except ValueError:
+            raise PluginConfigError("invalid_spider_rule") from None
+        # Fixture-only mappings may run only against the synthetic .invalid
+        # origin used by repository tests. They are never a live-source DSL
+        # configuration, even if a caller knows the internal rule name.
+        if getattr(ref, "fixture_only", False):
+            candidate_base = raw.get("base")
+            try:
+                host = urlsplit(candidate_base).hostname if isinstance(candidate_base, str) else None
+            except ValueError:
+                host = None
+            if not host or not host.lower().endswith(".invalid"):
+                raise PluginConfigError("invalid_spider_rule")
+        spider_rule_sha256 = ref.sha256
+    elif spider_rule or spider_rule_version is not None:
+        raise PluginConfigError("invalid_spider_rule")
     timeout = raw.get("timeout", 4.0)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not .1 <= timeout <= 7:
         raise PluginConfigError("invalid_timeout")
-    path = raw.get("path", "/api/search" if provider == "pansou" else "/search")
+    spider_default_path = ("/index.php/vod/search.html" if spider in ("panwebshare", "panwebshare_hj")
+                           else "/search" if spider == "dsl_html" else
+                           "/api.php/provide/vod")
+    path = raw.get("path", "/api/search" if provider == "pansou" else
+                   "/api.php/provide/vod" if provider == "fongmi" else
+                   spider_default_path if provider == "spider" else "/search")
     if (not isinstance(path, str) or not path.startswith("/") or path.startswith("//")
         or len(path) > 1024 or any(ord(c) < 33 for c in path) or "?" in path or "#" in path):
         raise PluginConfigError("invalid_search_path")
-    query_param = raw.get("query_param", "q")
+    query_param = raw.get("query_param", "wd" if provider in ("fongmi", "spider") else "q")
     if not isinstance(query_param, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", query_param):
         raise PluginConfigError("invalid_query_parameter")
     channels = raw.get("channels", [])
@@ -180,7 +247,8 @@ def _node(raw):
     base = raw.get("base", "https://t.me" if provider == "tg_web" else None)
     return SearchNode(identifier, name.strip(), provider, _valid_base(base),
                       float(timeout), enabled, path, query_param,
-                      tuple(dict.fromkeys(channels)), tuple(dict.fromkeys(c.strip() for c in categories)))
+                      tuple(dict.fromkeys(channels)), tuple(dict.fromkeys(c.strip() for c in categories)),
+                      spider, spider_rule, spider_rule_version, spider_rule_sha256)
 
 
 def snapshot_from_nodes(nodes, generation=0):
@@ -298,6 +366,8 @@ class SearchRegistry:
     def status(self, *, refresh=True):
         with self._lock:
             snapshot = self.snapshot() if refresh else self._snapshot
+            from .search_spiders import spider_capability_map, spider_names
+            from .spider_registry import REGISTRY as spider_rule_registry
             return {"configured": bool(snapshot.enabled_nodes),
                     "config_file_set": self.path is not None,
                     "generation": snapshot.generation,
@@ -306,6 +376,13 @@ class SearchRegistry:
                     "enabled_count": len(snapshot.enabled_nodes),
                     "nodes": [n.public_dict() for n in snapshot.nodes],
                     "providers": list(provider_names()),
+                    "spiders": list(spider_names()),
+                    "spider_capabilities": spider_capability_map(),
+                    "spider_rules": [
+                        {"name": ref.name, "version": ref.version, "adapter": ref.adapter}
+                        for ref in spider_rule_registry.references()
+                        if not getattr(ref, "fixture_only", False)
+                    ],
                     "error": self._error,
                     "entrypoint_errors": dict(_ENTRYPOINT_ERRORS)}
 

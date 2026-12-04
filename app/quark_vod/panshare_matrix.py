@@ -4,6 +4,7 @@ from collections import OrderedDict, deque
 import hashlib
 import html
 import json
+import math
 import os
 import re
 import tempfile
@@ -24,7 +25,7 @@ ACTIVE_PAN_NODES = []
 
 SEARCH_CACHE_TTL = 1800
 SEARCH_CACHE_DIR = os.path.join(config.DATA_DIR, "search_cache")
-_CACHE_MAGIC = 6
+_CACHE_MAGIC = 7
 PANSOU_DEFAULT_LIMIT = 180
 _mem_cache = OrderedDict()
 _cache_lock = threading.RLock()
@@ -90,16 +91,37 @@ def _health_key(node):
 
 def node_health():
     with _health_lock:
-        return [{"node": value["node"], "state": (
-                    "HALF_OPEN" if value.get("probing") else
-                    "OPEN" if value.get("opened_until", 0) > time.monotonic() else "CLOSED"),
-                 "consecutive_failures": value["failures"],
-                 "successes": value["successes"], "attempts": value["attempts"],
-                 "ewma_seconds": round(value["latency"], 3),
-                 "candidates": value["candidates"],
-                 "budget_exhaustions": value.get("budget_exhaustions", 0),
-                 "success_rate_24h": round(sum(ok for ts,ok in value["events"] if ts >= time.monotonic()-86400) / max(1,sum(ts >= time.monotonic()-86400 for ts,ok in value["events"])), 3)}
-                for value in _health.values()]
+        now = time.monotonic()
+        result = []
+        for value in _health.values():
+            recent = [(ts, ok) for ts, ok in value["events"] if ts >= now-86400]
+            latencies = sorted(value.get("latencies", ()))
+            p95_index = max(0, math.ceil(len(latencies) * .95) - 1)
+            result.append({
+                "node": value["node"],
+                "state": ("HALF_OPEN" if value.get("probing") else
+                          "OPEN" if value.get("opened_until", 0) > now else "CLOSED"),
+                "consecutive_failures": value["failures"],
+                "successes": value["successes"],
+                "attempts": value["attempts"],
+                "ewma_seconds": round(value["latency"], 3),
+                "p95_seconds": round(latencies[p95_index], 3) if latencies else None,
+                "latency_samples": len(latencies),
+                "candidates": value["candidates"],
+                "budget_exhaustions": value.get("budget_exhaustions", 0),
+                "partial_count": value.get("partial_count", 0),
+                "rate_limited_count": value.get("rate_limited_count", 0),
+                "http_429_count": value.get("http_429_count", 0),
+                "redirect_count": value.get("redirect_count", 0),
+                "last_http_status": value.get("last_http_status", 0),
+                "last_partial": value.get("last_partial", False),
+                "last_rate_limited": value.get("last_rate_limited", False),
+                "last_redirect": value.get("last_redirect", False),
+                "last_seen_at": value.get("last_seen_at"),
+                "success_rate_24h": round(sum(ok for _, ok in recent) /
+                                           max(1, len(recent)), 3),
+            })
+        return result
 
 
 def _admit_node(node):
@@ -111,7 +133,13 @@ def _admit_node(node):
                 _health.pop(next(iter(_health)))
             _health[key] = {"node": node["key"], "failures": 0, "opened_until": 0,
                             "probing": False, "successes": 0, "attempts": 0,
-                            "latency": 0.0, "candidates": 0, "events": deque(maxlen=2048)}
+                            "latency": 0.0, "latencies": deque(maxlen=256),
+                            "candidates": 0, "events": deque(maxlen=2048),
+                            "partial_count": 0, "rate_limited_count": 0,
+                            "http_429_count": 0,
+                            "redirect_count": 0, "last_http_status": 0,
+                            "last_partial": False, "last_rate_limited": False,
+                            "last_redirect": False, "last_seen_at": None}
             return True
         if state["opened_until"]:
             if time.monotonic() < state["opened_until"] or state["probing"]:
@@ -133,7 +161,21 @@ def _record_node(node, report):
         state["attempts"] += 1
         elapsed = max(0.0, float(report.get("seconds", 0)))
         state["latency"] = elapsed if state["attempts"] == 1 else .25*elapsed + .75*state["latency"]
+        state.setdefault("latencies", deque(maxlen=256)).append(elapsed)
         state["candidates"] += max(0, int(report.get("candidates", 0)))
+        partial = bool(report.get("partial"))
+        rate_limited = bool(report.get("rate_limited"))
+        redirect = bool(report.get("redirect"))
+        state["partial_count"] = state.get("partial_count", 0) + int(partial)
+        state["rate_limited_count"] = state.get("rate_limited_count", 0) + int(rate_limited)
+        http_status = max(0, min(int(report.get("http_status", 0) or 0), 599))
+        state["http_429_count"] = state.get("http_429_count", 0) + int(http_status == 429)
+        state["redirect_count"] = state.get("redirect_count", 0) + int(redirect)
+        state["last_http_status"] = http_status
+        state["last_partial"] = partial
+        state["last_rate_limited"] = rate_limited
+        state["last_redirect"] = redirect
+        state["last_seen_at"] = int(time.time())
         failed = bool(report.get("errors") or report.get("partial")) and not report.get("degraded")
         if failed:
             state["failures"] += 1
@@ -162,16 +204,45 @@ atexit.register(_close_clients)
 
 
 def canonical_share(url):
-    m = re.search(r'https?://pan\.quark\.cn/s/([a-zA-Z0-9]+)', html.unescape(url or ''))
-    return 'https://pan.quark.cn/s/' + m.group(1) if m else ''
+    raw = html.unescape(url or '').strip()
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        if (parsed.scheme.lower() not in {'http', 'https'} or
+                parsed.hostname is None or parsed.hostname.casefold() != 'pan.quark.cn' or
+                parsed.username is not None or parsed.password is not None or
+                parsed.port is not None):
+            return ''
+    except ValueError:
+        return ''
+    match = re.fullmatch(r'/s/([a-zA-Z0-9]+)', parsed.path)
+    if not match:
+        return ''
+
+    query_password = ''
+    if parsed.query:
+        query_match = re.fullmatch(r'pwd=([a-zA-Z0-9]{4})', parsed.query)
+        if not query_match:
+            return ''
+        query_password = query_match.group(1)
+    fragment_password = ''
+    if parsed.fragment:
+        fragment_match = re.fullmatch(r'pwd=([a-zA-Z0-9]{4})', parsed.fragment)
+        if not fragment_match:
+            return ''
+        fragment_password = fragment_match.group(1)
+    if query_password and fragment_password and query_password != fragment_password:
+        return ''
+    return 'https://pan.quark.cn/s/' + match.group(1)
 
 
 def extract_quark_links_and_pwd(text):
     text = html.unescape(text or '')
     found = {}
-    for m in re.finditer(r'https?://pan\.quark\.cn/s/[a-zA-Z0-9]+(?:[?#][^\s"\'<>，；]+)?', text):
+    for m in re.finditer(r'https?://pan\.quark\.cn(?::[0-9]+)?/[^\s"\'<>，；]+', text, re.I):
         raw = m.group().rstrip('.,。;)）')
         base = canonical_share(raw)
+        if not base:
+            continue
         parsed = urllib.parse.urlsplit(raw)
         pwd = urllib.parse.parse_qs(parsed.query + '&' + parsed.fragment).get('pwd', [''])[0]
         if not pwd:
@@ -315,9 +386,11 @@ def cache_purge(keyword=None):
     return len(keys)
 
 
-def _http_request(url, timeout, *, method="GET", json_body=None):
+def _http_request(url, timeout, *, method="GET", json_body=None, headers=None):
     """Persistent per-origin cookie/connection pool; bounded bytes and time."""
     origin = urllib.parse.urlsplit(url)
+    if search_plugins._is_quark_share_host(origin.hostname):
+        raise ValueError("Quark share origin is forbidden")
     client_key = (origin.scheme, origin.netloc)
     with _clients_lock:
         client = _clients.get(client_key)
@@ -336,7 +409,8 @@ def _http_request(url, timeout, *, method="GET", json_body=None):
         raise TimeoutError("search capacity")
     try:
         remaining = max(.01, timeout - (time.monotonic()-started))
-        with client.stream(method, url, timeout=remaining, json=json_body) as response:
+        with client.stream(method, url, timeout=remaining, json=json_body,
+                           headers=headers) as response:
             # Reject redirects; never send cookies or requests to Location.
             if response.status_code in (301, 302, 303, 307, 308):
                 raise ProviderRateLimited("redirect or challenge",
@@ -478,11 +552,14 @@ def _fetch_json_node(node, keyword, limit, max_pages):
 
 def _fetch_provider(node, keyword, limit, max_pages):
     provider = node.get('provider', 'html')
-    from .search_providers import fetch_tg_web, fetch_pansou
+    from .search_providers import fetch_tg_web, fetch_pansou, fetch_fongmi
+    from .search_spiders import fetch_spider
     handler = (_fetch_node if provider == 'html' else
                _fetch_json_node if provider == 'json' else
                fetch_tg_web if provider == 'tg_web' else
-               fetch_pansou if provider == 'pansou' else search_plugins.get_provider(provider))
+               fetch_pansou if provider == 'pansou' else
+               fetch_fongmi if provider == 'fongmi' else
+               fetch_spider if provider == 'spider' else search_plugins.get_provider(provider))
     started = time.monotonic()
     try:
         if handler is None:
@@ -510,7 +587,10 @@ def _fetch_provider(node, keyword, limit, max_pages):
                 'pages': max(0, min(int(report.get('pages', 0)), 10000)),
                 'details': max(0, min(int(report.get('details', 0)), 10000)),
                 'truncated': bool(report.get('truncated')),
-                'partial': bool(report.get('partial')),
+                # A bounded scan that stopped before exhaustion is never a
+                # complete negative result, even when the provider did not
+                # explicitly label its response partial.
+                'partial': bool(report.get('partial') or report.get('truncated')),
                 'degraded': bool(report.get('degraded')),
                 'rate_limited': bool(report.get('rate_limited')) or report.get('error_type') == 'ProviderRateLimited',
                 'http_status': max(0,min(int(report.get('http_status',200 if report.get('pages') else 0)),599)),
@@ -523,6 +603,12 @@ def _fetch_provider(node, keyword, limit, max_pages):
         safe["budget_exhausted"] = _caller_budget_exhausted(node, safe)
         if safe["budget_exhausted"]:
             safe["partial"] = True
+        if safe["partial"] or safe["errors"] or safe["truncated"]:
+            safe["result_state"] = (
+                "unavailable" if safe["pages"] == 0 and not safe["candidates"]
+                else "partial")
+        else:
+            safe["result_state"] = "found" if safe["candidates"] else "not_found"
         if safe['errors']:
             safe['error_type'] = 'SearchDeadline' if safe["budget_exhausted"] else 'ProviderError'
         return normalized, safe
@@ -533,6 +619,7 @@ def _fetch_provider(node, keyword, limit, max_pages):
                   'rate_limited': status == 429 or isinstance(exc, ProviderRateLimited),
                   'details': 0, 'errors': 1, 'truncated': False,
                   'error_type': 'ProviderError', 'candidates': 0,
+                  'result_state': 'unavailable',
                   'seconds': round(time.monotonic()-started, 3)}
         report["budget_exhausted"] = _caller_budget_exhausted(node, report)
         if report["budget_exhausted"]:
@@ -601,6 +688,7 @@ class PanshareMatrix:
                 {"node": node["key"], "provider": node.get("provider", "html"),
                  "pages": 0, "details": 0, "errors": 1, "partial": True,
                  "truncated": True, "error_type": reason, "candidates": 0,
+                 "result_state": "unavailable",
                  "seconds": round(time.monotonic()-search_started, 3)} for node in nodes]}
         try:
             items=[];reports=[]
@@ -619,6 +707,7 @@ class PanshareMatrix:
                 return {"node":node["key"], "provider":node.get("provider","html"),
                         "pages":0, "details":0, "errors":1, "partial":True,
                         "truncated":False, "error_type":reason,
+                        "result_state":"unavailable",
                         "budget_exhausted":caller_limited and reason in ("ProviderTimeout", "SearchDeadline"),
                         "seconds":round(time.monotonic()-search_started,3),
                         "candidates":0}
@@ -668,21 +757,30 @@ class PanshareMatrix:
                     _record_node(node, report)
                 if stop_when and stop_when(merge_items(items)):
                     early_stopped = True
+                    def skipped_report(node):
+                        return {"node":node["key"], "provider":node.get("provider","html"),
+                            "errors":0, "pages":0, "details":0, "truncated":True,
+                            "partial":False, "skipped":True, "result_state":"skipped",
+                            "candidates":0, "seconds":0}
+
                     for future, (node, _) in pending.items():
                         future.cancel()
-                        reports.append({"node":node["key"], "provider":node.get("provider","html"),
-                            "errors":0, "pages":0, "details":0, "truncated":True,
-                            "partial":False, "skipped":True, "candidates":0, "seconds":0})
+                        reports.append(skipped_report(node))
                         with _health_lock:
                             state = _health.get(_health_key(node))
                             if state:state["probing"] = False
                     pending.clear()
+                    # Report nodes that were still queued as well as requests
+                    # already in flight. Otherwise an early stop can silently
+                    # omit part of the configured source matrix.
+                    reports.extend(skipped_report(node) for node in queue)
                     break
             result={**empty,'items':merge_items(items),'nodes':sorted(reports,key=lambda n:n['node']),
                     'degraded_nodes':[r['node'] for r in reports if r.get('degraded')],
                     'early_stopped':early_stopped,
                     'partial':bool(configuration_error) or any(
-                        (r['errors'] and not r.get('degraded')) or r.get('partial') for r in reports)}
+                        (r['errors'] and not r.get('degraded')) or r.get('partial') or
+                        (r.get('truncated') and not r.get('skipped')) for r in reports)}
             if use_cache:_cache_put(key,result)
             return cls._filter_dead(result)
         finally:_search_slots.release()

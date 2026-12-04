@@ -6,6 +6,7 @@ import sys
 import subprocess
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
@@ -112,8 +113,18 @@ class SearchPluginTests(unittest.TestCase):
         self.assertFalse(result["configured"])
         self.assertTrue(result["partial"])
         self.assertEqual(result["items"], [])
-        with self.assertRaises(plugins.PluginConfigError):
-            self.registry.reload()
+
+    def test_truncated_node_result_remains_partial_in_matrix_report(self):
+        self.write([self.node()])
+        with patch.object(matrix, "_fetch_json_node", return_value=([], {
+                "errors": 0, "pages": 1, "details": 0,
+                "truncated": True, "partial": False, "candidates": 0,
+        })):
+            result = self.query(use_cache=False)
+
+        self.assertTrue(result["partial"])
+        self.assertTrue(result["nodes"][0]["partial"])
+        self.assertTrue(result["nodes"][0]["truncated"])
 
     def test_real_json_and_html_provider(self):
         html = self.node("html", provider="html", base=self.base + "/html")
@@ -176,6 +187,8 @@ class SearchPluginTests(unittest.TestCase):
         previous = self.registry.snapshot()
         cases = [
             [self.node(base="https://user:topsecret@example.invalid")],
+            [self.node(base="https://pan.quark.cn")],
+            [self.node(base="https://share.pan.quark.cn")],
             [self.node(base="file:///private/file")],
             [self.node(base="https://example.invalid?token=topsecret")],
             [self.node(timeout=True)], [self.node(timeout=0)],
@@ -231,6 +244,82 @@ class SearchPluginTests(unittest.TestCase):
         self.assertNotIn("path", status["nodes"][0])
         with self.assertRaises(Exception):
             self.registry.snapshot().nodes[0].base = "changed"
+
+    def test_public_status_exposes_only_spider_rule_reference_metadata(self):
+        self.write([self.node()])
+        refs = [SimpleNamespace(name="reviewed_cards", version=2,
+                                adapter="dsl_html", sha256="private-rule-digest")]
+        with patch("quark_vod.spider_registry.REGISTRY") as static_registry:
+            static_registry.references.return_value = refs
+            status = self.registry.status()
+        self.assertEqual(status["spider_rules"], [
+            {"name": "reviewed_cards", "version": 2, "adapter": "dsl_html"}])
+        self.assertNotIn("private-rule-digest", json.dumps(status))
+
+    def test_public_status_hides_fixture_only_rules_and_reports_adapter_capabilities(self):
+        from quark_vod.spider_registry import REGISTRY
+
+        self.write([self.node()])
+        status = self.registry.status()
+        self.assertTrue(REGISTRY.resolve("fixture_cards", 1)[0].fixture_only)
+        self.assertEqual(status["spider_rules"], [])
+
+        adapters = {row["adapter"]: row for row in status["spider_capabilities"]}
+        self.assertEqual(set(adapters), set(status["spiders"]))
+        self.assertTrue(adapters["cms_json"]["home"])
+        self.assertTrue(adapters["cms_json"]["category_filters"])
+        self.assertTrue(adapters["cms_xml"]["category"])
+        self.assertFalse(adapters["cms_xml"]["category_filters"])
+        self.assertTrue(adapters["panwebshare"]["search"])
+        self.assertTrue(adapters["panwebshare"]["home"])
+        self.assertTrue(adapters["panwebshare"]["home_video"])
+        self.assertTrue(adapters["panwebshare"]["category"])
+        self.assertTrue(adapters["dsl_html"]["local_search"])
+        self.assertTrue(all(row["play_candidate"] for row in adapters.values()))
+        self.assertTrue(all(not row["play_resolution"] and not row["action"]
+                            for row in adapters.values()))
+
+    def test_fixture_only_dsl_rule_cannot_target_a_live_origin(self):
+        with self.assertRaises(plugins.PluginConfigError) as caught:
+            plugins.snapshot_from_nodes([{
+                "id": "live_fixture_rule",
+                "provider": "spider",
+                "spider": "dsl_html",
+                "spider_rule": "fixture_cards",
+                "spider_rule_version": 1,
+                "base": "https://source.example",
+            }])
+        self.assertEqual(caught.exception.code, "invalid_spider_rule")
+
+    def test_static_json_xml_fixture_rules_are_adapter_scoped_and_invalid_only(self):
+        for spider, rule in (
+            ("cms_json", "fixture_json_cards"),
+            ("cms_xml", "fixture_xml_cards"),
+        ):
+            with self.subTest(spider=spider):
+                accepted = plugins.snapshot_from_nodes([{
+                    "id": "fixture_" + spider,
+                    "provider": "spider",
+                    "spider": spider,
+                    "spider_rule": rule,
+                    "spider_rule_version": 1,
+                    "base": "https://fixture.example.invalid",
+                }])
+                self.assertEqual(accepted.nodes[0].spider_rule, rule)
+                for base, other_spider in (
+                    ("https://source.example", spider),
+                    ("https://fixture.example.invalid", "cms_xml" if spider == "cms_json" else "cms_json"),
+                ):
+                    with self.subTest(base=base, other_spider=other_spider):
+                        with self.assertRaises(plugins.PluginConfigError):
+                            plugins.snapshot_from_nodes([{
+                                "id": "invalid_" + spider,
+                                "provider": "spider",
+                                "spider": other_spider,
+                                "spider_rule": rule,
+                                "spider_rule_version": 1,
+                                "base": base,
+                            }])
 
     def test_trusted_provider_registration_and_errors(self):
         name = "test-plugin-" + str(id(self))
