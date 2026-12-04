@@ -19,6 +19,7 @@ import urllib.request
 import uuid
 
 from . import config
+from .upstream_diagnostics import diagnostic, safe_diagnostic
 
 
 OPEN_API_BASE = "https://open-api-drive.quark.cn"
@@ -33,11 +34,12 @@ _refresh_lock = threading.Lock()
 class OfficialQuarkError(Exception):
     """An official API failure with an explicit outcome classification."""
 
-    def __init__(self, message, *, uncertain=False, terminal=False, code=None):
+    def __init__(self, message, *, uncertain=False, terminal=False, code=None, diagnostic=None):
         super().__init__(message)
         self.uncertain = bool(uncertain)
         self.terminal = bool(terminal)
         self.code = code
+        self.diagnostic = diagnostic or {}
 
 
 class OfficialQuarkApi:
@@ -118,6 +120,61 @@ class OfficialQuarkApi:
 
     def _request(self, path, *, method="POST", payload=None, timeout=30,
                  query=None):
+        retryable = path in {"/open/v1/share/saveas", "/open/v1/task/query"}
+        failed_token = self.access_token
+        try:
+            return self._request_once(path, method=method, payload=payload,
+                                      timeout=timeout, query=query)
+        except OfficialQuarkError as exc:
+            if not (retryable and exc.code == 11001 and not exc.uncertain):
+                raise
+            try:
+                self._force_refresh_after_11001(failed_token)
+            except Exception:
+                raise self._expired_oauth_error(exc.diagnostic) from None
+            try:
+                return self._request_once(path, method=method, payload=payload,
+                                          timeout=timeout, query=query)
+            except OfficialQuarkError as retry_exc:
+                if retry_exc.code == 11001:
+                    raise self._expired_oauth_error(retry_exc.diagnostic) from None
+                raise
+
+    def _force_refresh_after_11001(self, failed_token):
+        if getattr(config, "QUARK_OFFICIAL_TOKEN_SOURCE", "none") != "server":
+            raise OfficialQuarkError("官方授权续期不可用")
+        with _refresh_lock:
+            current_token = getattr(config, "QUARK_OFFICIAL_ACCESS_TOKEN", "")
+            if current_token and current_token != failed_token:
+                self.access_token = current_token
+                return
+            refresh = getattr(config, "QUARK_OFFICIAL_REFRESH_TOKEN", "")
+            device_id = getattr(config, "QUARK_OFFICIAL_DEVICE_ID", "")
+            if not refresh or not device_id:
+                raise OfficialQuarkError("官方授权续期不可用")
+            try:
+                credentials = self.rotate_access_token(refresh, device_id)
+                from . import runtime_settings
+                runtime_settings.save_official_oauth(**credentials)
+                self.access_token = credentials["access_token"]
+            except Exception:
+                raise OfficialQuarkError("官方授权续期失败") from None
+
+    @staticmethod
+    def _expired_oauth_error(details=None):
+        safe = safe_diagnostic(details)
+        safe.setdefault("endpoint", "official_save")
+        return OfficialQuarkError(
+            "官方夸克授权已过期且自动续期失败，请重新授权",
+            uncertain=False, code=11001,
+            diagnostic={**safe, "business_errno": 11001, "rejection": "oauth_invalid"},
+        )
+
+    def _request_once(self, path, *, method="POST", payload=None, timeout=30,
+                     query=None):
+        endpoint = {"/open/v1/share/saveas": "official_save",
+                    "/open/v1/task/query": "official_task",
+                    "/open/v1/user/info": "official_user"}.get(path, "official_oauth")
         body = None if payload is None else json.dumps(
             payload, ensure_ascii=False, separators=(",", ":")
         ).encode("utf-8")
@@ -144,13 +201,21 @@ class OfficialQuarkApi:
                 result = None
             finally:
                 exc.close()
+            if (path in {"/open/v1/share/saveas", "/open/v1/task/query"} and exc.code == 400
+                    and isinstance(result, dict) and result.get("status") == -1
+                    and result.get("errno") == 11001
+                    and not (result.get("data") or {})):
+                raise OfficialQuarkError("官方授权已过期", uncertain=False, code=11001,
+                                         diagnostic=diagnostic(endpoint, exc.code, result)) from None
             if (path == "/open/v1/share/saveas" and exc.code == 400
                     and isinstance(result, dict) and result.get("status") == -1
                     and result.get("errno") == 41020
                     and not (result.get("data") or {})):
-                raise OfficialQuarkError("官方转存文件 token 校验失败", code=41020) from None
+                raise OfficialQuarkError("官方转存文件 token 校验失败", code=41020,
+                                         diagnostic=diagnostic(endpoint, exc.code, result)) from None
             raise OfficialQuarkError(
-                f"官方夸克接口 HTTP {exc.code}", uncertain=True, code=exc.code
+                f"官方夸克接口 HTTP {exc.code}", uncertain=True, code=exc.code,
+                diagnostic=diagnostic(endpoint, exc.code, result)
             ) from None
         except (urllib.error.URLError, TimeoutError, OSError, ValueError):
             raise OfficialQuarkError("官方夸克接口网络异常，转存结果待确认", uncertain=True) from None
@@ -176,16 +241,37 @@ class OfficialQuarkApi:
         try:
             with self.opener(request, timeout=timeout) as response:
                 raw = response.read(128 * 1024)
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError):
-            raise OfficialQuarkError("夸克授权接口暂时不可用，请稍后重试") from None
+        except urllib.error.HTTPError as exc:
+            try:
+                raw_error = exc.read(128 * 1024)
+                error_result = json.loads(raw_error.decode("utf-8"))
+                if not isinstance(error_result, dict):
+                    error_result = None
+            except (UnicodeError, json.JSONDecodeError, OSError):
+                error_result = None
+            finally:
+                exc.close()
+            raise OfficialQuarkError(
+                "夸克授权接口暂时不可用，请稍后重试", code=exc.code,
+                diagnostic=diagnostic("official_oauth", exc.code, error_result),
+            ) from None
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            raise OfficialQuarkError("夸克授权接口暂时不可用，请稍后重试",
+                                     diagnostic=diagnostic("official_oauth")) from None
         try:
             result = json.loads(raw.decode("utf-8"))
         except (UnicodeError, json.JSONDecodeError):
-            raise OfficialQuarkError("夸克授权接口返回格式异常") from None
+            raise OfficialQuarkError("夸克授权接口返回格式异常",
+                                     diagnostic=diagnostic("official_oauth")) from None
         if not isinstance(result, dict):
-            raise OfficialQuarkError("夸克授权接口返回格式异常")
-        if result.get("status") not in (None, 0) and result.get("code") not in (None, 0):
-            raise self._error(result, "夸克授权请求失败")
+            raise OfficialQuarkError("夸克授权接口返回格式异常",
+                                     diagnostic=diagnostic("official_oauth"))
+        if (result.get("status") not in (None, 0)
+                or result.get("code") not in (None, 0)
+                or result.get("errno") not in (None, 0)):
+            error = self._error(result, "夸克授权请求失败")
+            error.diagnostic = diagnostic("official_oauth", 200, result)
+            raise error
         return result
 
     @staticmethod
@@ -274,7 +360,7 @@ class OfficialQuarkApi:
         if not isinstance(access, str) or not access:
             raise OfficialQuarkError("夸克令牌续期失败")
         return {"access_token": access, "refresh_token": str(refresh),
-                "expires_at": str(data.get("expires_at") or data.get("access_token_expire_time") or ""),
+                "expires_at": str(data.get("access_token_expires_at") or data.get("expires_at") or data.get("access_token_expire_time") or ""),
                 "device_id": str(data.get("device_id") or data.get("deviceId") or device_id or "")}
 
     @staticmethod
@@ -284,7 +370,8 @@ class OfficialQuarkApi:
         # numeric code and fixed local copy in exceptions, state and reports.
         code = code if isinstance(code, int) else None
         detail = "官方转存文件 token 校验失败" if code == 41020 else fallback
-        return OfficialQuarkError(detail + (f"（业务码 {code}）" if code is not None else ""), code=code)
+        return OfficialQuarkError(detail + (f"（业务码 {code}）" if code is not None else ""), code=code,
+                                  diagnostic=diagnostic("official_save", 200, result))
 
     def save_as(self, *, pwd_id, stoken, fid, fid_token="", to_pdir_fid=""):
         """Submit one exact share file to a destination directory."""

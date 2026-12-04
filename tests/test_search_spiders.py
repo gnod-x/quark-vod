@@ -399,12 +399,14 @@ class SearchSpiderTests(unittest.TestCase):
             query = parse_qs(urlsplit(url).query, keep_blank_values=True)
             calls.append(query)
             if query.get("ac") == ["detail"]:
-                return json.dumps({"list": [
-                    {"vod_id": "two", "vod_name": "Series S01E02",
-                     "vod_play_url": "E2$https://pan.quark.cn/s/second"},
-                    {"vod_id": "one", "vod_name": "Series S01E01",
-                     "vod_content": "https://pan.quark.cn/s/first 提取码: ab12"},
-                ]})
+                rows = []
+                if query["ids"] == ["one"]:
+                    rows = [{"vod_id": "one", "vod_name": "Series S01E01",
+                             "vod_content": "https://pan.quark.cn/s/first 提取码: ab12"}]
+                if query["ids"] == ["two"]:
+                    rows = [{"vod_id": "two", "vod_name": "Series S01E02",
+                             "vod_play_url": "E2$https://pan.quark.cn/s/second"}]
+                return json.dumps({"list": rows})
             page = query.get("pg", ["1"])[0]
             identifier = "one" if page == "1" else "two"
             return json.dumps({"pagecount": 2, "list": [{
@@ -416,9 +418,11 @@ class SearchSpiderTests(unittest.TestCase):
                 self.node(), "Series", limit=10, max_pages=3)
 
         self.assertEqual(calls[0], {"wd": ["Series"], "quick": ["false"], "extend": [""]})
-        self.assertEqual(calls[1]["pg"], ["2"])
-        self.assertEqual(calls[2]["ac"], ["detail"])
-        self.assertEqual(calls[2]["ids"], ["one,two"])
+        self.assertEqual(calls[1]["ac"], ["detail"])
+        self.assertEqual(calls[1]["ids"], ["one"])
+        self.assertEqual(calls[2]["pg"], ["2"])
+        self.assertEqual(calls[3]["ac"], ["detail"])
+        self.assertEqual(calls[3]["ids"], ["two"])
         by_url = {row["share_url"]: row["name"] for row in rows}
         self.assertEqual(by_url["https://pan.quark.cn/s/first#pwd=ab12"], "Series S01E01")
         self.assertEqual(by_url["https://pan.quark.cn/s/second"], "Series S01E02")
@@ -435,7 +439,7 @@ class SearchSpiderTests(unittest.TestCase):
                 return json.dumps({"list": [{
                     "vod_id": identifier,
                     "vod_name": f"Series S01E0{index}",
-                    "vod_play_url": f"E{index}$https://pan.quark.cn/s/share{index}",
+                    "vod_play_url": f"E{index}$https://pan.quark.cn/s/share{identifier}",
                 } for index, identifier in enumerate(identifiers, 1)]})
             page = query.get("pg", ["1"])[0]
             return json.dumps({"list": [{
@@ -450,7 +454,7 @@ class SearchSpiderTests(unittest.TestCase):
         self.assertTrue(report["truncated"])
         self.assertTrue(report["partial"])
         self.assertEqual(len(rows), 2)
-        self.assertEqual(calls[1]["pg"], ["2"])
+        self.assertEqual(calls[2]["pg"], ["2"])
 
     def test_candidate_limit_marks_spider_result_partial(self):
         def fake_request(url, timeout):
@@ -561,7 +565,7 @@ class SearchSpiderTests(unittest.TestCase):
         self.assertTrue(any("page=2" in call for call in calls))
         self.assertEqual([row["share_url"] for row in rows], [
             "https://pan.quark.cn/s/panlink#pwd=cd34"])
-        self.assertEqual(rows[0]["name"], "Series S02E03")
+        self.assertEqual(rows[0]["name"], "Series")
         self.assertFalse(report["partial"])
 
     def test_panwebshare_hj_selector_is_distinct_and_uses_reviewed_subset(self):
@@ -598,6 +602,55 @@ class SearchSpiderTests(unittest.TestCase):
         self.assertNotIn("/index.php/vod/detail/id/11.html", calls)
         self.assertFalse(any("pan.quark.cn" in call for call in calls))
         self.assertFalse(report["partial"])
+
+    def test_hj_detail_falls_back_to_standard_panwebshare_markup(self):
+        node = self.node("panwebshare_hj", path="/index.php/vod/search.html",
+                         query_param="wd")
+        spider = PanWebShareHJSpider()
+        spider.init(node, 9999999999)
+        html = ('<title>Sample S01E01</title><div class="module-row-title">'
+                '<h4>Sample S01E01 4K</h4><a href="https://pan.quark.cn/s/fallback123">share</a>'
+                '</div>')
+        with patch.object(spider, "request", return_value=html) as request:
+            rows = spider._detail("/index.php/vod/detail/id/9.html")
+        self.assertTrue(rows)
+        self.assertTrue(all(row["vod_id"] == "/index.php/vod/detail/id/9.html" for row in rows))
+        self.assertTrue(any("https://pan.quark.cn/s/fallback123" in row["vod_play_url"]
+                            for row in rows))
+        request.assert_called_once()
+
+    def test_hj_search_falls_back_when_family_selector_is_absent(self):
+        node = self.node("panwebshare_hj", path="/index.php/vod/search.html",
+                         query_param="wd")
+        spider = PanWebShareHJSpider()
+        spider.init(node, 9999999999)
+        html = '<a href="/index.php/vod/detail/id/9.html">Sample S01E01</a>'
+        with patch.object(spider, "request", return_value=html):
+            page = spider.searchContent("Sample", False, "1")
+        self.assertEqual(page.rows, [{"vod_id": "/index.php/vod/detail/id/9.html",
+                                     "vod_name": "Sample S01E01"}])
+
+    def test_spider_emits_first_page_detail_before_requesting_next_page(self):
+        node = self.node("panwebshare", path="/index.php/vod/search.html",
+                         query_param="wd")
+        calls = []
+        def request(url, timeout):
+            calls.append(url)
+            if "page=2" in url:
+                raise TimeoutError("synthetic later-page timeout")
+            if "/detail/" in url:
+                return ('<div class="module-row-title"><h4>Sample S01E01</h4>'
+                        '<a href="https://pan.quark.cn/s/firstpage123">share</a></div>')
+            return ('<a href="/index.php/vod/detail/id/9.html">Sample S01E01</a>'
+                    '<a rel="next" href="/index.php/vod/search.html?wd=Sample&amp;page=2">下一页</a>')
+        with patch.object(matrix, "_http_request", side_effect=request):
+            rows, report = matrix._fetch_provider(node, "Sample", 4, 3)
+        self.assertEqual([row["share_url"] for row in rows],
+                         ["https://pan.quark.cn/s/firstpage123"])
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(any("page=2" in url for url in calls))
+        self.assertTrue(report["partial"])
+        self.assertEqual(report["pages"], 1)
 
     def test_xml_spider_extracts_nested_play_urls_and_rejects_entities(self):
         spider = CmsXmlSpider()

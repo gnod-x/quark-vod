@@ -38,6 +38,15 @@ READY_TTL = 300
 DEAD_SHARE_MARKERS = ('41011', '41012', '41031', '41010', '已取消了分享', '已失效', '已过期', '违规', '封禁')
 
 
+def _mark_dead_source_if_unavailable(share_url, exc):
+    diagnostic = getattr(exc, 'diagnostic', {})
+    if (diagnostic.get('rejection') == 'share_unavailable'
+            or any(marker in str(exc) for marker in DEAD_SHARE_MARKERS)):
+        db.mark_dead_source(share_url, 'panshare', 'upstream share unavailable')
+        return True
+    return False
+
+
 class PlaybackUnavailable(RuntimeError):
     def __init__(self, message, code='temporarily_unavailable'):
         super().__init__(message)
@@ -227,8 +236,9 @@ def _resolve_once(work):
                 if state and state['save_started_at']:
                     raise PlaybackUnavailable('上次转存结果尚未确认，请稍后重试', 'transfer_unconfirmed') from exc
                 last_error = exc
-                if any(marker in str(exc) for marker in DEAD_SHARE_MARKERS):
-                    db.mark_dead_source(candidate.share_url, 'panshare', 'upstream share unavailable')
+                _mark_dead_source_if_unavailable(candidate.share_url, exc)
+                # Persist only structured, credential-free metadata. The
+                # source URL and upstream body never enter logs.
                 print(f'[{config.SERVICE_NAME}] 候选转存失败 {work.title}: {type(exc).__name__}', flush=True)
                 return None
             if not remote:

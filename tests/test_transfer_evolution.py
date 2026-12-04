@@ -208,6 +208,27 @@ class EvolutionTests(unittest.TestCase):
         self.assertEqual(captured[0]['fid_token_list'],['main-file-token'])
         self.assertEqual(tr.resolve_share.call_args.kwargs,{'account':'main'})
 
+    def test_official_11001_rejection_clears_unaccepted_save_intent(self):
+        from quark_vod.quark_official import OfficialQuarkError
+        tr=QuarkTransfer(storage=Mock())
+        tr.ensure_ready=Mock()
+        tr.ensure_vod_dir=Mock()
+        tr._get_quark_fid=Mock(return_value='slot')
+        item=self.item('样例.S01E01.mkv')
+        tr.resolve_share=Mock(return_value=('share-token','pwd',[item]))
+        tr.share_files=Mock(return_value=[item])
+        tr._quark_list_fid=Mock(return_value=[])
+        tr._check_capacity=Mock(return_value=(True,10**12))
+        api=Mock()
+        api.save_as.side_effect=OfficialQuarkError('expired',uncertain=False,code=11001)
+        tr._official_writer=Mock(return_value=api)
+        with self.assertRaises(TransferFailed):
+            tr._do_transfer('剧集','样例 (2026)',1,1,'https://pan.quark.cn/s/fixture')
+        row=db.get_transfer('剧集','样例 (2026)',1,1)
+        self.assertIsNone(row['save_started_at'])
+        self.assertIsNone(row['save_target'])
+        self.assertIsNone(row['save_task_id'])
+
     def test_subtitles_are_same_episode_and_same_enumerated_directory_only(self):
         tr=QuarkTransfer()
         selected=self.item('样例.S01E01.mkv')

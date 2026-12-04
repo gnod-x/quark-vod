@@ -433,8 +433,18 @@ def _fetch_html(url, timeout):
 
 
 def _soft_block(text):
-    return bool(re.search(r"验证码|搜索太频繁|安全验证|Just a moment|cf-browser-verification",
-                          text, re.I))
+    """Detect an actual challenge page, keeping result-card pages usable."""
+    if not isinstance(text, str):
+        return False
+    if re.search(r"cf-chl-|challenge-platform|turnstile|cf-browser-verification", text, re.I):
+        return True
+    if re.search(r"<title[^>]*>[^<]*(?:安全验证|人机验证|验证码)[^<]*</title>", text, re.I):
+        return True
+    if re.search(r"(?:搜索太频繁|请完成(?:安全)?验证|访问过于频繁)", text, re.I):
+        return not bool(re.search(r"module-search-item|module-card-item|voddetail|vod/\d+", text, re.I))
+    if re.search(r"验证码|安全验证|Just a moment", text, re.I):
+        return not bool(re.search(r"module-search-item|module-card-item|voddetail|vod/\d+", text, re.I))
+    return False
 
 
 
@@ -651,7 +661,7 @@ def merge_items(items):
 
 class PanshareMatrix:
     @classmethod
-    def search_report(cls,keyword,limit_per_node=24,max_workers=5,use_cache=True,max_pages=3,
+    def search_report(cls,keyword,limit_per_node=24,max_workers=8,use_cache=True,max_pages=3,
                       *, snapshot=None, configuration_error=None, category=None, deadline_seconds=None,
                       deadline_at=None, stop_when=None, reuse_partial_cache=True):
         caller_limited = deadline_seconds is not None or deadline_at is not None
@@ -671,8 +681,11 @@ class PanshareMatrix:
                'config_fingerprint':snapshot.fingerprint}
         if not keyword:return empty
         max_pages=max(1,min(int(max_pages),3));limit_per_node=max(1,min(int(limit_per_node),30))
-        key=_cache_key(keyword,max_pages,limit_per_node,snapshot.fingerprint + ('|category='+str(category) if category else '') +
-                       ('|bounded' if deadline_seconds else '') + ('|early' if stop_when else ''))
+        cache_budget = (deadline_all - search_started) if caller_limited else None
+        key=_cache_key(keyword,max_pages,limit_per_node,snapshot.fingerprint +
+                       ('|category='+str(category) if category else '') +
+                       (f'|budget={cache_budget:.3f}' if cache_budget is not None else '') +
+                       ('|early' if stop_when else ''))
         if use_cache:
             hit=_cache_get(key)
             if hit is not None and (reuse_partial_cache or not hit.get("partial")):
@@ -698,9 +711,22 @@ class PanshareMatrix:
                     if keyword.casefold() in row.get('clean_name','').casefold():
                         items.append({'source':'daily_hot','name':row.get('title') or row['clean_name'],'share_url':row.get('quark_url','')})
             except (OSError,ValueError,KeyError,TypeError):pass
-            workers = max(1,min(int(max_workers),5,len(nodes)))
+            workers = max(1,min(int(max_workers),8,len(nodes)))
             early_stopped = False
-            queue = iter(nodes)
+            # Interleave provider families so a newly added Spider cannot sit
+            # behind a full batch of slow legacy nodes for the whole budget.
+            families = {}
+            for node in nodes:
+                families.setdefault(node.get("provider", "html"), deque()).append(node)
+            family_order = sorted(families, key=lambda family: (
+                family not in {"pansou", "spider"},
+                {"pansou": 0, "spider": 1}.get(family, 2), family))
+            ordered_nodes = []
+            while any(families.values()):
+                for family in family_order:
+                    if families[family]:
+                        ordered_nodes.append(families[family].popleft())
+            queue = iter(ordered_nodes)
             pending = {}
             exhausted = False
             def failure(node, reason):
@@ -755,7 +781,8 @@ class PanshareMatrix:
                     pending.pop(future)
                     reports.append(report)
                     _record_node(node, report)
-                if stop_when and stop_when(merge_items(items)):
+                filtered = cls._filter_dead({**empty, 'items': merge_items(items)})['items'] if stop_when else merge_items(items)
+                if stop_when and stop_when(filtered):
                     early_stopped = True
                     def skipped_report(node):
                         return {"node":node["key"], "provider":node.get("provider","html"),
@@ -775,7 +802,10 @@ class PanshareMatrix:
                     # omit part of the configured source matrix.
                     reports.extend(skipped_report(node) for node in queue)
                     break
-            result={**empty,'items':merge_items(items),'nodes':sorted(reports,key=lambda n:n['node']),
+            # Remove known dead links before evaluating sufficient() so stale
+            # 4K cards cannot cancel reliable nodes still in flight.
+            filtered_items = cls._filter_dead({**empty, 'items': merge_items(items)})['items']
+            result={**empty,'items':filtered_items,'nodes':sorted(reports,key=lambda n:n['node']),
                     'degraded_nodes':[r['node'] for r in reports if r.get('degraded')],
                     'early_stopped':early_stopped,
                     'partial':bool(configuration_error) or any(

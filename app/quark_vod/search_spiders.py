@@ -523,23 +523,28 @@ class PanWebShareSpider(Spider):
         if not current:
             return SpiderPage([], page=page_number, page_count=page_number)
         body = self.request(current)
-        paths = detail_paths(body)
+        cards = _pan_video_rows(body)
+        paths = [row["vod_id"] for row in cards] or detail_paths(body)
         if _soft_block(body) and not paths:
             raise ProviderRateLimited("upstream challenge", http_status=200)
         self.next_url = next_page(body, current, self.base)
         if page_number > 1:
             self._next_page_number += 1
-        return SpiderPage([{"vod_id": path, "vod_name": ""} for path in paths],
+        title_by_path = {row["vod_id"]: row.get("vod_name", "") for row in cards}
+        return SpiderPage([{"vod_id": path, "vod_name": title_by_path.get(path, "")} for path in paths],
                           page=page_number,
                           page_count=page_number + 1 if self.next_url else page_number)
 
     def _detail(self, path):
-        from .panshare_matrix import (ProviderRateLimited, _soft_block,
-                                      extract_quark_links_and_pwd, parse_download_rows)
-
         if not isinstance(path, str) or not _PAN_DETAIL_PATH.fullmatch(path):
             raise ValueError("invalid Spider detail id")
         body = self.request(path)
+        return self._standard_detail(path, body)
+
+    def _standard_detail(self, path, body):
+        from .panshare_matrix import (ProviderRateLimited, _soft_block,
+                                      extract_quark_links_and_pwd, parse_download_rows)
+
         rows = parse_download_rows(body)
         links = extract_quark_links_and_pwd(body)
         if _soft_block(body) and not links:
@@ -618,6 +623,10 @@ class PanWebShareHJSpider(PanWebShareSpider):
         body = self.request(current)
         paths = select_html(body, "a.hj-title", "href", limit=100)
         titles = select_html(body, "a.hj-title", "text", limit=100)
+        if not paths:
+            cards = _pan_video_rows(body)
+            paths = [row["vod_id"] for row in cards]
+            titles = [row.get("vod_name", "") for row in cards]
         rows = []
         for path, title in zip(paths, titles):
             if not isinstance(path, str) or not self._DETAIL_PATH.fullmatch(path):
@@ -647,6 +656,12 @@ class PanWebShareHJSpider(PanWebShareSpider):
             "a",
             limit=100,
         )
+        if not rows:
+            # Some HJ pages retain the reviewed PanWebShare download markup.
+            # Parse the already fetched document; do not issue a second GET.
+            standard = super()._standard_detail(path, body)
+            if standard.get("vod_play_url"):
+                return [standard]
         results = []
         for row in rows:
             title = " ".join(row.get("title", "").split())[:1000]
@@ -1222,34 +1237,134 @@ def fetch_spider(node, keyword, limit, max_pages):
     spider = factory()
     spider.init(node, deadline)
 
-    search_rows = []
     page_limit = max(1, min(int(max_pages), 3))
-    last_page = 0
+    candidate_limit = max(1, int(limit))
+    candidates = {}
+    page = 1
     last_page_count = None
     last_page_had_rows = False
-    for page in range(1, page_limit + 1):
+    current_ids = set()
+    while page <= page_limit and time.monotonic() < deadline:
         try:
             response = spider.searchContent(keyword, False, str(page))
             if not isinstance(response, SpiderPage) or not isinstance(response.rows, list):
                 raise ValueError("invalid Spider page")
             report["pages"] += 1
             report["partial"] = report["partial"] or bool(response.partial)
-            last_page = page
             last_page_count = response.page_count
             if response.malformed:
                 report["errors"] += response.malformed
                 report["partial"] = True
             rows = [row for row in response.rows if isinstance(row, dict)]
             last_page_had_rows = bool(rows)
-            if len(rows) > max(1, int(limit)) - len(search_rows):
-                report["truncated"] = True
-            search_rows.extend(rows[:max(0, int(limit) - len(search_rows))])
-            if len(search_rows) >= int(limit):
-                # If the adapter cannot report a page count, reaching the
-                # candidate cap leaves later pages unverified as well.
-                report["truncated"] = (report["truncated"] or
-                                        response.page_count is None or
-                                        bool(response.page_count and response.page_count > page))
+            terms = [part.casefold() for part in re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]+", keyword)
+                     if part]
+            indexed_rows = list(enumerate(rows))
+            indexed_rows.sort(key=lambda pair: (
+                -sum(term in str(pair[1].get("vod_name", "")).casefold() for term in terms),
+                pair[0]))
+            requested = []
+            names_by_id = {}
+            for _, row in indexed_rows:
+                raw_name = row.get("vod_name")
+                name = " ".join(raw_name.split())[:1000] if isinstance(raw_name, str) else ""
+                values = "\n".join(row.get(key, "") for key in
+                                    ("vod_content", "vod_play_url", "vod_play_id")
+                                    if isinstance(row.get(key, ""), str))
+                links = extract_quark_links_and_pwd(values)
+                raw_id = row.get("vod_id")
+                identifier = (str(raw_id).strip() if isinstance(raw_id, (str, int))
+                              and not isinstance(raw_id, bool) else "")
+                if links and name:
+                    for link in links:
+                        key = canonical_share(link)
+                        if key:
+                            candidates.setdefault(key, {"source": node["key"], "name": name,
+                                                        "share_url": link})
+                elif links:
+                    report["errors"] += 1
+                    report["partial"] = True
+                if links:
+                    continue
+                if ((not name and node.get("spider") not in ("panwebshare", "panwebshare_hj"))
+                        or not identifier or len(identifier) > 128
+                        or any(ord(char) < 33 or ord(char) == 127 for char in identifier)
+                        or "," in identifier):
+                    report["errors"] += 1
+                    report["partial"] = True
+                    continue
+                names_by_id.setdefault(identifier, name)
+                if identifier not in current_ids and identifier not in requested and len(requested) < 30:
+                    requested.append(identifier)
+
+            if len(candidates) < candidate_limit and requested and time.monotonic() < deadline:
+                try:
+                    detail_result = spider.detailContent(requested)
+                    if isinstance(detail_result, tuple) and len(detail_result) == 2:
+                        detail_rows, detail_errors = detail_result
+                    else:
+                        detail_rows = detail_result
+                        detail_errors = getattr(detail_result, "errors", ())
+                    if not isinstance(detail_rows, list):
+                        raise ValueError("invalid Spider detail")
+                    report["details"] += len(detail_rows)
+                    if detail_errors:
+                        entries = detail_errors if isinstance(detail_errors, list) else [{}] * int(detail_errors)
+                        report["errors"] += len(entries)
+                        report["partial"] = True
+                        statuses = [entry.get("http_status", 0) for entry in entries
+                                    if isinstance(entry, dict) and entry.get("http_status", 0)]
+                        if statuses and not report.get("http_status"):
+                            report["http_status"] = statuses[0]
+                        report["redirect"] = report.get("redirect", False) or any(
+                            isinstance(entry, dict) and entry.get("redirect") for entry in entries)
+                        report["rate_limited"] = report.get("rate_limited", False) or any(
+                            isinstance(entry, dict) and entry.get("rate_limited") for entry in entries)
+                    seen_ids = set()
+                    for row in detail_rows:
+                        if not isinstance(row, dict):
+                            report["errors"] += 1
+                            report["partial"] = True
+                            continue
+                        raw_id = row.get("vod_id")
+                        identifier = (str(raw_id).strip() if isinstance(raw_id, (str, int))
+                                      and not isinstance(raw_id, bool) else "")
+                        if identifier not in names_by_id:
+                            report["errors"] += 1
+                            report["partial"] = True
+                            continue
+                        seen_ids.add(identifier)
+                        title_rows = row.get("_spider_titles")
+                        spider_title = next((value.strip() for value in title_rows
+                                             if isinstance(value, str) and value.strip()), "") \
+                            if isinstance(title_rows, list) else ""
+                        # Search cards are often the best title source and are
+                        # kept ahead of provider-specific detail headings.
+                        name = names_by_id[identifier] or spider_title or row.get("vod_name") or keyword
+                        values = "\n".join(row.get(key, "") for key in
+                                            ("vod_content", "vod_play_url", "vod_play_id")
+                                            if isinstance(row.get(key, ""), str))
+                        for link in extract_quark_links_and_pwd(values):
+                            key = canonical_share(link)
+                            if key:
+                                candidates.setdefault(key, {"source": node["key"], "name": name,
+                                                            "share_url": link})
+                    if len(seen_ids) < len(requested):
+                        report["errors"] += len(requested) - len(seen_ids)
+                        report["partial"] = True
+                except Exception as exc:
+                    report["errors"] += 1
+                    report["partial"] = True
+                    report["http_status"] = _error_status(exc)
+                    report["redirect"] = bool(getattr(exc, "redirect", False))
+                    report["rate_limited"] = (report.get("rate_limited", False)
+                                               or report["http_status"] == 429
+                                               or isinstance(exc, ProviderRateLimited))
+            current_ids.update(requested)
+            if len(candidates) >= candidate_limit:
+                if (len(rows) > candidate_limit or response.page_count is None
+                        or response.page_count > page):
+                    report["truncated"] = True
                 break
             if not rows:
                 if response.page_count is not None and response.page_count > page:
@@ -1262,145 +1377,24 @@ def fetch_spider(node, keyword, limit, max_pages):
                 report["truncated"] = True
                 report["partial"] = True
                 break
+            page += 1
         except Exception as exc:
             report["errors"] += 1
             report["partial"] = True
             report["http_status"] = _error_status(exc)
             report["redirect"] = bool(getattr(exc, "redirect", False))
-            report["rate_limited"] = (report["http_status"] == 429 or
-                                       isinstance(exc, ProviderRateLimited))
+            report["rate_limited"] = (report["http_status"] == 429
+                                       or isinstance(exc, ProviderRateLimited))
             break
 
-    if last_page >= page_limit and last_page_had_rows:
-        # A bounded page scan with no authoritative count cannot be reported
-        # as complete just because the provider omitted pagination metadata.
-        if last_page_count is None or last_page_count > last_page:
-            report["truncated"] = True
-    if last_page >= page_limit and getattr(spider, "next_url", None):
+    items = list(candidates.values())[:candidate_limit]
+    if page > page_limit and last_page_had_rows and (last_page_count is None or last_page_count > page_limit):
         report["truncated"] = True
-
-    requested = []
-    names_by_id = {}
-    direct_items = []
-    malformed = 0
-    for row in search_rows:
-        raw_name = row.get("vod_name")
-        name = " ".join(raw_name.split())[:1000] if isinstance(raw_name, str) else ""
-        values = "\n".join(row.get(key, "") for key in ("vod_content", "vod_play_url", "vod_play_id")
-                            if isinstance(row.get(key, ""), str))
-        links = extract_quark_links_and_pwd(values)
-        raw_id = row.get("vod_id")
-        identifier = str(raw_id).strip() if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool) else ""
-        if links and name:
-            direct_items.extend({"source": node["key"], "name": name, "share_url": link} for link in links)
-        elif links:
-            malformed += 1
-        if links:
-            continue
-        if ((not name and node.get("spider") not in ("panwebshare", "panwebshare_hj")) or not identifier or len(identifier) > 128 or
-                any(ord(char) < 33 or ord(char) == 127 for char in identifier) or
-                "," in identifier):
-            malformed += 1
-            continue
-        names_by_id.setdefault(identifier, name)
-        if identifier not in requested and len(requested) < min(30, max(1, int(limit))):
-            requested.append(identifier)
-    if malformed:
-        report["errors"] += malformed
-        report["partial"] = True
-
-    detail_rows = []
-    if requested:
-        if time.monotonic() >= deadline:
-            report["errors"] += 1
-            report["partial"] = True
-            report["truncated"] = True
-        else:
-            try:
-                detail_result = spider.detailContent(requested)
-                if isinstance(detail_result, tuple) and len(detail_result) == 2:
-                    detail_rows, detail_errors = detail_result
-                    if detail_errors:
-                        if isinstance(detail_errors, list):
-                            report["errors"] += len(detail_errors)
-                            statuses = [
-                                item.get("http_status", 0)
-                                for item in detail_errors
-                                if isinstance(item, dict) and item.get("http_status", 0)
-                            ]
-                            if statuses and not report.get("http_status"):
-                                report["http_status"] = statuses[0]
-                            report["redirect"] = (report.get("redirect", False) or any(
-                                isinstance(item, dict) and item.get("redirect")
-                                for item in detail_errors))
-                            report["rate_limited"] = (report.get("rate_limited", False) or any(
-                                isinstance(item, dict) and item.get("rate_limited")
-                                for item in detail_errors))
-                        else:
-                            report["errors"] += int(detail_errors)
-                        report["partial"] = True
-                else:
-                    detail_rows = detail_result
-                    detail_errors = getattr(detail_result, "errors", ())
-                    if detail_errors:
-                        report["errors"] += len(detail_errors)
-                        report["partial"] = True
-                if not isinstance(detail_rows, list):
-                    raise ValueError("invalid Spider detail")
-                report["details"] = len(detail_rows)
-            except Exception as exc:
-                report["errors"] += 1
-                report["partial"] = True
-                report["http_status"] = _error_status(exc)
-                report["redirect"] = bool(getattr(exc, "redirect", False))
-                report["rate_limited"] = (report.get("rate_limited", False) or
-                                           report["http_status"] == 429 or
-                                           isinstance(exc, ProviderRateLimited))
-
-    seen_ids = set()
-    detail_items = []
-    for row in detail_rows if isinstance(detail_rows, list) else []:
-        if not isinstance(row, dict):
-            report["errors"] += 1
-            report["partial"] = True
-            continue
-        raw_id = row.get("vod_id")
-        identifier = str(raw_id).strip() if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool) else ""
-        if identifier not in names_by_id or identifier in seen_ids:
-            report["errors"] += 1
-            report["partial"] = True
-            continue
-        seen_ids.add(identifier)
-        raw_name = row.get("vod_name")
-        title_rows = row.get("_spider_titles")
-        spider_title = next((value.strip() for value in title_rows
-                             if isinstance(value, str) and value.strip()), "") if isinstance(title_rows, list) else ""
-        name = (" ".join(raw_name.split())[:1000]
-                if isinstance(raw_name, str) and raw_name.strip()
-                else spider_title[:1000] or names_by_id[identifier] or keyword)
-        values = "\n".join(row.get(key, "") for key in ("vod_content", "vod_play_url", "vod_play_id")
-                            if isinstance(row.get(key, ""), str))
-        for link in extract_quark_links_and_pwd(values):
-            detail_items.append({"source": node["key"], "name": name, "share_url": link})
-    if requested and len(seen_ids) < len(requested):
-        report["errors"] += len(requested) - len(seen_ids)
-        report["partial"] = True
-
-    unique = {}
-    for item in direct_items + detail_items:
-        key = canonical_share(item["share_url"])
-        if not key:
-            continue
-        previous = unique.get(key)
-        if previous is None or ("#pwd=" not in previous["share_url"] and
-                                "#pwd=" in item["share_url"]):
-            unique[key] = item
-    all_items = list(unique.values())
-    items = all_items[:max(1, int(limit))]
-    if len(all_items) > len(items):
+    if getattr(spider, "next_url", None) and page >= page_limit:
         report["truncated"] = True
-    if report["truncated"]:
-        report["partial"] = True
+    if time.monotonic() >= deadline and len(items) < candidate_limit:
+        report["truncated"] = True
+    report["partial"] = report["partial"] or report["truncated"]
     report["candidates"] = len(items)
     report["seconds"] = round(time.monotonic() - started, 3)
     return items, report

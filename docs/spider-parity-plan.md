@@ -1,5 +1,7 @@
 # 自研 Spider 能力补齐计划
 
+> 2026-12-04 基线同步：3.6.3 已公开发布，本机已升级至 3.6.4。正式 CAS 已启用 1 个 PanWebShare Spider 节点 `panws_labi_mmpanpan`（`www.mmpanpan.site`），9/9 搜索节点启用；《庆余年》真实点播样本的有效候选来自复活后的 `pansou_local`，Spider 在该测试中因早停或零候选，不能计为 Spider 产出。`xiaosa.json` 本地快照当前为 115 项。P2/P4/P6 仍有真实站点 DSL 规则、其余站点覆盖和 30 样本真实基准等未完成项。
+
 ## 结论和目标
 
 当前版本是“自研 Spider 基础层”，还没有达到 FongMi/CatVod Spider 生态的完整能力范围。现有实现已经能够在受控的同源 HTTP 请求内完成 PanWebShare HTML、CMS type=1 JSON、CMS RSS/XML 的搜索、分页、详情和夸克分享链接提取，并把候选交给 Quark-VOD 的作品、年份、季集、集号、版本和文件核验流程。CMS JSON/XML 和 PanWebShare/PanWebShareHJ 也提供受限首页分类、首页视频和分类分页；播放接口目前只校验并返回夸克分享候选，不解析分享内容或媒体直链。
@@ -19,8 +21,8 @@
 | `playerContent` / `playContent` | 候选校验 | 只规范化夸克分享候选；不打开分享页、不解析媒体地址或 headers |
 | `action` / `localSearch` | 部分 | `action` 明确 unsupported；`localSearch` 只搜索当前实例内存索引，不联网 |
 | 受限解析 DSL | 部分 | HTML、JSON、XML 受限 runtime、GET/结构化 JSON POST、静态审核器和 `DslHtmlSpider` 已接入；4 个规则仅用于合成 fixture，尚无真实站点规则 |
-| 站点覆盖 | 部分 | 当前本地 `xiaosa.json` 快照共 116 项：6 个标准 type=1 CMS、110 个 type=3 站点；PanWebShare 示例目录现含 12 个 `panwebshare` 与 2 个 `panwebshare_hj` 候选，均默认关闭；其余 type=3 多为专用 `csp_*` |
-| 生产启用 | 未启用 | 生产配置目前没有 `provider="spider"`，工作区代码未部署到生产容器 |
+| 站点覆盖 | 部分 | 当前本地 `xiaosa.json` 快照共 115 项；PanWebShare 示例目录现含 12 个 `panwebshare` 与 2 个 `panwebshare_hj` 候选，未通过身份/文件验收的候选保持关闭；其余条目多为专用 `csp_*` |
+| 生产启用 | 部分启用 | 3.6.4 正式 CAS 已启用 9/9 搜索节点，其中 1 个 Spider：`panws_labi_mmpanpan`（`www.mmpanpan.site`）；其余 Spider 候选仍按逐站门槛管理 |
 
 ## 分阶段实施
 
@@ -155,9 +157,9 @@ canary 只有在搜索和必要详情均完成、详情 ID 100% 对齐、存在�
 - [/] P3：6 个标准 CMS 关闭状态模板已加入；2026-12-03 one 低频单页探测中，IKUN、暴风、量子搜索和首条详情均走通但没有规范夸克候选，SDZY、快车、天涯返回 HTML；无站点通过可用候选门槛，全部保持关闭
 - [/] P4：PanWebShare/PanWebShareHJ 本轮按每站一页搜索、必要时一条详情、无重试、禁重定向执行；示例目录含 12 个 `panwebshare` 与 2 个 `panwebshare_hj` 候选，均默认关闭。新增备用域中多多 `.cc`、214521、蜡笔备用和花卷备用出现规范候选，其中 4 个完成详情请求，但均未做作品身份、转存和 5 秒解码验收，全部保持关闭；木偶两个备用域断连，木偶 `.asia` 无安全详情路径，八零两个备用域返回 520。快映/闪电/虎斑和其余协议变体仍待逐站验证，XBPQ 保持未启用
 - [x] P5：候选仍进入既有身份/季集/文件核验；后端和 WebUI 已展示能力矩阵、成功率、EWMA、P95、partial、429、限流/验证、重定向和最近状态；前端门禁、配置 CAS、API/兼容与脱敏回归通过。
-- [/] P6：one 上最新源码快照的 Python 3.12 `make test-offline` 已通过，共 63 个脚本组、824 项（5 项跳过），退出码为 0；115 项 Spider/FongMi/benchmark/search 定向回归也全部通过。新增 `tests/test_playback_decode.py` 生成 6 秒本地 MP4，经本机 OpenList Range 来源和 `/media/{transfer_id}` 路径取回后，由 FFmpeg 解码前 5 秒；这只验证本地 Range/解码链，不证明真实分享源可用。
+- [/] P6：one 上最新源码快照的 Python 3.12 `make test-offline` 已通过，共 63 个脚本组、824 项（5 项跳过），退出码为 0；115 项 Spider/FongMi/benchmark/search 定向回归也全部通过。新增 `tests/test_playback_decode.py` 生成 6 秒本地 MP4，经本机 OpenList Range 来源和 `/media/{transfer_id}` 路径取回后，由 FFmpeg 解码前 5 秒；这只验证本地 Range/解码链，不证明真实分享源可用。3.6.4 已完成受限生产部署和 1 个 Spider 节点 CAS 启用，但不改变 P6 的真实基准门槛。
   - 新增 `tools/spider_canary.py` 与 16 项离线 MockTransport 回归；工具强制显式选择已关闭 HTTPS 原生节点，逐站串行执行一页搜索和最多一条详情，禁止重试、重定向、夸克请求、云写、Cookie/Authorization 和远程规则。
   - 最新源码快照在 one 上用 `uv build --sdist --wheel` 构建成功；wheel/sdist 均在 CPython 3.13 新建非 editable venv 安装，Spider 导入检查和 `tests/verify_installed.py 3.6.3` 均通过。最终包 SHA-256 以本轮构建命令输出为准，避免把会随文档变化的自引用 hash 写入 sdist。
-  - 2026-12-03 one 低频探测覆盖 20 个候选站点，最多每站一页搜索和一条详情，总夸克请求数为 0；结果已写入站点台账。30 样本真实基准仍缺人工审核真值集；真实站点候选的身份核验、转存及真实媒体解码至少 5 秒仍未验收，本轮没有访问夸克或执行云写。生产部署、备份/回滚和配置 diff 也未执行。P6 和整体 Spider parity 因此仍未完成。
+  - 2026-12-03 one 低频探测覆盖 20 个候选站点，最多每站一页搜索和一条详情，总夸克请求数为 0；结果已写入站点台账。3.6.4 的《庆余年》样本候选来自 `pansou_local`，`panws_labi_mmpanpan` 在该轮为早停/零候选，不能写成 Spider 产出。30 样本真实基准仍缺人工审核真值集；真实站点 DSL 规则、其余站点覆盖、候选身份核验、转存及真实媒体解码至少 5 秒的 Spider 专项验收仍未完成。P6 和整体 Spider parity 因此仍未完成。
 
 每完成一个阶段，都必须先运行该阶段的测试并更新本文件状态；未通过验证不得勾选，也不得把工作区实现描述为生产已启用。

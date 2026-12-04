@@ -8,6 +8,8 @@ import sys
 import unittest
 import urllib.parse
 import urllib.error
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
@@ -37,12 +39,109 @@ class _Response:
 
 
 class OfficialQuarkTests(unittest.TestCase):
+    def test_structured_11001_refreshes_once_persists_and_retries_save(self):
+        calls = []
+        def opener(request, timeout):
+            calls.append(request.full_url)
+            if len(calls) == 1:
+                stream = io.BytesIO(json.dumps({"status": -1, "errno": 11001, "data": {}}).encode())
+                raise urllib.error.HTTPError(request.full_url, 400, "expired", {}, stream)
+            if "/access_token/rotate" in request.full_url:
+                return _Response({"status": 0, "data": {"access_token": "new-token", "refresh_token": "new-refresh"}})
+            return _Response({"status": 0, "data": {"task_id": "task-after-refresh"}})
+        with patch.object(config, "QUARK_OFFICIAL_TOKEN_SOURCE", "server"), \
+             patch.object(config, "QUARK_OFFICIAL_ACCESS_TOKEN", "old-token"), \
+             patch.object(config, "QUARK_OFFICIAL_REFRESH_TOKEN", "refresh"), \
+             patch.object(config, "QUARK_OFFICIAL_DEVICE_ID", "device"), \
+             patch("quark_vod.runtime_settings.save_official_oauth") as save:
+            save.side_effect = lambda **credentials: setattr(config, "QUARK_OFFICIAL_ACCESS_TOKEN", credentials["access_token"])
+            api = OfficialQuarkApi("old-token", opener=opener)
+            task, _ = api.save_as(pwd_id="p", stoken="s", fid="f")
+        self.assertEqual(task, "task-after-refresh")
+        self.assertEqual(sum("access_token/rotate" in call for call in calls), 1)
+        save.assert_called_once()
+        self.assertEqual(api.access_token, "new-token")
+
+    def test_structured_11001_without_refresh_is_non_uncertain(self):
+        stream = io.BytesIO(json.dumps({"status": -1, "errno": 11001, "data": {}}).encode())
+        def opener(request, **_kwargs):
+            raise urllib.error.HTTPError(request.full_url, 400, "expired", {}, stream)
+        with patch.object(config, "QUARK_OFFICIAL_TOKEN_SOURCE", "server"), \
+             patch.object(config, "QUARK_OFFICIAL_ACCESS_TOKEN", "old-token"), \
+             patch.object(config, "QUARK_OFFICIAL_REFRESH_TOKEN", ""), \
+             patch.object(config, "QUARK_OFFICIAL_DEVICE_ID", ""):
+            with self.assertRaises(OfficialQuarkError) as caught:
+                OfficialQuarkApi("old-token", opener=opener).save_as(pwd_id="p", stoken="s", fid="f")
+        self.assertFalse(caught.exception.uncertain)
+        self.assertEqual(caught.exception.code, 11001)
+
+    def test_concurrent_11001_requests_share_one_rotation(self):
+        barrier = threading.Barrier(2)
+        rotations = []
+        def opener(request, **_kwargs):
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
+            if "/access_token/rotate" in request.full_url:
+                rotations.append(1)
+                return _Response({"status": 0, "data": {"access_token": "new-token",
+                                                          "refresh_token": "refresh"}})
+            if query.get("access_token") == ["old-token"]:
+                barrier.wait(timeout=2)
+                stream = io.BytesIO(b'{"status":-1,"errno":11001,"data":{}}')
+                raise urllib.error.HTTPError(request.full_url, 400, "expired", {}, stream)
+            return _Response({"status": 0, "data": {"task_id": "task"}})
+        def persist(**credentials):
+            config.QUARK_OFFICIAL_ACCESS_TOKEN = credentials["access_token"]
+        with patch.object(config, "QUARK_OFFICIAL_TOKEN_SOURCE", "server"), \
+             patch.object(config, "QUARK_OFFICIAL_ACCESS_TOKEN", "old-token"), \
+             patch.object(config, "QUARK_OFFICIAL_REFRESH_TOKEN", "refresh"), \
+             patch.object(config, "QUARK_OFFICIAL_DEVICE_ID", "device"), \
+             patch("quark_vod.runtime_settings.save_official_oauth", side_effect=persist):
+            clients = [OfficialQuarkApi("old-token", opener=opener) for _ in range(2)]
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                outcomes = list(pool.map(
+                    lambda api: api.save_as(pwd_id="p", stoken="s", fid="f")[0], clients))
+        self.assertEqual(outcomes, ["task", "task"])
+        self.assertEqual(len(rotations), 1)
+
+    def test_failed_rotation_and_rejected_retry_return_terminal_11001(self):
+        body = b'{"status":-1,"errno":11001,"data":{}}'
+        def unauthorized(request):
+            raise urllib.error.HTTPError(request.full_url, 400, "expired", {}, io.BytesIO(body))
+        with patch.object(config, "QUARK_OFFICIAL_TOKEN_SOURCE", "server"), \
+             patch.object(config, "QUARK_OFFICIAL_ACCESS_TOKEN", "old-token"), \
+             patch.object(config, "QUARK_OFFICIAL_REFRESH_TOKEN", "refresh"), \
+             patch.object(config, "QUARK_OFFICIAL_DEVICE_ID", "device"):
+            api = OfficialQuarkApi("old-token", opener=lambda req, **_: unauthorized(req))
+            with patch.object(api, "rotate_access_token", side_effect=OfficialQuarkError("rotate failed")):
+                with self.assertRaises(OfficialQuarkError) as failed_rotation:
+                    api.save_as(pwd_id="p", stoken="s", fid="f")
+            self.assertFalse(failed_rotation.exception.uncertain)
+            self.assertEqual(failed_rotation.exception.code, 11001)
+
+            def repeated(request, **_kwargs):
+                if "/access_token/rotate" in request.full_url:
+                    return _Response({"status": 0, "data": {"access_token": "new-token"}})
+                return unauthorized(request)
+            with patch.object(config, "QUARK_OFFICIAL_ACCESS_TOKEN", "old-token"), \
+                 patch("quark_vod.runtime_settings.save_official_oauth",
+                       side_effect=lambda **credentials: setattr(
+                           config, "QUARK_OFFICIAL_ACCESS_TOKEN", credentials["access_token"])):
+                api = OfficialQuarkApi("old-token", opener=repeated)
+                with self.assertRaises(OfficialQuarkError) as repeated_rejection:
+                    api.save_as(pwd_id="p", stoken="s", fid="f")
+            self.assertFalse(repeated_rejection.exception.uncertain)
+            self.assertEqual(repeated_rejection.exception.code, 11001)
+
     def test_http_validation_rejection_is_distinct_from_unknown_post(self):
         for http, body, uncertain in (
             (400, {'status': -1, 'errno': 41020, 'error_info': 'synthetic-private-token'}, False),
             (403, {'status': -1, 'errno': 41020}, True),
             (500, {'status': -1, 'errno': 41020}, True),
             (400, {'status': -1, 'errno': 99999}, True),
+            (400, {'status': 0, 'errno': 11001, 'data': {}}, True),
+            (400, {'status': -1, 'errno': 11001, 'data': {'task_id': 'unexpected'}}, True),
+            (400, {'status': -1, 'errno': '11001', 'data': {}}, True),
+            (409, {'status': -1, 'errno': 11001, 'data': {}}, True),
             (400, {'status': -1, 'errno': 41020, 'data': {'task_id': 'task'}}, True),
             (400, '<html>proxy</html>', True),
         ):

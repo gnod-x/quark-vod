@@ -241,6 +241,13 @@ class QuarkTransfer:
         except urllib.error.HTTPError as e:
             code=e.code
             if code in (401,403) and cookie==self.get_cookie():emit('main_cookie_invalid',e)
+            result = None
+            try:
+                raw_error = e.read(256 * 1024)
+                parsed = json.loads(raw_error.decode('utf-8'))
+                result = parsed if isinstance(parsed, dict) else None
+            except (OSError, UnicodeError, ValueError):
+                pass
             e.close()
             attempt=getattr(_request_context,'rate_attempt',0)
             if code==429 and attempt<3:
@@ -248,8 +255,14 @@ class QuarkTransfer:
                 _request_context.rate_attempt=attempt+1
                 try:return self._request(url,payload,method,timeout)
                 finally:_request_context.rate_attempt=attempt
+            from .upstream_diagnostics import diagnostic
+            endpoint = "cookie_token" if '/share/sharepage/token' in url else (
+                "cookie_detail" if '/share/sharepage/detail' in url else "cookie_other")
             failure = TransferFailed(f'upstream HTTP {code}')
             failure.code = code
+            failure.diagnostic = diagnostic(endpoint, code, result)
+            if isinstance(result, dict) and type(result.get('code')) is int:
+                failure.business_code = result['code']
             raise failure from None
         except Exception as e:
             raise TransferFailed(type(e).__name__) from None
@@ -1168,7 +1181,8 @@ class QuarkTransfer:
                             to_pdir_fid=str(fid),
                         )
                     except OfficialQuarkError as exc:
-                        record(tid, phase, outcome='unknown' if exc.uncertain else 'rejected', code=exc.code)
+                        record(tid, phase, outcome='unknown' if exc.uncertain else 'rejected', code=exc.code,
+                               diagnostic=exc.diagnostic)
                         if exc.uncertain:
                             raise TransferNotReady('官方转存提交结果尚未确认，稍后重试时先核对目标目录') from exc
                         db.upsert_transfer(*work.args, **state_options,save_started_at=None,save_target=None,save_task_id=None,save_file_fid=None)
@@ -1232,7 +1246,8 @@ class QuarkTransfer:
             return tid,target
         except Exception as exc:
             from .transfer_audit import record
-            record(tid, phase, outcome='failed', code=getattr(exc, 'code', None), error_type=type(exc).__name__)
+            record(tid, phase, outcome='failed', code=getattr(exc, 'code', None), error_type=type(exc).__name__,
+                   diagnostic=getattr(exc, 'diagnostic', None))
             if isinstance(exc, TransferTaskFailed):
                 db.upsert_transfer(*work.args, **state_options,save_started_at=None,save_target=None,save_task_id=None,save_file_fid=None)
             db.upsert_transfer(*work.args, **state_options,status='failed',error=type(exc).__name__ + ': ' + str(exc)[:180])

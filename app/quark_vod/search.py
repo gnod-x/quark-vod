@@ -165,7 +165,7 @@ def trusted_initial_alias(title, candidate, *, year=None, season=0, episode=0):
     return bool(re.fullmatch(re.escape(initials) + (r"(?:" + str(season) + r")?" if season > 1 else ""), prefix, re.I))
 
 
-SEARCH_DEADLINE_SECONDS = 3.8
+SEARCH_DEADLINE_SECONDS = 7.5
 SEARCH_DEEP_DEADLINE_SECONDS = 22.0
 
 
@@ -228,8 +228,7 @@ def search_report(title, *, aliases=(), season=0, episode=0, use_cache=True, cat
                 if query is None:
                     exhausted = True
                     break
-                stage_cap = (3.5 if (stage == 0 and budget <= SEARCH_DEADLINE_SECONDS)
-                             else (min(6.0, budget) if stage == 0 else 7.0))
+                stage_cap = min(6.5, budget) if stage == 0 else 7.0
                 stage_budget = min(stage_cap, max(.001, deadline-time.monotonic()))
                 future = _start_task(run, query, stage_budget)
                 if future is None:

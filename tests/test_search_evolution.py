@@ -294,6 +294,43 @@ class EvolutionTests(unittest.TestCase):
                             for key in ("fixture-1", "fixture-2")))
         self.assertFalse(result["partial"])
 
+    def test_dead_4k_candidates_cannot_trigger_sufficient_early_stop(self):
+        nodes = [{"id": f"fixture-{index}", "provider": "json", "base": self.base}
+                 for index in range(6)]
+        snapshot = plugins.snapshot_from_nodes(nodes)
+        dead_urls = {f"https://pan.quark.cn/s/dead{index}" for index in range(5)}
+        first_five_done = threading.Event()
+        completed = []
+        completed_lock = threading.Lock()
+
+        def fetch(node, keyword, limit, max_pages):
+            index = int(node["key"].rsplit("-", 1)[1])
+            if index == 5:
+                self.assertTrue(first_five_done.wait(2))
+                urls = [f"https://pan.quark.cn/s/live{item}" for item in range(5)]
+            else:
+                urls = [f"https://pan.quark.cn/s/dead{index}"]
+            with completed_lock:
+                completed.append(index)
+                if len(completed) == 5:
+                    first_five_done.set()
+            items = [{"name": "Sample S01 4K", "share_url": url} for url in urls]
+            return items, {"node": node["key"], "provider": "json", "errors": 0,
+                           "pages": 1, "details": 0, "truncated": False,
+                           "partial": False, "candidates": len(items),
+                           "result_state": "found"}
+
+        with patch.object(matrix, "_fetch_provider", side_effect=fetch), \
+             patch.object(matrix.db, "get_dead_sources_set", return_value=dead_urls):
+            result = matrix.PanshareMatrix.search_report(
+                "Sample", snapshot=snapshot, use_cache=False, max_workers=6,
+                stop_when=lambda rows: len(rows) >= 5)
+        self.assertTrue(result["early_stopped"])
+        self.assertEqual(len(result["items"]), 5)
+        self.assertTrue(all("/live" in row["share_url"] for row in result["items"]))
+        reports = {row["node"]: row for row in result["nodes"]}
+        self.assertEqual(reports["fixture-5"]["result_state"], "found")
+
     def test_redirect_codes_are_retained_without_following_location(self):
         for code in (301, 302, 303, 307, 308):
             with self.subTest(code=code):
@@ -347,7 +384,7 @@ class EvolutionTests(unittest.TestCase):
     def test_search_default_and_explicit_deep_budget_are_validated(self):
         snapshot = self.snapshot()
         empty = {"items": [], "nodes": [], "partial": False, "cached": False}
-        for value, expected in ((None, 3.8), (22, 22.0)):
+        for value, expected in ((None, 7.5), (22, 22.0)):
             with self.subTest(value=value), \
                  patch.object(matrix, "source_snapshot", return_value=(snapshot, None)), \
                  patch.object(matrix.PanshareMatrix, "search_report", return_value=empty) as run:

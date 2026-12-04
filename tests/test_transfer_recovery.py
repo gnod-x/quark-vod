@@ -24,6 +24,12 @@ from quark_vod.transfer import QuarkTransfer, TransferNotReady
 
 class RecoveryTests(unittest.TestCase):
     def setUp(self):
+        # Other test modules may import config before this module's environment
+        # setup when a runner reuses one interpreter. Restore the fixture's
+        # declared Jellyfin-enabled state explicitly for every recovery case.
+        jellyfin = patch.object(config, 'VOD_JELLYFIN_ENABLED', True)
+        jellyfin.start()
+        self.addCleanup(jellyfin.stop)
         db.close()
         db.init_db()
         with db._conn() as con:

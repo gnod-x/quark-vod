@@ -1,5 +1,13 @@
 # Quark-VOD WebUI V3 实现与验收
 
+## 2026-12-04 Stage 4B/4C（3.6.4）
+
+Stage 4B 将搜索配置迁至共享可写 `data/search.json`（0600），凭据目录保持只读，正式 CAS 启用 9/9 节点（Spider 1 个）；该阶段搜源遇限流标记后停损。后续 Stage 4C 已完成 OAuth `11001` 自动续期与单次重试、两个剧集样本的真实转存及各 5 秒 FFmpeg 解码。有效候选来自 `pansou_local`，不能计为 Spider 产出；完整 Spider 基准、全片解码、终端设备、公网和通知接收仍未验收。精确收据以本机部署文档及固定发行 `verification/stage4b-report.md`、`stage4c-report.md` 为准。
+
+## 2026-12-04 Stage 3（3.6.4）
+
+3.6.4 已完成隔离 wheel/完整 sdist 构建和独立非 editable 安装、九组 213 项关键离线回归、108 个包文件四方逐项一致性、受限容器及本机 API/唯一 worker 协调切换。前端源码和 10 个静态资源未改；双入口资源/安全头/鉴权、14 表和配置及邻居身份保持通过。详情见 `/home/dong/projects/hometheater/docs/quark-web-ui-deployment.md` 和固定发行 `3.6.4-oauth-search-20261204/verification/`。未执行真实云写、生产换源或 Stage 4 专项验收。
+
 ## 2026-12-01 绿色媒体视觉同步（3.6.1）
 
 视觉参考来自仓库中的 [media 方向原型](design-references/green-concepts-20261130/concepts/media/)。本轮只迁移雾灰绿画布、纸白表面、森林绿主色、横向分组导航和克制分隔等视觉语言，不复制原型中的演示片名、画面、数字、时间、状态或其他合成内容。归档的 15 项参考文件已逐一核对 SHA-256；CSS 结构、变量引用及主要颜色对比已作静态检查。已在 Node 22 容器中完成 `npm ci`、格式检查、TypeScript、52 项 Vitest、确定性构建和资源检查，生成 10 个内容寻址资源。当前宿主缺少本机 Node、Playwright/Chromium 和 `httpx`，因此本地未宣称浏览器响应式或完整 Python 回归通过；对应 CI 与隔离验收仍需以最终提交证据为准。生产切换使用 3.6.1 固定发行目录，保留 3.6.0 应用回滚；真实云写、全片解码和用户设备播放不在本轮范围。既有下方 2026-11-30 验收截图与结果描述的是此前深蓝样式基线，不作为绿色样式的验收证据。

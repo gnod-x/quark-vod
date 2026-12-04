@@ -160,6 +160,17 @@ def _http_record():
             "response_bytes": 0, "elapsed_ms": 0.0}
 
 
+def _challenge_reason(text):
+    for pattern, reason in ((r"cf-chl-", "cf_chl_marker"),
+                            (r"challenge-platform", "challenge_platform_marker"),
+                            (r"turnstile", "turnstile_marker"),
+                            (r"cf-browser-verification", "cf_browser_verification_marker"),
+                            (r"captcha|验证码|安全验证|Just a moment", "challenge_text_marker")):
+        if re.search(pattern, text, re.I):
+            return reason
+    return None
+
+
 class _BoundedTransport:
     """Instance-local synchronous transport; no global patches or worker pool."""
 
@@ -233,9 +244,11 @@ class _BoundedTransport:
                             raise CanaryStop("timeout")
                         body.extend(chunk)
                     text = body.decode("utf-8", errors="replace")
-                    if (_soft_block(text) or re.search(
+                    challenge_reason = _challenge_reason(text)
+                    if (_soft_block(text) or challenge_reason or re.search(
                             r"\bcaptcha\b|cf-chl-|challenge-platform|\bturnstile\b", text, re.I)):
                         self.report["rate_limited"] = True
+                        self.report["challenge_reason"] = challenge_reason or "soft_block_marker"
                         raise CanaryStop("challenge")
                     return text
         except httpx.TimeoutException:
@@ -286,6 +299,7 @@ def _probe(node, keyword, fixture_version, transport):
         "search_rows": 0, "detail_attempted": False,
         "detail_id_match_ratio": None, "candidate_count": 0,
         "partial": False, "redirect": False, "rate_limited": False,
+        "challenge_reason": None,
         "status": "unavailable", "stop_reason": None,
         "identity_verified": False, "quark_usable": False,
     }

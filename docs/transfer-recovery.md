@@ -12,7 +12,7 @@
 | 请求中断或响应不明 | 保留 intent，先核验原任务/目标 |
 | 无任务 ID 且目标不存在 | 返回 `transfer_manual_review`，引导人工核验，不声称等待必然恢复 |
 
-官方 OAuth 保存不发送 Cookie 分享枚举所得的 `share_fid_token`，省略官方可选 `fid_token_list`。HTTP 错误只对白名单中已确认的拒绝作终态分类：HTTP400、结构化 `status=-1`、`errno=41020`，且无任务数据。裸403、代理HTML、未知业务码、5xx、超时或成功但无任务 ID，继续按结果未知处理。任务查询失败不能反推提交未受理。
+官方 OAuth 保存不发送 Cookie 分享枚举所得的 `share_fid_token`，省略官方可选 `fid_token_list`。HTTP 错误只对白名单中已确认的拒绝作终态分类：HTTP400、结构化 `status=-1`、`errno=41020` 或 `errno=11001`，且无任务数据。11001 表示上游要求刷新 Access Token；仅服务端 OAuth 有 refresh token 与 device ID 时，客户端在并发锁内强制续期并最多重试原请求一次。重试仍为 11001、缺少续期凭据或续期失败均作为确定未受理错误返回并清除本次 intent。裸403、代理HTML、未知业务码、5xx、超时或成功但无任务 ID，继续按结果未知处理。任务查询对未知错误仍保留原任务 intent，不能反推提交未受理。
 
 `DATA_DIR/transfer_audits/<transfer-id>.json` 以0600原子写入，最多保留该记录最近16条提交/查询/核验阶段、时间、结果、整数错误码和异常类别。不会记录原始响应、Cookie、OAuth token、分享 token 或 URL，也不能补回旧请求已经丢失的证据。
 
