@@ -16,6 +16,7 @@
 - base 必须是 HTTP(S) URL，无用户名、密码、query、fragment、空白或控制符，
   最长 2048 字；私网目标由可信管理员审核。tg_web 默认 https://t.me。
 - timeout 是 0.1～7 秒有限数字，默认 4；拒绝布尔值。
+  首次缺失配置且设置 `VOD_DEFAULT_PANSOU_URL` 时，自动初始化的 `pansou_local` 节点显式使用 5.5 秒；已有配置不被覆盖。
 - path 必须是最长 1024 字的站内绝对路径，不接受 //、空白、query 或 fragment；
   默认 /search，pansou 默认 /api/search，fongmi 默认 /api.php/provide/vod；
   Spider 按适配器选择默认路径：panwebshare 为 /index.php/vod/search.html，

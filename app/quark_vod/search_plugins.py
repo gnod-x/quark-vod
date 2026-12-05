@@ -432,7 +432,7 @@ def seed_default_pansou_if_missing():
                 "provider": "pansou",
                 "base": base_url,
                 "path": "/api/search",
-                "timeout": 4.5,
+                "timeout": 5.5,
                 "enabled": True,
             }
         ],

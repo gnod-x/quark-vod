@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import CinemaPage from '../src/pages/cinema/CinemaPage';
+import { getQualityBadge } from '../src/pages/cinema/quality';
+import type { QualityHint, Source } from '../src/pages/cinema/types';
 import { backgroundJob, session } from '../src/state/session';
 
 const { request, confirm } = vi.hoisted(() => ({ request: vi.fn(), confirm: vi.fn() }));
@@ -32,6 +34,31 @@ async function openWork() {
 }
 const count = (suffix: string) => request.mock.calls.filter(([path]) => String(path).endsWith(suffix)).length;
 const click = (id: string) => fireEvent.click(document.getElementById(id)!);
+const qualityCases: Array<{ quality?: QualityHint; text: string; title: string; tone: '4k' | 'hd' | 'unknown' }> = [
+  { quality: { level: '4k', label: '4K 标注·待实测' }, text: '4K', title: '4K 标注·待实测', tone: '4k' },
+  { quality: { level: '4K' }, text: '4K', title: '4K 标注·待实测', tone: '4k' },
+  { quality: { level: 'hd', label: '1080p 标注' }, text: '1080P', title: '1080p 标注', tone: 'hd' },
+  { quality: { level: 'hd', label: '720p 标注' }, text: '720P', title: '720p 标注', tone: 'hd' },
+  { quality: { level: 'hd', label: '2160×1080 标注' }, text: '2160×1080', title: '2160×1080 标注', tone: 'hd' },
+  { quality: { level: 'hd' }, text: 'HD', title: 'HD', tone: 'hd' },
+  { quality: { level: 'unknown', label: '分辨率未标注' }, text: '未标注', title: '分辨率未标注', tone: 'unknown' },
+  { text: '未标注', title: '分辨率未标注', tone: 'unknown' },
+  { quality: { level: '   ', label: '   ' }, text: '未标注', title: '分辨率未标注', tone: 'unknown' },
+  { quality: { level: ' 4K ', label: ' 4K 标注·待实测 ' }, text: '4K', title: '4K 标注·待实测', tone: '4k' },
+  { quality: { level: '4k', label: '   ' }, text: '4K', title: '4K 标注·待实测', tone: '4k' },
+  { quality: { level: ' hd ', label: '   ' }, text: 'HD', title: 'HD', tone: 'hd' },
+  { quality: { level: ' unknown ', label: '   ' }, text: '未标注', title: '分辨率未标注', tone: 'unknown' },
+  { quality: { level: ' hd ', label: ' 1080p 标注 ' }, text: '1080P', title: '1080p 标注', tone: 'hd' },
+];
+function expectQualityChips(root: Element, fullLabel = false) {
+  const chips = root.querySelectorAll('.quality-chip');
+  expect(chips).toHaveLength(qualityCases.length);
+  qualityCases.forEach((entry, index) => {
+    expect(chips[index].textContent).toBe(fullLabel ? entry.quality?.label?.trim() || entry.text : entry.text);
+    expect(chips[index].getAttribute('title')).toBe(entry.title);
+    expect(chips[index].className).toBe('chip quality-chip' + (entry.tone === '4k' ? '' : ` quality-chip-${entry.tone}`));
+  });
+}
 beforeEach(() => {
   request.mockReset();
   confirm.mockReset();
@@ -41,6 +68,81 @@ beforeEach(() => {
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
   vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+});
+
+describe('cinema quality badges', () => {
+  it.each(qualityCases)('resolves $text with $title', ({ quality, text, title, tone }) => {
+    expect(getQualityBadge(quality)).toEqual({ text, title, tone });
+  });
+  it.each([
+    ['2160 i 标注', '2160I'], ['1080 P 标注', '1080P'], ['576p 标注', '576P'], ['480p 标注', '480P'],
+    ['1920 x 1080 标注', '1920×1080'], ['1920X1080 标注', '1920×1080'],
+    ['1920×1080 / 720p 标注', '720P'],
+    ['1480p / 720p 标注', '720P'], ['123456x1080 / 1920×1080 标注', '1920×1080'],
+  ])('extracts %s as %s', (label, text) => {
+    expect(getQualityBadge({ level: 'HD', label })).toEqual({ text, title: label, tone: 'hd' });
+  });
+  it.each(['1480p', '1080px', '720pixel', '123456x1080', '1920x108000', '123456×108000'])(
+    'does not extract resolution or dimensions from invalid substring %s', label => {
+      expect(getQualityBadge({ level: 'hd', label })).toEqual({ text: 'HD', title: label, tone: 'hd' });
+    },
+  );
+  it('uses explicit levels as fallback and preserves backend evidence labels', () => {
+    expect(getQualityBadge({ level: '1080p' })).toEqual({ text: '1080P', title: '1080P', tone: 'hd' });
+    expect(getQualityBadge({ level: 'hd', label: '高清标注' })).toEqual({ text: 'HD', title: '高清标注', tone: 'hd' });
+    const label = '分享标注 4K·文件未标注';
+    expect(getQualityBadge({ level: '4k', label, evidence: 'share', verified: false })).toEqual({ text: '4K', title: label, tone: '4k' });
+  });
+  it.each([
+    undefined, {}, { level: '' }, { level: '   ', label: '   ' }, { level: ' unknown ' },
+    { level: 'unknown' }, { level: 'UNKNOWN', label: '分享标注 4K·文件未标注' },
+  ])(
+    'omits unknown saved-file quality for %j', quality => {
+      expect(getQualityBadge(quality, true)).toBeNull();
+      expect(getQualityBadge(quality)?.text).toBe('未标注');
+      expect(getQualityBadge(quality)?.title).toBe(quality?.label?.trim() || '分辨率未标注');
+    },
+  );
+  it('keeps explicit quality on saved files', () => {
+    expect(getQualityBadge({ level: '4K' }, true)?.text).toBe('4K');
+    expect(getQualityBadge({ level: 'hd', label: '720p 标注' }, true)?.text).toBe('720P');
+  });
+  it('renders concrete source and expanded-file quality while keeping saved badges', async () => {
+    const rows: Source[] = qualityCases.map(({ quality }, index) => ({ ...source, token: `quality-${index}`, quality }));
+    const saved: Source[] = [undefined, { level: 'unknown' }].map((quality, index) => ({
+      ...source, token: `saved-${index}`, name: `已存文件${index}`, reuse_saved: true, quality,
+    }));
+    fixture(path => {
+      if (path.endsWith('/sources')) return { candidates: [...rows, ...saved] };
+      if (path.endsWith('/files')) return { files: [...rows, ...saved] };
+      return {};
+    });
+    await openWork();
+    click('cinemaSourcesButton');
+    await screen.findByText('已存文件0');
+    const table = document.getElementById('cinemaSourcesTable')!;
+    expectQualityChips(table);
+    for (const row of Array.from(table.querySelectorAll('tr')).slice(-2)) {
+      expect(row.querySelector('.quality-chip')).toBeNull();
+      expect(row.querySelector('.done')?.textContent).toBe('已保存');
+      expect(row.textContent).not.toContain('未标注');
+    }
+    fireEvent.click(screen.getAllByRole('button', { name: '检查包内文件' })[0]);
+    await waitFor(() => expect(document.querySelectorAll('#cinemaFilesTable > tr')).toHaveLength(rows.length + saved.length));
+    expectQualityChips(document.querySelector('#cinemaFiles #cinemaFilesTable')!);
+    expect(document.querySelectorAll('#cinemaFiles .done')).toHaveLength(2);
+  });
+  it('renders full raw-search labels with shared tones and fallback quality', async () => {
+    fixture(path => path.includes('/raw-search?') ? {
+      items: qualityCases.map(({ quality }, index) => ({ name: `直搜分享${index}`, share_url: `https://pan.quark.cn/s/raw${index}`, quality })),
+    } : {});
+    render(<CinemaPage />);
+    await screen.findByRole('button', { name: item.title });
+    fireEvent.input(document.getElementById('cinemaKeyword')!, { target: { value: '直搜分享' } });
+    click('cinemaRawSearch');
+    await screen.findByText('直搜分享0');
+    expectQualityChips(document.getElementById('cinemaRawTable')!, true);
+  });
 });
 
 describe('cinema action feedback and isolation', () => {

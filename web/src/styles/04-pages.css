@@ -612,6 +612,19 @@
   .quality-chip {
     background: var(--accent-soft);
     color: var(--accent);
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .quality-chip-hd {
+    background: var(--bg-hover);
+    color: var(--ink);
+  }
+
+  .quality-chip-unknown {
+    background: var(--bg-subtle);
+    color: var(--ink-muted);
   }
 
   .cinema-source > td:first-child {

@@ -36,6 +36,12 @@ export interface Discovery {
   trending: CinemaItem[];
   trending_error?: string
 }
+export interface QualityHint {
+  level?: string;
+  label?: string;
+  evidence?: string;
+  verified?: boolean;
+}
 export interface Source {
   sources?: string[];
   share_url?: string;
@@ -43,10 +49,7 @@ export interface Source {
   name: string;
   score?: number;
   locked?: boolean;
-  quality?: {
-    level?: string;
-    label?: string
-  };
+  quality?: QualityHint;
   size?: number;
   reuse_saved?: boolean;
   ai_reason?: string;
@@ -69,10 +72,7 @@ export interface RawPanItem {
   name: string;
   share_url: string;
   sources?: string[];
-  quality?: {
-    level?: string;
-    label?: string
-  };
+  quality?: QualityHint;
   published_at?: string
 }
 export interface RawPanResponse {

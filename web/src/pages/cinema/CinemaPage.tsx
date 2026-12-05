@@ -6,8 +6,17 @@ import { ResponsiveTable } from '../../components/ResponsiveTable';
 import { LocalNotice, PageHeading, number, safePublicUrl } from '../settings/pageSupport';
 import { useCinema, terminal } from './useCinema';
 import { PlaybackStatus } from './PlaybackStatus';
-import type { CinemaItem, RawPanItem, Source } from './types';
+import { getQualityBadge } from './quality';
+import type { CinemaItem, QualityHint, RawPanItem, Source } from './types';
 export { safeCinemaPlayUrl } from './useCinema';
+function QualityChip({ quality, reuseSaved, fullLabel = false }: {
+  quality?: QualityHint; reuseSaved?: boolean; fullLabel?: boolean;
+}) {
+  const badge = getQualityBadge(quality, reuseSaved);
+  if (!badge) return null;
+  const className = 'chip quality-chip' + (badge.tone === '4k' ? '' : ` quality-chip-${badge.tone}`);
+  return <span class={className} title={badge.title}>{fullLabel ? quality?.label?.trim() || badge.text : badge.text}</span>;
+}
 function PosterArtwork({ item, titleFallback }: { item: CinemaItem | null; titleFallback?: string }) {
   const [failedPoster, setFailedPoster] = useState<string | null>(null);
   const title = item?.title || titleFallback || '作品';
@@ -53,7 +62,7 @@ export default function CinemaPage() {
           key: 'name', label: '资源名称',
           render: row => <div class="source-identity">
             <div class="source-tags">
-              {row.quality?.level && row.quality.level !== 'unknown' && <span class="chip quality-chip">{row.quality.level.toUpperCase()}</span>}
+              <QualityChip quality={row.quality} reuseSaved={row.reuse_saved} />
               {(row.sources || []).map(name => <span key={name} class="chip source-node">{name}</span>)}
               {row.reuse_saved && <span class="chip done">已保存</span>}
             </div>
@@ -259,7 +268,7 @@ export default function CinemaPage() {
             {
               key: 'quality',
               label: '画质',
-              render: entry => entry.quality?.label || entry.quality?.level ? <span class="chip">{entry.quality?.label || entry.quality?.level}</span> : '—'
+              render: entry => <QualityChip quality={entry.quality} fullLabel />
             },
             {
               key: 'sources',

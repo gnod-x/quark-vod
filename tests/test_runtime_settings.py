@@ -226,6 +226,9 @@ class RuntimeSettingsTests(unittest.TestCase):
             doc = json.loads(target.read_text(encoding="utf-8"))
             self.assertEqual(doc["nodes"][0]["provider"], "pansou")
             self.assertEqual(doc["nodes"][0]["base"], "http://pansou:8888")
+            self.assertEqual(doc["nodes"][0]["id"], "pansou_local")
+            self.assertEqual(doc["nodes"][0]["timeout"], 5.5)
+            self.assertEqual(search_plugins.get_registry().snapshot().enabled_nodes[0].timeout, 5.5)
 
             target.write_text(json.dumps({"version": 1, "nodes": []}), encoding="utf-8")
             self.assertFalse(search_plugins.seed_default_pansou_if_missing())
