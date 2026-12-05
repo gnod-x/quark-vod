@@ -1,6 +1,6 @@
 # 迁移现有家庭影院（hometheater）部署
 
-本版本提供 3.5.x Web 工作台，不会自动改动现有宿主机、cron 表、Docker Compose 项目、媒体库目录或账号凭据。正式切换生产前，应先在隔离环境中完成验证。
+本版本提供 3.7.0 WebUI V4 工作台，不会自动改动现有宿主机、cron 表、Docker Compose 项目、媒体库目录或账号凭据。正式切换生产前，应先在隔离环境中完成验证。
 
 ## 迁移准备
 
@@ -44,9 +44,11 @@ API 与独立 Worker 均支持 `--env /绝对路径/private.env` 与 `--data-dir
 
 切回旧脚本或旧调度前先停止新 Worker，只还原受影响的代码、镜像、wrapper 与调度配置；**保留现有状态数据库与切换后的用户活动记录**，绝不能用升级前旧完整备份直接覆盖新近产生的转存记录、观看进度或通知配置；恢复前先核对版本与 SQLite schema 兼容性。
 
-## WebUI V3 资源与设置迁移
+## WebUI V4 资源与设置迁移
 
 3.4.0a1 将前端权威实现改为 Vite 8 + Preact + TypeScript strict，生产仍由 Python API 提供同源静态资源。部署不需要 Node/npm；源码开发和 CI 先 `cd web && npm ci`，再运行 `make web-typecheck web-test web-build web-check` 和格式门禁。不能部署未经构建的 TSX，也不能只拷 HTML 丢失其 manifest 资源。
+
+3.7.0 的 V4 布局升级仍使用 10 个资源，不迁移 SQLite、不改搜索节点或任务计划。API 镜像与唯一 worker 的独立 venv 必须协调切换；旧 venv 不升级、不复用，新 venv 用 `python3 -m venv --copies` 创建。当前 FastAPI 的原生遥测要求 `opentelemetry-api<1.46`，全新安装须通过实际 HTTP 门禁，不能只检查导入或版本号。
 
 最终资源名由 `web/scripts/build.mjs` 对最终字节 SHA-256 计算，不能采用 Vite 内部 hash 或手工重命名。当前 10 资源，构建限定 8–12，API 与 Hub 的 32 资源上限不变。相对 `admin-assets/` 保留 `/services/vod/` 前缀；反代必须转发合法 hash 文件、Bearer header、同源播放与安全响应头。先核对实际代理基线，再应用经过审阅的适配，不开放通用源码/文件代理。
 

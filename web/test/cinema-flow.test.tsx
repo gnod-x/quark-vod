@@ -44,6 +44,45 @@ beforeEach(() => {
 });
 
 describe('cinema action feedback and isolation', () => {
+  it('mixes lazy TMDB posters and deterministic covers while rejecting untrusted image URLs', async () => {
+    const poster = 'https://image.tmdb.org/t/p/w500/synthetic.jpg';
+    const unsafe = ['https://untrusted.invalid/poster.jpg', `${poster}?token=private`, `${poster}#fragment`,
+      'https://image.tmdb.org:443/t/p/w500/synthetic.jpg', 'https://image.tmdb.org/t/p/w500/../synthetic.jpg'];
+    request.mockImplementation(async (path: string) => path.endsWith('/discovery') ? {
+      saved: [{ ...item, poster, rating: 8.2, year: 2026 },
+        { id: 43, title: '午夜列车', media_type: 'movie', year: 2025 },
+        ...unsafe.map((poster, index) => ({ id: 44 + index, title: `不可信图像${index}`, media_type: 'movie', poster }))],
+      watching: [], trending: [],
+    } : catalogue);
+    render(<CinemaPage />);
+    await screen.findByRole('button', { name: item.title });
+    const grid = document.getElementById('cinemaLibraryTable')!;
+    expect(grid.getAttribute('role')).toBe('list');
+    expect(grid.querySelectorAll('[role="listitem"]')).toHaveLength(7);
+    const images = grid.querySelectorAll('img');
+    expect(images).toHaveLength(1);
+    expect(images[0].getAttribute('src')).toBe(poster);
+    expect(images[0].getAttribute('loading')).toBe('lazy');
+    expect(images[0].getAttribute('decoding')).toBe('async');
+    expect(images[0].getAttribute('referrerpolicy')).toBe('no-referrer');
+    expect(grid.querySelectorAll('.cinema-cover-type')).toHaveLength(6);
+    expect(grid.textContent).toContain('8.2');
+    expect(grid.textContent).not.toContain('暂无海报');
+    expect(grid.innerHTML).not.toContain('untrusted.invalid');
+    fireEvent.error(images[0]);
+    await waitFor(() => expect(grid.querySelectorAll('.cinema-cover-type')).toHaveLength(7));
+    expect(grid.querySelectorAll('img')).toHaveLength(0);
+    expect(document.querySelectorAll('#cinemaLibraryTabs [role="tab"]')).toHaveLength(4);
+  });
+  it('keeps one season control and preserves its stable selection contract', async () => {
+    fixture(() => ({}));
+    await openWork();
+    expect(document.querySelectorAll('#cinemaSeason')).toHaveLength(1);
+    expect(document.querySelectorAll('.season-pills')).toHaveLength(0);
+    expect((document.getElementById('cinemaSeason') as HTMLSelectElement).value).toBe('1');
+    expect(document.getElementById('cinemaVariant')).toBeTruthy();
+    expect(document.querySelectorAll('#cinemaPoster .cinema-artwork')).toHaveLength(1);
+  });
   it('immediately reports search and submission, prevents double submit, then exposes playback', async () => {
     const search = deferred<unknown>(), add = deferred<unknown>();
     fixture(path => {
@@ -57,15 +96,19 @@ describe('cinema action feedback and isolation', () => {
     click('cinemaSmart');
     expect(document.getElementById('cinemaSmart')?.getAttribute('aria-busy')).toBe('true');
     expect(document.getElementById('cinemaPlaybackStatus')?.textContent).toContain('正在检索片源');
+    expect(document.querySelectorAll('.cinema-steps li')).toHaveLength(4);
+    expect(document.querySelector('.cinema-steps [aria-current="step"]')?.textContent).toContain('检索候选');
     expect(count('/sources')).toBe(1);
     expect(count('/add')).toBe(0);
     search.resolve({ candidates: [source, { ...source, token: 'second' }] });
     await waitFor(() => expect(count('/add')).toBe(1));
     expect(document.getElementById('cinemaPlaybackStatus')?.textContent).toContain('正在提交点播任务');
+    expect(document.querySelector('.cinema-steps [aria-current="step"]')?.textContent).toContain('云端转存');
     const sent = request.mock.calls.find(([path]) => String(path).endsWith('/add'))!;
     expect(JSON.parse(sent[1].body)).toEqual({ token: source.token });
     add.resolve({ job: 'ready-flow' });
     await screen.findByText('播放入口已就绪');
+    expect(document.querySelector('.cinema-steps [aria-current="step"]')?.textContent).toContain('播放就绪');
     expect((document.getElementById('cinemaPreview') as HTMLButtonElement).hidden).toBe(false);
     expect(document.getElementById('cinemaPlayer')?.getAttribute('src')).toBeNull();
   });
@@ -90,8 +133,9 @@ describe('cinema action feedback and isolation', () => {
     await screen.findByText('尚未检查');
     fireEvent.click(await screen.findByRole('button', { name: '检查包内文件' }));
     await screen.findByText('未找到当前集文件');
-    expect((screen.getByRole('button', { name: '立即点播' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: '点播此源' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/分享目录已读取，但没有找到符合当前作品和季集的文件/)).toBeTruthy();
+    expect(document.getElementById('cinemaSourceMessage')?.textContent).not.toContain('正在读取分享包');
   });
   it('shows source or submission failures and releases the action gate', async () => {
     let failSearch = true;
@@ -154,6 +198,25 @@ describe('cinema action feedback and isolation', () => {
     await screen.findByText('保留原有播放入口');
     expect(document.getElementById('cinemaPlaybackStatus')?.textContent).toContain('没有重新验证入口可读性');
     expect(document.getElementById('cinemaPlaybackStatus')?.textContent).not.toContain('播放入口已就绪');
+    expect(document.querySelectorAll('.cinema-steps .is-complete')).toHaveLength(0);
+    expect(document.querySelector('.cinema-steps [aria-current="step"]')).toBeNull();
+  });
+  it('copies the advertised share without starting a transfer or exposing the source token', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const share = 'https://pan.quark.cn/s/synthetic';
+    fixture(path => path.endsWith('/sources') ? {
+      candidates: [{ ...source, share_url: share, sources: ['合成节点'], quality: { level: '4k' } }],
+    } : {});
+    await openWork();
+    click('cinemaSourcesButton');
+    await screen.findByText('合成节点');
+    const more = document.querySelector<HTMLDetailsElement>('#cinemaSources .source-more')!;
+    more.open = true;
+    fireEvent.click(screen.getByRole('button', { name: '复制链接' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(share));
+    expect(count('/add')).toBe(0);
+    expect(document.documentElement.outerHTML).not.toContain(source.token);
   });
   it('cancelled replacement performs no write', async () => {
     fixture(path => path.endsWith('/sources') ? { candidates: [source] } : {});

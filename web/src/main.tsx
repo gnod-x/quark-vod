@@ -14,6 +14,7 @@ import './styles/02-shell.css';
 import './styles/03-components.css';
 import './styles/04-pages.css';
 import './styles/05-responsive.css';
+import './styles/cinema-media.css';
 
 const CinemaPage = lazy(() => import('./pages/cinema/CinemaPage'));
 const StagingPage = lazy(() => import('./pages/cinema/StagingPage'));

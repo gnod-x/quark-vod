@@ -184,17 +184,17 @@ export default function ToolsPage() {
         }
       });
   }
-  return <div class="stack">
+  return <div class="stack settings-page tools-page">
   <PageHeading title="账号与诊断">主动核验账号、受保护修复与搜索证据。诊断结果不代替真实设备播放验收。</PageHeading>
   <LocalNotice id="toolsMessage" value={
     notice
   }
   />
   <section class="section">
-  <h2>账号连接</h2>
+<div class="section-head"><div><h2>账号连接</h2><p>按需核验权限、修复入口或更新凭据。</p></div></div>
   <div class="split">
-  <div class="stack">
-  <h3>网盘连接与写权限</h3>
+  <div class="stack diagnostic-actions">
+  <div class="diagnostic-action"><h3>网盘连接与写权限</h3>
   <p class="muted">检查账号、读取与转存权限。可能创建并删除独立测试文件。</p>
   <button id="probe" disabled={
     Boolean(busy)
@@ -203,7 +203,7 @@ export default function ToolsPage() {
     () => void probe()
   }
   >验证连接与写权限</button>
-  <h3>自愈巡检</h3>
+  </div><div class="diagnostic-action"><h3>自愈巡检</h3>
   <p class="muted">核查已上架 STRM 与保存状态，所有修复继续遵守维护开关和播放保护。</p>
   <button id="heal" disabled={
     Boolean(busy)
@@ -212,7 +212,7 @@ export default function ToolsPage() {
     () => void heal()
   }
   >执行自愈检查</button>
-  </div>
+  </div></div>
   <form id="cookieForm" class="stack" onSubmit={
     saveCookie
   }
@@ -233,7 +233,7 @@ export default function ToolsPage() {
   />
   </label>
   <p class="muted">提交立即清空输入；不会保存在浏览器。失败后请重新粘贴。</p>
-  <button class="button button-primary" disabled={
+  <button class="button-secondary" disabled={
     Boolean(busy)
   }
   >更新并验证账号</button>
@@ -248,10 +248,10 @@ export default function ToolsPage() {
     </details>
   }
   </section>
-  <section class="section">
-  <h2>搜索与五维评分诊断</h2>
+  <section class="section diagnostic-search">
+  <div class="section-head"><h2>搜索与五维评分诊断</h2></div>
   <p class="muted">核对作品身份、来源、年份、达标评分与画质名称线索。画质名称不等于已验证 4K。</p>
-  <form id="searchForm" class="toolbar" onSubmit={
+  <form id="searchForm" class="form-grid diagnostic-form" onSubmit={
     search
   }
   >

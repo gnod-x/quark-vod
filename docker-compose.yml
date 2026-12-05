@@ -3,9 +3,9 @@ services:
     build:
       context: .
       args:
-        VOD_VERSION: "${QUARK_VOD_IMAGE_VERSION:-3.6.5}"
+        VOD_VERSION: "${QUARK_VOD_IMAGE_VERSION:-3.7.0}"
         VCS_REF: "${QUARK_VOD_IMAGE_REVISION:-unknown}"
-    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-3.6.5}
+    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-3.7.0}
     restart: unless-stopped
     env_file:
       - path: .env
@@ -45,7 +45,7 @@ services:
   # 可选独立自动化 Worker；需要定时任务或后台维护时通过 `--profile automation` 启用。
   quark-vod-worker:
     profiles: ["automation"]
-    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-3.6.5}
+    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-3.7.0}
     command: ["jobs", "worker", "--execute"]
     restart: unless-stopped
     depends_on:

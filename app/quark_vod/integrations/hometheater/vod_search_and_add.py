@@ -14,6 +14,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 import sys
 import threading
@@ -954,8 +955,52 @@ def playback_links(key, *, variant=""):
     return result
 
 
+def _local_tmdb_poster(value):
+    """Normalize an existing TMDB image URL; never fetch or proxy local art."""
+    if not isinstance(value, str) or len(value) > 1024:
+        return ""
+    match = re.fullmatch(
+        r"https://image\.tmdb\.org/t/p/(?:w[0-9]{2,4}|original)/"
+        r"([A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp))",
+        value.strip(),
+    )
+    return IMG_BASE + "/w500/" + match[1] if match else ""
+
+
+def _nfo_poster(nfo):
+    # These are the same NFO nodes discovery already reads for work identity.
+    for thumb in nfo.findall("thumb"):
+        if thumb.get("aspect", "poster") != "poster":
+            continue
+        poster = _local_tmdb_poster(thumb.text)
+        if poster:
+            return poster
+    return ""
+
+
+def _calendar_poster(row):
+    # Calendar metadata is already decoded by list_airing_calendar. Keep it
+    # scoped to the exact TV identity; TMDB movie and TV IDs can overlap.
+    metadata = row.get("metadata")
+    if not isinstance(metadata, dict):
+        return ""
+    for key in ("item", "detail"):
+        item = metadata.get(key)
+        if (not isinstance(item, dict)
+                or str(item.get("id")) != str(row["tmdb_id"])
+                or item.get("media_type", "tv") != "tv"):
+            continue
+        poster_path = item.get("poster_path")
+        if isinstance(poster_path, str) and len(poster_path) <= 255:
+            poster = _local_tmdb_poster(IMG_BASE + "/w500" + poster_path)
+            if poster:
+                return poster
+    return ""
+
+
 def discovery():
     groups={"saved":[],"watching":[],"trending":[]}
+    local_posters={}
     rows=db._conn().execute("SELECT DISTINCT cat,title FROM transfers WHERE status='done' ORDER BY updated_at DESC LIMIT 30")
     for row in rows:
         path=Path(CINEMA2)/row["cat"]/row["title"]
@@ -964,13 +1009,17 @@ def discovery():
                 nfo=ET.parse(path/name).getroot()
                 ident=nfo.findtext("tmdbid") or next((v.text for v in nfo.findall("uniqueid") if v.get("type")=="tmdb"),None)
                 if not ident: continue
+                poster=_nfo_poster(nfo)
+                if poster:
+                    local_posters[(kind,int(ident))]=poster
                 groups["saved"].append({"id":int(ident),"media_type":kind,"title":search.sanitize_title(row["title"]),
-                    "cat":row["cat"],"poster":"","year":nfo.findtext("year") or "","source_status":"saved"})
+                    "cat":row["cat"],"poster":poster,"year":nfo.findtext("year") or "","source_status":"saved"})
                 break
             except (OSError,ET.ParseError,ValueError): pass
     for row in db.list_airing_calendar(limit=30):
         groups["watching"].append({"id":row["tmdb_id"],"media_type":"tv","title":search.sanitize_title(row["title"]),
-            "cat":row["cat"],"year":"","poster":"","next_air_date":row["next_air_date"]})
+            "cat":row["cat"],"year":"","poster":_calendar_poster(row) or local_posters.get(("tv",row["tmdb_id"]),""),
+            "next_air_date":row["next_air_date"]})
     try:
         data=_tmdb("trending/all/day")
         for item in data.get("results",[]):

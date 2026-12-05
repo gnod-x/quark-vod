@@ -6,7 +6,7 @@ COPY app/ ./app/
 RUN python -m pip wheel --no-cache-dir --wheel-dir /wheels .
 
 FROM python:3.12-slim
-ARG VOD_VERSION=3.6.5
+ARG VOD_VERSION=3.7.0
 ARG VCS_REF=unknown
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

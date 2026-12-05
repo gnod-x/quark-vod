@@ -29,4 +29,5 @@ with tempfile.TemporaryDirectory(prefix='quark-cinema-wiring-') as directory:
         assert not list(Path(directory).rglob('*.strm')),'read-only fixture must not create media'
         assert not list(Path(directory).rglob('*.mp4'))
     report={'real_business_module':cinema.__name__,'checks':['metadata-search','catalogue-S02E03-HDR','source-search-with-no-provider','subscribe-real-state','discovery-real-calendar'],'external_requests':0,'media_writes':0}
-    output=Path(__file__).resolve().parents[1]/'evidence/v2-library/cinema-wiring.json';output.parent.mkdir(parents=True,exist_ok=True);output.write_text(json.dumps(report,ensure_ascii=False,indent=2));print(json.dumps(report,ensure_ascii=False))
+    evidence=Path(os.environ.get('VOD_UI_EVIDENCE',Path(__file__).resolve().parents[1]/'evidence/v2-library'))
+    output=evidence/'cinema-wiring.json';output.parent.mkdir(parents=True,exist_ok=True);output.write_text(json.dumps(report,ensure_ascii=False,indent=2));print(json.dumps(report,ensure_ascii=False))

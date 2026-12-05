@@ -128,31 +128,66 @@ if (!await confirmDialog({ title: force ? '核查并强制重置这条转存？'
     finally { if (mounted.current) setBusyId(null); }
   }
   const columns = [
-{ key: 'title', label: '作品与诊断', render: (item: Transfer) => <><strong>{item.title}</strong><small>#{item.id} · {item.cat || '未报告分类'} · {date(item.updated_at)}</small>{item.error && <small class="cell-error">{item.error}</small>}{
-      item.protected && <span class="chip">受保护 · {item.protection_reason || '执行前复核'}</span>}</> },
-    { key: 'scope', label: '季集 / 版本', render: (item: Transfer) => scopes(item) },
+    { key: 'title', label: '作品与季集', render: (item: Transfer) => <div class="transfer-identity">
+      <strong>{item.title}</strong><small>{scopes(item)}</small>
+      <span class="transfer-meta">
+        <span>{`S${String(item.season || 0).padStart(2, '0')}E${String(item.episode || 0).padStart(2, '0')}`} · {item.file_size ? bytes(item.file_size) : '大小未报告'} · <time title={date(item.updated_at)}>{date(item.updated_at).replace(/^\d{4}[/-]/, '')}</time></span>
+        {item.protected && <span class="chip watching">保护</span>}
+      </span>
+    </div> },
     { key: 'status', label: '状态', render: (item: Transfer) => <span class={'chip ' + item.status}>{state(item.status)}</span> },
-    { key: 'size', label: '体积', render: (item: Transfer) => item.file_size ? bytes(item.file_size) : '—' },
-    { key: 'plays', label: '播放次数', render: (item: Transfer) => number(item.play_count || 0, 0) },
-{ key: 'actions', label: '操作', render: (item: Transfer) => <div class="row-actions"><button type="button" class="button-secondary" disabled={busyId !== null} onClick={() => void action(item, 'preheat')}>预热</button>
-      <button type="button" class="button-secondary" disabled={busyId !== null} onClick={() => void action(item, 'pin')}>置顶</button><button type="button" class="button-secondary" disabled={busyId !== null} onClick={() => void action(item, 'reset')}>重置</button>
-      {item.recovery_available && <button type="button" class="button-secondary" disabled={busyId !== null} onClick={() => void recover(item)}>{busyId === String(item.id) ? '正在核验或恢复…' : '核验并恢复'}</button>}
-      <details class="actions"><summary>更多操作</summary><button type="button" class="button-danger" disabled={busyId !== null} onClick={() => void action(item, 'force')}>核查并强制重置</button></details></div> },
+    { key: 'size', label: '文件大小', render: (item: Transfer) => item.file_size ? bytes(item.file_size) : '未报告' },
+    { key: 'updated', label: '更新时间', render: (item: Transfer) => date(item.updated_at) },
+    { key: 'actions', label: '操作', render: (item: Transfer) => <div class="row-actions">
+      {item.recovery_available && <button type="button" class="button-secondary recovery-action"
+        disabled={busyId !== null} onClick={() => void recover(item)}>
+        {busyId === String(item.id) ? '正在核验或恢复…' : '核验并恢复'}</button>}
+      <button type="button" class="button-ghost" disabled={busyId !== null} onClick={() => void action(item, 'preheat')}>预热</button>
+      <details class="transfer-details"><summary aria-label={`任务 #${item.id} · 诊断详情`}>详情</summary>
+        <dl class="structured-report">
+          <div><dt>任务 ID</dt><dd>#{item.id}</dd></div>
+          <div><dt>完整片名</dt><dd>{item.title}</dd></div>
+          <div><dt>季集与版本</dt><dd>{scopes(item)}</dd></div>
+          <div><dt>文件大小</dt><dd>{item.file_size ? bytes(item.file_size) : '未报告'}</dd></div>
+          <div><dt>更新时间</dt><dd>{date(item.updated_at)}</dd></div>
+          <div><dt>播放次数</dt><dd>{number(item.play_count || 0, 0)}</dd></div>
+          <div><dt>保护</dt><dd>{item.protection_reason || (item.protected ? '执行前复核' : '服务端执行前核验')}</dd></div>
+          {item.error && <div><dt>异常原因</dt><dd class="cell-error">{item.error}</dd></div>}
+          {item.recovery_origin_id && <div><dt>原任务</dt><dd>#{item.recovery_origin_id}</dd></div>}
+        </dl>
+      </details>
+      <details class="actions"><summary aria-label="更多操作">更多</summary>
+        <button type="button" class="button-ghost" disabled={busyId !== null} onClick={() => void action(item, 'pin')}>置顶</button>
+        <button type="button" class="button-ghost" disabled={busyId !== null} onClick={() => void action(item, 'reset')}>重置</button>
+        <button type="button" class="button-danger" disabled={busyId !== null} onClick={() => void action(item, 'force')}>核查并强制重置</button>
+      </details>
+    </div> },
   ];
+  const loaded = data?.items || [];
+  const ready = loaded.filter(item => ['done', 'ready'].includes(item.status)).length;
+  const processing = loaded.filter(item => ['pending', 'queued', 'searching', 'found', 'saving', 'preparing'].includes(item.status)).length;
+  const attention = loaded.filter(item => ['failed', 'unknown', 'no_source'].includes(item.status) || item.recovery_available).length;
   const page = data?.page || filters.page;
   const size = data?.size || 30;
   const total = data?.total || 0;
   return <div class="stack transfers-page">
     <div class="page-heading"><div><h1>转存任务</h1><p>按片名与状态检查转存，管理动作始终由服务端重新核验保护。</p></div><button type="button" class="button-secondary" disabled={loading} onClick={() => void load(filters)}>刷新任务</button></div>
+    <dl class="metrics-strip automation-kpis" aria-label="转存状态总览">
+      <div><dt>总记录</dt><dd>{data ? number(total, 0) : '—'}</dd><small>当前筛选的全部记录</small></div>
+      <div><dt>已就绪（本页）</dt><dd>{data ? ready : '—'}</dd><small>本页已保存或就绪</small></div>
+      <div><dt>处理中（本页）</dt><dd>{data ? processing : '—'}</dd><small>本页等待与活动任务</small></div>
+      <div class={attention ? 'needs-attention' : ''}><dt>需核验（本页）</dt><dd>{data ? attention : '—'}</dd><small>本页需要关注的记录</small></div>
+    </dl>
     {message && <InlineNotice message={message} tone={failed ? 'error' : undefined} />}
-<section class="surface section"><div id="transferStatusFilters" class="pill-list" aria-label="转存状态快捷筛选">{presets.map(([value, title]) => <button key={value} type="button" class="pill" data-status={value} aria-pressed={filters.status === value} onClick={
+<section class="surface section stack transfer-panel"><div class="section-head"><div><h2>转存记录</h2><p>先按状态定位，再展开任务详情核对异常。</p></div></div>
+<div class="transfer-toolbar"><div id="transferStatusFilters" class="pill-list" aria-label="转存状态快捷筛选">{presets.map(([value, title]) => <button key={value} type="button" class="pill" data-status={value} aria-pressed={filters.status === value} onClick={
       () => { setStatus(value); setFilters({ status: value, query: query.trim(), page: 1 }); }}>{title}</button>)}</div>
 <form id="transferFilters" class="toolbar" onSubmit={event => { event.preventDefault(); setFilters({ status, query: query.trim(), page: 1 }); }}><label class="field">任务状态<select id="taskStatus" value={status} onChange={
         event => setStatus(event.currentTarget.value)}><option value="">全部状态</option>{[['pending', '待处理'], ['searching', '搜索中'], ['found', '已找到'], ['saving', '保存中'], ['done', '已保存'], ['failed', '失败'], ['no_source', '暂未出源'], ['cleaned', '已清理']].map(([value,
         label]) => <option key={value} value={value}>{label}</option>)}</select></label><label class="field">片名<input id="taskQuery" type="search" value={query} onInput={event => setQuery(event.currentTarget.value)} /></label>
-        <button type="submit" class="button-secondary" disabled={loading}>筛选任务</button></form>
-      <ResponsiveTable id="transfers" columns={columns} rows={data?.items || []} rowKey={item => String(item.id)} loading={loading && !data} empty="当前筛选下没有任务，试试其他状态或片名。" />
-<div class="toolbar pager"><button id="prevPage" type="button" class="button-secondary" disabled={loading || page <= 1} onClick={() => setFilters(current => ({ ...current, page: page - 1 }))}>上一页</button><span id="pageInfo">{
+        <button type="submit" class="button-secondary" disabled={loading}>筛选任务</button></form></div>
+      <ResponsiveTable id="transfers" rowClass={() => 'transfer-record'} columns={columns} rows={data?.items || []} rowKey={item => String(item.id)} loading={loading && !data} empty="当前筛选下没有任务，试试其他状态或片名。" />
+<div class="toolbar pager" aria-label="记录分页"><button id="prevPage" type="button" class="button-secondary" disabled={loading || page <= 1} onClick={() => setFilters(current => ({ ...current, page: page - 1 }))}>上一页</button><span id="pageInfo">{
         total ? `共 ${number(total, 0)} 条 · 第 ${page} / ${Math.max(1, Math.ceil(total / size))} 页` : '共 0 条任务'}</span><button id="nextPage" type="button" class="button-secondary" disabled={loading || page * size >= total} onClick={() => setFilters(current => ({
         ...current, page: page + 1 }))}>下一页</button></div>
     </section>

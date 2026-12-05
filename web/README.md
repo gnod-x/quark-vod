@@ -1,10 +1,10 @@
-# Quark VOD WebUI V3
+# Quark VOD WebUI V4
 
-`web/src/` 是唯一前端源码。3.5.2 使用 **Vite 8 + Preact + TypeScript strict**，11 个业务页均为声明式 TSX。Preact、Signals 与开发测试依赖由 `package-lock.json` 锁定；Node 仅用于开发、类型检查、测试和构建，运行态由 Python API 提供同源静态资源。
+`web/src/` 是唯一前端源码，使用 **Vite 8 + Preact + TypeScript strict**，11 个业务页均为声明式 TSX。Preact、Signals 与开发测试依赖由 `package-lock.json` 锁定；Node 仅用于开发、类型检查、测试和构建，运行态由 Python API 提供同源静态资源。
 
 ## 构建与检查
 
-开发环境使用 Node 22；依赖安装与浏览器回归在 One 或 CI 完成，无需为生产安装 Node。
+开发环境使用 Node 22；依赖安装与浏览器回归可在隔离容器或 CI 完成，无需为生产安装 Node。3.7.0 验收在 `node:22-bookworm-slim` 内使用干净源码快照及临时依赖，验证结束后回收容器与临时依赖，正式工作树不保留 `web/node_modules`。
 
 ```sh
 cd web
@@ -48,7 +48,7 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 | `pages/tasks/` | 执行记录、深链详情、阶段事件、计划/AI 设置、转存状态筛选、受保护重置和冻结核验恢复 |
 | `pages/storage/` | 服务能力/巡检/活动全景、存储标尺、到期、保护与黑名单 |
 | `pages/settings/` | 集成偏好、Sources CAS、通知只写设置、账号与五维搜索诊断 |
-| `styles/00`–`05` | Token、基础、壳层、组件、业务和响应式六层 CSS |
+| `styles/00`–`05`、`cinema-media.css` | Token、基础、壳层、组件、业务、响应式与影院专用样式；合并为单个确定性 CSS |
 
 旧命令式 `.js` 页面和 DOM 初始化器已被 TSX 实现替代；不要创建第二套隐藏旧页面、注入 HTML 或依赖持久 DOM 作为业务状态。
 
@@ -66,11 +66,13 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 
 ## 组件与可访问性
 
-视觉以 `DESIGN.md` 为准：雾灰绿画布、纸白表面与森林绿主动作，深色主题切换为深绿表面和青绿强调；片库保持无图列表，详情只按需加载单张海报。普通交互采用标准按钮、表单、表格和 disclosure。所有表格接入 `ResponsiveTable`，窄屏呈现带字段名的记录；局部持续状态使用 `InlineNotice`，瞬态反馈使用 Toast。
+视觉以 `DESIGN.md` 为准：白色主区、`#F8FAFC` 侧栏、`#F1F5F9` 柔和控件；深色为 `#0C1015` 主区、`#090C10` 侧栏与 `#141A22` 浮层。按钮与管理面避免硬边框，KPI 是无竖线的 24px 大数字组，记录用极淡发丝线与 56–64px 舒适行距。桌面固定 236px 侧栏含全部 11 页入口，正文 `.subtabs` 仅在 960px 及以下显示。
+
+影院片库/发现/作品搜索使用 `cinema-poster-grid`，稳定 `#cinemaLibraryTable`/`#cinemaSearchTable` 保留为语义列表 ID；网盘直搜、候选源和包内文件使用无图分隔列表。海报 2:3、12px 圆角，桌面 `repeat(auto-fill, minmax(175px, 1fr))`，390px 三列、320px 两列。真实海报与六种确定性深色文字封面混排，失败也回退到同一封面。仅允许规范 `https://image.tmdb.org/...`，全部图片 lazy/async/no-referrer；CSP 保持 `img-src 'self' data: https://image.tmdb.org`，零外链字体/脚本。详情保留 `#cinemaPoster` 与唯一可见 `#cinemaSeason`，Hero 和四步点播面在宽屏并列。普通表格仍接入 `ResponsiveTable`，持续状态用 `InlineNotice`，瞬态反馈用 Toast。
 
 确认框使用原生 `<dialog id="confirmDialog">` 及稳定 Accept/Cancel ID，包含业务对象、范围/标识、后果和具体动词。重读未保存输入用 normal，取消保护/换源/强制重置等风险动作用 danger。支持取消、Escape、焦点约束与回退。
 
-顶栏吸附页面顶部，桌面在顶栏内横向展示五组导航；锚点滚动预留顶栏高度和间距。900px 以下导航使用遮罩抽屉，不推动正文，焦点移动保留页面滚动位置；720px 以下单列表单与记录卡；320px 仍保留所有操作。焦点、触屏/窄屏目标至少 44px（精细指针桌面至少 36px）、语义状态文字和 reduced-motion 属于验收要求。
+顶栏吸附页面顶部，桌面内容区从固定侧栏右侧开始；锚点滚动预留顶栏高度和间距。960px 以下导航使用遮罩抽屉，不推动正文，支持 Escape、焦点约束、返回焦点和页面滚动位置保留；720px 以下单列表单与记录卡；320px 仍保留所有操作。精细指针桌面控件至少 36px，触屏/窄屏目标至少 44px，并支持可见键盘焦点、语义状态文字和 reduced-motion。
 
 ## 验证与发行边界
 
@@ -84,17 +86,24 @@ PYTHONPATH=app python tests/verify_shell_components.py
 PYTHONPATH=app python tests/verify_sticky_topbar.py
 PYTHONPATH=app python tests/verify_webui_refactor.py
 PYTHONPATH=app python tests/verify_navigation_contract.py
+PYTHONPATH=app VOD_UI_EVIDENCE=/path/to/evidence python -B tests/verify_ui_phase2.py
 PYTHONPATH=app python tests/verify_workbench_live.py
 ```
 
 Chromium 使用合成凭据/状态/媒体。矩阵要求 1440 / 1024 / 820 / 768 / 390 / 320 × 浅深 × 11 路由；`VOD_UI_SCREENSHOTS=1` 显式保留关键截图，矩阵证据路径以测试参数为准。非 editable wheel 另用 `--runtime-python` 验证实际安装版本的 API/worker。
 
+`verify_ui_phase2.py` 在容器 loopback 启动合成 HTTP 后端，HTML 使用生产 CSP，并读取实际构建资源；海报由浏览器本地 fixture 提供。它检查展开后的作品/选集/片源、28 项维护能力、任务计划、搜索源编辑和其余业务页，断言根节点零横向溢出、控件宽高、零 console/pageerror/HTTP 错误、无内联资源与内存令牌边界。包含影院首页海报墙、详情与管理页的浅深主题 PC/手机 PNG 及 JSON 矩阵写到 `VOD_UI_EVIDENCE`。`VOD_UI_QUICK=1` 仅用于调试 1440/390 浅色，不能代替完整验收。
+
 Python 包包含已生成资源、TS/TSX 源码及锁文件，不包含 `node_modules`、构建缓存、证据或真实凭据。无 Node 或未安装 Vite 的 sdist 离线 Python 回归跳过前端重建，不能误称其已验证前端构建。API/worker、wheel/sdist、受限容器、实际代理与设备播放各有独立门禁，见[验收记录](../docs/web-ui-acceptance.md)。
 
-## V3 点播流程与列表
+## V4 点播流程与列表
 
 当前开发重构围绕找片、选集、转存和播放。`CinemaPage.tsx` 负责呈现，`useCinema.ts` 是唯一影院交互实现，`types.ts` 定义 DTO，`PlaybackStatus.tsx` 解释当前阶段与播放入口。同步 operation ref 在首次点击即占用；结束只释放自己持有的操作，切范围作废旧操作。智能链在同一门禁中检索首个候选并提交，不会自动遍历失败源。任务活动期间阻止重复提交，仍允许切集浏览和恢复后台任务。
 
-候选匹配不等于已验证；服务端 `ready` 后可网页试播，`preserved` 明确未重新转存或重验。轮询失败使用独立 `pollError`，保留最后服务端状态；未知云写不得自动重试。网页媒体错误与剪贴板拒绝都有本地反馈。桌面选择/状态并列，1100px 以下状态紧随操作、先于候选列表。
+候选匹配不等于已验证；服务端 `ready` 后可网页试播，`preserved` 明确保留旧入口且未重验，也不把四步条标为已完成。轮询失败使用独立 `pollError`，保留最后服务端状态；未知云写不得自动重试。点播进度以四个真实阶段标记，不显示估算百分比。网页媒体错误与剪贴板拒绝都有本地反馈。桌面选择/状态并列（1024px 保留主从两栏），960px 及以下状态紧随操作、先于候选列表。就绪后主动作切换为「立即试播」，智能点播降为次动作；换源与复制收进每行「更多操作」。
 
-当前使用无图表格片库与搜索结果，只有详情页按需加载单张海报；手机搜索输入独占一行。识别记忆结果使用可收缩的单列网格，长文件名与片名在按钮内完整换行，避免撑出页面。五组 11 路由、稳定 ID、同源 CSP 和 API 语义保留。精细指针桌面控件至少 36px（含 `a.button` 与表格行内 `<details>` 摘要），触屏与窄屏至少 44px；复选框通过完整标签提供点击区域。
+任务计划使用舒展无框分隔行，Cron/超时与 AI endpoint/模型字段按需展开。原生校验失败会展开字段所在 disclosure 并保留输入；改排版不能让隐藏的无效字段阻断保存而无反馈。设置采用统一工作面、细线分区、说明栏与舒展两列字段网格，保存栏明确显示 dirty 状态。转存 KPI 的已就绪/处理中/失败计数仅统计当前页，记录总数取当前筛选结果，不能标作全库实时统计。
+
+影院改版保留全部五组 11 路由、稳定 ID、内存态会话、同源 CSP 和 API 语义。识别记忆结果使用可收缩单列网格，完整文件名允许换行。精细指针桌面控件至少 36px（含 `a.button` 与行内 disclosure），触屏与窄屏至少 44px。复选框由完整标签提供点击区域。
+
+`tests/verify_ui_compact.py` 验证现代工作台舒适间距、无框指标、节点与候选行，安全、尺寸、零溢出门槛保留。`tests/verify_ui_phase2.py` 覆盖首页海报混排、单套选季及合成数据下的完整点播交互。3.7.0 已通过 58 项 Vitest、289 项多视口双主题 Chromium 矩阵、88 项现代舒适度检查，18 张截图已逐张人工审阅；结果口径见[验收记录](../docs/web-ui-acceptance.md)。

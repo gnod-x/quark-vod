@@ -14,9 +14,10 @@ export function CalibratedGauge({ value, max = 100, marks = [], label = '当前�
       <line className="gauge-fill" x1="1%" x2={x(amount)} y1="12" y2="12" />
       {Array.from({ length: 21 }, (_, i) => <line key={i} className="gauge-minor-mark"
         x1={x(i * limit / 20)} x2={x(i * limit / 20)} y1="7" y2={i % 5 ? '17' : '21'} />)}
-      {marks.map((mark) => <g key={mark.value} className="gauge-mark">
+      {marks.map((mark, index) => <g key={mark.value} className="gauge-mark">
         <line x1={x(mark.value)} x2={x(mark.value)} y1="4" y2="25" />
-        <text x={x(mark.value)} y="48" textAnchor={mark.value >= limit * .95 ? 'end' : 'middle'}>{mark.label}</text>
+        <text x={x(mark.value)} y="48"
+          textAnchor={index === 0 ? 'end' : index === marks.length - 1 ? 'start' : 'middle'}>{mark.label}</text>
       </g>)}
     </svg>
   </div>;

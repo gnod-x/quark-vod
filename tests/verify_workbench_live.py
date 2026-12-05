@@ -1,6 +1,6 @@
 """Real API + independent worker + browser, confined to an owned synthetic fixture.
 
-Run with the project venv. No mocked application routes, cloud access or AI calls.
+Run with a test Python environment. No mocked application routes, cloud access or AI calls.
 --serve keeps the loopback-only fixture available until SIGTERM/SIGINT.
 """
 import argparse
@@ -68,7 +68,7 @@ def eventually(fn,timeout=50):
 
 def main():
     global PORT
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--root',type=Path);parser.add_argument('--serve',action='store_true');parser.add_argument('--port',type=int,default=18199,help='Loopback-only fixture port');parser.add_argument('--runtime-python',type=Path,help='Run API/worker from an installed wheel venv, without source PYTHONPATH');args=parser.parse_args();PORT=args.port;runtime=str(args.runtime_python.absolute()) if args.runtime_python else sys.executable
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--root',type=Path);parser.add_argument('--serve',action='store_true');parser.add_argument('--port',type=int,default=18199,help='Loopback-only fixture port');parser.add_argument('--runtime-python',type=Path,help='Run API/worker from an installed wheel venv, without source PYTHONPATH');args=parser.parse_args();PORT=args.port;runtime=str(args.runtime_python.absolute()) if args.runtime_python else os.environ.get('VOD_RUNTIME_PYTHON') or sys.executable
     temp=None
     if args.root:
         root=args.root.absolute();root.mkdir(parents=True,exist_ok=True)

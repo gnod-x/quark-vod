@@ -102,7 +102,7 @@ const data = await request<{ revision: string }>('/api/admin/workbench/memory', 
     } catch (error) { const text = errorText(error); if (text) { setMessage(text + ' 当前输入已保留，编辑版本未变化；请先复制修改，再查询并选择最新记录合并。'); setFailed(true); } }
     finally { if (mounted.current) setBusy(false); }
   }
-  return <details id="memoryDisclosure" class="surface section" open={open} onToggle={event => { const value = event.currentTarget.open; setOpen(value); if (value && !list && !loading) void load(); }}>
+  return <details id="memoryDisclosure" class="surface section maintenance-disclosure" open={open} onToggle={event => { const value = event.currentTarget.open; setOpen(value); if (value && !list && !loading) void load(); }}>
     <summary>识别记忆 · 单条查询与编辑{dirty ? ' · 有未保存修改' : ''}</summary>
     <p class="muted">仅影响未来文件名识别，不修改已有 STRM / NFO，不启动 AI、刮削或旧同步。</p>
     <div id="memoryMessage"><InlineNotice message={message} tone={failed ? 'error' : undefined} /></div>
@@ -120,8 +120,8 @@ const data = await request<{ revision: string }>('/api/admin/workbench/memory', 
           event.currentTarget.value === '' ? null : Number(event.currentTarget.value))} /></label>)}
         <label class="field">标签（每行一个）<textarea id="memory-tags" value={editor?.item.tags.join('\n') || ''} onInput={event => update('tags', event.currentTarget.value.split('\n'))} /></label>
         <label class="check"><input id="memory-is_ad" type="checkbox" checked={editor?.item.is_ad || false} onChange={event => update('is_ad', event.currentTarget.checked)} />明确标记为广告</label>
-</div><div class="toolbar"><button type="submit" class="button" disabled={busy}>保存这条记忆</button><button id="memoryDelete" type="button" class="button-danger" hidden={!editor?.existing} disabled={busy} onClick={() => void mutate(true)}>
-        删除这条记忆</button><span class="muted">{dirty ? '当前有未保存的修改' : '当前输入与编辑版本一致'}</span></div></fieldset>
+</div><div class="toolbar save-bar"><button type="submit" class="button" disabled={busy}>保存这条记忆</button><button id="memoryDelete" type="button" class="button-danger" hidden={!editor?.existing} disabled={busy} onClick={() => void mutate(true)}>
+        删除这条记忆</button><span class={dirty ? 'dirty-indicator' : 'muted'} role="status">{dirty ? '当前有未保存的修改' : '当前输入与编辑版本一致'}</span></div></fieldset>
     </form>
   </details>;
 }

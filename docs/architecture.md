@@ -89,15 +89,17 @@ CLI 默认启动单进程 Uvicorn。公开容器默认以非 root UID `10001`、
 
 孤立元数据与图片清理默认关闭：只有当 `JELLYFIN_METADATA_LIBRARY_DIR` 与 `JELLYFIN_METADATA_LIBRARY_PREFIX` 同时显式配置，且所有额外本地图片目录均在 `JELLYFIN_METADATA_EXTERNAL_ROOTS` 中声明为互不相交、真实解析不逃逸的普通文件路径后方可执行；遇到未知命名空间、权限错误或悬空逃逸符号链接一律 Fail-Closed 终止。
 
-## 同源 WebUI V3（3.5.1）
+## 同源 WebUI V4（3.7.0）
 
 `web/src/` 为唯一前端源码。Vite 8 构建 Preact/TypeScript strict 组件；5 组 11 页按组懒加载，旧命令式页面不再作为运行路径。共享 core 管理唯一 HTTP、会话 epoch、per-key 请求序列、AbortController 与格式化；Signals 管理内存会话、主题、路由、确认框、反馈和后台任务，页面使用统一 scope/dirty hooks。
+
+V4 使用固定左侧栏与桌面吸顶栏、手机遮罩抽屉和浅深设计系统；影院作品/选集与真实四步进度组成主从双栏，任务与转存突出 KPI，搜索源、配置及增强维护以分节和折叠编辑组织。断点、可访问目标和具体视觉以 `DESIGN.md` 为准；生产仍不运行 Node。
 
 `web/scripts/build.mjs` 对 Vite 中间产物拓扑排序，先重写依赖，再以最终文件字节 SHA-256 前 12 位命名。当前生成 10 个资源（9 JS、1 CSS），构建限定 8–12，API/Hub 白名单上限仍为 32。静态及反引号动态 import 都必须闭合到 manifest；`--check` 无写入逐字节核对，不接受未 hash 原资源名。HTML 只使用相对 `admin-assets/`，保留静态版本锚点，拒绝内联脚本和样式。Node 仅为构建/测试依赖，运行态仍是 Python 静态响应。
 
 管理接口统一 Bearer；token 仅存页面内存，连接提交即清空，不写 URL、Cookie、浏览器存储或 DOM 属性。退出/重连中止旧请求，旧 401 不影响新会话。原有路由、兼容别名和任务深链保留，前进/后退比较完整 tab/runId。dirty 路由守卫使用原生 Dialog，支持取消/Escape/焦点回退。
 
-影院分片库与作品详情；选作品/季集/版本清理旧片源和播放器，海报失败有文字占位。未完成任务跨页恢复完整作品与任务上下文，登出后不恢复旧会话任务；试播只允许同源 `/play` 并保留反代 BASE。任务中心记录独立显示只读 `operation_title` 和安全 `scope_summary`，有活动任务且页面可见时轻量轮询；这两个字段不写回运行存储，不包含路径或 URL。
+影院分片库与作品详情；选作品/季集/版本清理旧片源和播放器，海报缺失或失败使用确定性深色文字封面。未完成任务跨页恢复完整作品与任务上下文，登出后不恢复旧会话任务；试播只允许同源 `/play` 并保留反代 BASE。任务中心记录独立显示只读 `operation_title` 和安全 `scope_summary`，有活动任务且页面可见时轻量轮询；这两个字段不写回运行存储，不包含路径或 URL。
 
 能力目录保留四维真实状态，并显式返回 `domain` 与 `scope_mode`，前端不靠正则猜测。维护只接受服务端登记作品或全局 scope；范围/参数变化作废预检，执行仍提交冻结 `preview_id`、revision、幂等 key，复用原共享 worker 队列。外部库只读 WAL-aware 访问、原 library/work 锁、观看/收藏保护、原子元数据写入和未知 intent 阻断均保留；没有任意命令/路径/URL 执行器或直接 Jellyfin SQL writer。
 
@@ -105,6 +107,6 @@ CLI 默认启动单进程 Uvicorn。公开容器默认以非 root UID `10001`、
 
 工作台设置与识别记忆文件独立于 SQLite schema，schema 保持 3；记忆编辑只影响未来识别。`auto_sync` 永久退役，人工单次运行不启用计划。实现细节见[前端开发](../web/README.md)、[统一职责](unified-cinema.md)、[能力覆盖](workbench-coverage.md)、[维护操作](workbench-operations.md)和[偏好](workbench-preferences.md)。隔离、发行包、容器、实际代理和设备播放各自验证，不能以 UI 或 fixture 成功推断部署完成。
 
-## V3 列表与密度
+## 现代影音列表与无框工作台
 
-3.5.1 使用无图表格片库与搜索结果，只有详情页按需加载单张海报；手机搜索输入独占一行。五组 11 路由、稳定 ID、同源 CSP 和 API 语义保留。精细指针桌面控件至少 36px（含 `a.button`），触屏与窄屏至少 44px；复选框通过完整标签提供点击区域。
+当前开发版经用户授权将片库、发现与作品搜索升级为现代海报网格，候选源与包内文件保留分隔列表；TMDB 图片懒加载，无图/失败使用确定性深色文字封面，详情只显示一套选季。五组 11 路由、稳定 ID、同源 CSP 和 API 语义保留。精细指针桌面控件至少 36px（含 `a.button`），触屏与窄屏至少 44px；复选框通过完整标签提供点击区域。

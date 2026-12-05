@@ -16,18 +16,27 @@ def geometry(page):
     return page.evaluate("""() => {
         const header = document.querySelector('.topbar').getBoundingClientRect();
         const rail = document.querySelector('#workspaceRail').getBoundingClientRect();
-        const desktopNav = document.querySelector('.desktop-navigation');
         const navigation = document.querySelector('#workbenchNav');
         const first = navigation.querySelector('button').getBoundingClientRect();
-        const desktop = innerWidth > 900;
+        const desktop = innerWidth > 960;
+        const railElement = document.querySelector('#workspaceRail');
+        const headerElement = document.querySelector('.topbar');
         return {
             scroll: scrollY, headerTop: header.top, headerBottom: header.bottom,
-            railTop: rail.top, firstNavTop: first.top,
+            headerLeft: header.left, headerHeight: header.height,
+            headerPosition: getComputedStyle(headerElement).position,
+            railTop: rail.top, railBottom: rail.bottom, railLeft: rail.left,
+            railRight: rail.right, railWidth: rail.width,
+            railPosition: getComputedStyle(railElement).position,
+            railVisibility: getComputedStyle(railElement).visibility,
+            firstNavTop: first.top,
             firstNavBottom: first.bottom,
-            desktopNavigationVisible: Boolean(desktopNav && getComputedStyle(desktopNav).display !== 'none'),
-            navigationInTopbar: Boolean(desktopNav && desktopNav.contains(navigation)),
+            navigationInRail: railElement.contains(navigation),
+            navigationInTopbar: headerElement.contains(navigation),
+            navigationLeft: navigation.getBoundingClientRect().left,
+            navigationRight: navigation.getBoundingClientRect().right,
             navigationGroupCount: navigation.querySelectorAll('.rail-group').length,
-            railDisplay: getComputedStyle(document.querySelector('#workspaceRail')).display,
+            railDisplay: getComputedStyle(railElement).display,
             desktop,
             overflow: document.documentElement.scrollWidth > innerWidth + 1,
         };
@@ -52,7 +61,7 @@ def main():
             executable_path=os.environ.get('VOD_BROWSER_EXECUTABLE', '/usr/bin/chromium'),
             headless=True, args=['--no-sandbox'],
         )
-        for width in (1440, 1024, 901, 900, 820, 720, 390, 320):
+        for width in (1440, 1024, 961, 960, 901, 900, 820, 720, 390, 320):
             for touch in (False, True):
                 for theme in ('light', 'dark'):
                     context = browser.new_context(
@@ -75,15 +84,25 @@ def main():
                         state = geometry(page)
                         assert abs(state['headerTop']) < 1, (width, touch, theme, state)
                         assert not state['overflow'], (width, touch, theme, state)
-                        if width > 900:
-                            assert state['desktopNavigationVisible'], (width, touch, theme, state)
-                            assert state['navigationInTopbar'], (width, touch, theme, state)
+                        assert state['headerPosition'] == 'sticky', (width, touch, theme, state)
+                        assert 51.5 <= state['headerHeight'] <= 56.5, (width, touch, theme, state)
+                        assert state['navigationInRail'], (width, touch, theme, state)
+                        assert not state['navigationInTopbar'], (width, touch, theme, state)
+                        if width > 960:
+                            assert state['railDisplay'] != 'none', (width, touch, theme, state)
+                            assert state['railVisibility'] == 'visible', (width, touch, theme, state)
+                            assert state['railPosition'] == 'fixed', (width, touch, theme, state)
+                            assert abs(state['railLeft']) < 1, (width, touch, theme, state)
+                            assert 227.5 <= state['railWidth'] <= 244.5, (width, touch, theme, state)
+                            assert abs(state['headerLeft'] - state['railRight']) < 1, (width, touch, theme, state)
+                            assert abs(state['railTop']) < 1, (width, touch, theme, state)
+                            assert state['railBottom'] >= 843, (width, touch, theme, state)
                             assert state['navigationGroupCount'] == 5, (width, touch, theme, state)
-                            assert state['railDisplay'] == 'none', (width, touch, theme, state)
-                            assert state['firstNavTop'] >= state['headerTop'] - 1, (width, touch, theme, state)
-                            assert state['firstNavBottom'] <= state['headerBottom'] + 1, (width, touch, theme, state)
+                            assert state['railLeft'] <= state['navigationLeft'], (width, touch, theme, state)
+                            assert state['navigationRight'] <= state['railRight'], (width, touch, theme, state)
+                            assert state['firstNavTop'] >= state['railTop'] - 1, (width, touch, theme, state)
+                            assert state['firstNavBottom'] <= state['railBottom'] + 1, (width, touch, theme, state)
                         else:
-                            assert not state['desktopNavigationVisible'], (width, touch, theme, state)
                             assert state['navigationGroupCount'] == 5, (width, touch, theme, state)
                             assert state['railDisplay'] != 'none', (width, touch, theme, state)
                         samples.append(state)
@@ -91,7 +110,7 @@ def main():
                     settle_scroll(page, 240)
                     if (width, touch, theme) in ((1440, False, 'dark'), (390, True, 'light')):
                         page.screenshot(path=str(OUT / f'sticky-{width}-{theme}.png'))
-                    if width <= 900:
+                    if width <= 960:
                         before = page.evaluate('scrollY')
                         click_in_viewport(page, '#mobileNavToggle', touch)
                         page.wait_for_function("document.getElementById('mobileNavToggle').getAttribute('aria-expanded') === 'true'")
@@ -105,7 +124,7 @@ def main():
                         assert page.locator('#mobileNavToggle').evaluate('element => element === document.activeElement')
 
                     page.locator('#config-rss_url').fill('https://example.invalid/sticky-dirty')
-                    if width <= 900:
+                    if width <= 960:
                         click_in_viewport(page, '#mobileNavToggle', touch)
                     page.locator('[data-group="cinema"]').click()
                     page.locator('#confirmDialog').wait_for()
@@ -116,7 +135,7 @@ def main():
                     }""")
                     page.keyboard.press('Escape')
                     page.locator('#confirmDialog').wait_for(state='hidden')
-                    if width <= 900:
+                    if width <= 960:
                         page.keyboard.press('Escape')
                     assert page.locator('#config-rss_url').input_value().endswith('/sticky-dirty')
                     assert page.evaluate('localStorage.length + sessionStorage.length') == 0
@@ -128,8 +147,9 @@ def main():
     report = {
         'result': 'passed', 'cases': len(results), 'results': results,
         'page_errors': errors, 'unexpected_endpoints': unexpected,
-        'checks': ['header-visible-through-document-scroll', 'desktop-navigation-contained-in-sticky-header',
-                   'five-group-navigation-switches-at-drawer-breakpoint',
+        'checks': ['sticky-compact-header-aligned-after-fixed-desktop-rail',
+                   'desktop-rail-width-and-all-navigation-groups',
+                   'five-group-navigation-switches-at-960px-drawer-breakpoint',
                    'drawer-layer-focus-and-scroll-preserved', 'native-dialog-above-header',
                    'no-horizontal-overflow', 'no-browser-storage'],
     }

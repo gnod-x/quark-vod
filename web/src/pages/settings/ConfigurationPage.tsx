@@ -176,7 +176,7 @@ export default function ConfigurationPage() {
       void load();
     },
     []);
-  return <div class="stack">
+  return <div class="stack settings-page configuration-page">
   <PageHeading title="配置与集成" actions={
     <button id="configurationReload" disabled={
       busy
@@ -187,9 +187,10 @@ export default function ConfigurationPage() {
     >重新读取订阅设置</button>
   }
   >在网页中完成基础连接、账号凭据与可选影院集成配置。</PageHeading>
+  {(dirty || runtimeDirty) && <div class="dirty-banner" role="status">有未保存的配置修改，请在对应分节保存后离开。</div>}
   <RuntimeSetupSection onDirtyChange={setRuntimeDirty} />
-  <section class="section stack">
-  <h2>订阅、通知白名单与同源入口</h2>
+  <div class="stack integration-settings">
+  <div class="section-head"><div><h2>订阅与服务入口</h2><p>订阅偏好和播放入口独立于基础连接保存。</p></div></div>
   <LocalNotice id="configurationMessage" value={
     notice
   }
@@ -205,8 +206,8 @@ export default function ConfigurationPage() {
     !config || busy
   }
   class="stack">
-  <section class="section">
-  <h2>订阅与接收范围</h2>
+  <section class="section settings-section flat-section">
+  <div class="settings-intro"><h3>订阅与接收范围</h3><p>推荐来源与允许接收消息的账号。</p></div>
   <div class="form-grid">
   <label class="field">推荐 RSS 地址<input id="config-rss_url" type="url" value={
     draft.rss_url
@@ -252,8 +253,8 @@ export default function ConfigurationPage() {
   </label>
   </div>
   </section>
-  <section class="section">
-  <h2>服务入口</h2>
+  <section class="section settings-section flat-section">
+  <div class="settings-intro"><h3>服务入口</h3><p>为影院、直播与播放器提供明确的跳转入口。</p></div>
   <div class="form-grid">{
     linkFields.map(([key,
           label]) => <label class="field" key={
@@ -287,18 +288,18 @@ export default function ConfigurationPage() {
           enabled]) => `${name}：${enabled ? '已配置' : '未配置'}`).join(' · ')
   }
   </p>
-  <div class="toolbar">
+  <div class="toolbar save-bar">
   <button type="submit" class="button button-primary" disabled={
     !dirty
   }
   >保存集成设置</button>
-  <span class="muted">{
+  <span class={dirty ? 'dirty-indicator' : 'muted'} role="status">{
     dirty ? '有未保存的修改。' : '当前输入与已读取版本一致。'
   }
   </span>
   </div>
   </fieldset>
   </form>
-  </section>
+  </div>
   </div>;
 }

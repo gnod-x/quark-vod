@@ -5,6 +5,7 @@ export interface CinemaItem {
   year?: number | string;
   overview?: string;
   poster?: string;
+  rating?: number;
   next_air_date?: string
 }
 export interface Work {
@@ -36,6 +37,8 @@ export interface Discovery {
   trending_error?: string
 }
 export interface Source {
+  sources?: string[];
+  share_url?: string;
   token: string;
   name: string;
   score?: number;

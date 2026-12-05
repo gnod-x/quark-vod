@@ -2,7 +2,7 @@
 
 All application HTTP requests are fulfilled locally from final static assets or
 synthetic fixture data. No production credential, cloud write or player is used.
-Run: .venv/bin/python tests/verify_visual_v2.py
+Run: python tests/verify_visual_v2.py
 """
 from datetime import datetime, timedelta, timezone
 import argparse
@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
@@ -327,6 +328,9 @@ def snapshot(page, name, width, theme, errors, calls, external, target, expect_t
                 const scope = value?.querySelector('small');
                 const style = getComputedStyle(cell);
                 return {cell: metrics(cell), grid_template_columns: style.gridTemplateColumns,
+                    flex_direction: style.flexDirection,
+                    available_width: cell.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+                    content_left: cell.getBoundingClientRect().left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft),
                     gap: style.columnGap, label_width: getComputedStyle(cell, '::before').width,
                     value: value ? metrics(value) : null,
                     title: title ? metrics(title) : null, scope: scope ? metrics(scope) : null};
@@ -361,14 +365,17 @@ def snapshot(page, name, width, theme, errors, calls, external, target, expect_t
         assert geometry['task_title_cells'], (name, width, 'Expected a populated synthetic task row')
         for cell in geometry['task_title_cells']:
             assert cell['value'] and cell['title'] and cell['scope'], cell
-            assert cell['cell']['display'] == 'grid', cell
-            first_track = float(cell['grid_template_columns'].split()[0].removesuffix('px'))
-            assert cell['value']['x'] >= cell['cell']['x'] + first_track - 1, cell
+            assert cell['cell']['display'] == 'flex' and cell['flex_direction'] == 'column', cell
+            assert abs(cell['value']['width'] - cell['available_width']) <= 2, cell
+            assert abs(cell['value']['x'] - cell['content_left']) <= 1, cell
             assert abs(cell['title']['x'] - cell['scope']['x']) <= 1, cell
             assert abs(cell['title']['x'] - cell['value']['x']) <= 1, cell
             assert cell['scope']['y'] >= cell['title']['bottom'] - 1, cell
+            assert cell['scope']['x'] >= cell['value']['x'] - 1, cell
             assert cell['scope']['right'] <= cell['value']['right'] + 1, cell
-            cell['asserted_layout'] = 'title and scope share the second value column and left edge'
+            assert cell['scope']['bottom'] <= cell['value']['bottom'] + 1, cell
+            assert cell['value']['x'] >= cell['cell']['x'] - 1 and cell['value']['right'] <= cell['cell']['right'] + 1, cell
+            cell['asserted_layout'] = 'full-width flex column; title and scope share the left edge without overlap or clipping'
     if name == 'automation-running':
         obi = geometry['run_obi']
         assert obi and obi['role'] == 'status' and obi['wrapper']['display'] == 'block', obi
@@ -446,7 +453,7 @@ def verify_task_320():
     report = {
         'status': 'passed', 'synthetic': True,
         'created_at': datetime.now(timezone.utc).isoformat(),
-        'command': '.venv/bin/python tests/verify_visual_v2.py --task-320-only',
+        'command': sys.executable + ' tests/verify_visual_v2.py --task-320-only',
         'source': 'Final built static with local intercepted synthetic HTTP; no screenshots',
         'static_sha256': hashes_before, 'static_unchanged': True, 'results': results,
     }
@@ -509,7 +516,7 @@ def verify_quota_320():
     report = {
         'status': 'passed', 'synthetic': True,
         'created_at': datetime.now(timezone.utc).isoformat(),
-        'command': '.venv/bin/python tests/verify_visual_v2.py --quota-320-only',
+        'command': sys.executable + ' tests/verify_visual_v2.py --quota-320-only',
         'source': 'Final built static with local intercepted synthetic HTTP',
         'static_sha256': hashes_before, 'static_unchanged': True, 'results': results,
     }
@@ -552,7 +559,7 @@ def verify_one_preview(origin):
                 record('global-preview-library', '#panel-cinema', ['群山回响'])
                 page.locator('.cinema-item').first.click()
                 expect(page.locator('#cinemaSmart')).to_be_enabled()
-                record('global-preview-detail', '#cinemaWork', ['选择季集', '智能择源并点播'])
+                record('global-preview-detail', '#cinemaWork', ['选择季集', '一键智能点播'])
                 if width == 390:
                     for selector in ('#cinemaTitle', '#cinemaSeason', '#cinemaVariant',
                                      '#cinemaEpisodes [aria-pressed="true"]', '#cinemaSmart'):
@@ -627,7 +634,7 @@ def main():
         'schema': 1, 'status': 'running', 'synthetic': True,
         'source_root': str(ROOT), 'created_at': datetime.now(timezone.utc).isoformat(),
         'script': 'tests/verify_visual_v2.py',
-        'command': '.venv/bin/python tests/verify_visual_v2.py' + (
+        'command': sys.executable + ' tests/verify_visual_v2.py' + (
             ' --quota-only' if arguments.quota_only else ' --global-only' if arguments.global_only else ''),
         'browser': '/usr/bin/chromium',
         'network_policy': 'All requests intercepted. Non-fixture hosts blocked. No real cloud write or playback.',
@@ -747,9 +754,19 @@ def main():
                     ])
                     navigate(page, 'sources')
                     page.locator('#healthRows [role=meter]').first.wait_for(state='visible')
-                    assert page.locator('#healthRows [role=meter]').count() == 2
+                    health_meters = page.locator('#healthRows [role=meter]')
+                    assert health_meters.count() == 2
+                    for index, (value, label) in enumerate((
+                        ('92.5', '92.5% · 40 次采样'),
+                        ('65', '65% · 20 次采样'),
+                    )):
+                        meter = health_meters.nth(index)
+                        assert meter.get_attribute('aria-valuenow') == value
+                        assert meter.get_attribute('aria-valuemin') == '0'
+                        assert meter.get_attribute('aria-valuemax') == '100'
+                        assert meter.get_attribute('aria-label') == label
                     capture('sources-health', '#healthRows', [
-                        '50%', '90%', '92.5', '65', '40 次采样',
+                        '92.5', '65', '40 次采样', '20 次采样',
                     ])
                     if width == 390:
                         page.evaluate('window.scrollTo({top: 0, behavior: "instant"})')

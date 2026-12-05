@@ -1,5 +1,6 @@
 """Integrated browser checks for history, dirty guards, dialogs and session isolation."""
 import json
+import os
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
@@ -22,7 +23,7 @@ def main():
   state = {"health_version": "synthetic-refactor-version-3.4.0a1-long-build-20261128"}
   with sync_playwright() as playwright:
     browser = playwright.chromium.launch(
-      executable_path="/usr/bin/chromium",
+      executable_path=os.environ.get("VOD_BROWSER_EXECUTABLE", "/usr/bin/chromium"),
       headless=True,
       args=["--no-sandbox"],
     )
@@ -77,6 +78,10 @@ def main():
     page.route("**/*", intercept)
     page.goto("http://fixture.test/services/vod/admin#cinema")
     login(page)
+    assert page.locator('.subtabs').is_hidden()
+    assert page.locator('#workspaceRail [data-page]').count() == 11
+    assert page.locator('#workspaceRail [data-page]:visible').count() == 11
+    checks.append("desktop-single-navigation-eleven-direct-pages")
     navigate(page, "configuration")
     page.wait_for_function("!document.getElementById('configurationFields').disabled")
     page.locator("#config-rss_url").fill("https://example.invalid/unsaved")
@@ -161,10 +166,13 @@ def main():
     topbar_stress = []
     for width in [390, 320]:
       page.set_viewport_size({"width": width, "height": 844})
+      page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+      assert page.locator('.subtabs').is_visible()
       health = "服务在线 · " + state["health_version"]
       page.wait_for_function("text => document.getElementById('health').getAttribute('aria-label') === text", arg=health)
       geometry = page.evaluate("""() => {
-        const targets = ['#mobileNavToggle', '.brand', '#health', '#themeToggle', '#disconnect']
+        // The V4 topbar shows the page name; .brand belongs to the hidden drawer.
+        const targets = ['#mobileNavToggle', '.topbar-page', '#health', '#themeToggle', '#disconnect']
           .map(selector => {
             const element = document.querySelector(selector), rect = element.getBoundingClientRect();
             return {selector,tag:element.tagName,x:rect.x,y:rect.y,right:rect.right,
@@ -181,7 +189,7 @@ def main():
       }""")
       assert not geometry["overlaps"], (width, geometry)
       assert not geometry["small"], (width, geometry)
-      assert all(rect["x"] >= 0 and rect["right"] <= width for rect in geometry["targets"])
+      assert all(rect["x"] >= 0 and rect["right"] <= width for rect in geometry["targets"]), (width, geometry)
       topbar_stress.append({"width": width, "result": "passed", "targets": geometry["targets"]})
       OUT.mkdir(parents=True, exist_ok=True)
       page.screenshot(path=str(OUT / f"navigation-topbar-{width}-long-version.png"))

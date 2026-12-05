@@ -131,6 +131,16 @@ describe('task polling and schedule safety', () => {
 mocks.request.mockImplementation(async (path: string) => path === '/api/admin/automation' ? settings() : path.endsWith('/jobs') ? { jobs: [{ id: 'digest', label: '每日简报' }, { id: 'auto_sync', label: '旧同步' }] } : path.endsWith('/runs') ? { runs: [{
       id: 'r1', status, operation_title: '作品巡检', scope_summary: '合成电影（2026）' }] } : { run_id: 'r2' });
   }
+  it('reveals invalid AI fields inside a closed disclosure and keeps the unsaved draft', async () => {
+    taskFixture(); const view = render(<AutomationPage />); await screen.findByText('每日简报');
+    const disclosure = view.container.querySelector<HTMLDetailsElement>('#automationAiDisclosure')!;
+    fireEvent.click(view.container.querySelector('#automationAiEnabled')!);
+    disclosure.open = false;
+    fireEvent.submit(view.container.querySelector('#automationForm')!);
+    expect(disclosure.open).toBe(true);
+    expect((view.container.querySelector('#automationAiEnabled') as HTMLInputElement).checked).toBe(true);
+    expect(mocks.request.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false);
+  });
   it('loads runs once initially and makes no idle request on visibility return', async () => {
     taskFixture(); render(<AutomationPage />); await screen.findByText('作品巡检'); await settle();
     expect(mocks.request.mock.calls.filter(([path]) => path === '/api/admin/automation/runs')).toHaveLength(1);
@@ -165,7 +175,8 @@ mocks.request.mockImplementation(async (path: string) => path === '/api/admin/au
   it('keeps auto_sync read-only and sends manual_run without changing schedule enablement', async () => {
     taskFixture(); const view = render(<AutomationPage />); await screen.findByText('每日简报');
     expect(view.container.querySelector('[data-job="auto_sync"] input')).toBeNull();
-    const buttons = view.container.querySelectorAll('[data-job="digest"] [data-run]'); fireEvent.click(buttons[1]);
+    const button = Array.from(view.container.querySelectorAll('[data-job="digest"] button')).find(button => button.textContent === '运行一次')!;
+    fireEvent.click(button);
     await waitFor(() => expect(mocks.request.mock.calls.some(([path]) => path === '/api/admin/automation/tasks/digest/run')).toBe(true));
     expect(bodyAt('/api/admin/automation/tasks/digest/run')).toEqual({ revision: 7, dry_run: false, manual_run: true });
     expect(settings().tasks.digest.enabled).toBe(false);
@@ -209,7 +220,7 @@ describe('transfer scope confirmations', () => {
   });
   it('shows concrete ID/version/protection context and filters back to page one', async () => {
     mocks.request.mockImplementation(async (_path: string, options?: RequestInit) => options?.method ? {} : { items: [{ id: 42, title: '合成电影', cat: '电影', season: 0, episode: 0, variant: 'hdr', status: 'done', protected: true }], total: 1, page: 1, size: 30 });
-    render(<TransfersPage />); await screen.findByText('合成电影'); fireEvent.click(screen.getByText('核查并强制重置'));
+    render(<TransfersPage />); await screen.findByText('合成电影', { selector: '#transfers .transfer-identity > strong' }); fireEvent.click(screen.getByText('核查并强制重置'));
     await waitFor(() => expect(mocks.confirm).toHaveBeenCalled());
     expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: '核查并强制重置这条转存？', tone: 'danger', details: expect.arrayContaining([{ label: '任务 ID', value: '42' }, { label: '季集与版本', value: '电影 · S00 E00 · hdr' }]) }));
     await settle(); fireEvent.click(screen.getByText('失败', { selector: 'button' })); await settle();

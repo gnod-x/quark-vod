@@ -151,6 +151,12 @@ def install_fixture(page, state, calls, failures):
 
 
 def navigate(page, tab):
+    direct = page.locator('[data-page="' + tab + '"]')
+    if direct.is_visible():
+        direct.click()
+        page.locator('#panel-' + tab).wait_for(state='visible')
+        page.wait_for_timeout(60)
+        return
     group = page.locator('[data-group='+GROUPS[tab]+']')
     if not group.is_visible():
         toggle = page.locator('#mobileNavToggle')
@@ -187,7 +193,10 @@ def check_layout(page, tab):
 def main():
     results, errors, unexpected = [], [], []
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get('VOD_BROWSER_EXECUTABLE', '/usr/bin/chromium'),
+            headless=True, args=['--no-sandbox'],
+        )
         for width in WIDTHS:
             for theme in ('light','dark'):
                 context = browser.new_context(viewport={'width':width,'height':1000 if width>500 else 844},color_scheme=theme,reduced_motion='reduce')
@@ -204,15 +213,19 @@ def main():
                 for tab in ROUTES:
                     navigate(page,tab)
                     if tab == 'cinema':
-                        assert page.locator('#cinemaGroups img').count() == 0, (width, theme)
-                        assert len(state.get('tmdb_requests', [])) == 0, (width, theme, state.get('tmdb_requests'))
+                        page.locator('#cinemaGroups .cinema-poster-grid').wait_for()
+                        for image in page.locator('#cinemaGroups img').all():
+                            assert image.get_attribute('loading') == 'lazy'
+                            assert image.get_attribute('decoding') == 'async'
+                            assert image.get_attribute('referrerpolicy') == 'no-referrer'
                         page.locator('.cinema-item').first.click()
                         page.locator('#cinemaPoster .cinema-poster-placeholder').wait_for(state='visible')
-                        assert len(state.get('tmdb_requests', [])) <= 1, (width, theme, state.get('tmdb_requests'))
+                        assert len(state.get('tmdb_requests', [])) <= 2, (width, theme, state.get('tmdb_requests'))
                         page.locator('#cinemaBackToLibrary').click()
                         page.locator('#cinemaGroups').wait_for(state='visible')
                     if tab == 'automation':
-                        page.locator('#automationSettingsDisclosure > summary').click()
+                        if page.locator('#automationSettingsDisclosure').get_attribute('open') is None:
+                            page.locator('#automationSettingsDisclosure > summary').click()
                         page.wait_for_function("document.getElementById('automationFields').disabled===false")
                     if tab == 'configuration':
                         page.wait_for_function("document.getElementById('configurationFields').disabled===false")

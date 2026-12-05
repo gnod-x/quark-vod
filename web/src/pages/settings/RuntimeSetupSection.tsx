@@ -397,7 +397,7 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
   const r = data?.readiness;
   const s = data?.secrets;
 
-  return <section id="runtimeSetupSection" class="section stack">
+  return <div id="runtimeSetupSection" class="stack runtime-setup">
     <header class="section-head">
       <div>
         <h2>基础连接与开箱设置</h2>
@@ -431,9 +431,16 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
       {testResult.ai && <span> · AI：{testResult.ai.detail}</span>}
     </div>}
 
-    <form id="runtimeConfigForm" onSubmit={(event) => void save(event)} aria-busy={Boolean(busy)} class="stack">
+    <form id="runtimeConfigForm" onInvalidCapture={event => {
+      const target = event.target;
+      if (target instanceof HTMLElement) {
+        const disclosure = target.closest('details');
+        if (disclosure) disclosure.open = true;
+      }
+    }} onSubmit={(event) => void save(event)} aria-busy={Boolean(busy)} class="stack">
       <fieldset id="runtimeFields" disabled={!data || Boolean(busy)} class="stack">
-        <h3>OpenList 与夸克网盘挂载</h3>
+        <section class="section settings-section">
+        <div class="settings-intro"><h3>OpenList 连接</h3><p>连接服务地址、播放器地址和管理员账号。</p></div>
         <div class="form-grid">
           <label class="field">OpenList 服务地址（OPENLIST_API）
             <input id="rt-openlist_api" type="url" required placeholder="http://openlist:5244 或 http://127.0.0.1:5244"
@@ -449,7 +456,8 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
             <input id="rt-openlist_admin_user" required value={draft.openlist_admin_user}
               onInput={(e) => update('openlist_admin_user', e.currentTarget.value)} />
           </label>
-          <label class="field">OpenList 管理员密码（{s?.openlist_pass_configured ? '已配置' : '未配置'}）
+          <div class="field">
+            <label htmlFor="rt-openlist_admin_pass">OpenList 管理员密码（{s?.openlist_pass_configured ? '已配置' : '未配置'}）</label>
             <input id="rt-openlist_admin_pass" type="password" autoComplete="new-password"
               placeholder={s?.openlist_pass_configured ? '留空保留已有密码；填写可替换' : '填写 OpenList 登录密码'}
               value={draft.openlist_admin_pass} onInput={(e) => update('openlist_admin_pass', e.currentTarget.value)} />
@@ -458,7 +466,11 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
                 onChange={(e) => update('clear_openlist_pass', e.currentTarget.checked)} />
               清除已保存的 OpenList 密码
             </label>
-          </label>
+          </div>
+        </div></section>
+        <section class="section settings-section">
+        <div class="settings-intro"><h3>网盘挂载与播放</h3><p>区分写入路径与播放路径，供不同终端访问。</p></div>
+        <div class="form-grid">
           <label class="field">夸克写入挂载路径（QUARK_MOUNT）
             <input id="rt-quark_mount" required value={draft.quark_mount}
               onInput={(e) => update('quark_mount', e.currentTarget.value)} />
@@ -482,9 +494,12 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
           </label>
         </div>
 
-        <h3>可选影院与刮削配置（TMDB / Jellyfin）</h3>
+        </section>
+        <details class="section runtime-optional"><summary>可选影院与刮削 · TMDB / Jellyfin</summary>
+        <p class="muted">配置元数据来源与媒体库接入，未启用时可保持留空。</p>
         <div class="form-grid">
-          <label class="field">TMDB API Key（{s?.tmdb_key_configured ? '已配置' : '未配置'}）
+          <div class="field">
+            <label htmlFor="rt-tmdb_api_key">TMDB API Key（{s?.tmdb_key_configured ? '已配置' : '未配置'}）</label>
             <input id="rt-tmdb_api_key" type="password" autoComplete="new-password"
               placeholder={s?.tmdb_key_configured ? '留空保留已有 Key；填写可替换' : '选填，用于门户搜片与刮削'}
               value={draft.tmdb_api_key} onInput={(e) => update('tmdb_api_key', e.currentTarget.value)} />
@@ -493,7 +508,7 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
                 onChange={(e) => update('clear_tmdb_api_key', e.currentTarget.checked)} />
               清除已保存的 TMDB Key
             </label>
-          </label>
+          </div>
           <div class="field">
             <label class="check">
               <input id="rt-jellyfin_enabled" type="checkbox" checked={draft.jellyfin_enabled}
@@ -511,7 +526,8 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
             <input id="rt-jellyfin_public_url" type="url" placeholder="选填，用于影视详情跳转直达 Jellyfin"
               value={draft.jellyfin_public_url} onInput={(e) => update('jellyfin_public_url', e.currentTarget.value)} />
           </label>
-          <label class="field field-wide">Jellyfin API Key（{s?.jellyfin_key_configured ? '已配置' : '未配置'}）
+          <div class="field field-wide">
+            <label htmlFor="rt-jellyfin_api_key">Jellyfin API Key（{s?.jellyfin_key_configured ? '已配置' : '未配置'}）</label>
             <input id="rt-jellyfin_api_key" type="password" autoComplete="new-password"
               placeholder={s?.jellyfin_key_configured ? '留空保留已有 Key；填写可替换' : '选填，启用 Jellyfin 集成时填写'}
               value={draft.jellyfin_api_key} onInput={(e) => update('jellyfin_api_key', e.currentTarget.value)} />
@@ -520,10 +536,12 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
                 onChange={(e) => update('clear_jellyfin_api_key', e.currentTarget.checked)} />
               清除已保存的 Jellyfin Key
             </label>
-          </label>
+          </div>
         </div>
 
-        <h3>AI 智能搜片与文件名识别（可选）</h3>
+        </details>
+        <details class="section runtime-optional"><summary>AI 智能搜片与文件名识别</summary>
+        <p class="muted">选填模型接口与凭据；任务中心的 AI 计划独立控制。</p>
         <div class="form-grid">
           <div class="field field-wide">
             <label class="check">
@@ -542,7 +560,8 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
             <input id="rt-ai_model" required={draft.ai_enabled} placeholder="如 deepseek-chat / gpt-4o-mini"
               value={draft.ai_model} onInput={(e) => update('ai_model', e.currentTarget.value)} />
           </label>
-          <label class="field field-wide">AI API Key（{s?.ai_key_configured ? '已配置' : '未配置'}）
+          <div class="field field-wide">
+            <label htmlFor="rt-ai_api_key">AI API Key（{s?.ai_key_configured ? '已配置' : '未配置'}）</label>
             <input id="rt-ai_api_key" type="password" autoComplete="new-password"
               placeholder={s?.ai_key_configured ? '留空保留已有 Key；填写可替换' : '选填；使用本地免鉴权代理时可留空'}
               value={draft.ai_api_key} onInput={(e) => update('ai_api_key', e.currentTarget.value)} />
@@ -551,18 +570,19 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
                 onChange={(e) => update('clear_ai_api_key', e.currentTarget.checked)} />
               清除已保存的 AI API Key
             </label>
-          </label>
+          </div>
         </div>
 
-        <div class="toolbar">
+        </details>
+        <div class="toolbar save-bar">
           <button id="runtimeSave" type="submit" class="button button-primary" disabled={!dirty || Boolean(busy)}>保存基础配置</button>
           <button id="runtimeTest" type="button" disabled={Boolean(busy) || !data} onClick={() => void runTest()}>测试连接</button>
-          <span class="muted">{dirty ? '基础配置有未保存修改。' : '基础配置已同步。'}</span>
+          <span class={dirty ? 'dirty-indicator' : 'muted'} role="status">{dirty ? '基础配置有未保存修改。' : '基础配置已同步。'}</span>
         </div>
       </fieldset>
     </form>
 
-    <form id="runtimeCookieForm" onSubmit={(event) => void saveCookie(event)} class="stack">
+    <form id="runtimeCookieForm" onSubmit={(event) => void saveCookie(event)} class="section stack runtime-cookie">
       <h3>夸克账号 Cookie（{s?.quark_cookie_configured ? '已配置' : '待配置'}）</h3>
       <label class="field">粘贴夸克 Cookie 请求头
         <textarea id="rt-cookie" rows={3} required autoComplete="off" autoCapitalize="off" spellcheck={false}
@@ -574,12 +594,12 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
       </div>
     </form>
 
-    <section id="quarkOfficialOAuth" class="stack">
+    <section id="quarkOfficialOAuth" class="section stack">
       <h3>夸克官方 Skill 授权（OAuth）</h3>
       <p class="muted">用于官方开放接口写入和转存。授权令牌仅保存在服务端私密配置中，不会进入浏览器存储；现有 Cookie 不会被替换。</p>
       <div class="toolbar">
         <span class={'chip ' + (oauth?.configured ? 'complete' : 'unconfigured')}>{oauth?.configured ? `已授权（${oauth.source === 'environment' ? '环境变量' : '服务端保存'}）` : '尚未授权'}</span>
-        <button id="quarkOfficialOAuthStart" type="button" class="button button-primary" disabled={oauthBusy || Boolean(busy)} onClick={() => void startOfficialOAuth()}>
+        <button id="quarkOfficialOAuthStart" type="button" class="button-secondary" disabled={oauthBusy || Boolean(busy)} onClick={() => void startOfficialOAuth()}>
           {oauthBusy ? '等待官方授权…' : oauth?.configured ? '重新授权' : '开始官方授权'}
         </button>
         {oauthBusy && <button id="quarkOfficialOAuthCancel" type="button" onClick={() => void cancelOfficialOAuth()}>取消等待</button>}
@@ -587,5 +607,5 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
       {oauthBusy && oauthAuthorizeUrl && <p class="muted">如果授权页未自动打开，请<a href={oauthAuthorizeUrl} target="_blank" rel="noopener noreferrer">手动打开夸克官方授权页</a>。</p>}
       <small class="muted">请在夸克官方页面完成登录和授权；本页面不会显示授权码或 Token。完成后再按需测试转存。</small>
     </section>
-  </section>;
+  </div>;
 }

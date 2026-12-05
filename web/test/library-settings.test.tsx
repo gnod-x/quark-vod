@@ -606,7 +606,11 @@ describe('影院隔离和任务恢复',
             name: /测试剧集/
           });
         expect(workRow.classList.contains('cinema-item')).toBe(true);
-        expect(document.querySelectorAll('img').length).toBe(0);
+        const libraryPoster = workRow.querySelector('img');
+        expect(libraryPoster?.getAttribute('src')).toBe(item.poster);
+        expect(libraryPoster?.getAttribute('loading')).toBe('lazy');
+        expect(libraryPoster?.getAttribute('decoding')).toBe('async');
+        expect(libraryPoster?.getAttribute('referrerpolicy')).toBe('no-referrer');
         fireEvent.click(workRow);
         await screen.findByRole('button',
           {
@@ -615,7 +619,7 @@ describe('影院隔离和任务恢复',
         const posterImg = document.querySelector('#cinemaPoster img');
         expect(posterImg?.getAttribute('src')).toBe(item.poster);
         fireEvent.error(posterImg!);
-        expect(document.querySelector('#cinemaPoster .cinema-poster-placeholder')).not.toBeNull();
+        await waitFor(() => expect(document.querySelector('#cinemaPoster .cinema-poster-placeholder')).not.toBeNull());
         fireEvent.click(document.querySelector('#cinemaSourcesButton')!);
         await waitFor(() => expect(resolveSources).toBeDefined());
         fireEvent.change(document.querySelector('#cinemaSeason')!,
@@ -698,7 +702,7 @@ describe('影院隔离和任务恢复',
         await waitFor(() => expect(document.querySelector('#cinemaSources')?.textContent).toContain('五季合集 4K DV'));
         fireEvent.click(await screen.findByRole('button',
             {
-              name: '立即点播'
+              name: '点播此源'
             }));
         await screen.findByText('正在保存');
         first.unmount();

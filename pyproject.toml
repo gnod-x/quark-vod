@@ -21,6 +21,8 @@ classifiers = [
 ]
 dependencies = [
   "fastapi>=0.115,<1",
+  # FastAPI's native telemetry still uses the pre-1.46 get_logger signature.
+  "opentelemetry-api>=1.44,<1.46",
   "uvicorn>=0.30,<1",
   "pydantic>=2.7,<3",
   "requests>=2.32,<3",

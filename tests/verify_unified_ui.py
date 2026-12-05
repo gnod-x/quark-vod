@@ -7,6 +7,9 @@ from playwright.sync_api import sync_playwright
 
 
 def nav_click(page, selector):
+    if selector.startswith('#tab-') and not page.locator(selector).is_visible():
+        page.locator('[data-page="' + selector.removeprefix('#tab-') + '"]').click()
+        return
     toggle = page.locator('#mobileNavToggle')
     if selector.startswith('[data-group=') and toggle.is_visible():
         if toggle.get_attribute('aria-expanded') != 'true':
@@ -20,14 +23,14 @@ def capture(target, **options):
         target.screenshot(animations='disabled', **options)
 
 ROOT=Path(__file__).resolve().parents[1]
-OUT=ROOT/'evidence'/'v2-library'
+OUT=Path(os.environ.get('VOD_UI_EVIDENCE', ROOT/'evidence'/'v2-library'))
 OUT.mkdir(parents=True,exist_ok=True)
 HTML=(ROOT/'app/quark_vod/static/admin.html').read_text()
 ITEM={'id':42,'media_type':'tv','title':'测试剧集','year':'2026','overview':'用于验证季集、版本、片源选择和任务状态的隔离片目。'}
 TOKEN='isolated-browser-fixture'
 results=[]
 with sync_playwright() as p:
-    browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
+    browser=p.chromium.launch(executable_path=os.environ.get('VOD_BROWSER_EXECUTABLE','/usr/bin/chromium'),headless=True,args=['--no-sandbox'])
     for width in (1440,390):
         context=browser.new_context(viewport={'width':width,'height':1000 if width>500 else 844},reduced_motion='reduce')
         page=context.new_page();errors=[];calls=[];saved=[];conflict=[False];expired=[False];empty_season=[False];hold_add=[False];pending_add=[];job_pending=[False]
@@ -138,7 +141,7 @@ with sync_playwright() as p:
         assert page.locator('#tab-cinema').get_attribute('aria-selected')=='true'
         assert page.locator('#panel-cinema').is_visible()
         assert TOKEN not in page.url
-        nav_click(page,'[data-group=tasks]');page.locator('#automationSettingsDisclosure summary').click();page.wait_for_function("document.querySelector('#automationFields').disabled===false")
+        nav_click(page,'[data-group=tasks]');page.locator('#automationAiDisclosure > summary').click();page.wait_for_function("document.querySelector('#automationFields').disabled===false")
         assert not page.locator('#schedulerEnabled').is_checked()
         assert page.locator('#automationPrimary').input_value()==''
         page.locator('#automationPrimary').fill('fixture-model');page.locator('#automationBaseUrl').fill('https://ai.invalid/v1');page.locator('#automationFallback').fill('fallback-one\nfallback-two')
@@ -184,6 +187,7 @@ with sync_playwright() as p:
         page.wait_for_function("document.querySelector('#config-rss_url').value === 'https://updated.invalid/rss'")
         # Search sources: real-sample gauge, per-node test, CAS save and conflict-preserved editing.
         nav_click(page, '#tab-sources')
+        page.locator('#sourceList > details > summary').first.click()
         page.get_by_label('显示名称', exact=True).wait_for()
         page.get_by_label('显示名称', exact=True).fill('已保存合成源')
         page.locator('#sourceForm button[type=submit]').click()
@@ -215,7 +219,7 @@ with sync_playwright() as p:
         page.wait_for_timeout(100)
         assert len(notification_tests) == 1
         capture(page, path=str(OUT / f'notifications-{width}.png'), full_page=True)
-        nav_click(page,'[data-group=cinema]');page.wait_for_function("document.querySelector('#cinemaMessage').textContent.includes('选择作品')")
+        nav_click(page,'[data-group=cinema]');page.locator('#cinemaLibraryTable').wait_for(state='visible')
         page.locator('#cinemaKeyword').fill('测试');page.locator('#cinemaSearch button.button-primary').click();page.locator('.cinema-item').first.click();page.locator('#cinemaTitle').wait_for(state='visible')
         page.wait_for_function("document.querySelector('#cinemaSeason').options.length===2")
         page.locator('#cinemaSeason').select_option('2');page.wait_for_timeout(100)
@@ -223,10 +227,11 @@ with sync_playwright() as p:
         page.get_by_role('button',name='第 3 集 第三集',exact=True).click();page.locator('#cinemaSourcesButton').click();page.locator('#cinemaSources .cinema-source').wait_for(state='visible')
         assert next(v for suffix,method,v in reversed(calls) if suffix.endswith('/sources'))['episode']==3
         page.get_by_role('button',name='检查包内文件',exact=True).click();page.locator('#cinemaFileList .cinema-source').wait_for(state='visible')
-        page.locator('#cinemaFileList').get_by_role('button',name='立即点播',exact=True).click();page.wait_for_function("document.querySelector('#cinemaTaskMessage').textContent.includes('入口已激活')")
+        page.locator('#cinemaFileList').get_by_role('button',name='点播此源',exact=True).click();page.wait_for_function("document.querySelector('#cinemaTaskMessage').textContent.includes('入口已激活')")
         assert next(v for suffix,method,v in reversed(calls) if suffix.endswith('/add'))=={'token':'b'*24}
         page.locator('#cinemaPreview').click()
         assert page.locator('#cinemaPlayer').get_attribute('src').startswith('/services/vod/play?')
+        page.locator('#cinemaSources .source-more > summary').first.click()
         page.locator('#cinemaSources').get_by_role('button',name='换用此源',exact=True).click();page.locator('#cinemaReason').select_option('wrong_audio');page.locator('#cinemaReplace').click();page.locator('#confirmDialog').wait_for(state='visible');assert 'wrong_audio' not in page.locator('#confirmDialog').inner_text();assert '音轨不符' in page.locator('#confirmDialog').inner_text();page.locator('#confirmDialogAccept').click();page.wait_for_timeout(100)
         assert next(v for suffix,method,v in reversed(calls) if suffix.endswith('/replace'))['reason']=='wrong_audio'
         page.locator('#cinemaSubscribe').click();page.wait_for_function("document.querySelector('#cinemaSourceMessage').textContent.includes('已订阅')")
@@ -236,7 +241,7 @@ with sync_playwright() as p:
         assert page.evaluate('Object.values(sessionStorage).every(v=>!v.includes('+json.dumps(TOKEN)+'))')
         # Returning to the library clears player/task details but preserves compact in-flight progress.
         job_pending[0]=True
-        page.locator('#cinemaSources').get_by_role('button',name='立即点播',exact=True).click()
+        page.locator('#cinemaSources').get_by_role('button',name='点播此源',exact=True).click()
         page.wait_for_function("document.querySelector('#cinemaTaskMessage').textContent.includes('正在保存')")
         page.locator('#cinemaBackToLibrary').click()
         assert page.locator('#cinemaTask').is_hidden()
@@ -253,7 +258,7 @@ with sync_playwright() as p:
         # Leaving the cinema while a job runs restores the complete work/task without a duplicate banner.
         page.locator('#cinemaSourcesButton').click();page.locator('#cinemaSources .cinema-source').wait_for(state='visible')
         job_pending[0]=True
-        page.locator('#cinemaSources').get_by_role('button',name='立即点播',exact=True).click()
+        page.locator('#cinemaSources').get_by_role('button',name='点播此源',exact=True).click()
         page.wait_for_function("document.querySelector('#cinemaTaskMessage').textContent.includes('正在保存')")
         nav_click(page,'[data-group=tasks]')
         page.wait_for_function("document.querySelector('#panel-automation') !== null")
@@ -273,7 +278,7 @@ with sync_playwright() as p:
         page.locator('#cinemaSeason').select_option('2');page.wait_for_function("document.querySelector('#cinemaSourcesButton').disabled===false")
         # A late add response must not restore a task or session after logout.
         page.locator('#cinemaSourcesButton').click();page.locator('#cinemaSources .cinema-source').wait_for(state='visible')
-        hold_add[0]=True;page.locator('#cinemaSources').get_by_role('button',name='立即点播',exact=True).click();page.wait_for_timeout(100)
+        hold_add[0]=True;page.locator('#cinemaSources').get_by_role('button',name='点播此源',exact=True).click();page.wait_for_timeout(100)
         assert pending_add
         page.locator('#disconnect').click();pending_add.pop().fulfill(json={'code':0,'job':'z'*24,'msg':'delayed'})
         page.wait_for_timeout(100);assert page.locator('#cinemaTask').is_hidden();assert page.locator('#workspace').is_hidden()
@@ -281,7 +286,7 @@ with sync_playwright() as p:
         # Reconnect and verify an expired session still clears the interface.
         hold_add[0]=False;empty_season[0]=False;page.locator('#token').fill(TOKEN);page.locator('#connect button').click();page.locator('#workspace').wait_for(state='visible')
         page.locator('#cinemaKeyword').fill('测试');page.locator('#cinemaSearch button.button-primary').click();page.locator('.cinema-item').first.click();page.wait_for_function("document.querySelector('#cinemaSourcesButton').disabled===false")
-        page.locator('#cinemaSourcesButton').click();page.locator('#cinemaSources .cinema-source').wait_for(state='visible');page.locator('#cinemaSources').get_by_role('button',name='立即点播',exact=True).click();page.wait_for_function("document.querySelector('#cinemaTaskMessage').textContent.includes('入口已激活')")
+        page.locator('#cinemaSourcesButton').click();page.locator('#cinemaSources .cinema-source').wait_for(state='visible');page.locator('#cinemaSources').get_by_role('button',name='点播此源',exact=True).click();page.wait_for_function("document.querySelector('#cinemaTaskMessage').textContent.includes('入口已激活')")
         page.locator('#cinemaTask').wait_for(state='visible');expired[0]=True;page.locator('#cinemaRetryStatus').click();page.locator('#connection').wait_for(state='visible');assert page.locator('#token').input_value()==''
         assert page.locator('#cinemaWork').is_hidden()
         assert not errors,errors

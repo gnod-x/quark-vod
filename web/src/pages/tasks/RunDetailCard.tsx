@@ -70,19 +70,21 @@ if (!await confirmDialog({ title: '请求安全取消此任务？', body: '已�
   const run = data?.run;
   const progress = data?.progress ?? run?.progress;
   const value = typeof progress === 'number' && Number.isFinite(progress) ? Math.min(100, Math.max(0, progress <= 1 ? progress * 100 : progress)) : null;
-  return <section id="runDetail" class="surface section" tabIndex={-1}>
+  return <section id="runDetail" class="surface section run-detail stack" tabIndex={-1}>
     <div class="section-head"><h2>任务详情</h2><button type="button" class="button-secondary" data-action="close" onClick={() => void navigate('#automation')}>关闭详情</button></div>
 {run && <><div class="run-summary" role="status"><ObiStrip items={[{ label: '任务', value: runTitle(run) }, { label: '状态', value: runStates[run.status] || '结果待确认' }, { label: '冻结范围', value: run.scope_summary || run.scope_label || '以执行报告为准' }, {
-      label: '配置快照', value: run.settings_revision != null ? '版本 ' + run.settings_revision : '未报告' }]} /></div><p class="muted">任务 ID：{runId}</p>
+      label: '配置快照', value: run.settings_revision != null ? '版本 ' + run.settings_revision : '未报告' }]} /></div><details class="run-identifiers"><summary>任务标识与配置快照</summary><p class="muted">任务 ID：{runId}</p></details>
       {value != null && <CalibratedGauge label="任务进度" value={value} max={100} marks={[{ value: 0, label: '开始' }, { value: 100, label: '完成' }]} />}
       {progress && typeof progress === 'object' && <ReportViewer value={progress} />}
       {(data.cancel_requested || run.cancel_requested) && <InlineNotice tone="warning" message="已请求取消，等待任务到达安全阶段；不能据此认为写入已经停止。" />}
       {run.status === 'partial' && <InlineNotice tone="warning" message="任务仅部分完成，请核对执行报告与保护状态后再决定后续操作。" />}
       {run.status === 'unknown' && <InlineNotice tone="warning" message="远端写入结果尚未确认，请核验保留的写入记录，不要重复提交写操作。" />}
-<h3>阶段事件</h3>{events.length ? <ol class="task-events task-timeline run-timeline">{events.map((event, index) => <li key={`${event.cursor ?? index}-${event.stage || ''}`}><div class="task-event-heading"><strong>{
+<div class="run-detail-grid"><section class="run-events"><h3>阶段事件</h3>{events.length ? <ol class="task-events task-timeline run-timeline">{events.map((event, index) => <li key={`${event.cursor ?? index}-${event.stage || ''}`}><div class="task-event-heading"><strong>{
         stageNames[event.stage || ''] || event.stage || '阶段'}</strong><time class="task-event-time">{date(event.at || event.timestamp || event.created_at || event.time)}</time></div><span>{event.message || (event.error ? friendly({ error: event.error }
         ) : '阶段状态已更新')}</span>{event.count != null && <small>已处理 {event.count}{event.total != null ? ` / ${event.total}` : ''}</small>}</li>)}</ol> : <p class="muted">尚无结构化阶段事件。原始上游日志不在浏览器显示。</p>}
-      {(data.result != null || run.result != null) && <><h3>执行报告</h3><ReportViewer value={data.result ?? run.result} /></>}
+      </section>
+      {(data.result != null || run.result != null) && <details class="run-report" open><summary>执行报告</summary><ReportViewer value={data.result ?? run.result} /></details>}
+      </div>
       {run.error && <InlineNotice tone="error" message={friendly({ error: run.error })} />}
     </>}
     {message && <InlineNotice message={message} tone={run ? 'error' : undefined} />}

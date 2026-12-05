@@ -5,6 +5,7 @@ from pathlib import Path
 import secrets
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -16,13 +17,14 @@ def nav_click(page, selector):
     page.locator(selector).click()
 
 ROOT=Path(__file__).resolve().parents[1]
-OUT=ROOT/'evidence'/'ui';OUT.mkdir(parents=True,exist_ok=True)
+RUNTIME=os.environ.get('VOD_RUNTIME_PYTHON') or sys.executable
+OUT=Path(os.environ.get('VOD_UI_EVIDENCE',ROOT/'evidence'/'ui'));OUT.mkdir(parents=True,exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='quark-unified-browser-') as directory:
     token=secrets.token_urlsafe(24)
     env={k:v for k,v in os.environ.items() if not k.startswith(('VOD_','QUARK_','OPENLIST_','JELLYFIN','TMDB','AI_','SELFHEAL','HOMETHEATER'))}
     env.update(VOD_BASE_DIR=directory,VOD_ADMIN_TOKEN=token,PYTHONPATH=str(ROOT/'app'),PYTHONDONTWRITEBYTECODE='1',VOD_JELLYFIN_ENABLED='0',SELFHEAL_ENABLED='0',AI_PARSE_ENABLED='0',VOD_PREFETCH_ENABLED='0')
     with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
-    process=subprocess.Popen([str(ROOT/'.venv/bin/python'),'-m','uvicorn','main:app','--host','127.0.0.1','--port',str(port),'--no-access-log'],env=env,cwd=ROOT,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True)
+    process=subprocess.Popen([RUNTIME,'-m','uvicorn','main:app','--host','127.0.0.1','--port',str(port),'--no-access-log'],env=env,cwd=ROOT,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True)
     origin=f'http://127.0.0.1:{port}'
     try:
         for _ in range(80):
@@ -37,21 +39,33 @@ with tempfile.TemporaryDirectory(prefix='quark-unified-browser-') as directory:
             for width in (1440,390):
                 page=browser.new_page(viewport={'width':width,'height':1000 if width>500 else 844});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
                 page.goto(origin+'/admin');page.locator('#token').fill(token);page.locator('#connect button').click();page.locator('#workspace').wait_for(state='visible')
-                nav_click(page,'[data-group=tasks]');page.locator('#automationSettingsDisclosure > summary').click();expect(page.locator('#automationFields')).to_be_enabled()
+                nav_click(page,'[data-group=tasks]')
+                settings=page.locator('#automationSettingsDisclosure')
+                if settings.get_attribute('open') is None:
+                    settings.locator(':scope > summary').click()
+                expect(page.locator('#automationFields')).to_be_enabled()
+                expect(page.locator('#automationJobs [data-job]')).to_have_count(9)
                 assert page.locator('#automationJobs [data-job]').count()==9
                 assert not page.locator('#schedulerEnabled').is_checked()
                 assert not page.locator('#automationAiEnabled').is_checked()
                 assert page.locator('#automationJobs [data-field=enabled]:checked').count()==(1 if width==390 else 0)
                 if width==1440:
-                    job=page.locator('[data-job=ai_night_worker]');job.locator('[data-field=enabled]').check();page.locator('#automationPrimary').fill('local-config-fixture');page.locator('#automationSave').click();page.locator('#automationMessage').filter(has_text='已保存').wait_for()
+                    if settings.get_attribute('open') is None:
+                        settings.locator(':scope > summary').click()
+                    job=page.locator('[data-job=ai_night_worker]');job.locator('.job-edit > summary').click(force=True);job.locator('[data-field=enabled]').check()
+                    page.locator('#automationAiDisclosure > summary').click();page.locator('#automationPrimary').fill('local-config-fixture');page.locator('#automationSave').click();page.locator('#automationMessage').filter(has_text='已保存').wait_for()
                     job.get_by_role('button',name='预演检查').click();page.locator('#runDetail').wait_for()
-                    child=subprocess.run([str(ROOT/'.venv/bin/python'),'-c','from quark_vod.automation_runner import cli_main; raise SystemExit(cli_main(["worker","--once"]))'],env=env,cwd=ROOT,text=True,capture_output=True,timeout=20)
+                    child=subprocess.run([RUNTIME,'-c','from quark_vod.automation_runner import cli_main; raise SystemExit(cli_main(["worker","--once"]))'],env=env,cwd=ROOT,text=True,capture_output=True,timeout=20)
                     assert child.returncode==0,child.stderr
                     page.locator('#automationRefreshRuns').click();page.locator('#automationRuns').filter(has_text='演练完成').wait_for()
                 page.screenshot(path=str(OUT/f'actual-automation-{width}.png'),full_page=True)
-                nav_click(page,'[data-group=cinema]');page.locator('#cinemaMessage').filter(has_text='选择作品').wait_for()
+                nav_click(page,'[data-group=cinema]');page.locator('#cinemaLibraryTable').wait_for(state='visible')
+                expect(page.locator('#cinemaLibraryTable')).to_contain_text('暂无已存作品')
                 assert '暂无已存作品' in page.locator('#cinemaGroups').inner_text()
-                assert 'TMDB' in page.locator('#cinemaGroups').inner_text()
+                assert page.locator('#cinemaLibraryTable .cinema-item').count()==0
+                expect(page.locator('#cinemaGroups')).to_contain_text('片目信息服务尚未连接')
+                page.locator('#cinemaTab-trending').click()
+                expect(page.locator('#cinemaLibraryTable')).to_contain_text('片目信息服务尚未连接')
                 page.screenshot(path=str(OUT/f'actual-cinema-empty-{width}.png'),full_page=True)
                 assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
                 assert not errors,errors

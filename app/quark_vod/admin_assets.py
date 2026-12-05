@@ -12,7 +12,7 @@ _ASSET_NAME = re.compile(r"admin-(?:[a-z0-9]+-)*[0-9a-f]{12}\.(?:js|css)\Z")
 MAX_MANIFEST_BYTES = 16384
 ADMIN_CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; "
-    "img-src 'self' https://image.tmdb.org data:; media-src 'self'; "
+    "img-src 'self' data: https://image.tmdb.org; media-src 'self'; "
     "connect-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'self'; "
     "form-action 'self'"
 )

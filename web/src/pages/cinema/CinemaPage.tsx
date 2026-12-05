@@ -8,32 +8,22 @@ import { useCinema, terminal } from './useCinema';
 import { PlaybackStatus } from './PlaybackStatus';
 import type { CinemaItem, RawPanItem, Source } from './types';
 export { safeCinemaPlayUrl } from './useCinema';
-function DetailPoster({
-    item,
-    titleFallback
-  }
-  : {
-    item: CinemaItem | null;
-    titleFallback?: string
-  }) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-      setFailed(false);
-    }, [item?.id, item?.poster]);
+function PosterArtwork({ item, titleFallback }: { item: CinemaItem | null; titleFallback?: string }) {
+  const [failedPoster, setFailedPoster] = useState<string | null>(null);
   const title = item?.title || titleFallback || '作品';
-  const usable = !failed && item?.poster && /^https:\/\/image\.tmdb\.org\//.test(item.poster);
-  return <figure id="cinemaPoster" class="cinema-poster-frame">
-    {usable ? <img src={
-      item.poster
-    }
-    alt={title} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={
-      () => setFailed(true)
-    }
-    /> : <span class="cinema-poster-placeholder">
-      <strong>{title.slice(0, 1)}</strong>
-      <small>暂无海报</small>
-    </span>}
-  </figure>;
+  const poster = /^https:\/\/image\.tmdb\.org\/t\/p\/(?:w\d+|original)\/[A-Za-z0-9_-]+\.(?:jpe?g|png|webp|svg)$/.test(item?.poster || '')
+    ? item?.poster : undefined;
+  let palette = item?.id || 0;
+  for (const letter of title) palette = (palette * 31 + letter.codePointAt(0)!) >>> 0;
+  return <span class={`cinema-artwork cinema-cover-${palette % 6}`}>
+    {poster && failedPoster !== poster ? <img src={poster} alt={title} loading="lazy" decoding="async"
+      referrerPolicy="no-referrer" onError={() => setFailedPoster(poster)} />
+      : <span class="cinema-cover-type cinema-poster-placeholder" aria-hidden="true">
+        <small>{item?.media_type === 'tv' ? '剧集' : '电影'}</small>
+        <strong class="cinema-cover-letter">{Array.from(title)[0]}</strong>
+        <span class="cinema-cover-title">{title}</span>
+      </span>}
+  </span>;
 }
 export default function CinemaPage() {
   const cinema = useCinema();
@@ -50,6 +40,8 @@ export default function CinemaPage() {
   const blocked = actionBusy || taskBusy;
   const unavailable = !work || catalogueBusy || work.media_type === 'tv' && !work.episode;
   const version = generation.current;
+  const [showSearch, setShowSearch] = useState(false);
+  useEffect(() => { setShowSearch(searchResults !== null || rawPan !== null); }, [searchResults, rawPan]);
   function renderSourcesTable(rows: Source[],
     insideFile = false,
     tableId?: string) {
@@ -58,22 +50,20 @@ export default function CinemaPage() {
       empty={insideFile ? '没有匹配当前作品和季集的文件。' : '当前搜索范围尚未确认有源。'}
       columns={[
         {
-          key: 'name',
-          label: '资源名称',
-          render: row => <>
-            <strong>{row.name}</strong>
+          key: 'name', label: '资源名称',
+          render: row => <div class="source-identity">
+            <div class="source-tags">
+              {row.quality?.level && row.quality.level !== 'unknown' && <span class="chip quality-chip">{row.quality.level.toUpperCase()}</span>}
+              {(row.sources || []).map(name => <span key={name} class="chip source-node">{name}</span>)}
+              {row.reuse_saved && <span class="chip done">已保存</span>}
+            </div>
+            <strong title={row.name}>{row.name}</strong>
             {row.ai_reason && <small class="muted">AI: {row.ai_reason}</small>}
-          </>
+          </div>
         },
         {
-          key: 'quality',
-          label: '画质',
-          render: row => row.quality?.level ? <span class="chip">{row.quality.level}</span> : '—'
-        },
-        {
-          key: 'size',
-          label: '大小',
-          render: row => row.size ? `${number(row.size / 1073741824, 2)} GiB` : '—'
+          key: 'size', label: '大小',
+          render: row => row.size ? `${number(row.size / 1073741824, 2)} GiB` : '未报告'
         },
         {
           key: 'inspection',
@@ -95,83 +85,59 @@ export default function CinemaPage() {
           key: 'actions',
           label: '操作',
           render: row => {
+            const shareHref = safePublicUrl(row.share_url);
             const inspectedWithoutMatch = !insideFile && sourceInspection?.source.token === row.token
               && sourceInspection.state === 'missing';
             return <div class="row-actions">
-            <button type="button" class="button button-primary" disabled={blocked || sourceBusy || inspectedWithoutMatch}
+            <button type="button" class="button-secondary source-play" disabled={blocked || sourceBusy || inspectedWithoutMatch}
               title={inspectedWithoutMatch ? '分享内没有找到符合当前作品和季集的文件' : undefined}
               onClick={() => void start(row, version)}>
-              <Icon name="play" />{row.reuse_saved ? '播放已存文件' : '立即点播'}
+              <Icon name="play" />{row.reuse_saved ? '播放已存文件' : '点播此源'}
             </button>
-            {!row.reuse_saved && !insideFile && <button type="button" class="button-secondary"
-              disabled={sourceBusy || blocked} onClick={() => void expand(row, version)}>检查包内文件</button>}
-            {!row.reuse_saved && <button type="button" class="button-secondary"
-              disabled={blocked || sourceBusy} onClick={() => setReplacement(row)}>换用此源</button>}
+            {!row.reuse_saved && !insideFile && <button type="button" class="button-ghost"
+              disabled={sourceBusy || blocked} onClick={() => void expand(row, version)} aria-label="检查包内文件">查包内</button>}
+            {!row.reuse_saved && <details class="source-more"><summary aria-label="更多操作">更多</summary>
+              {shareHref && <button type="button" class="button-ghost"
+                onClick={() => void copyShare(shareHref)}><Icon name="copy" />复制链接</button>}
+              <button type="button" class="button-ghost" disabled={blocked || sourceBusy}
+                onClick={() => setReplacement(row)}>换用此源</button>
+            </details>}
           </div>;
           }
         }
       ]} />;
   }
-  function renderWorksTable(items: CinemaItem[],
-    statusLabel: string,
-    statusTone: string,
-    emptyText: string,
-    tableId: string) {
-    return <ResponsiveTable<CinemaItem> id={tableId} rows={items}
-      rowKey={item => `${item.media_type}-${item.id}`}
-      rowClass={item => `cinema-work-record${item.next_air_date ? '' : ' cinema-no-update'}`}
-      empty={emptyText}
-      columns={[
-        {
-          key: 'title',
-          label: '片名',
-          render: item => <button type="button" class="cinema-item" data-id={String(item.id)}
-            onClick={() => choose(item)}>
-            <span class="cinema-item-title">{item.title}</span>
-            {item.overview && <small class="cinema-item-overview muted">{item.overview}</small>}
+  function renderWorksGrid(items: CinemaItem[], emptyText: string, gridId: string) {
+    return <div id={gridId} class="cinema-poster-grid" role="list" aria-label={gridId === 'cinemaSearchTable' ? '作品搜索结果' : '影院作品'}>
+      {items.map(item => {
+        const saved = (discovery?.saved || []).some(entry => entry.id === item.id && entry.media_type === item.media_type);
+        const rating = typeof item.rating === 'number' && item.rating > 0 ? item.rating.toFixed(1) : '';
+        return <article class="cinema-poster-card" role="listitem" key={`${item.media_type}-${item.id}`}>
+          <button type="button" class="cinema-item" data-id={String(item.id)} aria-label={item.title}
+            title={item.title} onClick={() => choose(item)}>
+            <span class="cinema-poster-visual">
+              <PosterArtwork item={item} />
+              {rating && <span class="cinema-poster-rating"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="m12 3 2.8 5.7 6.3.9-4.55 4.43 1.07 6.27L12 17.34l-5.62 2.96 1.07-6.27L2.9 9.6l6.3-.9L12 3Z" />
+              </svg>{rating}</span>}
+              {saved && <span class="cinema-poster-saved"><Icon name="check" />已保存</span>}
+            </span>
+            <strong class="cinema-item-title">{item.title}</strong>
+            <span class="cinema-item-meta">{item.year || '年份待确认'} · {item.media_type === 'tv' ? '剧集' : '电影'}</span>
           </button>
-        },
-        {
-          key: 'type',
-          label: '类型',
-          render: item => <span class={'chip ' + (item.media_type === 'tv' ? 'watching' : 'done')}>
-            <Icon name={item.media_type === 'tv' ? 'tv' : 'film'} />
-            {item.media_type === 'tv' ? '剧集' : '电影'}
-          </span>
-        },
-        {
-          key: 'year',
-          label: '年份',
-          render: item => item.year || '—'
-        },
-        {
-          key: 'updated',
-          label: '更新日期',
-          render: item => item.next_air_date || '—'
-        },
-        {
-          key: 'status',
-          label: '状态',
-          render: () => <span class={'chip ' + statusTone}>{statusLabel}</span>
-        },
-        {
-          key: 'actions',
-          label: '操作',
-          render: item => <button type="button" class="button-secondary cinema-row-action"
-            aria-label="查看详情" onClick={() => choose(item)}>
-            查看<Icon name="chevron" />
-          </button>
-        }
-      ]} />;
+        </article>;
+      })}
+      {!items.length && <div class="cinema-grid-empty" role="status"><Icon name="film" /><p>{emptyText}</p></div>}
+    </div>;
   }
-  const discoveryTabs = discovery ? [
-    { key: 'saved' as const, label: '已保存', items: discovery.saved || [], tone: 'done', status: '已保存', empty: '暂无已存作品，先搜索一部想看的电影。' },
-    { key: 'watching' as const, label: '正在追更', items: discovery.watching || [], tone: 'watching', status: '追更中', empty: '订阅剧集后，在这里查看追更作品。' },
-    { key: 'trending' as const, label: '热门影视', items: discovery.trending || [], tone: 'available', status: '热门', empty: discovery.trending_error || '暂无热门片目。' },
-  ] : [];
+  const discoveryTabs = [
+    { key: 'trending' as const, label: '热门发现', items: discovery?.trending || [], empty: discovery?.trending_error || '暂无热门片目，可搜索一部想看的作品。' },
+    { key: 'watching' as const, label: '正在追更', items: discovery?.watching || [], empty: '订阅剧集后，在这里查看追更作品。' },
+    { key: 'saved' as const, label: '已保存片库', items: discovery?.saved || [], empty: '暂无已存作品，先搜索一部想看的电影。' },
+  ];
   const activeLibrary = discoveryTabs.find(tab => tab.key === libraryTab) || discoveryTabs[0];
   return <div class="stack cinema-page">
-  <div hidden={Boolean(work)}><PageHeading title="查找作品"
+  <div hidden={Boolean(work)}><PageHeading title="影院"
   actions={
     <button id="cinemaRefresh" type="button" class="button-secondary" disabled={
       loading
@@ -181,16 +147,17 @@ export default function CinemaPage() {
     }
     ><Icon name="refresh" />刷新片库</button>
   }
-  >找到想看的作品，选好季集，准备播放。</PageHeading></div>
+  >发现想看的故事，接着上次的精彩。</PageHeading></div>
   {
     !work && <form id="cinemaSearch" class="toolbar cinema-search" onSubmit={
       search
     }
     >
-    <label class="field">电影或剧集名称<input id="cinemaKeyword" type="search" required maxLength={
+    <label class="field cinema-search-field"><span class="screen-reader-only">电影或剧集名称</span><Icon name="search" />
+    <input id="cinemaKeyword" type="search" required maxLength={
       100
     }
-    placeholder="输入完整片名或原名（按 / 快速聚焦）" autoComplete="off" value={
+    placeholder="搜索电影、剧集或原名" autoComplete="off" value={
       keyword
     }
     onInput={
@@ -201,15 +168,15 @@ export default function CinemaPage() {
     <button class="button button-primary" disabled={
       loading
     }
-     aria-busy={loading}><Icon name={loading ? 'refresh' : 'search'} class={loading ? 'is-spinning' : undefined} />{loading ? '正在查找…' : '查找作品'}</button>
-    <button id="cinemaSmartSearch" type="button" class="button-secondary" disabled={
+     aria-busy={loading}><Icon name={loading ? 'refresh' : 'search'} class={loading ? 'is-spinning' : undefined} />{loading ? '正在查找…' : '搜索'}</button>
+    <button id="cinemaSmartSearch" type="button" class="button-ghost" disabled={
       loading || !keyword.trim()
     }
     onClick={
       () => void runCinemaSearch(true)
     }
     >AI 扩搜</button>
-    <button id="cinemaRawSearch" type="button" class="button-secondary" disabled={
+    <button id="cinemaRawSearch" type="button" class="button-ghost" disabled={
       loading || !keyword.trim()
     }
     onClick={
@@ -219,7 +186,7 @@ export default function CinemaPage() {
     </form>
   }
   <LocalNotice id="cinemaMessage" value={
-    work && notice.tone !== 'error' ? { text: '' } : notice
+    work && notice.tone !== 'error' || notice.text === '选择作品，或输入片名开始查找。' ? { text: '' } : notice
   }
   />
   {
@@ -267,9 +234,18 @@ export default function CinemaPage() {
     <div id="cinemaGroups" aria-busy={
       loading
     }
-    >{loading && <div class="cinema-loading" role="status"><span class="loading-line" /><span class="loading-line" />
+    >
+    <div id="cinemaLibraryTabs" class="cinema-library-tabs" role="tablist" aria-label="片库分类">
+      {discoveryTabs.map(tab => <button key={tab.key} id={`cinemaTab-${tab.key}`} type="button" role="tab"
+        aria-selected={!showSearch && libraryTab === tab.key} onClick={() => { setLibraryTab(tab.key); setShowSearch(false); }}>
+        {tab.label}<span class="cinema-tab-count">{tab.items.length}</span>
+      </button>)}
+      <button id="cinemaTab-search" type="button" role="tab" aria-selected={showSearch}
+        onClick={() => setShowSearch(true)}>搜索结果<span class="cinema-tab-count">{rawPan?.items.length ?? searchResults?.length ?? 0}</span></button>
+    </div>
+    {loading && <div class="cinema-loading" role="status"><span class="loading-line" /><span class="loading-line" />
       <span class="loading-line" /><span class="muted">正在读取片目…</span></div>}{
-      rawPan !== null ? <section id="cinemaRawResults" class="section stack">
+      showSearch && rawPan !== null ? <section id="cinemaRawResults" class="section stack cinema-library-section">
         <h2>网盘直搜结果（{rawPan.items.length} 条）</h2>
         <ResponsiveTable<RawPanItem> id="cinemaRawTable" rows={rawPan.items}
           rowKey={entry => entry.share_url + entry.name}
@@ -310,20 +286,15 @@ export default function CinemaPage() {
               }
             }
           ]} />
-      </section> : searchResults !== null ? <section class="section stack">
+      </section> : showSearch ? <section class="section stack cinema-library-section">
         <div class="section-head">
-          <h2>搜索结果（{searchResults.length}）</h2>
+          <h2>搜索结果{searchResults !== null ? `（${searchResults.length}）` : ''}</h2>
         </div>
-        {renderWorksTable(searchResults, '搜索结果', 'running',
-          '没有匹配的作品，可尝试「AI 扩搜」或点击「直搜网盘」跳过片目匹配直接搜源。', 'cinemaSearchTable')}
-      </section> : activeLibrary && <section class="section stack">
-        <div id="cinemaLibraryTabs" class="cinema-library-tabs" role="tablist" aria-label="片库分类">
-          {discoveryTabs.map(tab => <button key={tab.key} id={`cinemaTab-${tab.key}`} type="button" role="tab"
-            aria-selected={libraryTab === tab.key} onClick={() => setLibraryTab(tab.key)}>
-            {tab.label} {tab.items.length}
-          </button>)}
-        </div>
-        {renderWorksTable(activeLibrary.items, activeLibrary.status, activeLibrary.tone, activeLibrary.empty, 'cinemaLibraryTable')}
+        {renderWorksGrid(searchResults || [], searchResults !== null
+          ? '没有匹配的作品，可尝试「AI 扩搜」或「直搜网盘」。'
+          : '输入片名，找到下一部想看的作品。', 'cinemaSearchTable')}
+      </section> : activeLibrary && <section class="section stack cinema-library-section" aria-label={activeLibrary.label}>
+        {renderWorksGrid(activeLibrary.items, activeLibrary.empty, 'cinemaLibraryTable')}
         {discovery?.trending_error && libraryTab !== 'trending' && <p class="muted cinema-trending-hint">{discovery.trending_error}</p>}
       </section>
     }
@@ -336,25 +307,49 @@ export default function CinemaPage() {
         <Icon name="back" />返回片库</button>
       <span class="cinema-breadcrumb muted">片库 / <strong id="cinemaCurrentTitle">{selectedItem?.title || '作品详情'}</strong></span>
     </div>
-    <section class="section cinema-detail-hero">
-      <div class="cinema-detail-header">
-        <DetailPoster item={selectedItem} titleFallback={catalogue?.item.title} />
-        <div class="cinema-detail-summary">
-          <div class="cinema-work-kind muted">{scopeWork.media_type === 'tv' ? '剧集' : '电影'} · {selectedItem?.year || '年份待确认'}</div>
-          <h2 id="cinemaTitle">{selectedItem?.title || '正在读取作品…'}</h2>
-          <div id="cinemaMeta" class="cinema-meta">
-            <span>{scopeWork.media_type === 'tv' ? `第 ${scopeWork.season || '—'} 季 · 第 ${scopeWork.episode || '—'} 集` : '全片'}</span>
-            <span>{variant || '标准版本'}</span>
-          </div>
-          <p id="cinemaOverview" class="muted">{selectedItem?.overview || '暂无作品简介。'}</p>
-        </div>
-      </div>
-    </section>
     <div class="cinema-workspace">
       <section class="section stack cinema-selection" aria-busy={catalogueBusy}>
+      <div class="cinema-detail-hero">
+      <div class="cinema-detail-header">
+        <figure id="cinemaPoster" class="cinema-poster-frame">
+          <PosterArtwork item={selectedItem} titleFallback={catalogue?.item.title} />
+        </figure>
+        <div class="cinema-detail-summary">
+
+          <h2 id="cinemaTitle">{selectedItem?.title || '正在读取作品…'}</h2>
+          <div id="cinemaMeta" class="cinema-meta">
+            <span class="chip">{scopeWork.media_type === 'tv' ? '剧集' : '电影'}</span>
+            <span class="chip">{selectedItem?.year || '年份待确认'}</span>
+            <span class="chip">{scopeWork.media_type === 'tv' ? `第 ${scopeWork.season || '—'} 季 · 第 ${scopeWork.episode || '—'} 集` : '全片'}</span>
+            <span class="chip">{variant || '标准版本'}</span>
+          </div>
+          <p id="cinemaOverview" class="muted">{selectedItem?.overview || '暂无作品简介。'}</p>
+        <div class="cinema-primary-action">
+          <button id="cinemaSmart" type="button" class={job?.data && ['ready', 'preserved'].includes(job.data.state) ? 'button-secondary' : 'button button-primary'}
+            disabled={unavailable || blocked} aria-busy={activity?.kind === 'smart'} onClick={() => void smartPlay()}>
+            <Icon name={activity?.kind === 'smart' ? 'refresh' : 'play'} class={activity?.kind === 'smart' ? 'is-spinning' : undefined} />
+            {activity?.kind === 'smart' ? activity.phase === 'searching' ? '正在检索片源…' : '正在提交任务…'
+              : taskBusy ? '正在准备播放…' : '一键智能点播'}
+          </button>
+          <p class="muted">自动选择首个候选，核对目标文件并准备播放入口。完成后选择播放器。</p>
+        </div>
+        <div class="toolbar cinema-secondary-actions">
+          <button id="cinemaSourcesButton" type="button" class="button-secondary" disabled={unavailable || blocked}
+            aria-busy={activity?.kind === 'sources'} onClick={() => void findSources()}>
+            <Icon name="search" />{activity?.kind === 'sources' ? '正在查找…' : '手动查源'}</button>
+          <button id="cinemaSubscribe" type="button" class="button-ghost" hidden={scopeWork.media_type !== 'tv'}
+            disabled={unavailable || blocked} aria-busy={activity?.kind === 'subscribe'} onClick={() => void subscribe()}>
+            {activity?.kind === 'subscribe' ? '正在订阅…' : '加入追更'}</button>
+          <button id="cinemaMaintain" type="button" class="button-ghost"
+            onClick={() => void maintainWork(selectedItem?.title || '')}>增强维护</button>
+        </div>
+
+        </div>
+      </div>
+    </div>
         <div class="section-head"><h2>选择季集</h2><span class="muted">{catalogueBusy ? '正在读取季集…' : '仅处理当前选定的文件'}</span></div>
         <div class="toolbar cinema-scope">
-          <label id="cinemaSeasonLabel" class="field" hidden={scopeWork.media_type !== 'tv'}>季
+          <label id="cinemaSeasonLabel" class="field" hidden={scopeWork.media_type !== 'tv'}>选择季
             <select id="cinemaSeason" disabled={catalogueBusy} value={String(scopeWork.season ?? '')}
               onChange={event => void loadCatalogue({ ...scopeWork, season: Number(event.currentTarget.value) })}>
               {(catalogue?.seasons || []).map(season => <option key={season.number} value={String(season.number)}>
@@ -371,26 +366,8 @@ export default function CinemaPage() {
           {(catalogueBusy ? [] : catalogue?.episodes || []).map(episode => <button key={episode.number} type="button"
             disabled={!episode.aired || catalogueBusy} aria-pressed={episode.number === scopeWork.episode}
             aria-label={`第 ${episode.number} 集 ${episode.name || ''}${episode.aired ? '' : ' 尚未播出'}`}
+            class={episode.number === scopeWork.episode && sources.some(source => source.reuse_saved) ? 'episode-saved' : ''}
             title={episode.name || `第 ${episode.number} 集`} onClick={() => chooseEpisode(episode)}>{episode.number}</button>)}
-        </div>
-        <div class="cinema-primary-action">
-          <button id="cinemaSmart" type="button" class="button button-primary"
-            disabled={unavailable || blocked} aria-busy={activity?.kind === 'smart'} onClick={() => void smartPlay()}>
-            <Icon name={activity?.kind === 'smart' ? 'refresh' : 'play'} class={activity?.kind === 'smart' ? 'is-spinning' : undefined} />
-            {activity?.kind === 'smart' ? activity.phase === 'searching' ? '正在检索片源…' : '正在提交任务…'
-              : taskBusy ? '正在准备播放…' : '智能择源并点播'}
-          </button>
-          <p class="muted">自动选择首个候选，核对目标文件并准备播放入口。完成后选择播放器。</p>
-        </div>
-        <div class="toolbar cinema-secondary-actions">
-          <button id="cinemaSourcesButton" type="button" class="button-secondary" disabled={unavailable || blocked}
-            aria-busy={activity?.kind === 'sources'} onClick={() => void findSources()}>
-            <Icon name="search" />{activity?.kind === 'sources' ? '正在查找…' : '查找片源'}</button>
-          <button id="cinemaSubscribe" type="button" class="button-secondary" hidden={scopeWork.media_type !== 'tv'}
-            disabled={unavailable || blocked} aria-busy={activity?.kind === 'subscribe'} onClick={() => void subscribe()}>
-            {activity?.kind === 'subscribe' ? '正在订阅…' : '订阅本季追更'}</button>
-          <button id="cinemaMaintain" type="button" class="button-secondary"
-            onClick={() => void maintainWork(selectedItem?.title || '')}>维护此作品</button>
         </div>
         <LocalNotice id="cinemaSourceMessage" value={sourceNotice} />
       </section>

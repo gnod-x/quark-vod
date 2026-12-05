@@ -177,7 +177,7 @@ export default function OverviewPage() {
   const percent = total > 0 ? Math.min(100,
     Math.max(0,
       used / total * 100)) : 0;
-  return <div class="stack">
+  return <div class="stack overview-page">
   <PageHeading title="运行与空间" actions={
     <button id="refreshOverview" disabled={
       busy
@@ -200,6 +200,31 @@ export default function OverviewPage() {
     notice
   }
   />
+  <dl id="metrics" class="metrics-strip metrics-grid">{
+    [['已保存',
+        data.stats?.done || 0],
+      ['播放访问会话',
+        data.stats?.playback_access_sessions ?? data.stats?.plays ?? 0],
+      ['失败记录',
+        data.stats?.failed || 0],
+      ['STRM 登记',
+        data.strm_summary?.registered || 0]].map(([label,
+          value]) => <div key={
+        String(label)
+      }
+      >
+      <dt>{
+        label
+      }
+      </dt>
+      <dd>{
+        number(Number(value),
+          0)
+      }
+      </dd>
+      </div>)
+  }
+  </dl>
   <section id="overviewCapabilities" class="service-status-band" aria-label="服务能力状态">
   <ObiStrip items={
     [
@@ -228,31 +253,6 @@ export default function OverviewPage() {
   }
   >前往账号与诊断</button>
   </section>
-  <dl id="metrics" class="metrics-grid">{
-    [['已保存',
-        data.stats?.done || 0],
-      ['播放访问会话',
-        data.stats?.playback_access_sessions ?? data.stats?.plays ?? 0],
-      ['失败记录',
-        data.stats?.failed || 0],
-      ['STRM 登记',
-        data.strm_summary?.registered || 0]].map(([label,
-          value]) => <div key={
-        String(label)
-      }
-      >
-      <dt>{
-        label
-      }
-      </dt>
-      <dd>{
-        number(Number(value),
-          0)
-      }
-      </dd>
-      </div>)
-  }
-  </dl>
   <p class="muted">播放访问是入口会话计数，不代表完整观看。当前活跃保存 {
     number(data.strm_summary?.active_done || 0,
       0)
@@ -261,52 +261,8 @@ export default function OverviewPage() {
     date(data.server_time)
   }
   </p>
-  <section class="section">
-  <h2>锁源巡检</h2>
-  <dl id="overviewAudit" class="audit-summary-list">{
-    Object.entries(data.audit_summary || {
-      }).map(([key,
-          count]) => <div key={
-        key
-      }
-      >
-      <dt>{
-        state(key)
-      }
-      </dt>
-      <dd>{
-        number(count,
-          0)
-      }
-      </dd>
-      </div>)
-  }
-  {
-    !Object.keys(data.audit_summary || {
-      }).length && <p class="muted">尚无锁源巡检记录。</p>
-  }
-  </dl>
-  </section>
-  <div id="overviewActivity" class="split">
-  <section class="section">
-  <h2>最近转存</h2>
-  <ActivityList items={
-    data.recent_transfers || []
-  }
-  play={
-    false
-  }
-  />
-  </section>
-  <section class="section">
-  <h2>最近播放访问</h2>
-  <ActivityList items={
-    data.recent_plays || []
-  }
-  play />
-  </section>
-  </div>
-  <section class="section">
+  <div class="overview-grid">
+  <section class="section overview-storage">
   <div class="page-heading">
   <div>
   <h2>存储水位</h2>
@@ -429,5 +385,52 @@ export default function OverviewPage() {
     </div>
   }
   </section>
+  <section class="section overview-audit">
+  <h2>锁源巡检</h2>
+  <dl id="overviewAudit" class="audit-summary-list">{
+    Object.entries(data.audit_summary || {
+      }).map(([key,
+          count]) => <div key={
+        key
+      }
+      >
+      <dt>{
+        state(key)
+      }
+      </dt>
+      <dd>{
+        number(count,
+          0)
+      }
+      </dd>
+      </div>)
+  }
+  {
+    !Object.keys(data.audit_summary || {
+      }).length && <p class="muted">尚无锁源巡检记录。</p>
+  }
+  </dl>
+  </section>
+  </div>
+  <div id="overviewActivity" class="split">
+  <section class="section">
+  <div class="section-head"><h2>最近转存</h2><button type="button" class="button-ghost" onClick={() => void navigate('#transfers')}>查看全部</button></div>
+  <ActivityList items={
+    data.recent_transfers || []
+  }
+  play={
+    false
+  }
+  />
+  </section>
+  <section class="section">
+  <div class="section-head"><h2>最近播放访问</h2><span class="muted">入口会话</span></div>
+  <ActivityList items={
+    data.recent_plays || []
+  }
+  play />
+  </section>
+  </div>
+
   </div>;
 }

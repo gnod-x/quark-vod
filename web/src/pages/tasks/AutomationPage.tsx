@@ -24,7 +24,7 @@ export default function AutomationPage({ runId }: { runId?: string }) {
   const [loadingRuns, setLoadingRuns] = useState(false);
   const [message, setMessage] = useState('正在读取任务与模型配置…');
   const [failed, setFailed] = useState(false);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
   const active = useRef(true);
   const latestRuns = useRef<Run[]>([]);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>();
@@ -79,6 +79,7 @@ export default function AutomationPage({ runId }: { runId?: string }) {
     if (!draft || busy) return;
     const invalidJob = jobs.find(job => job.id !== 'auto_sync' && draft.tasks[job.id] && !validSchedules(draft.tasks[job.id].schedules.map(value => value.trim()).filter(Boolean)));
 if (invalidJob) { setOpen(true); if (settingsDisclosure.current) settingsDisclosure.current.open = true; const input = form.current?.querySelector<HTMLTextAreaElement>(`[data-job="${invalidJob.id}"] [data-field="schedules"]`);
+      if (input?.closest('details')) input.closest('details')!.open = true;
       input?.setCustomValidity('请填写有效五段 cron（分 时 日 月 星期）。'); input?.focus(); input?.reportValidity(); setMessage('请修正 ' + invalidJob.label + ' 的时间表，输入已保留。'); setFailed(true); return; }
     setBusy(true); setFailed(false);
     const tasks = Object.fromEntries(Object.entries(draft.tasks).map(([id, task]) => [id, { ...task, enabled: id === 'auto_sync' ? false : task.enabled, schedules: task.schedules.map(value => value.trim()).filter(Boolean) }]));
@@ -106,6 +107,10 @@ if (!dry && !await confirmDialog({ title: '单次运行“' + job.label + '”�
   const worker = runs?.worker;
   const workerNames: Record<string, string> = { running: '运行中', idle: '等待任务', stopped: '已停止', starting: '正在启动', not_started: '尚未启动' };
   const stale = worker?.updated_at && Date.now() - Date.parse(worker.updated_at) > 15000;
+  const runList = runs?.runs || [];
+  const activeCount = runList.filter(activeRun).length;
+  const readyCount = runList.filter(run => ['complete', 'partial', 'dry_run'].includes(run.status)).length;
+  const attentionCount = runList.filter(run => ['failed', 'timeout', 'timed_out', 'interrupted', 'unknown'].includes(run.status)).length;
   const columns = [
     { key: 'task', label: '任务', render: (run: Run) => <><strong>{run.operation_title || jobs.find(job => job.id === (run.task || run.job))?.label || runTitle(run)}</strong><small>{run.scope_summary || run.scope_label || '未报告范围'}</small></> },
     { key: 'status', label: '状态', render: (run: Run) => <span class={'chip ' + run.status}>{runStates[run.status] || '结果待确认'}</span> },
@@ -117,33 +122,117 @@ if (!dry && !await confirmDialog({ title: '单次运行“' + job.label + '”�
   return <div class="stack automation-page">
     <div class="page-heading"><div><h1>任务中心</h1><p>查看执行记录与安全取消，单次运行与定时计划分别控制。</p></div><button id="automationReload" type="button" class="button-secondary" disabled={busy} onClick={() => void loadSettings(true)}>重新读取设置</button></div>
     <div id="automationMessage"><InlineNotice message={message} tone={failed ? 'error' : undefined} /></div>
+    <dl class="metrics-strip automation-kpis" aria-label="任务状态总览">
+      <div><dt>运行中</dt><dd>{runs ? activeCount : '—'}</dd><small>{worker?.status ? workerNames[worker.status] || '状态未知' : '工作进程状态待读取'}</small></div>
+      <div><dt>已完成</dt><dd>{runs ? readyCount : '—'}</dd><small>当前记录中的完成与部分完成</small></div>
+      <div class={attentionCount ? 'needs-attention' : ''}><dt>需关注</dt><dd>{runs ? attentionCount : '—'}</dd><small>失败、中断或结果待确认</small></div>
+      <div><dt>调度配置</dt><dd>{draft ? draft.enabled ? '已启用' : '已暂停' : '读取中'}</dd><small>{dirty ? '尚有未保存修改' : draft ? '设置保存状态' : '等待配置读取'}</small></div>
+    </dl>
 <section class="surface section"><div class="section-head"><h2>执行记录</h2><button id="automationRefreshRuns" type="button" class="button-secondary" disabled={loadingRuns} onClick={() => void loadRuns()}>刷新记录</button></div>
       <p id="automationWorker" class="muted">{worker?.status ? `上次上报：${workerNames[worker.status] || '状态未知'} · ${date(worker.updated_at)}${stale ? ' · 上报已过期，当前状态待确认。' : ''}` : '任务进程尚无运行记录。'}{runs?.max_active != null ? ` · 并发预算 ${runs.max_active}` : ''}</p>
       <ResponsiveTable id="automationRuns" columns={columns} rows={runs?.runs || []} rowKey={run => run.id || run.run_id || ''} loading={!runs && loadingRuns} empty="尚无执行记录。作品维护或计划任务运行后可在这里查看进度与报告。" /></section>
     {runId && <RunDetailCard key={runId} runId={runId} />}
-    <details ref={settingsDisclosure} id="automationSettingsDisclosure" class="surface section" open={open} onToggle={event => setOpen(event.currentTarget.open)}><summary>计划与 AI 模型设置{dirty ? ' · 有未保存修改' : ''}</summary><p class="muted">配置在下一次任务启动时冻结。保存不会触发任务；单次运行不会启用计划。</p>
-<form id="automationForm" ref={form} noValidate onSubmit={event => { event.preventDefault(); if (!form.current?.checkValidity()) { setOpen(true); if (settingsDisclosure.current) settingsDisclosure.current.open = true;
-        form.current?.reportValidity(); return; } void save(); }}>
-        <fieldset id="automationFields" class="plain-fieldset" disabled={!draft || busy}>
-<div class="form-grid"><label class="check"><input id="schedulerEnabled" type="checkbox" checked={draft?.enabled || false} onChange={event => update('enabled', event.currentTarget.checked)} />启用定时调度总开关</label><label class="field">
-            时区<input id="schedulerTimezone" required value={draft?.timezone || ''} onInput={event => update('timezone', event.currentTarget.value)} /></label></div>
-          <h3>AI 模型</h3><label class="check"><input id="automationAiEnabled" type="checkbox" checked={draft?.ai.enabled || false} onChange={event => updateAi('enabled', event.currentTarget.checked)} />允许任务使用 AI</label>
-<div class="form-grid"><label class="field">API 地址<input id="automationBaseUrl" type="url" required={draft?.ai.enabled} value={draft?.ai.base_url || ''} onInput={event => updateAi('base_url', event.currentTarget.value)} /></label>
-            <label class="field">主模型 ID<input id="automationPrimary" required={draft?.ai.enabled} value={draft?.ai.primary_model || ''} onInput={event => updateAi('primary_model', event.currentTarget.value)} /></label><label class="field">
-            备用模型（每行一个）<textarea id="automationFallback" value={(draft?.ai.fallback_models || []).join('\n') || ''} onInput={event => updateAi('fallback_models', event.currentTarget.value.split('\n'))} /></label></div>
-<div id="reasoningFields" class="form-grid">{Object.entries(reasoningLabels).map(([key, title]) => <label key={key} class="field">{title} · 思考强度<select id={'reasoning-' + key} value={draft?.ai.reasoning[key] || 'low'} onChange={event => {
-            if (draft) updateAi('reasoning', { ...draft.ai.reasoning, [key]: event.currentTarget.value }); }}>{[['none', '关闭'], ['low', '低'], ['medium', '中'], ['high', '高']].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>)}</div>
-<h3>任务时间表</h3><div id="automationJobs" class="stack">{jobs.map(job => { const settings = draft?.tasks[job.id]; if (!settings) return null; const schedules = settings.schedules.map(value => value.trim()).filter(Boolean);
-            const valid = validSchedules(schedules); return <section key={job.id} class={'automation-job' + (job.id === 'auto_sync' ? ' automation-retired' : '')} data-job={job.id}><div class="automation-job-summary"><strong>{job.label}</strong><span class={
-            'chip ' + (job.id === 'auto_sync' ? 'retired retired-stamp' : settings.enabled ? 'complete' : 'disabled')}>{job.id === 'auto_sync' ? '已退役 · 只读' : settings.enabled ? '计划已启用' : '计划已暂停'}</span><span class={
-            'automation-job-schedule' + (!valid ? ' cell-error' : '')}>{schedules.map(describeCron).join('；') || '尚未设置时间表'}</span></div><p class="muted">{job.description}</p>{job.id === 'auto_sync' ? <p class="muted">保留历史时间表：{
-            settings.schedules.join('；') || '未设置'} · 运行预算 {settings.timeout_seconds} 秒。此任务不能编辑、预演或运行。</p> : <><label class="check"><input type="checkbox" data-field="enabled" checked={settings.enabled} onChange={event => updateJob(job.id, {
-enabled: event.currentTarget.checked })} />允许按计划自动运行</label><div class="form-grid"><label class="field">执行时间（cron，每行一条）<textarea required rows={2} data-field="schedules" ref={
-              element => element?.setCustomValidity(valid ? '' : '请填写有效五段 cron（分 时 日 月 星期）。')} aria-invalid={!valid} value={settings.schedules.join('\n')} onInput={
-            event => scheduleInput(event, job.id)} /></label><label class="field">最长运行时间（秒）<input type="number" required min={10} max={21600} step={1} data-field="timeout" value={settings.timeout_seconds} onInput={event => updateJob(job.id, {
-            timeout_seconds: Number(event.currentTarget.value) })} /></label></div><div class="toolbar"><button type="button" class="button-secondary" data-run="true" disabled={busy || dirty} onClick={() => void runJob(job, true)}>预演检查</button>
-            <button type="button" class="button-secondary" data-run="true" disabled={busy || dirty} onClick={() => void runJob(job, false)}>运行一次</button></div></>}</section>; })}</div>
-          <div class="toolbar"><button id="automationSave" type="submit" class="button" disabled={busy || !dirty}>保存任务与模型设置</button><span id="automationDirty" class="muted">{dirty ? '有未保存的修改；保存后才能运行。' : ''}</span></div>
+    <details ref={settingsDisclosure} id="automationSettingsDisclosure" class="surface section settings-disclosure"
+      open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary>计划与 AI 模型设置{dirty ? ' · 有未保存修改' : ''}</summary>
+      <p class="muted">保存后在下次任务启动时生效。人工单次运行保持原有计划开关。</p>
+      <form id="automationForm" ref={form} noValidate onInvalidCapture={event => {
+        let parent = event.target instanceof HTMLElement ? event.target.parentElement : null;
+        while (parent && parent !== form.current) {
+          if (parent instanceof HTMLDetailsElement) parent.open = true;
+          parent = parent.parentElement;
+        }
+      }} onSubmit={event => {
+        event.preventDefault();
+        if (!form.current?.checkValidity()) {
+          setOpen(true);
+          const invalid = form.current?.querySelector<HTMLElement>(':invalid:not(fieldset)');
+          const disclosure = invalid?.closest('details');
+          if (disclosure) disclosure.open = true;
+          form.current?.reportValidity(); return;
+        }
+        void save();
+      }}>
+        <fieldset id="automationFields" class="plain-fieldset stack" disabled={!draft || busy}>
+          <div class="settings-section scheduler-settings">
+            <div class="settings-intro"><h3>定时调度</h3><p>总开关与每项计划共同决定是否自动运行。</p></div>
+            <div class="form-grid">
+              <label class="check"><input id="schedulerEnabled" type="checkbox" checked={draft?.enabled || false}
+                onChange={event => update('enabled', event.currentTarget.checked)} />启用定时调度</label>
+              <label class="field">时区<input id="schedulerTimezone" required value={draft?.timezone || ''}
+                onInput={event => update('timezone', event.currentTarget.value)} /></label>
+            </div>
+          </div>
+          <div id="automationJobs" class="job-grid">
+            {jobs.map(job => {
+              const settings = draft?.tasks[job.id];
+              if (!settings) return null;
+              const schedules = settings.schedules.map(value => value.trim()).filter(Boolean);
+              const valid = validSchedules(schedules);
+              const retired = job.id === 'auto_sync';
+              return <article key={job.id} class={'automation-job' + (retired ? ' automation-retired' : '')} data-job={job.id}>
+                <div class="automation-job-summary"><h3>{job.label}</h3>
+                  <span class={'chip ' + (retired ? 'retired' : settings.enabled ? 'complete' : 'disabled')}>
+                    {retired ? '已退役 · 只读' : settings.enabled ? '计划已启用' : '计划已暂停'}
+                  </span>
+                </div>
+                <p class={'automation-job-schedule' + (!valid ? ' cell-error' : '')}>
+                  {schedules.map(describeCron).join('；') || '尚未设置时间表'}
+                </p>
+                {retired ? <p class="muted">历史时间表：{settings.schedules.join('；') || '未设置'} · 不可编辑或运行。</p> : <>
+                  <div class="toolbar job-actions">
+                    <button type="button" class="button-secondary" data-run="true" disabled={busy || dirty}
+                      onClick={() => void runJob(job, false)}>运行一次</button>
+                    <button type="button" class="button-ghost" data-run="true" disabled={busy || dirty}
+                      onClick={() => void runJob(job, true)}>预演检查</button>
+                  <details class="job-edit"><summary aria-label="编辑计划与运行预算">编辑</summary>
+                    <p class="muted job-description">{job.description}</p>
+                    <label class="check"><input type="checkbox" data-field="enabled" checked={settings.enabled}
+                      onChange={event => updateJob(job.id, { enabled: event.currentTarget.checked })} />允许按计划自动运行</label>
+                    <div class="form-grid">
+                      <label class="field">执行时间（cron，每行一条）<textarea required rows={2} data-field="schedules"
+                        ref={element => element?.setCustomValidity(valid ? '' : '请填写有效五段 cron（分 时 日 月 星期）。')}
+                        aria-invalid={!valid} value={settings.schedules.join('\n')} onInput={event => scheduleInput(event, job.id)} /></label>
+                      <label class="field">最长运行时间（秒）<input type="number" required min={10} max={21600} step={1}
+                        data-field="timeout" value={settings.timeout_seconds}
+                        onInput={event => updateJob(job.id, { timeout_seconds: Number(event.currentTarget.value) })} /></label>
+                    </div>
+                  </details>
+                  </div>
+                </>}
+              </article>;
+            })}
+          </div>
+          <details id="automationAiDisclosure" class="settings-disclosure">
+            <summary>AI 模型与进阶推理设置</summary>
+            <p class="muted">模型 endpoint、主备模型与各类任务的思考强度。凭据沿用服务端配置。</p>
+            <label class="check"><input id="automationAiEnabled" type="checkbox" checked={draft?.ai.enabled || false}
+              onChange={event => updateAi('enabled', event.currentTarget.checked)} />允许任务使用 AI</label>
+            <div class="form-grid">
+              <label class="field">API 地址<input id="automationBaseUrl" type="url" required={draft?.ai.enabled}
+                value={draft?.ai.base_url || ''} onInput={event => updateAi('base_url', event.currentTarget.value)} /></label>
+              <label class="field">主模型 ID<input id="automationPrimary" required={draft?.ai.enabled}
+                value={draft?.ai.primary_model || ''} onInput={event => updateAi('primary_model', event.currentTarget.value)} /></label>
+              <label class="field field-wide">备用模型（每行一个）<textarea id="automationFallback"
+                value={(draft?.ai.fallback_models || []).join('\n')}
+                onInput={event => updateAi('fallback_models', event.currentTarget.value.split('\n'))} /></label>
+            </div>
+            <div id="reasoningFields" class="form-grid">
+              {Object.entries(reasoningLabels).map(([key, title]) => <label key={key} class="field">{title} · 思考强度
+                <select id={'reasoning-' + key} value={draft?.ai.reasoning[key] || 'low'}
+                  onChange={event => { if (draft) updateAi('reasoning', { ...draft.ai.reasoning, [key]: event.currentTarget.value }); }}>
+                  {[['none', '关闭'], ['low', '低'], ['medium', '中'], ['high', '高']].map(([value, label]) =>
+                    <option key={value} value={value}>{label}</option>)}
+                </select>
+              </label>)}
+            </div>
+          </details>
+          <div class="form-actions save-bar">
+            <button id="automationSave" type="submit" class="button-primary" disabled={busy || !dirty}>保存任务与模型设置</button>
+            <span id="automationDirty" class={dirty ? 'dirty-indicator' : 'muted'} role="status">
+              {dirty ? '有未保存的修改；保存后才能运行。' : '当前配置已同步'}
+            </span>
+          </div>
         </fieldset>
       </form>
     </details>

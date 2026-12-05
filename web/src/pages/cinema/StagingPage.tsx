@@ -58,7 +58,7 @@ export default function StagingPage() {
       void load();
     },
     []);
-  return <div class="stack">
+  return <div class="stack staging-page">
   <PageHeading title="孵化与追更" actions={
     <button id="refreshStaging" disabled={
       busy
@@ -73,8 +73,15 @@ export default function StagingPage() {
     notice
   }
   />
+  <dl class="metrics-strip metrics-grid" aria-label="孵化与追更摘要">
+    <div><dt>等待复核</dt><dd>{data.items.length}</dd></div>
+    <div><dt>追更作品</dt><dd>{data.calendar.length}</dd></div>
+    <div><dt>正在追看</dt><dd>{data.calendar.filter(item => item.is_user_watching).length}</dd></div>
+    <div><dt>已排播出日</dt><dd>{data.calendar.filter(item => item.next_air_date).length}</dd></div>
+  </dl>
+  <div class="staging-grid">
   <section class="section">
-  <h2>孵化池</h2>
+  <div class="section-head"><div><h2>孵化池</h2><p>等待新源，按下次检查时间复核。</p></div><span class="chip pending">{data.items.length} 项</span></div>
   <ResponsiveTable<StagingItem> id="stagingRows" rows={
     data.items
   }
@@ -106,7 +113,7 @@ export default function StagingPage() {
       {
         key: 'status',
         label: '状态',
-        render: row => state(row.status)
+        render: row => <span class={'chip ' + row.status}>{state(row.status)}</span>
       },
       {
         key: 'retry',
@@ -124,7 +131,7 @@ export default function StagingPage() {
   />
   </section>
   <section class="section">
-  <h2>追更日历</h2>
+  <div class="section-head"><div><h2>追更日历</h2><p>已订阅作品的播出安排。</p></div><span class="chip watching">{data.calendar.length} 部</span></div>
   <ResponsiveTable<CalendarItem> id="calendarRows" rows={
     data.calendar
   }
@@ -154,11 +161,12 @@ export default function StagingPage() {
       {
         key: 'watch',
         label: '观看状态',
-        render: row => row.is_user_watching ? '正在追看' : '常规追更'
+        render: row => <span class={'chip ' + (row.is_user_watching ? 'watching' : 'disabled')}>{row.is_user_watching ? '正在追看' : '常规追更'}</span>
       },
     ]
   }
   />
   </section>
+  </div>
   </div>;
 }

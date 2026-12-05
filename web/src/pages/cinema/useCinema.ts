@@ -438,6 +438,7 @@ export function useCinema() {
       const matches = data.files || [];
       setFiles(matches);
       setSourceInspection({ source: row, state: matches.length ? 'matched' : 'missing', matchCount: matches.length });
+      setSourceNotice({ text: '' });
     }
     catch (error) { operationError(error, active); }
     finally { finish(active); }

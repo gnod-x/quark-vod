@@ -513,7 +513,7 @@ export default function SourcesPage() {
         });
     },
     []);
-  return <div class="stack">
+  return <div class="stack sources-page">
   <PageHeading title="搜索源" actions={
     <>
     <button id="reloadPlugins" disabled={
@@ -533,8 +533,15 @@ export default function SourcesPage() {
     </>
   }
   >配置可信节点并单独测速。节点健康度只基于实际搜索采样。</PageHeading>
+  <dl class="metrics-strip automation-kpis source-kpis" aria-label="搜索源健康总览">
+    <div><dt>启用节点</dt><dd>{config ? config.nodes.filter(node => node.enabled).length : '—'}</dd><small>服务端已保存配置</small></div>
+    <div><dt>Spider 节点</dt><dd>{config ? config.nodes.filter(node => node.provider === 'spider').length : '—'}</dd><small>含审核过的 DSL 规则</small></div>
+    <div><dt>PanSou 侧车</dt><dd class="kpi-text">{status.sidecars?.length
+      ? `${status.sidecars.filter(sidecar => sidecar.reachable).length}/${status.sidecars.length} 可达` : '未上报'}</dd><small>实时活性窗口</small></div>
+    <div><dt>当前 revision</dt><dd class="kpi-text revision-value">{config?.revision?.slice(0, 10) || '—'}</dd><small>{dirty ? '本地有未保存修改' : '配置并发保护版本'}</small></div>
+  </dl>
   <p id="pluginState" class="muted">已启用 {
-    number(status.enabled_count || 0,
+    number(status.enabled_count ?? config?.nodes.filter(node => node.enabled).length ?? 0,
       0)
   }
   个节点 · 配置版本 {
@@ -571,30 +578,23 @@ export default function SourcesPage() {
     !nodes.length && <p class="empty-state">没有配置搜索节点。新增可信搜索源后保存；空配置会关闭搜索。</p>
   }
   {
-    nodes.map((node,
-        index) => <details class="source" key={
-        node.key
-      }
-      open={
-        index === 0 || node.key.startsWith('new-')
-      }
-      >
-      <summary>
-      <strong>{
-        node.name || node.id || '新节点'
-      }
-      </strong>{' '}
-      <span class="muted">{
-        node.id || '待设置标识'
-      }
-      · {
-        node.provider
-      }
-      · {
-        node.enabled ? '已启用' : '已关闭'
-      }
-      </span>
-      </summary>
+    nodes.map((node, index) => {
+      const sample = status.health?.find(row => (row.node || row.id) === node.id);
+      const capability = status.spider_capabilities?.find(row => row.adapter === node.spider);
+      const provider = node.provider === 'spider' && node.spider === 'dsl_html' ? 'DSL'
+        : ({ pansou: 'PanSou', spider: 'Spider', html: 'HTML', tg_web: 'TG', json: 'JSON', fongmi: 'FongMi' } as Record<string, string>)[node.provider] || node.provider;
+      return <details class="source" key={node.key} open={node.key.startsWith('new-')}>
+        <summary>
+          <span class="source-summary-main"><strong>{node.name || node.id || '新节点'}</strong>
+            <span class="source-summary-tags"><span class="chip provider-badge" data-provider={provider}>{provider}</span>
+              <span title={node.enabled ? '已启用' : '已关闭'} class={'chip source-enabled ' + (node.enabled ? 'complete' : 'disabled')}>{node.enabled ? '已启用' : '已关闭'}</span>
+            </span><small class="muted">{node.id || '待设置标识'}{capability ? ` · ${spiderCapabilitiesLabel(capability)}` : ''}</small>
+          </span>
+          <span class="source-summary-health">
+            <span>{sample?.attempts ? `${number((sample.success_rate_24h || 0) * 100)}% 成功` : '尚无采样'}</span>
+            <small class="muted">{sample?.p95_seconds == null ? 'P95 待采样' : `P95 ${number(sample.p95_seconds, 2)} 秒`}</small>
+          </span>
+        </summary>
       <div class="source-body stack">
       <div class="form-grid">
       <label class="field">唯一标识<input required pattern="[A-Za-z][A-Za-z0-9_.-]{0,63}" value={
@@ -778,10 +778,10 @@ export default function SourcesPage() {
         />
       }
       </div>
-      </details>)
+      </details>; })
   }
   </div>
-  <div class="toolbar">
+  <div class="toolbar save-bar">
   <button id="addNode" type="button" onClick={
     add
   }
@@ -790,7 +790,7 @@ export default function SourcesPage() {
     !dirty
   }
   >保存搜索配置</button>
-  <span id="sourceDirty" class="muted">{
+  <span id="sourceDirty" class={dirty ? 'dirty-indicator' : 'muted'} role="status">{
     dirty ? '有未保存的修改。' : ''
   }
   </span>
@@ -823,29 +823,8 @@ export default function SourcesPage() {
       {
         key: 'rate',
         label: '24h 成功率',
-        render: row => row.attempts ? <CalibratedGauge value={
-          Math.max(0,
-            Math.min(100,
-              (row.success_rate_24h || 0) * 100))
-        }
-        max={
-          100
-        }
-        marks={
-          [{
-              value: 50,
-              label: '50%'
-            },
-            {
-              value: 90,
-              label: '90%'
-            }
-          ]
-        }
-        label={
-          `${number((row.success_rate_24h || 0) * 100)}% · ${row.attempts} 次采样`
-        }
-        /> : '尚无采样'
+        render: row => row.attempts ? <CalibratedGauge value={Math.max(0, Math.min(100, (row.success_rate_24h || 0) * 100))}
+          max={100} label={`${number((row.success_rate_24h || 0) * 100)}% · ${row.attempts} 次采样`} /> : '尚无采样'
       },
       {
         key: 'response',
@@ -878,8 +857,8 @@ export default function SourcesPage() {
   />
   </section>
   {
-    Boolean(status.spider_capabilities?.length) && <section id="spiderCapabilitiesStatus" class="section">
-    <h2>Spider 适配器能力</h2>
+    Boolean(status.spider_capabilities?.length) && <details id="spiderCapabilitiesStatus" class="section">
+    <summary>Spider 适配器能力</summary>
     <p class="muted">显示当前内置生命周期实现；播放候选校验不代表打开夸克分享或解析媒体直链。</p>
     <ResponsiveTable<SpiderAdapterCapabilities> id="spiderCapabilitiesRows" rows={
       status.spider_capabilities || []
@@ -907,7 +886,7 @@ export default function SourcesPage() {
       ]
     }
     />
-    </section>
+    </details>
   }
   {
     Boolean(status.sidecars?.length) && <section id="sidecarStatus" class="section">

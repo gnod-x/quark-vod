@@ -118,7 +118,7 @@ export default function OperationEditor({ operation, scope, kind, onKind, onScop
     } catch (error) { const message = errorText(error); if (message) setMessage(message + ' 请先核对任务中心是否已排队，再决定重试。'); }
     finally { if (active.current) { setBusy(false); setPosting(false); } }
   }
-  return <section id="operationEditor" class="section">
+  return <section id="operationEditor" class="operation-editor">
     <div class="section-head"><h3 id="operationTitle">{operation.title}</h3><button id="operationClose" type="button" class="button-secondary" onClick={onClose}>返回能力详情</button></div>
     <p id="operationScope" class="muted">{scopeSummary(kind, scope)}</p>
     <form id="operationForm" onSubmit={event => { event.preventDefault(); void preview(); }}>
@@ -143,7 +143,7 @@ export default function OperationEditor({ operation, scope, kind, onKind, onScop
                     value={String(current)} onInput={event => changeParameter(field.name, numeric && event.currentTarget.value !== '' ? Number(event.currentTarget.value) : event.currentTarget.value)} />}
           </label>;
         })}
-      </div><button id="operationPreview" type="submit" class="button" disabled={busy || Boolean(scopeError) || !revisionReady} title={scopeError || undefined}>生成只读预检</button></fieldset>
+      </div><button id="operationPreview" type="submit" class={validFrozen ? 'button-secondary' : 'button-primary'} disabled={busy || Boolean(scopeError) || !revisionReady} title={scopeError || undefined}>生成只读预检</button></fieldset>
     </form>
     {scopeError && <InlineNotice message={scopeError} tone="warning" />}
     {message && <InlineNotice message={message} />}
@@ -155,8 +155,8 @@ export default function OperationEditor({ operation, scope, kind, onKind, onScop
         value: expired ? '预检已到期' : remaining == null ? '由服务端校验' : `${String(Math.floor(remaining / 60)).padStart(2, '0')}:${String(remaining % 60).padStart(2, '0')}` }]} />
         <p class={expired ? 'preview-countdown preview-expired' : 'preview-countdown'}>{expired ? '预检已到期。请重新生成预检，再核对并确认执行。' : '执行前仍会核验文件、身份与保护。范围或参数变化后须重新预检。'}</p>
         <ReportViewer value={{ summary: validFrozen.data.summary, changes: validFrozen.data.changes || [], warnings: validFrozen.data.warnings || [] }} />
-{validFrozen.data.executable ? <><label class="check"><input type="checkbox" checked={!expired && consent} disabled={expired || busy} onChange={event => setConsent(event.currentTarget.checked)} />我已核对作品范围、差异与警告，确认执行此次操作</label>
-<button type="button" class={destructiveOperations.has(operation.id) ? 'button-danger' : 'button'} disabled={!consent || expired || busy} aria-busy={busy} onClick={() => void execute()}>确认执行</button></>
+{validFrozen.data.executable ? <div class="preview-confirm"><label class="check"><input type="checkbox" checked={!expired && consent} disabled={expired || busy} onChange={event => setConsent(event.currentTarget.checked)} />我已核对作品范围、差异与警告，确认执行此次操作</label>
+<button type="button" class={destructiveOperations.has(operation.id) ? 'button-danger' : 'button'} disabled={!consent || expired || busy} aria-busy={busy} onClick={() => void execute()}>确认执行</button></div>
             : <InlineNotice message="当前预检不可执行，请依据报告中的原因调整配置或范围。" tone="warning" />}
       </>}
     </div>

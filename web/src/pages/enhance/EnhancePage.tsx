@@ -45,7 +45,7 @@ export default function EnhancePage() {
   }
   useEffect(() => { void load(); }, [request]);
   useEffect(() => {
-    if (!selected || window.innerWidth > 720) return;
+    if (!selected) return;
     operationPanel.current?.scrollIntoView({
       block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
     });
@@ -62,21 +62,41 @@ export default function EnhancePage() {
   return <div class="stack enhance-page">
     <div class="page-heading"><div><h1>作品维护</h1><p>选择已登记范围，核对只读预检后，再提交受保护的单次维护。</p></div><button id="featureReload" type="button" class="button-secondary" disabled={busy} onClick={() => void load()}>重新读取能力</button></div>
     <div id="featureMessage" class={failed ? 'error' : ''}><InlineNotice message={message} tone={failed ? 'error' : undefined} /></div>
-    <ol id="maintenanceSteps" class="maintenance-steps"><li data-step="select" aria-current={!operation ? 'step' : undefined}>选择范围与能力</li><li data-step="preview" aria-current={operation ? 'step' : undefined}>生成只读预检</li><li data-step="execute">核对差异并确认执行</li></ol>
+    <ol id="maintenanceSteps" class="maintenance-steps" aria-label="维护工作流">
+      <li data-step="select" aria-current={!scope.work && mode !== 'global' ? 'step' : undefined}>
+        <span class="step-number" aria-hidden="true">1</span><span>选择作品范围</span>
+      </li>
+      <li data-step="preview" aria-current={!operation && (scope.work || mode === 'global') ? 'step' : undefined}>
+        <span class="step-number" aria-hidden="true">2</span><span>选择维护能力</span>
+      </li>
+      <li data-step="execute" aria-current={operation ? 'step' : undefined}>
+        <span class="step-number" aria-hidden="true">3</span><span>冻结预检与执行</span>
+      </li>
+    </ol>
 <div id="maintenanceModes" class="pill-list" aria-label="维护范围快捷筛选">{([['work', '单作品维护'], ['global', '全库维护'], ['all', '全部 28 项']] as const).map(([value, title]) => <button key={value} type="button" class="pill" aria-pressed={mode === value} onClick={
       () => filterChange(() => setMode(value))}>{title}</button>)}</div>
     <WorkScopeBar value={scope} onChange={setScope} collapsed={operation ? kind === 'global' : mode === 'global'} />
     <div class="feature-workspace">
-      <section class="surface section feature-catalog" aria-labelledby="featureCatalogTitle"><h2 id="featureCatalogTitle">能力目录</h2>
-<div class="form-grid"><label class="field">维护模式<select id="featureMode" value={mode} onChange={event => filterChange(() => setMode(event.currentTarget.value as Mode))}><option value="work">单作品维护</option><option value="global">全库维护</option>
+      <section class="surface section feature-catalog" aria-labelledby="featureCatalogTitle"><div class="section-head"><div><h2 id="featureCatalogTitle">维护能力</h2><p>按能力分类选择，状态来自服务端实际检测。</p></div></div>
+<div class="form-grid feature-filters"><label class="field">维护模式<select id="featureMode" value={mode} onChange={event => filterChange(() => setMode(event.currentTarget.value as Mode))}><option value="work">单作品维护</option><option value="global">全库维护</option>
           <option value="all">全部能力</option></select></label><label class="field">能力分类<select id="featureDomain" value={domain} onChange={event => filterChange(() => setDomain(event.currentTarget.value))}><option value="all">全部分类</option>{
           Object.entries(domains).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label><label class="field">当前状态<select id="featureFilter" value={status} onChange={event => filterChange(() => setStatus(event.currentTarget.value))}>
           <option value="all">全部状态</option>{Object.entries(featureStates).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label><label class="field">查找能力<input id="featureSearch" type="search" value={query} onInput={
           event => filterChange(() => setQuery(event.currentTarget.value))} /></label></div>
         <p id="featureListCount" class="muted">显示 {shown.length} / {features.length} 项 · 选择一项查看详情</p>
-<div id="featureList" class="feature-list" aria-busy={busy}>{shown.map(item => <button key={item.id} class="feature feature-entry" data-feature={item.id} type="button" aria-label={item.title} aria-pressed={selected === item.id} onClick={
-          () => choose(item)}><span class="feature-entry-title">{item.title}</span><span class={'chip ' + item.status}>{featureStates[item.status] || '状态待确认'}</span><small class="feature-entry-domain">{domains[item.domain || ''] || '系统能力'}</small></button>)}{
-          !busy && !shown.length && <p class="empty-state">没有匹配能力。请调整范围、分类或关键词。</p>}</div>
+<div id="featureList" class="feature-list" aria-busy={busy}>
+          {[...new Set(shown.map(item => item.domain || 'other'))].map(group => <section class="feature-group" key={group}>
+            <h3>{domains[group] || '系统能力'}<span class="muted">{shown.filter(item => (item.domain || 'other') === group).length}</span></h3>
+            <div class="feature-grid">{shown.filter(item => (item.domain || 'other') === group).map(item =>
+              <button key={item.id} class="feature feature-entry" data-feature={item.id} type="button"
+                aria-label={item.title} title={item.title + ' · ' + (featureStates[item.status] || '状态待确认')} aria-pressed={selected === item.id} onClick={() => choose(item)}>
+                <span class="feature-entry-title">{item.title}</span>
+                <span class={'chip ' + item.status}>{featureStates[item.status] || '状态待确认'}</span>
+              </button>)}
+            </div>
+          </section>)}
+          {!busy && !shown.length && <p class="empty-state">没有匹配能力。请调整范围、分类或关键词。</p>}
+        </div>
       </section>
       <section ref={operationPanel} id="operationPanel" class="surface section feature-detail" hidden={!feature}>
 {feature && <><div class="section-head"><h2 id="selectedFeatureTitle">{feature.title}</h2><span id="selectedFeatureStatus" class={'chip ' + feature.status}>{featureStates[feature.status] || '状态待确认'}</span></div><p id="selectedFeatureSummary">{
@@ -93,8 +113,8 @@ export default function EnhancePage() {
           {operation && <OperationEditor key={operation.id + '-' + operationGeneration} operation={operation} scope={scope} kind={kind} onKind={setKind} onScope={setScope} onClose={() => setOperation(null)} />}
         </>}
       </section>
-      {!feature && <section id="featureDetailEmpty" class="surface section empty-state"><h2>先选择一项能力</h2><p>这里将显示代码、配置、开关与验证四维状态，以及当前可用操作。</p></section>}
+      {!feature && <section id="featureDetailEmpty" class="feature-detail-empty"><h2>选择能力，查看可用操作</h2><p>这里将显示代码、配置、开关与验证四维状态，以及当前可用操作。</p></section>}
     </div>
-    <MemoryDisclosure /><SkipDisclosure work={scope.work} />
+    <div class="maintenance-disclosures stack"><MemoryDisclosure /><SkipDisclosure work={scope.work} /></div>
   </div>;
 }

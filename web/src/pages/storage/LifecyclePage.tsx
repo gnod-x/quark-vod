@@ -166,7 +166,7 @@ export default function LifecyclePage() {
       void load();
     },
     []);
-  return <div class="stack">
+  return <div class="stack lifecycle-page">
   <PageHeading title="到期与保护" actions={
     <button id="refreshLifecycle" disabled={
       busy
@@ -181,8 +181,14 @@ export default function LifecyclePage() {
     notice
   }
   />
+  <dl class="metrics-strip metrics-grid" aria-label="到期与保护摘要">
+    <div><dt>到期队列</dt><dd>{data.queue.length}</dd></div>
+    <div><dt>已到期待核查</dt><dd>{data.queue.filter(item => item.due_at * 1000 <= Date.now()).length}</dd></div>
+    <div><dt>保护作品</dt><dd>{data.pins.length}</dd></div>
+    <div><dt>黑名单</dt><dd>{data.bans.length}</dd></div>
+  </dl>
   <section class="section">
-  <h2>到期队列</h2>
+<div class="section-head"><div><h2>到期队列</h2><p>到期后仍需核查观看、收藏与写入保护。</p></div></div>
   <ResponsiveTable<Expiry> id="expiryRows" rows={
     data.queue
   }
@@ -219,7 +225,7 @@ export default function LifecyclePage() {
       {
         key: 'remaining',
         label: '剩余时间',
-        render: row => remaining(row.due_at)
+        render: row => <span class={'chip ' + (row.due_at * 1000 <= Date.now() ? 'warning' : 'pending')}>{remaining(row.due_at)}</span>
       },
       {
         key: 'actions',
@@ -241,7 +247,7 @@ export default function LifecyclePage() {
   />
   </section>
   <section class="section">
-  <h2>作品保护</h2>
+<div class="section-head"><div><h2>作品保护</h2><p>以分类和准确片名登记保护。</p></div><span class="chip watching">{data.pins.length} 部受保护</span></div>
   <form id="pinForm" class="toolbar" onSubmit={
     event => {
       event.preventDefault();
@@ -270,7 +276,7 @@ export default function LifecyclePage() {
   }
   />
   </label>
-  <button class="button button-primary" disabled={
+  <button class="button-secondary" disabled={
     busy
   }
   >保护此作品</button>
@@ -300,7 +306,7 @@ export default function LifecyclePage() {
       {
         key: 'reason',
         label: '保护来源',
-        render: row => reasons[row.reason] || row.reason
+        render: row => <span class="chip watching">{reasons[row.reason] || row.reason}</span>
       },
       {
         key: 'date',

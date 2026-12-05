@@ -5,6 +5,7 @@ live in verify_navigation_contract; queue and feedback timers are Vitest tests.
 This file exercises native browser focus and first-frame behavior.
 """
 import json
+import os
 
 from playwright.sync_api import sync_playwright
 
@@ -21,7 +22,7 @@ def main():
     checks, errors, unexpected, calls = [], [], [], []
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
-            executable_path="/usr/bin/chromium", headless=True,
+            executable_path=os.environ.get("VOD_BROWSER_EXECUTABLE", "/usr/bin/chromium"), headless=True,
             args=["--no-sandbox"],
         )
         no_js = browser.new_context(java_script_enabled=False)
@@ -46,6 +47,12 @@ def main():
         page.goto("http://fixture.test/services/vod/admin#cinema")
         page.wait_for_function("document.documentElement.dataset.theme === 'dark'")
         connect(page)
+        assert page.locator('.subtabs').is_visible()
+        page.set_viewport_size({"width": 1440, "height": 900})
+        assert page.locator('.subtabs').is_hidden()
+        assert page.locator('#workspaceRail [data-page]:visible').count() == 11
+        page.set_viewport_size({"width": 390, "height": 844})
+        checks.append("desktop-single-rail-mobile-group-tabs")
         page.locator("#themeToggle").click()
         page.wait_for_function("document.documentElement.dataset.theme === 'light'")
         navigate(page, "configuration")
