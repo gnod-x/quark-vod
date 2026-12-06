@@ -7,17 +7,15 @@ import { ResponsiveTable } from '../../components/ResponsiveTable';
 import { LocalNotice, PageHeading, number, safePublicUrl } from '../settings/pageSupport';
 import { useCinema, terminal } from './useCinema';
 import { PlaybackStatus } from './PlaybackStatus';
-import { getQualityBadge } from './quality';
-import type { CinemaItem, QualityHint, RawPanItem, Source } from './types';
+import { formatDuration } from './quality';
+import { InventoryMeta, QualityChip, QualityCountsChips, ShareFileTree, ShareProfileSummary } from './ShareProfile';
+import type { CinemaItem, InspectionState, RawPanItem, Source } from './types';
 export { safeCinemaPlayUrl } from './useCinema';
-function QualityChip({ quality, reuseSaved, fullLabel = false }: {
-  quality?: QualityHint; reuseSaved?: boolean; fullLabel?: boolean;
-}) {
-  const badge = getQualityBadge(quality, reuseSaved);
-  if (!badge) return null;
-  const className = 'chip quality-chip' + (badge.tone === '4k' ? '' : ` quality-chip-${badge.tone}`);
-  return <span class={className} title={badge.title}>{fullLabel ? quality?.label?.trim() || badge.text : badge.text}</span>;
-}
+const inspectionLabels: Record<InspectionState, string> = {
+  checking: '正在检查分享', matched: '已找到文件', missing: '没有匹配文件', dead: '分享已失效',
+  zip_only: '仅压缩包', empty_media: '无视频文件', error: '检查失败',
+};
+const cannotPlay = (state?: InspectionState) => ['missing', 'dead', 'zip_only', 'empty_media'].includes(state || '');
 function PosterArtwork({ item, titleFallback }: { item: CinemaItem | null; titleFallback?: string }) {
   const [failedPoster, setFailedPoster] = useState<string | null>(null);
   const title = item?.title || titleFallback || '作品';
@@ -38,12 +36,15 @@ function PosterArtwork({ item, titleFallback }: { item: CinemaItem | null; title
 export default function CinemaPage() {
   const cinema = useCinema();
   const dialogOrigin = useRef<HTMLElement | null>(null);
+  const rawDialogOrigin = useRef<HTMLElement | null>(null);
   const filesFocusPending = useRef(false);
   const replaceWasBusy = useRef(false);
   const {
     discovery, libraryTab, setLibraryTab, searchResults, searchMeta, rawPan, keyword, setKeyword,
     work, catalogue, selectedItem, variant, setVariant, sources, files, sourceLookup, sourceInspection,
     replacement, setReplacement, filesDialogOpen, setFilesDialogOpen,
+    inspections, activeInspectionToken, batchInspectAvailable, batchBusy, onlyMatched, setOnlyMatched, inspectMoreSources, sortSourcesByQuality,
+    inspectRaw, rawInspection, rawFilesDialogOpen, setRawFilesDialogOpen,
     reason, setReason, job, parked, loading, catalogueBusy, sourceBusy, actionBusy, activity,
     notice, sourceNotice, generation, browse, loadDiscovery, search, rawSearch, runCinemaSearch,
     loadCatalogue, choose, chooseEpisode, findSources, smartPlay, start, expand, subscribe, restoreTask, copyShare,
@@ -54,6 +55,17 @@ export default function CinemaPage() {
   const unavailable = !work || catalogueBusy || work.media_type === 'tv' && !work.episode;
   const version = generation.current;
   const [showSearch, setShowSearch] = useState(false);
+  const [filesTab, setFilesTab] = useState<'matches' | 'tree'>('matches');
+  useEffect(() => { setFilesTab('matches'); }, [activeInspectionToken, filesDialogOpen]);
+  const candidateRows = sources.filter(row => !row.reuse_saved);
+  const stateOf = (row: Source) => inspections[row.token]?.state || row.inspection_state;
+  const inspectedRows = candidateRows.filter(row => stateOf(row) && stateOf(row) !== 'checking');
+  const matchedCount = inspectedRows.filter(row => stateOf(row) === 'matched').length;
+  const unavailableCount = inspectedRows.filter(row => cannotPlay(stateOf(row))).length;
+  const uncheckedCount = candidateRows.filter(row => !stateOf(row)).length;
+  const inventoryCount = (tier: '4k' | '1080p') => candidateRows.reduce((sum, row) =>
+    sum + ((inspections[row.token]?.summary || row.summary)?.quality_counts?.[tier] || 0), 0);
+  const treeCount = sourceInspection?.tree?.reduce((sum, group) => sum + group.files.length, 0) || 0;
   useEffect(() => { setShowSearch(searchResults !== null || rawPan !== null); }, [searchResults, rawPan]);
   useEffect(() => {
     if (filesDialogOpen) filesFocusPending.current = true;
@@ -92,6 +104,10 @@ export default function CinemaPage() {
               {row.reuse_saved && <span class="chip done">已保存</span>}
             </div>
             <strong title={row.name}>{row.name}</strong>
+            {insideFile ? <>
+              {row.path && <small class="muted source-file-path">{row.path}</small>}
+              {formatDuration(row.duration) && <small class="muted">{formatDuration(row.duration)}</small>}
+            </> : <InventoryMeta summary={inspections[row.token]?.summary || row.summary} />}
             {row.ai_reason && <small class="muted">AI: {row.ai_reason}</small>}
           </div>
         },
@@ -103,14 +119,12 @@ export default function CinemaPage() {
           key: 'inspection',
           label: '包内检查',
           render: row => {
-            const inspection = !insideFile && sourceInspection?.source.token === row.token
-              ? sourceInspection.state
-              : null;
+            const inspection = !insideFile ? stateOf(row) : undefined;
             const label = insideFile ? '找到当前集文件' : inspection === 'checking' ? '正在检查分享'
-              : inspection === 'matched' ? `找到 ${sourceInspection?.matchCount || 0} 个文件`
-                : inspection === 'missing' ? '没有匹配文件' : inspection === 'error' ? '检查失败' : '尚未检查';
+              : inspection === 'matched' ? `找到 ${inspections[row.token]?.matchCount ?? row.match_count ?? row.summary?.match_count ?? 0} 个文件`
+                : inspection ? inspectionLabels[inspection] : '尚未检查';
             const tone = insideFile || inspection === 'matched' ? 'found'
-              : inspection === 'missing' ? 'no_source' : inspection === 'error' ? 'error'
+              : cannotPlay(inspection) ? 'no_source' : inspection === 'error' ? 'error'
                 : inspection === 'checking' ? 'searching' : 'unknown';
             return <span class={'chip ' + tone}>{label}</span>;
           }
@@ -120,11 +134,10 @@ export default function CinemaPage() {
           label: '操作',
           render: row => {
             const shareHref = safePublicUrl(row.share_url);
-            const inspectedWithoutMatch = !insideFile && sourceInspection?.source.token === row.token
-              && sourceInspection.state === 'missing';
+            const inspectedWithoutMatch = !insideFile && cannotPlay(stateOf(row));
             return <div class="row-actions">
             <button type="button" class="button-secondary source-play" disabled={blocked || sourceBusy || inspectedWithoutMatch}
-              title={inspectedWithoutMatch ? '分享内没有找到符合当前作品和季集的文件' : undefined}
+              title={inspectedWithoutMatch ? `${inspectionLabels[stateOf(row)!]}，无法点播当前作品和季集` : undefined}
               onClick={() => { if (insideFile) setFilesDialogOpen(false); void start(row, version); }}>
               <Icon name="play" />{row.reuse_saved ? '播放已存文件' : '点播此源'}
             </button>
@@ -294,7 +307,10 @@ export default function CinemaPage() {
             {
               key: 'quality',
               label: '画质',
-              render: entry => <QualityChip quality={entry.quality} fullLabel />
+              render: entry => <div class="source-inventory-meta"><QualityChip quality={entry.quality} fullLabel />
+                {entry.summary && <QualityCountsChips counts={entry.summary.quality_counts} />}
+                {entry.inspection_state && <small class="muted">{inspectionLabels[entry.inspection_state]}</small>}
+              </div>
             },
             {
               key: 'sources',
@@ -311,13 +327,15 @@ export default function CinemaPage() {
               label: '操作',
               render: entry => {
                 const href = safePublicUrl(entry.share_url);
-                return href ? <div class="row-actions">
-                  <a class="button button-secondary" href={href} target="_blank" rel="noopener noreferrer">
+                return <div class="row-actions">
+                  {href && <><a class="button button-secondary" href={href} target="_blank" rel="noopener noreferrer">
                     <Icon name="external" />打开夸克链接
                   </a>
                   <button type="button" class="button-secondary" onClick={() => void copyShare(href)}>
-                    <Icon name="copy" />复制链接</button>
-                </div> : '—';
+                    <Icon name="copy" />复制链接</button></>}
+                  {entry.token && <button type="button" class="button-secondary" aria-label="检查网盘分享包内文件"
+                    onClick={event => { rawDialogOrigin.current = event.currentTarget; event.currentTarget.focus(); void inspectRaw(entry); }}>查包内</button>}
+                </div>;
               }
             }
           ]} />
@@ -412,9 +430,19 @@ export default function CinemaPage() {
           <div class="section-head"><div><h2>候选分享 <span class="muted">{sources.length || ''}</span></h2>
             <p class="muted cinema-source-explainer">搜索只确认分享存在；包内检查才会显示是否找到当前作品和季集的文件。</p></div>
             {sourceLookup === 'partial' && <span class="chip partial">部分搜索源未完成</span>}</div>
+          {sources.length > 0 && (batchInspectAvailable || Object.keys(inspections).length > 0) && <div class="cinema-inspect-bar">
+            <p class="muted" role="status">已预检 {inspectedRows.length}/{candidateRows.length} · 有匹配 {matchedCount}
+              {' · '}4K 文件 {inventoryCount('4k')} · 1080P 文件 {inventoryCount('1080p')} · 失效/无匹配 {unavailableCount}</p>
+            <div class="row-actions">
+              {batchInspectAvailable && (uncheckedCount > 0 || batchBusy) && <button type="button" class="button-secondary"
+                disabled={batchBusy} aria-busy={batchBusy} onClick={inspectMoreSources}>{batchBusy ? '正在预检…' : '继续预检 5 条'}</button>}
+              <button type="button" class="button-ghost" aria-pressed={onlyMatched} onClick={() => setOnlyMatched(!onlyMatched)}>仅看有匹配</button>
+              <button type="button" class="button-ghost" onClick={sortSourcesByQuality}>按画质排序</button>
+            </div>
+          </div>}
           <div id="cinemaSources">
           {sources.length > 0
-            ? renderSourcesTable(sources, false, 'cinemaSourcesTable')
+            ? renderSourcesTable(onlyMatched ? sources.filter(row => row.reuse_saved || stateOf(row) === 'matched') : sources, false, 'cinemaSourcesTable')
             : <div id="cinemaSourcesEmptyState" class="cinema-source-empty" role="status" aria-live="polite">
               <strong>{sourceLookup === 'searching' ? '正在查找候选分享…'
                 : sourceLookup === 'empty' ? '暂未找到候选片源'
@@ -432,11 +460,11 @@ export default function CinemaPage() {
           <div class="section-head"><div>
             <p class="muted cinema-source-explainer">{sourceInspection.source.name}</p></div>
             <span class={'chip ' + (sourceInspection.state === 'matched' ? 'found'
-              : sourceInspection.state === 'missing' ? 'no_source'
+              : cannotPlay(sourceInspection.state) ? 'no_source'
                 : sourceInspection.state === 'error' ? 'error' : 'searching')}>
               {sourceInspection.state === 'matched' ? `找到 ${sourceInspection.matchCount} 个文件`
                 : sourceInspection.state === 'missing' ? '未找到当前集文件'
-                  : sourceInspection.state === 'error' ? '检查失败' : '正在检查分享'}
+                  : inspectionLabels[sourceInspection.state]}
             </span></div>
           {sourceInspection.state === 'checking' && <p class="loading-state" role="status">
             正在打开分享并核对当前作品、季集和版本…
@@ -447,14 +475,40 @@ export default function CinemaPage() {
           {sourceInspection.state === 'missing' && <p class="cinema-inspection-result warning" role="status">
             分享目录已读取，但没有找到符合当前作品和季集的文件。这条分享不能点播当前选择。
           </p>}
+          {['dead', 'zip_only', 'empty_media'].includes(sourceInspection.state) && <p class="cinema-inspection-result warning" role="status">
+            {inspectionLabels[sourceInspection.state]}，不能点播当前选择。可关闭弹窗，检查其他候选分享。
+          </p>}
           {sourceInspection.state === 'error' && <div class="cinema-inspection-result" role="status">
-            {sourceNotice.text || '检查没有完成。可重试包内检查；状态不明时不会把分享标记为可点播。'}
+            {sourceInspection.error || sourceNotice.text || '检查没有完成。可重试包内检查；状态不明时不会把分享标记为可点播。'}
           </div>}
           {sourceInspection.state === 'error' && <button type="button" class="button-secondary"
             disabled={blocked || sourceBusy} onClick={() => void expand(sourceInspection.source, version)}>
             重新检查包内文件
           </button>}
-          {files !== null && <div id="cinemaFileList">{renderSourcesTable(files, true, 'cinemaFilesTable')}</div>}
+          {sourceInspection.summary && !['checking', 'error'].includes(sourceInspection.state) &&
+            <ShareProfileSummary summary={sourceInspection.summary} television={work?.media_type === 'tv'} />}
+          {Boolean(sourceInspection.tree?.length) && <div class="cinema-files-tabs" role="tablist" aria-label="分享文件视图"
+            onKeyDown={event => {
+              if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+              event.preventDefault();
+              const next = event.key === 'Home' ? 'matches' : event.key === 'End' ? 'tree' : filesTab === 'matches' ? 'tree' : 'matches';
+              setFilesTab(next);
+              document.getElementById(`cinemaFilesTab-${next}`)?.focus();
+            }}>
+            {(['matches', 'tree'] as const).map(tab => <button key={tab} id={`cinemaFilesTab-${tab}`} role="tab" type="button"
+              aria-selected={filesTab === tab} tabIndex={filesTab === tab ? 0 : -1}
+              aria-controls={tab === 'matches' ? 'cinemaFileList' : 'cinemaTreePanel'} onClick={() => setFilesTab(tab)}>
+              {tab === 'matches' ? `当前集匹配（${sourceInspection.matchCount}）` : `全部文件树（${treeCount}）`}
+            </button>)}
+          </div>}
+          {files !== null && <div id="cinemaFileList" hidden={filesTab !== 'matches'}
+            role={sourceInspection.tree?.length ? 'tabpanel' : undefined}
+            aria-labelledby={sourceInspection.tree?.length ? 'cinemaFilesTab-matches' : undefined}>
+            {renderSourcesTable(files, true, 'cinemaFilesTable')}
+          </div>}
+          {Boolean(sourceInspection.tree?.length) && <div id="cinemaTreePanel" role="tabpanel" aria-labelledby="cinemaFilesTab-tree" hidden={filesTab !== 'tree'}>
+            <ShareFileTree tree={sourceInspection.tree!} />
+          </div>}
         </BusinessDialog>}
         {replacement && <BusinessDialog id="cinemaReplacement" titleId="cinemaReplacementHeading"
           returnFocus={dialogOrigin.current} title="确认换源" closeId="cinemaReplacementClose" onClose={() => setReplacement(null)}>
@@ -473,5 +527,17 @@ export default function CinemaPage() {
       </div>
     </div>
   </section>
+  {rawFilesDialogOpen && rawInspection && <BusinessDialog id="cinemaRawFiles" titleId="cinemaRawFilesTitle"
+    returnFocus={rawDialogOrigin.current} title="网盘分享包内检查" closeId="cinemaRawFilesClose" onClose={() => setRawFilesDialogOpen(false)}>
+    <p class="cinema-source-explainer">{rawInspection.name}</p>
+    <p role="status">{inspectionLabels[rawInspection.state]}</p>
+    {rawInspection.state === 'checking' && <p class="muted">正在只读检查分享目录，不会转存文件…</p>}
+    {rawInspection.state === 'error' && <>
+      <p class="warning">{rawInspection.error || '检查没有完成，请稍后重试。'}</p>
+      <button type="button" class="button-secondary" onClick={() => void inspectRaw(rawInspection)}>重新检查包内文件</button>
+    </>}
+    {rawInspection.summary && !['checking', 'error'].includes(rawInspection.state) && <ShareProfileSummary summary={rawInspection.summary} />}
+    {Boolean(rawInspection.tree?.length) && <ShareFileTree tree={rawInspection.tree!} />}
+  </BusinessDialog>}
   </div>;
 }

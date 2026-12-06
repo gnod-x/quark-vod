@@ -5,7 +5,12 @@ import { backgroundJob, session } from '../../state/session';
 import { notify } from '../../state/feedback';
 import { confirmDialog } from '../../state/dialog';
 import { errorMessage, isAbort, type NoticeState } from '../settings/pageSupport';
-import type { Activity, Catalogue, CinemaItem, Discovery, Envelope, Episode, Job, JobData, RawPanResponse, RetainedTask, SearchMeta, Source, SourceInspection, SourceLookupState, Work } from './types';
+import { getQualityBadge, qualityTiers } from './quality';
+import type {
+  Activity, BatchInspectResultItem, CandidateInspection, Catalogue, CinemaItem, Discovery, Envelope, Episode, InspectionState,
+  Job, JobData, QualityHint, RawInspection, RawPanItem, RawPanResponse, RetainedTask, SearchMeta, ShareSummary,
+  Source, SourceInspection, SourceLookupState, TreeDirGroup, Work,
+} from './types';
 
 let retainedTask: RetainedTask | null = null;
 export const terminal = (job: Job | null) => Boolean(job?.data && ['ready', 'preserved', 'failed'].includes(job.data.state));
@@ -41,9 +46,22 @@ export function useCinema() {
   const [selectedItem, setSelectedItem] = useState<CinemaItem | null>(initial?.catalogue.item || null);
   const [variant, setVariant] = useState(initial?.work.variant || '');
   const [sources, setSources] = useState<Source[]>([]);
-  const [files, setFiles] = useState<Source[] | null>(null);
   const [sourceLookup, setSourceLookup] = useState<SourceLookupState>('idle');
-  const [sourceInspection, setSourceInspection] = useState<SourceInspection | null>(null);
+  const [inspections, setInspections] = useState<Record<string, CandidateInspection>>({});
+  const inspectionRef = useRef(inspections);
+  const inspectionVersions = useRef<Record<string, number>>({});
+  const [activeInspectionToken, setActiveInspectionToken] = useState<string | null>(null);
+  const activeSource = sources.find(row => row.token === activeInspectionToken);
+  const sourceInspection: SourceInspection | null = activeSource && inspections[activeSource.token]
+    ? { ...inspections[activeSource.token], source: activeSource } : null;
+  const files = sourceInspection?.files ?? null;
+  const [batchInspectAvailable, setBatchInspectAvailable] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [onlyMatched, setOnlyMatched] = useState(false);
+  const batchController = useRef<AbortController | null>(null);
+  const [rawInspection, setRawInspection] = useState<RawInspection | null>(null);
+  const [rawFilesDialogOpen, setRawFilesDialogOpen] = useState(false);
+  const rawController = useRef<AbortController | null>(null);
   const [filesDialogOpen, setFilesDialogOpen] = useState(false);
   const [replacement, setReplacement] = useState<Source | null>(null);
   const [reason, setReason] = useState('corrupted');
@@ -121,11 +139,10 @@ export function useCinema() {
   }
   function clearSources() {
     generation.current++;
+    resetInspections();
     setSources([]);
-    setFiles(null);
     setFilesDialogOpen(false);
     setSourceLookup('idle');
-    setSourceInspection(null);
     setReplacement(null);
     setSourceNotice({
         text: ''
@@ -133,11 +150,32 @@ export function useCinema() {
     operation.current = null;
     setActivity(null);
   }
+  function updateInspections(update: (previous: Record<string, CandidateInspection>) => Record<string, CandidateInspection>) {
+    inspectionRef.current = update(inspectionRef.current);
+    setInspections(inspectionRef.current);
+  }
+  function resetInspections() {
+    batchController.current?.abort();
+    batchController.current = null;
+    inspectionVersions.current = {};
+    updateInspections(() => ({}));
+    setActiveInspectionToken(null);
+    setBatchBusy(false);
+    setOnlyMatched(false);
+    setBatchInspectAvailable(false);
+  }
+  function clearRawInspection() {
+    rawController.current?.abort();
+    rawController.current = null;
+    setRawInspection(null);
+    setRawFilesDialogOpen(false);
+  }
   function browse(clearSearch = false) {
     listGeneration.current++;
     setLoading(false);
     detachTask();
     clearSources();
+    clearRawInspection();
     setWork(null);
     setCatalogue(null);
     setSelectedItem(null);
@@ -153,6 +191,7 @@ export function useCinema() {
       });
   }
   async function loadDiscovery() {
+    clearRawInspection();
     const list = ++listGeneration.current;
     setLoading(true);
     try {
@@ -304,6 +343,7 @@ export function useCinema() {
     }
   }
   function choose(item: CinemaItem) {
+    clearRawInspection();
     listGeneration.current++;
     setLoading(false);
     void loadCatalogue({
@@ -346,24 +386,89 @@ export function useCinema() {
   function operationError(error: unknown, active: Activity) {
     if (isAbort(error) || !owns(active)) return;
     if (active.phase === 'searching') setSourceLookup('error');
-    if (active.phase === 'expanding') setSourceInspection(previous => previous ? { ...previous, state: 'error' } : previous);
     setSourceNotice({ text: errorMessage(error), tone: 'error' });
     notify(errorMessage(error), 'error');
   }
   async function requestSources(active: Activity): Promise<Source[]> {
     setFilesDialogOpen(false);
     setSourceLookup('searching');
-    setSourceInspection(null);
-    setFiles(null);
+    resetInspections();
     setSources([]);
     setSourceNotice({ text: '' });
-    const data = await cinemaRequest<{ candidates: Source[]; partial?: boolean }>('sources', work, 'sources');
+    const data = await cinemaRequest<{ candidates: Source[]; partial?: boolean; batch_inspect_available?: boolean }>('sources', work, 'sources');
     if (!owns(active)) return [];
     const rows = data.candidates || [];
+    updateInspections(() => Object.fromEntries(rows.filter(row => row.inspection_state || row.summary).map(row => [row.token, {
+      state: row.inspection_state || (row.summary?.match_count ? 'matched' : 'missing'),
+      matchCount: row.match_count ?? row.summary?.match_count ?? 0, summary: row.summary,
+    }])));
     setSources(rows);
+    setBatchInspectAvailable(Boolean(data.batch_inspect_available));
     setSourceLookup(rows.length ? data.partial ? 'partial' : 'found' : 'empty');
     setReplacement(null);
+    if (data.batch_inspect_available === true) {
+      void runBatchInspect(uncheckedTokens(rows), active.scope);
+    }
     return rows;
+  }
+  function uncheckedTokens(rows: Source[]) {
+    return rows.filter(row => !row.reuse_saved && !inspectionRef.current[row.token] && !row.inspection_state).slice(0, 5).map(row => row.token);
+  }
+  async function runBatchInspect(tokens: string[], version: number) {
+    if (!tokens.length || version !== generation.current || batchController.current) return;
+    const controller = new AbortController();
+    batchController.current = controller;
+    const revisions = { ...inspectionVersions.current };
+    const eligible = tokens.filter(token => !inspectionRef.current[token]);
+    if (!eligible.length) { batchController.current = null; return; }
+    updateInspections(previous => ({ ...previous, ...Object.fromEntries(eligible.map(token => [token, { state: 'checking', matchCount: 0 }])) }));
+    setBatchBusy(true);
+    try {
+      const data = await request<Envelope & { results: BatchInspectResultItem[] }>('/api/admin/cinema/inspect-batch', {
+        method: 'POST', body: JSON.stringify({ tokens: eligible }), sequenceKey: 'cinema:inspect-batch', signal: controller.signal,
+      });
+      if (version !== generation.current || controller.signal.aborted) return;
+      if (data.code === 1) throw new Error(data.msg || '批量检查未完成，请稍后重试。');
+      const results = eligible.filter(token => (inspectionVersions.current[token] || 0) === (revisions[token] || 0)).map(token =>
+        data.results?.find(row => row.token === token) || { token, state: 'error' as const, match_count: 0, error: '检查未返回结果，请单独重试。' });
+      updateInspections(previous => ({ ...previous, ...Object.fromEntries(results.map(row => [row.token, {
+        state: row.state, matchCount: row.match_count, summary: row.summary, error: row.error,
+      }])) }));
+      setSources(previous => previous.map(row => {
+        const result = results.find(item => item.token === row.token);
+        return result ? { ...row, quality: result.quality || row.quality, summary: result.summary || row.summary,
+          inspection_state: result.state, match_count: result.match_count } : row;
+      }));
+    } catch (error) {
+      if (version !== generation.current || controller.signal.aborted || isAbort(error)) return;
+      updateInspections(previous => ({ ...previous, ...Object.fromEntries(eligible.filter(token =>
+        (inspectionVersions.current[token] || 0) === (revisions[token] || 0)).map(token => [token, {
+        state: 'error', matchCount: 0, error: errorMessage(error),
+      }])) }));
+    } finally {
+      if (batchController.current === controller) {
+        batchController.current = null;
+        setBatchBusy(false);
+      }
+    }
+  }
+  function inspectMoreSources() {
+    if (batchInspectAvailable) void runBatchInspect(uncheckedTokens(sources), generation.current);
+  }
+  function sortSourcesByQuality() {
+    const rank = (row: Source) => {
+      if (row.reuse_saved) return -1;
+      const inspection = inspectionRef.current[row.token];
+      const state = inspection?.state || row.inspection_state;
+      if (state === 'matched') {
+        const hint = row.quality || inspection?.summary?.matched_best_quality;
+        const tier = hint?.tier || getQualityBadge(hint)?.text.toLowerCase();
+        return Math.min(...qualityTiers.map((value, index) => value === tier ? index : 5));
+      }
+      if (['missing', 'dead', 'zip_only', 'empty_media'].includes(state || '')) return 7;
+      return 6;
+    };
+    setSources(previous => previous.slice().sort((a, b) => rank(a) - rank(b)));
   }
   async function findSources(): Promise<Source[]> {
     const active = begin('sources', 'searching');
@@ -435,21 +540,61 @@ export function useCinema() {
     if (version !== generation.current) return;
     const active = begin('files', 'expanding');
     if (!active) return;
+    inspectionVersions.current[row.token] = (inspectionVersions.current[row.token] || 0) + 1;
     try {
       setFilesDialogOpen(true);
-      setSourceInspection({ source: row, state: 'checking', matchCount: 0 });
-      setFiles(null);
+      setActiveInspectionToken(row.token);
+      updateInspections(previous => ({ ...previous, [row.token]: { state: 'checking', matchCount: 0 } }));
       setSourceNotice({ text: '' });
       setSourceNotice({ text: '正在读取分享包，核对当前季集的文件…' });
-      const data = await cinemaRequest<{ files: Source[] }>('files', { token: row.token }, 'files');
+      const data = await cinemaRequest<{
+        files: Source[]; state?: InspectionState; summary?: ShareSummary; tree?: TreeDirGroup[]; quality?: QualityHint;
+      }>('files', { token: row.token }, 'files');
       if (!owns(active)) return;
       const matches = data.files || [];
-      setFiles(matches);
-      setSourceInspection({ source: row, state: matches.length ? 'matched' : 'missing', matchCount: matches.length });
+      const state = data.state || (matches.length ? 'matched' : 'missing');
+      updateInspections(previous => ({ ...previous, [row.token]: {
+        state, matchCount: matches.length, files: matches, summary: data.summary, tree: data.tree,
+      } }));
+      setSources(previous => previous.map(item => item.token === row.token ? {
+        ...item, summary: data.summary || item.summary, quality: data.quality || item.quality,
+        inspection_state: state, match_count: matches.length,
+      } : item));
       setSourceNotice({ text: '' });
     }
-    catch (error) { operationError(error, active); }
+    catch (error) {
+      if (owns(active) && !isAbort(error)) updateInspections(previous => ({ ...previous, [row.token]: {
+        state: 'error', matchCount: 0, error: errorMessage(error),
+      } }));
+      operationError(error, active);
+    }
     finally { finish(active); }
+  }
+  async function inspectRaw(entry: RawPanItem) {
+    if (!entry.token) return;
+    rawController.current?.abort();
+    const controller = new AbortController();
+    rawController.current = controller;
+    const list = listGeneration.current;
+    setRawFilesDialogOpen(true);
+    const initial: RawInspection = { token: entry.token, name: entry.name, share_url: entry.share_url, state: 'checking' };
+    setRawInspection(initial);
+    try {
+      const data = await request<Envelope & Omit<RawInspection, 'token'>>('/api/admin/cinema/raw-files', {
+        method: 'POST', body: JSON.stringify({ token: entry.token }), sequenceKey: 'cinema:raw-files', signal: controller.signal,
+      });
+      if (controller.signal.aborted || list !== listGeneration.current) return;
+      if (data.code === 1) throw new Error(data.msg || '分享检查未完成，请稍后重试。');
+      setRawInspection({ ...initial, ...data });
+      setRawPan(previous => previous ? { ...previous, items: previous.items.map(row => row.token === entry.token ? {
+        ...row, quality: data.quality || row.quality, summary: data.summary || row.summary, inspection_state: data.state,
+      } : row) } : previous);
+    } catch (error) {
+      if (!isAbort(error) && !controller.signal.aborted && list === listGeneration.current)
+        setRawInspection({ ...initial, state: 'error', error: errorMessage(error) });
+    } finally {
+      if (rawController.current === controller) rawController.current = null;
+    }
   }
   async function subscribe() {
     const active = begin('subscribe', 'subscribing');
@@ -591,6 +736,8 @@ export function useCinema() {
       return () => {
         generation.current++;
         listGeneration.current++;
+        batchController.current?.abort();
+        rawController.current?.abort();
         const video = player.current;
         if (video) {
           video.pause();
@@ -686,6 +833,8 @@ export function useCinema() {
     []);
   return {
     discovery, libraryTab, setLibraryTab, searchResults, searchMeta, rawPan, keyword, setKeyword,
+    inspections, activeInspectionToken, batchInspectAvailable, batchBusy, onlyMatched, setOnlyMatched, inspectMoreSources, sortSourcesByQuality,
+    inspectRaw, rawInspection, rawFilesDialogOpen, setRawFilesDialogOpen,
     work, catalogue, selectedItem, variant, setVariant, sources, files, sourceLookup, sourceInspection, replacement, setReplacement, filesDialogOpen, setFilesDialogOpen,
     reason, setReason, job, parked, playerUrl, player, loading, catalogueBusy, sourceBusy, actionBusy,
     notice, sourceNotice, playerNotice, setPlayerNotice, activity, generation, browse, loadDiscovery, search, rawSearch, runCinemaSearch,

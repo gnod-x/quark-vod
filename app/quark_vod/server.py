@@ -10,13 +10,14 @@ from collections import OrderedDict
 from dataclasses import dataclass
 import json
 import os
+import sqlite3
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import cleaner, cleanup, config, coordination, db, download_http, strm_manager
+from . import cleaner, cleanup, config, coordination, db, download_http, share_profile, strm_manager
 from .auditor import is_4k_candidate
 from .identity import Work, same_title, split_title
 from .openlist_client import OpenListClient
@@ -274,16 +275,42 @@ def _resolve_once(work):
                                                 work.cat, aliases=aliases)
         except Exception as exc:
             raise PlaybackUnavailable('片源搜索暂不可用，请稍后重试', 'search_unavailable') from exc
-        if hasattr(tr,'inspect_share_video') and len(candidates)>1:
+        if hasattr(tr,'inspect_share_video') and candidates:
             from .quality import video_rank
             ranked=[]
             previews={}
+            unchecked=[]
+            usable=[]
+            for candidate in candidates:
+                try:
+                    profile=share_profile.get_cached_profile(candidate.share_url)
+                    summary=share_profile.summarize_profile(profile, title=title, season=work.season,
+                        episode=work.episode, aliases=aliases, variant=work.variant,
+                        share_title=candidate.name) if profile else None
+                except (ValueError, OSError, sqlite3.DatabaseError):
+                    profile=summary=None
+                if profile and profile['status'] != 'error' and (profile['status'] in ('dead','zip_only','empty_media')
+                        or not profile.get('truncated') and not summary['match_count']):
+                    continue
+                usable.append(candidate)
+                if summary and summary['matched_files']:
+                    ranked.append((video_rank(summary['matched_files'][0]), candidate))
+                else:
+                    unchecked.append(candidate)
+            candidates=usable
             def preview(candidate):
                 try:
+                    if callable(getattr(type(tr), 'walk_share_tree', None)):
+                        profile=share_profile.inspect_share_profile(tr, candidate.share_url, title=title,
+                            season=work.season, aliases=aliases, share_title=candidate.name, timeout=8)
+                        summary=share_profile.summarize_profile(profile, transfer=tr, title=title,
+                            season=work.season, episode=work.episode, aliases=aliases,
+                            variant=work.variant, share_title=candidate.name)
+                        return summary['matched_files'][0] if summary['matched_files'] else None
                     return tr.inspect_share_video(candidate.share_url,title,work.season,work.episode,
                                                   timeout=8,aliases=aliases,**work.options)
                 finally:db.close()
-            for candidate in candidates[:3]:
+            for candidate in unchecked[:3]:
                 if not _inspection_slots.acquire(blocking=False):break
                 try:
                     future=_inspection_executor.submit(preview,candidate)

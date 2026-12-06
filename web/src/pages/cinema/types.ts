@@ -41,6 +41,78 @@ export interface QualityHint {
   label?: string;
   evidence?: string;
   verified?: boolean;
+  tier?: QualityTier;
+  width?: number;
+  height?: number;
+  duration?: number;
+  fps?: number;
+}
+export type QualityTier = '4k' | '2k' | '1080p' | '720p' | 'sd' | 'unknown';
+export type QualityCounts = Record<QualityTier, number>;
+export interface SeasonInventory {
+  season: number;
+  videos: number;
+  episodes: number;
+  quality_counts: QualityCounts;
+}
+export interface ShareSummary {
+  status: 'ok' | 'truncated' | 'dead' | 'zip_only' | 'empty_media' | 'error';
+  quality_counts: QualityCounts;
+  scope_quality_counts: QualityCounts;
+  best_quality: QualityHint;
+  scope_best_quality: QualityHint;
+  matched_best_quality: QualityHint;
+  seasons: SeasonInventory[];
+  match_count: number;
+  total_videos: number;
+  banned_videos: number;
+  archive_count: number;
+  subtitle_count: number;
+  dir_count: number;
+  max_depth_seen: number;
+  truncated: boolean;
+  truncation_reason: string;
+  checked_at: number;
+}
+export interface TreeFileItem {
+  name: string;
+  relative_path: string;
+  size: number;
+  duration?: number;
+  quality?: QualityHint;
+  ban?: boolean;
+  matched?: boolean;
+  filter_reason?: string;
+  season_hint?: number;
+  episode_hint?: number;
+}
+export interface TreeDirGroup { dir: string; files: TreeFileItem[] }
+export type InspectionState = 'checking' | 'matched' | 'missing' | 'dead' | 'zip_only' | 'empty_media' | 'error';
+export interface CandidateInspection {
+  state: InspectionState;
+  matchCount: number;
+  summary?: ShareSummary;
+  tree?: TreeDirGroup[];
+  files?: Source[];
+  error?: string;
+}
+export interface BatchInspectResultItem {
+  token: string;
+  state: InspectionState;
+  match_count: number;
+  quality?: QualityHint;
+  summary?: ShareSummary;
+  error?: string;
+}
+export interface RawInspection {
+  token: string;
+  name: string;
+  share_url: string;
+  state: InspectionState;
+  quality?: QualityHint;
+  summary?: ShareSummary;
+  tree?: TreeDirGroup[];
+  error?: string;
 }
 export interface Source {
   sources?: string[];
@@ -52,14 +124,17 @@ export interface Source {
   quality?: QualityHint;
   size?: number;
   reuse_saved?: boolean;
+  path?: string;
+  duration?: number;
+  summary?: ShareSummary;
+  inspection_state?: InspectionState;
+  match_count?: number;
   ai_reason?: string;
   ai_verified?: boolean
 }
 export type SourceLookupState = 'idle' | 'searching' | 'found' | 'partial' | 'empty' | 'error';
-export interface SourceInspection {
+export interface SourceInspection extends CandidateInspection {
   source: Source;
-  state: 'checking' | 'matched' | 'missing' | 'error';
-  matchCount: number;
 }
 export interface SearchMeta {
   original_query?: string;
@@ -69,11 +144,14 @@ export interface SearchMeta {
   ai_enabled?: boolean
 }
 export interface RawPanItem {
+  token?: string;
   name: string;
   share_url: string;
   sources?: string[];
   quality?: QualityHint;
-  published_at?: string
+  published_at?: string;
+  summary?: ShareSummary;
+  inspection_state?: InspectionState;
 }
 export interface RawPanResponse {
   query: string;

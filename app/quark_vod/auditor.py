@@ -21,7 +21,7 @@ from .transfer import QuarkTransfer, TransferFailed
 from .openlist_client import OpenListClient
 
 # Compatibility function: a name hint, never inferred from size/HDR/REMUX.
-from .quality import quality_hint
+from .quality import quality_hint, video_quality_hint
 FOUR_K_REGEX = re.compile(r"(?i)2160p|4k|uhd")
 
 
@@ -124,7 +124,8 @@ class VodAuditor:
                         if row and row['best_share_url'] == url:
                             missing.add(ep)
                         continue
-                    hint = quality_hint(video['name'], label)
+                    hint = video_quality_hint(video.get('share') or video['name'],
+                                              relative_path=video.get('path', ''), share_title=label)
                     is4k = hint['level'] == '4k'
                     if ep not in best or (is4k and not best[ep][0]):
                         best[ep] = (is4k, url, label)

@@ -131,3 +131,11 @@ Python 包包含已生成资源、TS/TSX 源码及锁文件，不包含 `node_mo
 `tests/cinema_dialog_checks.py` 复用关闭/Escape/遮罩、焦点回退、嵌套危险确认取消和按钮中线差 ≤1px 的断言；默认矩阵使用 80 条候选分享。`VOD_UX_SCREENSHOTS` 可指定精简截图目录，仅输出 390px Chromium/WebKit 的浅深主题弹窗与更多操作共 12 张。
 
 完整门禁不设置 `VOD_UX_SCREENSHOTS` 或 `VOD_UI_CAPTURE`。Playwright 1.56 的 WebKit 截图会自行注入用于同步动画的 `body {}` 内联样式，触发严格 CSP；截图采集应单独运行并保留工具错误日志，不过滤错误、不放宽应用 CSP。截图前等待两个绘制帧，避免原生 dialog 首帧尚未合成时截到旧画面。
+
+## 分享画像与异步预检
+
+候选按 token 保留检查状态、画质分布、季覆盖和截断标记。仅当服务端明确返回 `batch_inspect_available === true`，才非阻塞预检首批 5 条未检查且非已保存候选；工具栏可继续后 5 条、仅看有匹配及显式按画质排序。批次独立于同步操作门禁，范围切换/卸载使用 generation 与 AbortController 作废，逐 token 版本防止旧批次覆盖较新的手动检查。旧 fixture 不含能力标记时不会额外请求。
+
+`#cinemaFiles` 保留原稳定 ID 和焦点/关闭协议，展示公共 DTO 汇总、全包/本季清晰度及截断提示；默认匹配列表补充路径与时长，页签可切只读目录树，支持方向键/Home/End。树仅列画质、名称、大小、时长与匹配或过滤原因。网盘直搜 token 行提供“查包内”，在 `#cinemaRawFiles` 展示同一汇总与树，结果回填原行。新搜索与浏览切换清理原始检查。实现组件集中在 `pages/cinema/ShareProfile.tsx`，协议见[分享画像](../docs/share-profile.md)。
+
+`cinema-flow.test.tsx` 覆盖原画质契约、新计数/时长/季格式、Top-5 与继续批次、同步操作互不阻塞、逐 token 状态、范围/卸载取消、手动优先、排序/筛选及两类只读弹窗。`tests/verify_share_profile_ui.py` 复用生产 CSP 与本地 fixture，对 1440/1024/820/768/390/320px 浅深主题的四类状态检查页面与弹窗零溢出、控件尺寸、无内联/持久凭据及焦点返回。

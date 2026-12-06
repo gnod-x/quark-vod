@@ -38,6 +38,8 @@ API 与独立 worker 使用同一安装版本、配置和共享数据目录。�
 
 Spider 配置只引用源码审核的 production 规则名称/版本及精确 HTTPS origin；fixture_only 规则不能进入持久配置。生产节点默认关闭，启用须走正式管理 CAS，避免同域重复节点同时请求。搜索维持 7.5 秒绝对预算及最多五槽，按 provider 公平派发；有其它节点待完成时，高分早停需要两个独立配置节点的匹配来源证据。候选或 canary 成功不代表夸克文件身份和播放已通过。
 
+分享画像使用独立 `share_profile_cache.db`（0600/WAL、有界 TTL/LRU），不迁移主库 schema 3，不持久化凭据或分享文件 token。画像与目录浏览允许明确截断，严格转存/审计枚举仍 fail-closed。新增批量/原始文件检查只接受服务端候选 token；画像排序和原生尺寸不能绕过作品、年份、季集、版本及精确 fid 校验，所有画质提示仍 `verified=false`。实现与接口见 `docs/share-profile.md`。
+
 ## 验证与交付
 
 修改后运行相关单元/业务回归；前端至少运行 `make web-typecheck web-test web-build web-check` 与 `cd web && npm run lint-format`。浏览器与真实 API/worker 检查见 `CONTRIBUTING.md`。fixture 使用合成凭据、临时状态与合成媒体，不访问真实账号。

@@ -15,6 +15,8 @@ _OPERATIONS = {
     'catalogue': ('catalogue', {'id', 'media_type', 'season', 'episode', 'variant'}),
     'sources': ('source_search', {'id', 'media_type', 'season', 'episode', 'variant'}),
     'files': ('list_source_files', {'token'}),
+    'inspect-batch': ('inspect_batch', {'tokens', 'force'}),
+    'raw-files': ('inspect_raw_share', {'token'}),
     'add': ('add_to_library', {'token'}),
     'replace': ('replace_to_library', {'token', 'reason'}),
     'subscribe': ('subscribe_season', {'id', 'media_type', 'season', 'episode', 'variant'}),
@@ -63,7 +65,13 @@ def _call(name, *args, public_prefix=''):
 def _valid_payload(operation, payload):
     if not isinstance(payload, dict) or set(payload) - _OPERATIONS[operation][1]:
         return False
-    if operation in ('files', 'add', 'replace'):
+    if operation == 'inspect-batch':
+        tokens = payload.get('tokens')
+        return (isinstance(tokens, list) and 1 <= len(tokens) <= 8
+                and all(isinstance(token, str) and re.fullmatch(r'[A-Za-z0-9_-]{16,128}', token)
+                        for token in tokens)
+                and ('force' not in payload or type(payload['force']) is bool))
+    if operation in ('files', 'raw-files', 'add', 'replace'):
         token = payload.get('token')
         if not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,128}', token):
             return False

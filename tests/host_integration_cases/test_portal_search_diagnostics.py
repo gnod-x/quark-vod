@@ -18,6 +18,7 @@ class PortalSearchDiagnosticsTests(unittest.TestCase):
         work = {'item': {'cat': '国产剧集', 'original_title': 'Sample'},
                 'season': 1, 'episode': 1, 'folder': '样例 (2026)', 'seasons': [1]}
         self.ns = {'__name__': 'portal_search_diagnostics', 'logging': logging,
+                   'QuarkTransfer': lambda _: SimpleNamespace(is_ready=lambda: False),
                    '_work': lambda _: work, '_aliases': lambda _: (), '_options': lambda _: {},
                    'search': self.search, 'db': SimpleNamespace(
                        get_locked_4k_share=Mock(return_value=(None, False, '')),

@@ -479,6 +479,8 @@ def _extract_season_from_name(name):
     注意：返回 None 表示「未标注季数」，通常视为第一季（由调用方决定）。
     """
     t = name or ""
+    if len(_season_ranges(t)) > 1:
+        return None
     m = re.search(r"第\s*([0-9]{1,2}|[一二两三四五六七八九十]{1,3})\s*季", t)
     if m:
         v = m.group(1)
@@ -491,7 +493,7 @@ def _extract_season_from_name(name):
     m = re.search(r"[Ss]eason\s*([0-9]{1,2})", t)
     if m:
         return int(m.group(1))
-    m = re.search(r"(?:^|[\s._\-\[\(])S([0-9]{1,2})(?:[E\s._\-\]\)]|$)", t)
+    m = re.search(r"(?:^|[\s._\-\[\(（【「：])S([0-9]{1,2})(?:[E\s._\-\]\)（）【】「」：]|$)", t, re.I)
     if m:
         return int(m.group(1))
     m = re.search(r"([0-9]{1,2})(?:st|nd|rd|th)\s*Season", t, re.IGNORECASE)
@@ -508,6 +510,7 @@ _RELEASE_MARKER = re.compile(r'(?:19\d{2}|20\d{2}|[0-9]{3,4}[pi]|[48]k|uhd|hdr\d
 def _matches_full_alias(name, alias):
     def words(text):
         normalized = unicodedata.normalize('NFKC', text).casefold()
+        normalized = re.sub(r"(?<=[a-z])['’](?=s\b)", '', normalized)
         return ''.join(c if unicodedata.category(c)[0] in 'LMN' else ' ' for c in normalized).split()
 
     target, actual = words(alias), words(name)
@@ -534,8 +537,8 @@ def _parse_cn_or_int(token):
 def _extract_season_coverage(name, core="", req_season=0):
     """Extract covered season numbers from single-season and multi-season pack names."""
     t = name or ""
-    seasons = set()
-    explicit = False
+    seasons = _season_ranges(t)
+    explicit = bool(seasons)
 
     # 1) Multi-season pack: 全五季 / 全5季 / 五季合集
     for m in re.finditer(r"(?:全\s*([0-9]{1,2}|[一二两三四五六七八九十]{1,3})\s*季|([0-9]{1,2}|[一二两三四五六七八九十]{1,3})\s*季合集)", t):
@@ -576,6 +579,26 @@ def _extract_season_coverage(name, core="", req_season=0):
             explicit = True
 
     return (seasons if explicit else None)
+
+
+def _season_ranges(name):
+    """Read ranges without mistaking their first season for a single season."""
+    number = r'([0-9]{1,2}|[一二两三四五六七八九十]{1,3})'
+    seasons = set()
+    patterns = (
+        r'第?\s*' + number + r'\s*季?\s*[-~～—至到]\s*第?\s*' + number + r'\s*季',
+        r'(?i)(?<![a-z0-9])S0*(\d{1,2})\s*[-~～—至到]\s*S?0*(\d{1,2})(?!\d)',
+    )
+    for pattern in patterns:
+        for match in re.finditer(pattern, name or ''):
+            a, b = map(_parse_cn_or_int, match.groups())
+            if a is not None and b is not None and 0 <= a <= b <= 30:
+                seasons.update(range(a, b + 1))
+    for match in re.finditer(r'(?:全\s*' + number + r'\s*季|' + number + r'\s*季合集)', name or ''):
+        count = _parse_cn_or_int(match.group(1) or match.group(2))
+        if count and 1 <= count <= 30:
+            seasons.update(range(1, count + 1))
+    return seasons
 
 
 def _strip_season_phrases(rn, core="", req_season=0):

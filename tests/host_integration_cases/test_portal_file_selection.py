@@ -6,6 +6,7 @@ import time
 import unittest
 from unittest.mock import Mock
 
+from quark_vod import share_profile
 from quark_vod.integrations.hometheater import vod_search_and_add as _packaged_portal
 SOURCE = Path(_packaged_portal.__file__)
 TREE = ast.parse(SOURCE.read_text())
@@ -30,6 +31,12 @@ class PortalFileSelectionTests(unittest.TestCase):
             '_remember': self.remember, '_candidates': {}, '_inspect_slots': self.slots,
             'quality_hint': lambda *args: {'level': 'unknown'},
             'secrets': SimpleNamespace(token_urlsafe=lambda _: 'ephemeral-child'), 'time': time}
+        self.ns.update(
+            share_profile=share_profile,
+            _inspect_profile=lambda *args, **kwargs: {'state': 'matched', 'quality': {'level': 'unknown'}, 'summary': {
+                'matched_files': [self.transfer.select_share_video([self.raw], 'Sample', 0, 0)],
+                'tree': []}},
+            video_quality_hint=lambda *args, **kwargs: {'level': 'unknown'})
         nodes = [x for x in TREE.body if isinstance(x, ast.FunctionDef)
                  and x.name in ('list_source_files', '_inspect')]
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), self.ns)

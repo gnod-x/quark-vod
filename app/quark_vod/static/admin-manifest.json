@@ -3,14 +3,14 @@
   "entry": "admin.html",
   "assets": [
     "admin-core-554591b68809.js",
-    "admin-entry-8d4834c5336d.js",
-    "admin-group-cinema-edadc13f6675.js",
+    "admin-entry-1dee92135bb0.js",
+    "admin-group-cinema-7c7417fb8b99.js",
     "admin-group-enhance-2aa584d6ba30.js",
-    "admin-group-settings-b772959472e1.js",
-    "admin-group-storage-5b527208d1ce.js",
+    "admin-group-settings-d40525454ed3.js",
+    "admin-group-storage-2120cecd0bff.js",
     "admin-group-tasks-7b0b0933328a.js",
     "admin-rolldown-runtime-2c55c133304e.js",
-    "admin-style-1aaaeef42944.css",
+    "admin-style-967679246b15.css",
     "admin-vendor-678f390d64f6.js"
   ]
 }

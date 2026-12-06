@@ -37,10 +37,14 @@ import json
 import time
 import hashlib
 import threading
+import urllib.error
 import urllib.request
 
 from . import config
 from . import db
+
+_NO_REASONING_EFFORT = set()
+_REASONING_LOCK = threading.Lock()
 
 # ── 进程内状态 ─────────────────────────────────────────
 _mem = {}                      # cache_key -> episode_or_None（本进程内存缓存）
@@ -157,17 +161,31 @@ def _ask_model(names, season):
         "max_tokens": config.AI_PARSE_MAX_TOKENS,
         "temperature": 0,
     }
-    if config.AI_PARSE_REASONING_EFFORT:
+    endpoint = (config.AI_PARSE_BASE_URL.rstrip('/'), config.AI_PARSE_MODEL)
+    with _REASONING_LOCK:
+        unsupported = endpoint in _NO_REASONING_EFFORT
+    if config.AI_PARSE_REASONING_EFFORT and not unsupported:
         payload["reasoning_effort"] = config.AI_PARSE_REASONING_EFFORT
-    req = urllib.request.Request(
-        f"{config.AI_PARSE_BASE_URL.rstrip('/')}/chat/completions",
-        data=json.dumps(payload).encode("utf-8"), method="POST")
     tok = _load_token()
-    if tok:
-        req.add_header("Authorization", f"Bearer {tok}")
-    req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=config.AI_PARSE_TIMEOUT) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+
+    def send(body):
+        req = urllib.request.Request(f"{endpoint[0]}/chat/completions",
+                                     data=json.dumps(body).encode('utf-8'), method='POST')
+        if tok:
+            req.add_header('Authorization', f'Bearer {tok}')
+        req.add_header('Content-Type', 'application/json')
+        with urllib.request.urlopen(req, timeout=config.AI_PARSE_TIMEOUT) as resp:
+            return json.loads(resp.read().decode('utf-8'))
+
+    try:
+        data = send(payload)
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (400, 422) or 'reasoning_effort' not in payload:
+            raise
+        exc.close()
+        with _REASONING_LOCK:
+            _NO_REASONING_EFFORT.add(endpoint)
+        data = send({key: value for key, value in payload.items() if key != 'reasoning_effort'})
     msg = data.get("choices", [{}])[0].get("message", {})
     content = (msg.get("content") or "").strip()
     if not content:

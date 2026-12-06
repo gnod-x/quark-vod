@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import CinemaPage from '../src/pages/cinema/CinemaPage';
-import { getQualityBadge } from '../src/pages/cinema/quality';
-import type { QualityHint, Source } from '../src/pages/cinema/types';
+import { formatDuration, formatQualityCounts, formatSeasons, getQualityBadge } from '../src/pages/cinema/quality';
+import type { InspectionState, QualityCounts, QualityHint, ShareSummary, Source, TreeDirGroup } from '../src/pages/cinema/types';
 import { ToastRegion } from '../src/components/ToastRegion';
 import { ConfirmDialog } from '../src/components/ConfirmDialog';
 import { cancelDialogs, confirmDialog as mockedConfirm } from '../src/state/dialog';
@@ -458,5 +458,304 @@ describe('cinema action feedback and isolation', () => {
     fireEvent.click(await screen.findByRole('button', { name: '复制链接' }));
     await screen.findByText('浏览器拒绝复制');
     expect(screen.queryByText('已复制分享链接。')).toBeNull();
+  });
+});
+
+const qualityCounts: QualityCounts = { '4k': 12, '2k': 0, '1080p': 31, '720p': 0, sd: 0, unknown: 1 };
+const shareSummary: ShareSummary = {
+  status: 'ok', quality_counts: qualityCounts, scope_quality_counts: { ...qualityCounts, '4k': 8 },
+  best_quality: { tier: '4k' }, scope_best_quality: { tier: '4k' }, matched_best_quality: { tier: '4k' },
+  seasons: [1, 2, 5].map((season, index) => ({ season, videos: [8, 10, 12][index], episodes: 8, quality_counts: qualityCounts })),
+  match_count: 1, total_videos: 44, banned_videos: 1, archive_count: 2, subtitle_count: 3,
+  dir_count: 8, max_depth_seen: 4, truncated: false, truncation_reason: '', checked_at: 1,
+};
+const shareTree: TreeDirGroup[] = [{ dir: '合成目录/季集/1080P/很长的目录', files: [{
+  name: '当前集文件.mkv', relative_path: '合成目录/季集/1080P/当前集文件.mkv', size: 1073741824,
+  duration: 5996, quality: { tier: '1080p' }, matched: true,
+}, { name: '其他季文件.mkv', relative_path: '合成目录/季集/1080P/其他季文件.mkv', size: 2147483648,
+  quality: { tier: '4k' }, filter_reason: '季号不符' }] }];
+const sourceTable = () => document.getElementById('cinemaSourcesTable')!;
+const candidateNames = () => Array.from(sourceTable().querySelectorAll('.source-identity > strong')).map(node => node.textContent);
+const sourceRows = (count: number) => Array.from({ length: count }, (_, index) => ({ ...source, token: `candidate-${index}`, name: `候选分享${index}` }));
+
+describe('share inventory formatters', () => {
+  it.each([
+    ['1080P (1920×1080)·夸克信息', '1080P', 'hd'], ['4K (3840×2160)·夸克信息', '4K', '4k'],
+    ['2K (2560×1440)·夸克信息', '2K', 'hd'], ['720P (1280×720)·夸克信息', '720P', 'hd'],
+    ['SD (854×480)·夸克信息', 'SD', 'hd'],
+  ])('recognizes native metadata %s', (label, text, tone) => {
+    expect(getQualityBadge({ level: text === '4K' ? '4k' : 'hd', label })).toEqual({ text, title: label, tone });
+  });
+  it('recognizes 2K tiers without changing concrete resolution precedence', () => {
+    expect(getQualityBadge({ tier: '2k' })).toEqual({ text: '2K', title: '2K 标注', tone: 'hd' });
+    expect(getQualityBadge({ level: 'hd', tier: '2k' })?.text).toBe('2K');
+    expect(getQualityBadge({ level: 'hd', label: '2K 标注' })?.text).toBe('2K');
+    expect(getQualityBadge({ level: 'hd', tier: '2k', label: '2K / 720p 标注' })?.text).toBe('720P');
+    expect(getQualityBadge({ level: 'hd', tier: '2k', label: '1920×1080' })?.text).toBe('1920×1080');
+    expect(getQualityBadge({ tier: 'sd' })?.text).toBe('SD');
+  });
+  it('formats only positive counts in descending tier order', () => {
+    expect(formatQualityCounts()).toEqual([]);
+    expect(formatQualityCounts({ '4k': 12, '2k': 2, '1080p': 31, '720p': 5, sd: 4, unknown: 1 }).map(badge => badge.text))
+      .toEqual(['4K×12', '2K×2', '1080P×31', '720P×5', 'SD×4', '未标注×1']);
+    expect(formatQualityCounts(qualityCounts).map(badge => badge.tone)).toEqual(['4k', 'hd', 'unknown']);
+    expect(formatQualityCounts({ ...qualityCounts, '4k': -1, '1080p': NaN, unknown: 0 })).toEqual([]);
+  });
+  it.each([[5996, '100 分钟'], [3600, '60 分钟'], [1, '1 分钟'], [0, ''], [-1, ''], [undefined, ''], [Infinity, '']])(
+    'formats duration %s', (seconds, expected) => expect(formatDuration(seconds)).toBe(expected),
+  );
+  it('formats sorted season counts and honest ranges or gaps', () => {
+    expect(formatSeasons()).toBe('');
+    expect(formatSeasons(shareSummary.seasons)).toBe('S01(8) · S02(10) · S05(12)');
+    const seasons = [1, 2, 3, 4, 5, 6].map(season => ({ season, videos: 8, episodes: 8, quality_counts: qualityCounts }));
+    expect(formatSeasons(seasons)).toBe('S01–S06（6 季）');
+    expect(formatSeasons([...seasons.slice(0, 5), { ...seasons[0], season: 9 }])).toBe('S01 · S02 · S03 等 6 季');
+  });
+});
+
+describe('candidate inventory and independent background inspection', () => {
+  it.each([undefined, false])('never adds background requests without explicit capability %s', async flag => {
+    fixture(path => path.endsWith('/sources') ? { candidates: sourceRows(8), batch_inspect_available: flag } : {});
+    await openWork();
+    click('cinemaSourcesButton');
+    await screen.findByText('候选分享7');
+    expect(count('/inspect-batch')).toBe(0);
+    expect(document.querySelector('.cinema-inspect-bar')).toBeNull();
+  });
+  it('seeds cached rows, inspects only the first five unchecked shares, and continues with five', async () => {
+    const rows = sourceRows(11);
+    const saved = { ...source, token: 'saved', name: '已存文件', reuse_saved: true };
+    const cached = { ...source, token: 'cached', name: '缓存分享', inspection_state: 'matched', match_count: 3, summary: shareSummary };
+    fixture((path, options) => {
+      if (path.endsWith('/sources')) return { candidates: [saved, cached, ...rows], batch_inspect_available: true };
+      if (path.endsWith('/inspect-batch')) return { results: JSON.parse(String(options?.body)).tokens.map((token: string) => ({
+        token, state: 'matched', match_count: 1, summary: shareSummary, quality: { tier: '4k' },
+      })) };
+      return {};
+    });
+    await openWork();
+    click('cinemaSourcesButton');
+    await waitFor(() => expect(document.querySelector('.cinema-inspect-bar')?.textContent).toContain('已预检 6/12'));
+    expect(sourceTable().textContent).toContain('找到 3 个文件');
+    const sent = () => request.mock.calls.filter(([path]) => String(path).endsWith('/inspect-batch')).map(([, options]) => JSON.parse(options.body).tokens);
+    expect(sent()).toEqual([rows.slice(0, 5).map(row => row.token)]);
+    fireEvent.click(screen.getByRole('button', { name: '继续预检 5 条' }));
+    await waitFor(() => expect(document.querySelector('.cinema-inspect-bar')?.textContent).toContain('已预检 11/12'));
+    expect(sent()[1]).toEqual(rows.slice(5, 10).map(row => row.token));
+    expect(sourceTable().querySelectorAll('.source-inventory-meta')).toHaveLength(11);
+  });
+  it('submits smart playback while the automatic batch remains pending', async () => {
+    const batch = deferred<unknown>();
+    fixture(path => path.endsWith('/sources') ? { candidates: [source], batch_inspect_available: true }
+      : path.endsWith('/inspect-batch') ? batch.promise : path.endsWith('/add') ? { job: 'nonblocking-batch' } : {});
+    await openWork();
+    click('cinemaSmart');
+    await waitFor(() => expect(count('/add')).toBe(1));
+    expect(document.querySelector('.cinema-inspect-bar')?.textContent).toContain('正在预检');
+    batch.resolve({ results: [{ token: source.token, state: 'matched', match_count: 1 }] });
+    await waitFor(() => expect(document.querySelector('.cinema-inspect-bar')?.textContent).toContain('已预检 1/1'));
+  });
+  it('allows foreground inspection and prevents an older batch from replacing its files or summary', async () => {
+    const batch = deferred<unknown>();
+    fixture(path => path.endsWith('/sources') ? { candidates: [source], batch_inspect_available: true }
+      : path.endsWith('/inspect-batch') ? batch.promise : path.endsWith('/files') ? {
+        state: 'matched', files: [{ ...source, token: 'exact-file', name: '精确叶文件' }], summary: shareSummary, tree: shareTree,
+      } : {});
+    await openWork();
+    click('cinemaSourcesButton');
+    fireEvent.click(await screen.findByRole('button', { name: '检查包内文件' }));
+    await screen.findByText('精确叶文件');
+    batch.resolve({ results: [{ token: source.token, state: 'dead', match_count: 0 }] });
+    await waitFor(() => expect(document.querySelector('.cinema-inspect-bar button[aria-busy]')).toBeNull());
+    expect(document.querySelector('#cinemaSources')?.textContent).toContain('找到 1 个文件');
+    expect(document.querySelector('#cinemaFiles')?.textContent).toContain('全包清晰度');
+    expect(document.querySelector('#cinemaFilesTable')?.textContent).toContain('精确叶文件');
+  });
+  it('records batch failure per row and releases controls for a manual retry', async () => {
+    fixture(path => {
+      if (path.endsWith('/sources')) return { candidates: [source], batch_inspect_available: true };
+      if (path.endsWith('/inspect-batch')) throw new Error('合成批量失败');
+      if (path.endsWith('/files')) return { files: [], state: 'zip_only', summary: { ...shareSummary, status: 'zip_only' } };
+      return {};
+    });
+    await openWork();
+    click('cinemaSourcesButton');
+    await screen.findByText(source.name);
+    await waitFor(() => expect(sourceTable().textContent).toContain('检查失败'));
+    fireEvent.click(screen.getByRole('button', { name: '检查包内文件' }));
+    await waitFor(() => expect(sourceTable().textContent).toContain('仅压缩包'));
+    click('cinemaFilesClose');
+    expect((screen.getByRole('button', { name: '点播此源' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+  it.each(['episode', 'variant', 'season', 'work', 'unmount'])('aborts and ignores stale batches after %s changes', async change => {
+    const batch = deferred<unknown>();
+    fixture(path => path.endsWith('/sources') ? { candidates: [source], batch_inspect_available: true }
+      : path.endsWith('/inspect-batch') ? batch.promise : {});
+    const mounted = render(<CinemaPage />);
+    fireEvent.click(await screen.findByRole('button', { name: item.title }));
+    await screen.findByRole('button', { name: '第 1 集 第一集' });
+    click('cinemaSourcesButton');
+    await waitFor(() => expect(count('/inspect-batch')).toBe(1));
+    const batchSignal = request.mock.calls.find(([path]) => String(path).endsWith('/inspect-batch'))![1].signal as AbortSignal;
+    if (change === 'episode') fireEvent.click(screen.getByRole('button', { name: '第 2 集 第二集' }));
+    if (change === 'variant') fireEvent.change(document.getElementById('cinemaVariant')!, { target: { value: 'hdr' } });
+    if (change === 'season') fireEvent.change(document.getElementById('cinemaSeason')!, { target: { value: '1' } });
+    if (change === 'work') click('cinemaBackToLibrary');
+    if (change === 'unmount') mounted.unmount();
+    expect(batchSignal.aborted).toBe(true);
+    batch.resolve({ results: [{ token: source.token, state: 'matched', match_count: 99, summary: shareSummary }] });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(document.querySelector('.cinema-inspect-bar')).toBeNull();
+    expect(document.querySelector('#cinemaSources')?.textContent || '').not.toContain('99');
+  });
+  it('retains each candidate inspection when a second share is opened', async () => {
+    const rows = sourceRows(2);
+    fixture((path, options) => path.endsWith('/sources') ? { candidates: rows } : path.endsWith('/files') ? {
+      files: JSON.parse(String(options?.body)).token === rows[0].token ? [{ ...source, name: '第一分享文件' }] : [],
+    } : {});
+    await openWork();
+    click('cinemaSourcesButton');
+    fireEvent.click((await screen.findAllByRole('button', { name: '检查包内文件' }))[0]);
+    await screen.findByText('第一分享文件');
+    click('cinemaFilesClose');
+    fireEvent.click(screen.getAllByRole('button', { name: '检查包内文件' })[1]);
+    await screen.findByText('未找到当前集文件');
+    click('cinemaFilesClose');
+    expect(sourceTable().textContent).toContain('找到 1 个文件');
+    expect(sourceTable().textContent).toContain('没有匹配文件');
+    expect((screen.getAllByRole('button', { name: '点播此源' })[0] as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getAllByRole('button', { name: '点播此源' })[1] as HTMLButtonElement).disabled).toBe(true);
+  });
+  it('keeps saved files first, sorts resolved matches by tier, and filters without losing rows', async () => {
+    const rows: Source[] = [
+      { token: 'dead', name: '失效源', inspection_state: 'dead' }, { token: 'unchecked', name: '未检查源' },
+      ...(['sd', '720p', '1080p', '2k', '4k', 'unknown'] as const).map(tier => ({
+        token: tier, name: `匹配-${tier}`, quality: { tier }, inspection_state: 'matched' as const, match_count: 2,
+      })), { token: 'saved', name: '已存文件', reuse_saved: true },
+    ];
+    fixture(path => path.endsWith('/sources') ? { candidates: rows } : {});
+    await openWork();
+    click('cinemaSourcesButton');
+    fireEvent.click(await screen.findByRole('button', { name: '按画质排序' }));
+    expect(candidateNames()).toEqual(['已存文件', '匹配-4k', '匹配-2k', '匹配-1080p', '匹配-720p', '匹配-sd', '匹配-unknown', '未检查源', '失效源']);
+    const toggle = screen.getByRole('button', { name: '仅看有匹配' });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(candidateNames()).not.toContain('失效源');
+    expect(candidateNames()).not.toContain('未检查源');
+    fireEvent.click(toggle);
+    expect(candidateNames()).toHaveLength(rows.length);
+  });
+  it.each<InspectionState>(['missing', 'dead', 'zip_only', 'empty_media'])('disables playback of cached %s rows', async state => {
+    fixture(path => path.endsWith('/sources') ? { candidates: [{ ...source, inspection_state: state }] } : {});
+    await openWork();
+    click('cinemaSourcesButton');
+    const play = await screen.findByRole('button', { name: '点播此源' });
+    expect((play as HTMLButtonElement).disabled).toBe(true);
+    expect(play.title).toContain('无法点播');
+    fireEvent.click(play);
+    expect(count('/add')).toBe(0);
+  });
+});
+
+describe('profile dialogs and strictly read-only recursive trees', () => {
+  it('shows summary, path and duration, and supports keyboard tabs with no tree playback actions', async () => {
+    fixture(path => path.endsWith('/sources') ? { candidates: [source] } : path.endsWith('/files') ? {
+      files: [{ ...source, name: '精确文件.mkv', path: '版本/1080P/精确文件.mkv', duration: 5996 }],
+      summary: { ...shareSummary, truncated: true, truncation_reason: 'max_dirs' }, tree: shareTree, state: 'matched',
+    } : {});
+    await openWork();
+    click('cinemaSourcesButton');
+    const trigger = await screen.findByRole('button', { name: '检查包内文件' });
+    fireEvent.click(trigger);
+    await screen.findByText('精确文件.mkv');
+    const dialog = document.getElementById('cinemaFiles')!;
+    expect(dialog.textContent).toContain('全包清晰度');
+    expect(dialog.textContent).toContain('本季清晰度');
+    expect(dialog.textContent).toContain('部分扫描');
+    expect(dialog.textContent).toContain('覆盖季：S01(8) · S02(10) · S05(12)');
+    expect(document.getElementById('cinemaFileList')?.textContent).toContain('版本/1080P/精确文件.mkv');
+    expect(document.getElementById('cinemaFileList')?.textContent).toContain('100 分钟');
+    const matchTab = screen.getByRole('tab', { name: '当前集匹配（1）' });
+    fireEvent.keyDown(matchTab, { key: 'ArrowRight' });
+    const treeTab = screen.getByRole('tab', { name: '全部文件树（2）' });
+    expect(treeTab.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(treeTab);
+    const treePanel = document.getElementById('cinemaTreePanel')!;
+    expect(treePanel.textContent).toContain('当前集匹配');
+    expect(treePanel.textContent).toContain('季号不符');
+    expect(treePanel.querySelector('details')?.open).toBe(true);
+    expect(treePanel.querySelectorAll('button, a, input, select')).toHaveLength(0);
+    expect(document.getElementById('cinemaFileList')?.hidden).toBe(true);
+    fireEvent.keyDown(treeTab, { key: 'Home' });
+    expect(matchTab.getAttribute('aria-selected')).toBe('true');
+    click('cinemaFilesClose');
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(count('/add')).toBe(0);
+  });
+  it('opens raw inspection immediately, updates cached quality, and restores focus on cancel', async () => {
+    const result = deferred<unknown>();
+    fixture(path => path.includes('/raw-search?') ? { items: [{ ...source, share_url: 'https://pan.quark.cn/s/synthetic' }] }
+      : path.endsWith('/raw-files') ? result.promise : {});
+    render(<CinemaPage />);
+    await screen.findByRole('button', { name: item.title });
+    fireEvent.input(document.getElementById('cinemaKeyword')!, { target: { value: '分享' } });
+    click('cinemaRawSearch');
+    const trigger = await screen.findByRole('button', { name: '检查网盘分享包内文件' });
+    fireEvent.click(trigger);
+    expect(document.getElementById('cinemaRawFiles')?.hasAttribute('open')).toBe(true);
+    expect(document.getElementById('cinemaRawFiles')?.textContent).toContain('正在检查分享');
+    result.resolve({ name: source.name, share_url: 'https://pan.quark.cn/s/synthetic', state: 'matched',
+      summary: shareSummary, tree: shareTree, quality: { tier: '4k', label: '4K (3840×2160)·夸克信息' } });
+    await waitFor(() => expect(document.getElementById('cinemaRawFiles')?.textContent).toContain('全包清晰度'));
+    expect(document.querySelector('#cinemaRawFiles .cinema-file-tree')).toBeTruthy();
+    expect(document.querySelector('#cinemaRawFiles .cinema-file-tree button')).toBeNull();
+    expect(document.getElementById('cinemaRawTable')?.textContent).toContain('4K×12');
+    expect(document.getElementById('cinemaRawTable')?.textContent).toContain('4K (3840×2160)·夸克信息');
+    fireEvent(document.getElementById('cinemaRawFiles')!, new Event('cancel', { cancelable: true }));
+    await waitFor(() => expect(document.getElementById('cinemaRawFiles')).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+    expect(count('/add')).toBe(0);
+    expect(JSON.parse(request.mock.calls.find(([path]) => String(path).endsWith('/raw-files'))![1].body)).toEqual({ token: source.token });
+  });
+  it('ignores a raw inspection after clearing or starting a new search', async () => {
+    const result = deferred<unknown>();
+    fixture(path => path.includes('/raw-search?') ? { items: [{ ...source, share_url: 'https://pan.quark.cn/s/synthetic' }] }
+      : path.endsWith('/raw-files') ? result.promise : {});
+    render(<CinemaPage />);
+    await screen.findByRole('button', { name: item.title });
+    fireEvent.input(document.getElementById('cinemaKeyword')!, { target: { value: '分享' } });
+    click('cinemaRawSearch');
+    fireEvent.click(await screen.findByRole('button', { name: '检查网盘分享包内文件' }));
+    click('cinemaRawFilesClose');
+    click('cinemaClearSearch');
+    const signal = request.mock.calls.find(([path]) => String(path).endsWith('/raw-files'))![1].signal as AbortSignal;
+    expect(signal.aborted).toBe(true);
+    result.resolve({ state: 'matched', summary: shareSummary, tree: shareTree });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(document.getElementById('cinemaRawFiles')).toBeNull();
+    expect(document.getElementById('cinemaRawTable')).toBeNull();
+  });
+  it('shows raw errors locally and supports a read-only retry', async () => {
+    let fail = true;
+    fixture(path => {
+      if (path.includes('/raw-search?')) return { items: [{ ...source, share_url: 'https://pan.quark.cn/s/synthetic' }] };
+      if (path.endsWith('/raw-files')) {
+        if (fail) throw new Error('合成只读检查失败');
+        return { state: 'empty_media', summary: { ...shareSummary, total_videos: 0 }, tree: [] };
+      }
+      return {};
+    });
+    render(<CinemaPage />);
+    await screen.findByRole('button', { name: item.title });
+    fireEvent.input(document.getElementById('cinemaKeyword')!, { target: { value: '分享' } });
+    click('cinemaRawSearch');
+    fireEvent.click(await screen.findByRole('button', { name: '检查网盘分享包内文件' }));
+    await screen.findByText('合成只读检查失败');
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: '重新检查包内文件' }));
+    await waitFor(() => expect(document.getElementById('cinemaRawFiles')?.textContent).toContain('无视频文件'));
+    expect(count('/raw-files')).toBe(2);
+    expect(count('/add')).toBe(0);
   });
 });

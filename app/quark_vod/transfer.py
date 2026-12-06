@@ -19,6 +19,10 @@
   6. 扫描视频文件并推导直链，入库并排队 7 天后自动清理
 """
 
+import copy
+import hashlib
+import heapq
+import itertools
 import json
 import os
 import re
@@ -113,6 +117,34 @@ _transfer_semaphore = threading.Semaphore(config.TRANSFER_CONCURRENCY)
 
 
 _request_context = threading.local()
+_SHARE_TREE_CACHE = OrderedDict()
+_SHARE_TREE_CACHE_LOCK = threading.RLock()
+_SHARE_TREE_CACHE_LIMIT = 128
+_EXTRAS_RE = re.compile(r'番外|花絮|预告|特辑|幕后|采访|纯享|原声带|(?i:\b(?:Extras?|SPs?|OST|Fonts?)\b)')
+
+
+def _is_structural_subdir(parent, season):
+    """Only a fully consumed structural label may inherit a work identity."""
+    from .search import _extract_season_coverage
+    if season != 0 and _EXTRAS_RE.search(parent):
+        return False
+    coverage = _extract_season_coverage(parent)
+    if coverage is not None and season not in coverage:
+        return False
+    text = parent
+    note = re.fullmatch(r'(?i)((?:S\d{1,2}|Season\s*\d{1,2}|第\s*[0-9一二两三四五六七八九十]{1,3}\s*季)\s*)[（(]([^（）()]*)[）)]', parent)
+    if note and _extract_season_coverage(note.group(1)) == {season}:
+        contents = note.group(2)
+        conflict = re.search(r'(?i)番外|花絮|预告|特辑|幕后|电影|剧场版|真人版|OVA|OAD|SP|Movie|Anime', contents)
+        covered = _extract_season_coverage(contents)
+        if conflict or covered is not None and covered != {season}:
+            return False
+        text = note.group(1)
+    number = r'[0-9一二两三四五六七八九十]{1,3}'
+    text = re.sub(r'(?i)(?<![a-z0-9])S\d{1,2}(?:\s*[-~～—至到]\s*S?\d{1,2})?|Season\s*\d{1,2}', '', text)
+    text = re.sub(r'第?\s*' + number + r'\s*季?\s*[-~～—至到]\s*第?\s*' + number + r'\s*季|第\s*' + number + r'\s*季|全\s*' + number + r'\s*季|' + number + r'\s*季合集', '', text)
+    text = re.sub(r'(?i)4K|2160[PI]?|2K|1440[PI]?|1080[PI]?|720[PI]?|576[PI]|480[PI]|UHD|FHD|HDR\d*|SDR|REMUX|WEB[- .]?DL|HEVC|AAC|高码率|高码|臻彩|高清|超清|蓝光|原盘|杜比视界|官方中字|官中|繁转简|简繁|中字|国语|粤语|双语|内封|生肉|熟肉|正片|全集|合集|完结|更新至\s*\d+\s*集?', '', text)
+    return not text.strip(' ._-()[]（）【】「」：')
 
 
 class TransferNotReady(Exception):
@@ -152,8 +184,6 @@ class QuarkTransfer:
         self._vod_fid = None
         self._vod_fid_at = 0
         self._path_fids = {}
-        self._share_cache = OrderedDict()
-        self._share_cache_lock = threading.Lock()
 
     def get_cookie(self):
         from .quark_accounts import pool
@@ -251,10 +281,12 @@ class QuarkTransfer:
             e.close()
             attempt=getattr(_request_context,'rate_attempt',0)
             if code==429 and attempt<3:
-                time.sleep(min(8,2**attempt))
-                _request_context.rate_attempt=attempt+1
-                try:return self._request(url,payload,method,timeout)
-                finally:_request_context.rate_attempt=attempt
+                delay = min(8, 2**attempt)
+                if deadline is None or deadline - time.monotonic() > delay:
+                    time.sleep(delay)
+                    _request_context.rate_attempt=attempt+1
+                    try:return self._request(url,payload,method,timeout)
+                    finally:_request_context.rate_attempt=attempt
             from .upstream_diagnostics import diagnostic
             endpoint = "cookie_token" if '/share/sharepage/token' in url else (
                 "cookie_detail" if '/share/sharepage/detail' in url else "cookie_other")
@@ -623,6 +655,8 @@ class QuarkTransfer:
 
         AI 不可用/关闭/熔断时自动退回纯规则结果，语义与 extract_episode_num 一致。
         """
+        if getattr(_request_context, 'profile_read_only', False):
+            return {}
         try:
             return name_parser.parse_names_batch(names, season)
         except Exception as e:
@@ -640,10 +674,15 @@ class QuarkTransfer:
 
     @classmethod
     def match_episode_video(cls, vids, season=0, episode=0):
+        matched = cls.match_episode_videos(vids, season, episode)
+        return matched[0] if matched else None
+
+    @classmethod
+    def match_episode_videos(cls, vids, season=0, episode=0):
         """从视频列表中精确挑选目标剧集/电影（杜绝张冠李戴）。"""
         from .quality import video_rank
         if not vids:
-            return None
+            return []
         # 电影：选体积最大的最高画质正片
         if not episode:
             # 严格防范短剧/剧集冒充电影：
@@ -660,7 +699,7 @@ class QuarkTransfer:
                             if (v.get("size") or 0) >= 500 * 1024 * 1024
                             and cls._lookup_ep(v["path"], 1, ep1) is None]
             if big_unmarked:
-                return max(big_unmarked, key=video_rank)
+                return sorted(big_unmarked, key=video_rank, reverse=True)
             if len(vids) > 1:
                 ep_counts = 0
                 for v in vids:
@@ -669,8 +708,8 @@ class QuarkTransfer:
                         ep_counts += 1
                 if ep_counts >= 2 or (len(vids) >= 3 and ep_counts >= 1):
                     # 检测到明显的剧集/短剧大包特征，拒绝冒充单部电影
-                    return None
-            return max(vids, key=video_rank)
+                    return []
+            return sorted(vids, key=video_rank, reverse=True)
 
         # 剧集：必须精确匹配集数，同集多版本优先选体积最大的（如 4K HDR > 4K SDR）
         ep_s = cls.prefetch_episodes([v["path"] for v in vids if '_confirmed_episode' not in v], season=season)
@@ -681,16 +720,9 @@ class QuarkTransfer:
             if ep == episode:
                 matched.append(v)
 
-        if matched:
-            best_match = max(matched, key=video_rank)
-            # 电视剧防微短剧冒充底线校验：正规电视剧单集时长约 45 分钟，单集正常至少 80MB 以上
-            # 若单集小于 80MB，通常为竖屏微短剧（单集 1 分钟 ~25MB），拒绝将其作为正统电视剧正片！
-            if season > 0 and best_match["size"] < 80 * 1024 * 1024:
-                print(f"[{config.SERVICE_NAME}] [微短剧底线拦截] 匹配到的视频单集体积仅有 {best_match['size']/1024/1024:.1f}MB，疑似为竖屏短剧，拒绝匹配电视剧正片！", flush=True)
-                return None
-            return best_match
-        # 未匹配到该集数坚决返回 None，杜绝将其他集数错误冒充
-        return None
+        # Every returned candidate must satisfy the original TV size floor.
+        return sorted((v for v in matched if season == 0 or v['size'] >= 80*1024**2),
+                      key=video_rank, reverse=True)
 
     @classmethod
     def match_all_episodes(cls, vids, season=1):
@@ -748,54 +780,132 @@ class QuarkTransfer:
             # 查询失败不阻断，交给后续真实转存流程处理
             return True, 0
 
-    def share_files(self, stoken, pwd_id, items, max_entries=3000, max_depth=6, *, season=None):
-        """Complete bounded tree snapshot with target-season pruning and 10min LRU."""
-        import hashlib
-        from .search import _extract_season_from_name
+    def walk_share_tree(self, stoken, pwd_id, items, *, max_entries=5000, max_depth=8,
+                        max_dirs=120, season=None, priority_terms=(), allow_truncated=False,
+                        include_extras=None):
+        """Read a bounded inventory. Partial results never become strict snapshots."""
+        from .search import _extract_season_coverage
+        from .quality import quality_hint
         account = getattr(_request_context, 'read_cookie', '') or self.get_cookie() or ''
         key = (str(pwd_id), hashlib.sha256(account.encode()).digest(), season)
         now = time.monotonic()
-        lock = getattr(self, '_share_cache_lock', None)
-        if lock:
-            with lock:
-                cached = self._share_cache.get(key)
+        include_extras = season is None if include_extras is None else include_extras
+        with _SHARE_TREE_CACHE_LOCK:
+            for cache_key in ((key[0], key[1], None), key):
+                cached = _SHARE_TREE_CACHE.get(cache_key)
                 if cached and cached[0] > now:
-                    self._share_cache.move_to_end(key)
-                    return [dict(item) for item in cached[1]]
-        output, seen = [], set()
-        visited = 0
-        def walk(entries, parent, path, depth):
-            nonlocal visited
+                    tree = cached[1]
+                    if (tree['entry_count'] <= max_entries and tree['dir_count'] <= max_dirs
+                            and tree['max_depth_seen'] <= max_depth
+                            and (not include_extras or not tree.get('extras_skipped'))):
+                        _SHARE_TREE_CACHE.move_to_end(cache_key)
+                        return copy.deepcopy(tree)
+                elif cached:
+                    _SHARE_TREE_CACHE.pop(cache_key, None)
+        result = {'files': [], 'other_counts': {'archives': 0, 'images': 0, 'other': 0},
+                  'dirs': [], 'dir_count': 0, 'max_depth_seen': 0, 'entry_count': 0,
+                  'truncated': False, 'truncation_reason': '', 'scan_season': season,
+                  'extras_skipped': False}
+        seen, season_structure = set(), set()
+        pending, sequence = [], itertools.count()
+        terms = tuple(str(term).casefold() for term in priority_terms if term)
+        priority_seasons = set().union(*(_extract_season_coverage(term) or set() for term in terms)) if terms else set()
+        if season is not None:
+            priority_seasons = {season}
+
+        def truncate(reason):
+            if not allow_truncated:
+                raise TransferFailed('分享目录检查不完整: ' + reason)
+            result['truncated'] = True
+            if not result['truncation_reason']:
+                result['truncation_reason'] = reason
+
+        def near_deadline():
+            deadline = getattr(_request_context, 'deadline', None)
+            return deadline is not None and deadline - time.monotonic() <= 0.15
+
+        def collect(entries, parent, path, depth):
             for item in entries:
+                if result['entry_count'] >= max_entries:
+                    truncate('max_entries')
+                    return
+                result['entry_count'] += 1
                 name = item.get('file_name', '')
-                if not name or '/' in name or name in ('.','..'):
+                if not isinstance(name, str) or not name or '/' in name or '\\' in name or name in ('.', '..'):
                     continue
+                relative = '/'.join((*path, name))
                 if item.get('dir'):
-                    named_season = _extract_season_from_name(name)
-                    if season is not None and named_season is not None and named_season != season:
+                    covered = _extract_season_coverage(name)
+                    if covered:
+                        season_structure.update(covered)
+                    if season is not None and covered is not None and season not in covered:
                         continue
-                    if re.fullmatch(r'(?i)Extras?|SPs?|花絮|原声带|OST|Fonts?|预告|幕后', name) and season != 0:
+                    extra = bool(_EXTRAS_RE.search(name))
+                    if extra and not include_extras and season != 0:
+                        result['extras_skipped'] = True
                         continue
-                    if depth >= max_depth:
-                        raise TransferFailed('分享目录超过检查深度')
-                    fid=item.get('fid')
-                    if not fid or fid in seen: continue
+                    fid = str(item.get('fid') or '')
+                    if not fid or fid in seen:
+                        continue
                     seen.add(fid)
-                    visited += 1
-                    if visited > max_entries: raise TransferFailed('分享内容超过检查上限')
-                    walk(self._share_page_all(stoken,pwd_id,fid),fid,path+[name],depth+1)
-                elif (is_candidate_video(name,item.get('size') or 0)
-                      or os.path.splitext(name)[1].lower() in SUBTITLE_EXTS and 0 < (item.get('size') or 0) < 15*1024**2):
-                    visited += 1
-                    if visited > max_entries: raise TransferFailed('分享内容超过检查上限')
-                    output.append(dict(item,parent_fid=parent,relative_path='/'.join(path+[name])))
-        walk(items,'0',[],0)
-        if lock:
-            with lock:
-                self._share_cache[key]=(now+600,tuple(dict(item) for item in output))
-                self._share_cache.move_to_end(key)
-                while len(self._share_cache)>64: self._share_cache.popitem(last=False)
-        return output
+                    if depth >= max_depth:
+                        truncate('max_depth')
+                        continue
+                    priority = (int(extra), -int(any(term in relative.casefold() for term in terms)),
+                                -int(bool(covered and priority_seasons.intersection(covered))),
+                                -int(quality_hint(name)['tier'] != 'unknown'), depth)
+                    heapq.heappush(pending, (priority, next(sequence), fid, (*path, name), depth + 1))
+                elif (is_candidate_video(name, item.get('size') or 0)
+                      or os.path.splitext(name)[1].lower() in SUBTITLE_EXTS
+                      and 0 < (item.get('size') or 0) < 15*1024**2):
+                    result['files'].append(dict(item, parent_fid=parent, relative_path=relative))
+                else:
+                    ext = os.path.splitext(name)[1].lower()
+                    kind = ('archives' if ext in {'.zip', '.rar', '.7z', '.tar', '.gz', '.iso', '.bz2'}
+                            else 'images' if ext in {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp'} else 'other')
+                    result['other_counts'][kind] += 1
+
+        collect(items, '0', (), 0)
+        while pending:
+            if result['entry_count'] >= max_entries:
+                truncate('max_entries')
+                break
+            if result['dir_count'] >= max_dirs:
+                truncate('max_dirs')
+                break
+            if near_deadline():
+                truncate('deadline')
+                break
+            _, _, fid, path, depth = heapq.heappop(pending)
+            try:
+                entries = self._share_page_all(stoken, pwd_id, fid)
+            except (TransferFailed, TransferNotReady) as exc:
+                if near_deadline():
+                    truncate('deadline')
+                    break
+                if '分页不完整' in str(exc):
+                    truncate('pagination')
+                    collect(getattr(exc, 'partial_items', ()), fid, path, depth)
+                    continue
+                raise
+            result['dirs'].append('/'.join(path))
+            result['dir_count'] += 1
+            result['max_depth_seen'] = max(result['max_depth_seen'], depth)
+            collect(entries, fid, path, depth)
+        for item in result['files']:
+            item['season_structure'] = sorted(season_structure)
+        if not result['truncated']:
+            with _SHARE_TREE_CACHE_LOCK:
+                _SHARE_TREE_CACHE[key] = (time.monotonic() + 600, copy.deepcopy(result))
+                _SHARE_TREE_CACHE.move_to_end(key)
+                while len(_SHARE_TREE_CACHE) > _SHARE_TREE_CACHE_LIMIT:
+                    _SHARE_TREE_CACHE.popitem(last=False)
+        return result
+
+    def share_files(self, stoken, pwd_id, items, max_entries=3000, max_depth=8, *, season=None):
+        """Strict complete snapshot used by transfer and auditor callers."""
+        return self.walk_share_tree(stoken, pwd_id, items, max_entries=max_entries,
+                                    max_depth=max_depth, season=season)['files']
 
     def _share_page_all(self, stoken, pwd_id, parent):
         from .quark_accounts import pool
@@ -815,7 +925,9 @@ class QuarkTransfer:
                 return items
             if not part:
                 break
-        raise TransferFailed('分享目录分页不完整')
+        failure = TransferFailed('分享目录分页不完整')
+        failure.partial_items = items
+        raise failure
 
     def _wait_saved_task(self, task_id):
         if str(task_id).startswith("official:"):
@@ -906,37 +1018,57 @@ class QuarkTransfer:
             pass
         return tid,target
 
-    def select_share_video(self, files, title, season, episode, *, aliases=(), variant="", selected_fid="", episode_offset=0, aired=""):
-        from .search import SearchResult, score_search_result, _extract_season_from_name
+    def select_share_video(self, files, title, season, episode, *, aliases=(), variant="",
+                           selected_fid="", episode_offset=0, aired="", share_title=""):
+        matches = self.match_share_videos(files, title, season, episode, aliases=aliases,
+                                         variant=variant, selected_fid=selected_fid,
+                                         episode_offset=episode_offset, aired=aired,
+                                         share_title=share_title)
+        return matches[0] if matches else None
+
+    def match_share_videos(self, files, title, season, episode, *, aliases=(), variant="",
+                           selected_fid="", episode_offset=0, aired="", share_title=""):
+        from .search import (SearchResult, score_search_result, _extract_season_from_name,
+                             _extract_season_coverage)
         from .identity import split_title
+
         def trusted_parent(parent):
-            # Only a complete work label from this enumerated path supplies
-            # missing basename identity; arbitrary substring matches do not.
             core, year = split_title(title)
             label = re.sub(r'^[A-Za-z]\s+', '', parent).strip()
+            label = re.sub(r'^(?:(?:\d+[-_ ]+)|(?:\[\d+\]\s*)|(?:[【\[](?:韩综|剧集|综艺|真人秀|韩剧|日剧|美剧|英剧|电影|动漫)[】\]]\s*))+', '', label)
             if not label.startswith(core):
                 return False
             rest = label[len(core):]
-            if rest and rest[0] not in ' ._-([（【':
-                return False
             years = re.findall(r'(?<!\d)((?:19|20)\d{2})(?!\d)', rest)
             if year and any(value != year for value in years):
                 return False
-            # Do not erase arbitrary descriptions: another work, sequel,
-            # adaptation or special edition must keep this context untrusted.
             rest = re.sub(r'(?<!\d)(?:19|20)\d{2}(?!\d)', '', rest)
-            rest = re.sub(r'(?i)\b(?:Season\s*\d+|S\d+|Part\s*\d+|Remaster(?:ed)?)\b|第[一二三四五六七八九十百0-9]+季|全集|4k|2160p?|1080p?|720p?|HDR\d*|WEB[- ]?DL|HEVC|AAC|国语中字|国语|中字|高码率|单集\s*\d+(?:\.\d+)?\s*[GM]B?|全\s*\d+\s*集|德剧|美剧|英剧|韩剧|日剧|国产剧|泰剧|港剧|台剧|动漫|番剧|高码|臻彩|杜比视界|内封|双语|简繁', '', rest)
-            return not rest.strip(' ._-()[]（）【】')
+            rest = re.sub(r'(?i)\b(?:Part\s*\d+|Remaster(?:ed)?)\b|单集\s*\d+(?:\.\d+)?\s*[GM]B?|全\s*\d+\s*集|德剧|美剧|英剧|韩剧|日剧|国产剧|泰剧|港剧|台剧|动漫|番剧|韩综|综艺|真人秀', '', rest)
+            return _is_structural_subdir(rest, season)
+
+        structure = set()
+        for item in files:
+            structure.update(item.get('season_structure') or ())
+            for part in (item.get('relative_path') or item.get('file_name') or '').split('/'):
+                structure.update(_extract_season_coverage(part) or ())
         from .quality import parse_media_tags, matches_variant
         videos=[]
         has_local_number = any(self.extract_episode_num(item.get('file_name',''),season)==episode
                                for item in files)
         for item in files:
+            if item.get('dir') or item.get('ban') is True or item.get('bad_content') is True:
+                continue
+            if not is_candidate_video(item.get('file_name', ''), item.get('size') or 0):
+                continue
+            from .quality import _positive
+            duration = _positive(item.get('duration') or item.get('video_duration'))
+            if season > 0 and 0 < duration < 300 and (item.get('size') or 0) < 200*1024**2:
+                continue
             if os.path.splitext(item.get('file_name',''))[1].lower() in SUBTITLE_EXTS:
                 continue
             if selected_fid and str(item.get('fid','')) != str(selected_fid):
                 continue
-            if variant and not matches_variant(parse_media_tags(item.get('file_name',''),item.get('size') or 0,'tv' if episode else 'movie'),variant):
+            if variant and not matches_variant(parse_media_tags(item.get('file_name',''),item.get('size') or 0,'tv' if episode else 'movie', meta=item, relative_path=item.get('relative_path', '')),variant):
                 continue
             confirmed_episode = None
             path=item.get('relative_path') or item['file_name']
@@ -952,6 +1084,34 @@ class QuarkTransfer:
             # season/full-package directory, with no local-numbered target.
             absolute=self.extract_episode_num(file_title,season)
             parent_labels=(item.get('relative_path') or '').split('/')[:-1]
+            if season != 0 and _EXTRAS_RE.search(path):
+                continue
+            trusted_indexes = [i for i, parent in enumerate(parent_labels) if trusted_parent(parent)]
+            identity_parents = parent_labels[trusted_indexes[-1] + 1:] if trusted_indexes else parent_labels
+            if episode and any(re.match(r'(?i)^(?:S\d{1,2}|Season\s*\d{1,2})\s*[（(]', p)
+                               and not _is_structural_subdir(p, season) for p in parent_labels):
+                continue
+            if episode and trusted_indexes and any(re.search(r'[一-龥]', p)
+                               and not _is_structural_subdir(p, season) for p in identity_parents):
+                continue
+            if (season > 1 and re.fullmatch(r'0*\d{1,4}(?:中字)?', os.path.splitext(file_title)[0])
+                    and not any(_extract_season_from_name(p) == season for p in (*parent_labels, file_title))
+                    and any(value != season for value in structure)):
+                continue
+            group = re.match(r'^[【\[]([^】\]]+)[】\]](?=(?i:S\d+E\d+|EP?\d+)|第\d+集)', file_title)
+            if group:
+                if not trusted_indexes or not any(_extract_season_from_name(p) == season for p in parent_labels):
+                    continue
+                tag = group.group(1)
+                safe_group = (re.fullmatch(r'[A-Za-z0-9._-]{2,24}', tag)
+                              or re.search(r'压制组|字幕组|译制组|综合吧|剧吧|影院|影视|资源|(?i:TV|Sub|Fansub)', tag))
+                if (not safe_group or re.search(r'花絮|番外|预告|特辑|真人版|电影|剧场版|其他', tag)):
+                    continue
+                file_title = file_title[group.end():]
+                file_title = re.sub(r'^第(\d+)集', r'E\1', file_title)
+                episode_name = file_title
+                if self.extract_episode_num(file_title, season) == episode:
+                    confirmed_episode = episode
             if (episode and season>1 and episode_offset>0 and not has_local_number
                     and absolute==episode_offset+episode
                     and not re.search(r'(?i)S\d+[ ._-]*E',file_title)
@@ -973,7 +1133,7 @@ class QuarkTransfer:
                 file_years = {int(value) for value in named_years}
                 if max(file_years) < 2010 or abs(max(file_years) - int(wanted_year)) > 10:
                     continue
-            if episode and any(value is not None and value!=season for value in indicated):
+            if episode and any((covered := _extract_season_coverage(parent)) is not None and season not in covered for parent in parents):
                 continue
             if episode and explicit_season is not None and explicit_season != season:
                 continue
@@ -1038,6 +1198,8 @@ class QuarkTransfer:
                 file_title = re.sub(r'(?i)(?:^|[ ._-])(?:20\d{2}|19\d{2})(?=$|[ ._-])', ' ', file_title)
                 file_title = re.sub(r'(?i)(?:\b4k\b|\b2160p?\b|\b1080p?\b|\b720p?\b|\bhdr\d*\b|\bweb[- ]?dl\b|\bbluray\b|\bremux\b)', '', file_title)
                 file_title = file_title.strip(' ._-()[]')
+                if not file_title and not any(trusted_parent(p) for p in parents):
+                    continue
                 if file_title:
                     score = SearchResult(engine='panshare', source='filename', name=file_title,
                                          year='', poster='', episodes=[])
@@ -1056,7 +1218,7 @@ class QuarkTransfer:
                             explicit_variant = False
                         parent_identity = any(trusted_parent(p) for p in parents)
                         conflicting_parent = any(re.search(r'[一-龥]', p) and not trusted_parent(p)
-                                                 and not re.fullmatch(r'第\s*\d+\s*季', p) for p in parents)
+                                                 and not _is_structural_subdir(p, season) for p in identity_parents)
                         # A translated basename loses its title at the episode
                         # token, but its tail must still be technical metadata.
                         # Do not silently discard another work/adaptation/part.
@@ -1087,7 +1249,7 @@ class QuarkTransfer:
                 videos=matched
             elif len(features)>1:
                 raise TransferFailed('电影分享含多个无法确认身份的正片，拒绝按体积猜选')
-        return self.match_episode_video(videos,season,episode)
+        return self.match_episode_videos(videos,season,episode)
 
     def _do_transfer(self, cat, title, season, episode, share_url, share_pwd='', *, variant='', selected_fid='', _transfer_id=None):
         """Save one selected video into a deterministic work/source directory.
