@@ -84,7 +84,7 @@ def telegram_rows(text, keyword, source):
 
 
 def fetch_tg_web(node, keyword, limit, max_pages):
-    from .panshare_matrix import _fetch_html, _start_task, _error_status
+    from .panshare_matrix import _fetch_html, _start_task, _error_class, _error_status
     channels = node.get("channels") or DEFAULT_TG_CHANNELS
     deadline = min(time.monotonic() + min(22.0, max(.1, node.get("timeout", 4)) * 3),
                    node.get("_request_deadline", float("inf")))
@@ -123,6 +123,7 @@ def fetch_tg_web(node, keyword, limit, max_pages):
             except Exception as exc:
                 report["errors"] += 1
                 status = _error_status(exc)
+                report["error_class"] = _error_class(exc, status)
                 if status:
                     report["http_status_counts"][str(status)] = report["http_status_counts"].get(str(status), 0) + 1
                     report["http_status"] = status
@@ -234,7 +235,7 @@ def _fongmi_rows_to_shares(rows, source, fallback_names=None):
 
 def fetch_fongmi(node, keyword, limit, max_pages):
     """Search a FongMi type-1 JSON API without executing remote Spider code."""
-    from .panshare_matrix import ProviderRateLimited, _error_status, _http_request, _soft_block
+    from .panshare_matrix import ProviderRateLimited, _error_class, _error_status, _http_request, _soft_block
 
     started = time.monotonic()
     timeout = max(.1, float(node.get("timeout", 4)))
@@ -294,6 +295,7 @@ def fetch_fongmi(node, keyword, limit, max_pages):
             report["redirect"] = bool(getattr(exc, "redirect", False))
             report["rate_limited"] = (report["http_status"] == 429 or
                                        isinstance(exc, ProviderRateLimited))
+            report["error_class"] = _error_class(exc, report["http_status"])
             break
         remaining = max(0, int(limit) - len(search_rows))
         valid_page_rows = [row for row in page_rows if isinstance(row, dict)]
@@ -386,6 +388,7 @@ def fetch_fongmi(node, keyword, limit, max_pages):
             report["rate_limited"] = (report.get("rate_limited", False) or
                                        report["http_status"] == 429 or
                                        isinstance(exc, ProviderRateLimited))
+            report["error_class"] = _error_class(exc, report["http_status"])
     elif detail_ids:
         report["errors"] += 1
         report["partial"] = True
@@ -395,6 +398,7 @@ def fetch_fongmi(node, keyword, limit, max_pages):
     items = (direct_rows + detail_shares)[:max(1, int(limit))]
     if len(direct_rows) + len(detail_shares) > len(items):
         report["truncated"] = True
+    report["upstream_partial"] = bool(report.get("partial"))
     if report["truncated"]:
         report["partial"] = True
     report["candidates"] = len(items)

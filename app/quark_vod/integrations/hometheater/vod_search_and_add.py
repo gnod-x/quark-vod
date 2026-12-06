@@ -37,6 +37,17 @@ from quark_vod.quality import quality_hint
 
 CINEMA2 = paths.CINEMA2_DIR
 IMG_BASE = 'https://image.tmdb.org/t/p'
+_TRENDING_CACHE = None
+_TRENDING_CACHE_LOCK = threading.RLock()
+_TRENDING_INFLIGHT = None
+TRENDING_TTL = 900.0
+TRENDING_STALE_TTL = 21600.0
+
+
+def _clear_trending_cache():
+    global _TRENDING_CACHE
+    with _TRENDING_CACHE_LOCK:
+        _TRENDING_CACHE = None
 def _api_base():
     host = config.HOST
     if host in {"0.0.0.0", "::", "[::]"}:
@@ -1020,12 +1031,62 @@ def discovery():
         groups["watching"].append({"id":row["tmdb_id"],"media_type":"tv","title":search.sanitize_title(row["title"]),
             "cat":row["cat"],"year":"","poster":_calendar_poster(row) or local_posters.get(("tv",row["tmdb_id"]),""),
             "next_air_date":row["next_air_date"]})
-    try:
-        data=_tmdb("trending/all/day")
-        for item in data.get("results",[]):
-            if item.get("media_type") in ("tv","movie"):
-                groups["trending"].append(_summary(item))
-    except ValueError: groups["trending_error"]="片目信息服务尚未连接，可直接搜索或配置 TMDB。"
+    global _TRENDING_CACHE, _TRENDING_INFLIGHT
+    snapshot = None
+    stale = False
+    error = False
+    owner = False
+    with _TRENDING_CACHE_LOCK:
+        if _TRENDING_CACHE and time.monotonic() - _TRENDING_CACHE[0] < TRENDING_TTL:
+            snapshot = list(_TRENDING_CACHE[1])
+        elif _TRENDING_INFLIGHT is None:
+            holder = {"event": threading.Event(), "snapshot": None,
+                      "stale": False, "error": False}
+            _TRENDING_INFLIGHT = holder
+            owner = True
+        else:
+            holder = _TRENDING_INFLIGHT
+    if owner:
+        error = True
+        try:
+            data = _tmdb("trending/all/day")
+            results = data.get("results", []) if isinstance(data, dict) else []
+            snapshot = [item for item in results if isinstance(item, dict) and item.get("media_type") in ("tv", "movie")]
+            if snapshot:
+                with _TRENDING_CACHE_LOCK:
+                    _TRENDING_CACHE = (time.monotonic(), list(snapshot))
+            error = False
+        except ValueError:
+            with _TRENDING_CACHE_LOCK:
+                if _TRENDING_CACHE and time.monotonic() - _TRENDING_CACHE[0] < TRENDING_STALE_TTL:
+                    snapshot = list(_TRENDING_CACHE[1])
+                    stale = True
+        finally:
+            with _TRENDING_CACHE_LOCK:
+                holder["snapshot"] = snapshot
+                holder["stale"] = stale
+                holder["error"] = error
+                _TRENDING_INFLIGHT = None
+                holder["event"].set()
+    elif snapshot is None:
+        if holder["event"].wait(timeout=30):
+            snapshot = holder["snapshot"]
+            stale = holder["stale"]
+            error = holder["error"]
+        else:
+            error = True
+            with _TRENDING_CACHE_LOCK:
+                if _TRENDING_CACHE and time.monotonic() - _TRENDING_CACHE[0] < TRENDING_STALE_TTL:
+                    snapshot = list(_TRENDING_CACHE[1])
+                    stale = True
+    if snapshot is None:
+        groups["trending_error"] = "片目信息服务尚未连接，可直接搜索或配置 TMDB。"
+    else:
+        for item in snapshot:
+            groups["trending"].append(_summary(item))
+        if stale and error:
+            groups["trending_stale"] = True
+            groups["trending_error"] = "片目信息服务暂不可用，当前展示近期缓存热门。"
     return {"code":0,**groups}
 
 

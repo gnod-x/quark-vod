@@ -8,11 +8,14 @@ import json
 import math
 import os
 import re
+import socket
+import ssl
 import tempfile
 import threading
 import time
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import httpx
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed, wait, FIRST_COMPLETED, TimeoutError as FuturesTimeout
 from . import config, db
@@ -43,6 +46,7 @@ _health_lock = threading.RLock()
 _health_limit = 128
 CIRCUIT_FAILURES = 3
 CIRCUIT_COOLDOWN = 300.0
+CIRCUIT_MAX_COOLDOWN = 1800.0
 
 
 class ProviderRateLimited(RuntimeError):
@@ -118,6 +122,10 @@ def node_health():
                 "last_partial": value.get("last_partial", False),
                 "last_rate_limited": value.get("last_rate_limited", False),
                 "last_redirect": value.get("last_redirect", False),
+                "last_error_class": value.get("last_error_class", ""),
+                "error_class_counts": dict(value.get("error_class_counts", {})),
+                "cooldown_remaining_seconds": round(max(0.0, value.get("opened_until", 0) - now), 1),
+                "open_strikes": value.get("open_strikes", 0),
                 "last_seen_at": value.get("last_seen_at"),
                 "success_rate_24h": round(sum(ok for _, ok in recent) /
                                            max(1, len(recent)), 3),
@@ -140,7 +148,9 @@ def _admit_node(node):
                             "http_429_count": 0,
                             "redirect_count": 0, "last_http_status": 0,
                             "last_partial": False, "last_rate_limited": False,
-                            "last_redirect": False, "last_seen_at": None}
+                            "last_redirect": False, "last_seen_at": None,
+                            "last_error_class": "", "error_class_counts": {},
+                            "open_strikes": 0}
             return True
         if state["opened_until"]:
             if time.monotonic() < state["opened_until"] or state["probing"]:
@@ -177,15 +187,28 @@ def _record_node(node, report):
         state["last_rate_limited"] = rate_limited
         state["last_redirect"] = redirect
         state["last_seen_at"] = int(time.time())
-        failed = bool(report.get("errors") or report.get("partial")) and not report.get("degraded")
+        error_class = report.get("error_class", "") if report.get("error_class", "") in ERROR_CLASSES else ""
+        state["last_error_class"] = error_class
+        if error_class:
+            counts = state.setdefault("error_class_counts", {})
+            counts[error_class] = counts.get(error_class, 0) + 1
+        upstream_partial = (bool(report["upstream_partial"]) if "upstream_partial" in report
+                            else bool(report.get("partial")))
+        local_truncated_only = bool(report.get("truncated")) and not upstream_partial and not report.get("errors") and not rate_limited and not redirect and http_status < 400 and report.get("candidates", 0) > 0
+        failed = bool(report.get("errors") or upstream_partial or rate_limited or redirect or http_status >= 400) and not report.get("degraded")
+        if local_truncated_only:
+            failed = False
         if failed:
             state["failures"] += 1
             if state["failures"] >= CIRCUIT_FAILURES or state["probing"]:
-                state["opened_until"] = time.monotonic() + CIRCUIT_COOLDOWN
+                state["open_strikes"] = state.get("open_strikes", 0) + 1
+                cooldown = min(CIRCUIT_MAX_COOLDOWN, CIRCUIT_COOLDOWN * (2 ** max(0, state["open_strikes"] - 1)))
+                state["opened_until"] = time.monotonic() + cooldown
         else:
             state["successes"] += 1
             state["failures"] = 0
             state["opened_until"] = 0
+            state["open_strikes"] = 0
         state["events"].append((time.monotonic(), not failed))
         while state["events"] and state["events"][0][0] < time.monotonic()-86400:
             state["events"].popleft()
@@ -236,20 +259,55 @@ def canonical_share(url):
     return 'https://pan.quark.cn/s/' + match.group(1)
 
 
+ERROR_CLASSES = frozenset(("challenge", "rate_limited", "redirect", "http_404", "http_403", "http_5xx",
+                           "tls_error", "dns_error", "connect_error", "timeout", "parse_error", "unknown"))
+
+
+def _error_class(exc, status=0):
+    if status == 429: return "rate_limited"
+    if status in (404, 410): return "http_404"
+    if status == 403: return "http_403"
+    if 500 <= status <= 599: return "http_5xx"
+    if getattr(exc, "redirect", False) or 300 <= status < 400: return "redirect"
+    if isinstance(exc, ProviderRateLimited): return "challenge"
+    chain = []
+    cur = exc
+    seen = set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        chain.append(cur)
+        cur = getattr(cur, "__cause__", None) or getattr(cur, "__context__", None)
+    if any(isinstance(x, TimeoutError) or isinstance(x, httpx.TimeoutException) for x in chain): return "timeout"
+    if any(isinstance(x, ssl.SSLError) for x in chain): return "tls_error"
+    if any(isinstance(x, socket.gaierror) for x in chain): return "dns_error"
+    if any(isinstance(x, (httpx.ConnectError, ConnectionError)) for x in chain): return "connect_error"
+    if any(isinstance(x, (ValueError, json.JSONDecodeError, ET.ParseError)) for x in chain): return "parse_error"
+    return "unknown"
+
+
 def extract_quark_links_and_pwd(text):
     text = html.unescape(text or '')
+    text = re.sub(r'(?i)(https?:)\\/\\/pan\.quark\.cn\\/s\\/', r'\1//pan.quark.cn/s/', text)
     found = {}
-    for m in re.finditer(r'https?://pan\.quark\.cn(?::[0-9]+)?/[^\s"\'<>，；]+', text, re.I):
-        raw = m.group().rstrip('.,。;)）')
+    link_re = re.compile(r'https?://pan\.quark\.cn(?::[0-9]+)?/[^\s"\'<>，；】》」』]+', re.I)
+    matches = list(link_re.finditer(text))
+    delimiters = '.,。;；,，:：)）]}\"\'`\\】》」』'
+    for index, m in enumerate(matches):
+        raw = m.group().rstrip(delimiters)
         base = canonical_share(raw)
         if not base:
             continue
         parsed = urllib.parse.urlsplit(raw)
         pwd = urllib.parse.parse_qs(parsed.query + '&' + parsed.fragment).get('pwd', [''])[0]
         if not pwd:
-            tail = re.sub('<[^>]+>', ' ', text[m.end():m.end()+120])
-            code = re.match(r'[\s,，;；:：]*(?:提取码|密码|pwd)[:：\s]*([a-zA-Z0-9]{4})(?![a-zA-Z0-9])', tail, re.I)
-            pwd = code.group(1) if code else ''
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+            tail = text[m.end():min(end, m.end() + 120)]
+            next_url = re.search(r'https?://', tail, re.I)
+            if next_url:
+                tail = tail[:next_url.start()]
+            attr = re.search(r'\bdata-(?:pwd|code)\s*=\s*["\']([a-zA-Z0-9]{4})(?![a-zA-Z0-9])["\']', tail, re.I)
+            code = re.search(r'(?:(?:提取码|访问码|密码)\s*[:：=]?\s*|(?<![A-Za-z0-9_])pwd\s*[:：=\s]\s*)([a-zA-Z0-9]{4})(?![a-zA-Z0-9])', re.sub('<[^>]+>', ' ', tail), re.I)
+            pwd = attr.group(1) if attr else (code.group(1) if code else '')
         result = base + ('#pwd=' + pwd if re.fullmatch('[a-zA-Z0-9]{4}', pwd) else '')
         if base not in found or '#pwd=' in result:
             found[base] = result
@@ -477,7 +535,12 @@ def _soft_block(text):
 def _fetch_node(node,keyword,limit,max_pages):
     start=time.monotonic();deadline=min(start+NODE_HARD_DEADLINE,node.get('_request_deadline',float('inf')))
     base=node['base'].rstrip('/')
-    url=base+'/index.php/vod/search.html?wd='+urllib.parse.quote(keyword)
+    configured_path = node.get('path', '/search')
+    if configured_path == '/search':
+        configured_path, query_param = '/index.php/vod/search.html', 'wd'
+    else:
+        query_param = node.get('query_param', 'q')
+    url=base+configured_path+'?'+urllib.parse.urlencode({query_param: keyword})
     report={'node':node['key'],'pages':0,'details':0,'errors':0,'truncated':False}
     paths=[];visited=set();items=[]
     try:
@@ -500,6 +563,7 @@ def _fetch_node(node,keyword,limit,max_pages):
         report["http_status"] = _error_status(exc, 200 if report["pages"] else 0)
         report["redirect"] = bool(getattr(exc, "redirect", False))
         report["rate_limited"] = report["http_status"] == 429 or isinstance(exc, ProviderRateLimited)
+        report["error_class"] = _error_class(exc, report["http_status"])
     def detail(path):
         if time.monotonic()>=deadline:raise TimeoutError('node deadline')
         text=_fetch_html(base+path,min(node.get('timeout', 7),max(.1,deadline-time.monotonic())))
@@ -544,6 +608,7 @@ def _fetch_node(node,keyword,limit,max_pages):
                 report["error_type"] = type(exc).__name__
                 report["http_status"] = _error_status(exc, report.get("http_status", 200))
                 report["redirect"] = bool(getattr(exc, "redirect", False))
+                report["error_class"] = _error_class(exc, report["http_status"])
     if report["errors"] <= 2 and report["errors"] and not report.get("search_failed") and len(items) >= 8:
         report["degraded"] = True
     report.update(seconds=round(time.monotonic()-start,3),candidates=len(items))
@@ -582,6 +647,7 @@ def _fetch_json_node(node, keyword, limit, max_pages):
         report["http_status"] = _error_status(exc)
         report["redirect"] = bool(getattr(exc, "redirect", False))
         report["rate_limited"] = report["http_status"] == 429 or isinstance(exc, ProviderRateLimited)
+        report["error_class"] = _error_class(exc, report["http_status"])
     report.update(seconds=round(time.monotonic()-start, 3), candidates=len(items))
     return items, report
 
@@ -601,7 +667,8 @@ def _fetch_provider(node, keyword, limit, max_pages):
         if handler is None:
             raise ValueError('provider unavailable')
         provider_limit = max(int(limit), PANSOU_DEFAULT_LIMIT) if provider == 'pansou' else limit
-        items, report = handler(node, keyword, provider_limit, max_pages)
+        fetch_node = dict(node)
+        items, report = handler(fetch_node, keyword, provider_limit, max_pages)
         if not isinstance(items, list) or not isinstance(report, dict):
             raise ValueError('invalid provider result')
         if len(items) > 1200:
@@ -627,6 +694,7 @@ def _fetch_provider(node, keyword, limit, max_pages):
                 # complete negative result, even when the provider did not
                 # explicitly label its response partial.
                 'partial': bool(report.get('partial') or report.get('truncated')),
+                'upstream_partial': bool(report.get('upstream_partial', report.get('partial'))),
                 'degraded': bool(report.get('degraded')),
                 'rate_limited': bool(report.get('rate_limited')) or report.get('error_type') == 'ProviderRateLimited',
                 'http_status': max(0,min(int(report.get('http_status',200 if report.get('pages') else 0)),599)),
@@ -637,6 +705,15 @@ def _fetch_provider(node, keyword, limit, max_pages):
                 'seconds': round(time.monotonic()-started, 3),
                 'candidates': len(normalized)}
         safe["budget_exhausted"] = _caller_budget_exhausted(node, safe)
+        if safe["budget_exhausted"]:
+            safe['error_class'] = 'timeout'
+        elif report.get('error_class') in ERROR_CLASSES:
+            safe['error_class'] = report['error_class']
+        elif safe['errors']:
+            safe['error_class'] = ('redirect' if safe['redirect'] else
+                                   'rate_limited' if safe['http_status'] == 429 else
+                                   'challenge' if safe['rate_limited'] else
+                                   _error_class(None, safe['http_status']))
         if safe["budget_exhausted"]:
             safe["partial"] = True
         if safe["partial"] or safe["errors"] or safe["truncated"]:
@@ -657,9 +734,10 @@ def _fetch_provider(node, keyword, limit, max_pages):
                   'error_type': 'ProviderError', 'candidates': 0,
                   'result_state': 'unavailable',
                   'seconds': round(time.monotonic()-started, 3)}
+        report['error_class'] = _error_class(exc, status)
         report["budget_exhausted"] = _caller_budget_exhausted(node, report)
         if report["budget_exhausted"]:
-            report.update(partial=True, error_type="SearchDeadline")
+            report.update(partial=True, error_type="SearchDeadline", error_class="timeout")
         return [], report
 
 
@@ -786,6 +864,7 @@ class PanshareMatrix:
                 return {"node":node["key"], "provider":node.get("provider","html"),
                         "pages":0, "details":0, "errors":1, "partial":True,
                         "truncated":False, "error_type":reason,
+                        **({"error_class": "timeout"} if reason in ("ProviderTimeout", "SearchDeadline") else {}),
                         "result_state":"unavailable",
                         "budget_exhausted":caller_limited and reason in ("ProviderTimeout", "SearchDeadline"),
                         "seconds":round(time.monotonic()-search_started,3),

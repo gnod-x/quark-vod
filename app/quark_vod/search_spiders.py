@@ -7,9 +7,66 @@ from concurrent.futures import FIRST_COMPLETED, wait
 from dataclasses import dataclass, field
 import json
 import re
+import threading
 import time
-from urllib.parse import urlencode, urljoin, urlsplit
+from collections import OrderedDict
+from urllib.parse import quote, urlencode, urljoin, urlsplit
 import xml.etree.ElementTree as ET
+
+_SEARCH_PATH_MEMORY = OrderedDict()
+_SEARCH_PATH_MEMORY_LOCK = threading.RLock()
+_SEARCH_PATH_MEMORY_TTL = 6 * 3600
+_SEARCH_PATH_MEMORY_MAX = 128
+
+
+def _clear_search_path_memory():
+    with _SEARCH_PATH_MEMORY_LOCK:
+        _SEARCH_PATH_MEMORY.clear()
+
+
+def _search_path_candidates(spider):
+    configured = spider.path or '/search'
+    paths = [("query", configured),
+             ("query", "/index.php/vod/search.html"),
+             ("query", "/vodsearch/-------------.html"),
+             ("path_wd", "/index.php/vod/search/wd/{keyword}.html"),
+             ("query", "/search.html")]
+    result = []
+    seen = set()
+    for path in paths:
+        if path not in seen:
+            seen.add(path)
+            result.append(path)
+    return result
+
+
+def _memory_key(node, spider):
+    return (spider.base, node.get('spider', ''), spider.path, spider.query_param)
+
+
+def _remember_search_path(key, path):
+    with _SEARCH_PATH_MEMORY_LOCK:
+        _SEARCH_PATH_MEMORY[key] = (time.monotonic(), path)
+        _SEARCH_PATH_MEMORY.move_to_end(key)
+        while len(_SEARCH_PATH_MEMORY) > _SEARCH_PATH_MEMORY_MAX:
+            _SEARCH_PATH_MEMORY.popitem(last=False)
+
+
+def _get_search_path(key):
+    with _SEARCH_PATH_MEMORY_LOCK:
+        value = _SEARCH_PATH_MEMORY.get(key)
+        if not value:
+            return ''
+        if time.monotonic() - value[0] > _SEARCH_PATH_MEMORY_TTL:
+            _SEARCH_PATH_MEMORY.pop(key, None)
+            return ''
+        _SEARCH_PATH_MEMORY.move_to_end(key)
+        return value[1]
+
+
+def _forget_search_path(key):
+    with _SEARCH_PATH_MEMORY_LOCK:
+        _SEARCH_PATH_MEMORY.pop(key, None)
 
 
 @dataclass(frozen=True)
@@ -142,19 +199,39 @@ def _pan_video_rows(body, *, limit=200):
     links, pagination and arbitrary actions therefore cannot leak into the
     lifecycle result.
     """
-    from .spider_dsl import select_html
+    from .spider_dsl import RuleError, _parse_html_document, _select_nodes
 
-    hrefs = select_html(body, "a", "href", limit=limit)
-    titles = select_html(body, "a", "text", limit=limit)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+        raise RuleError("invalid selector limit")
+    root = _parse_html_document(body)
+
+    # Card scoped extraction avoids the global navigation anchor cap.
     rows = []
     seen = set()
-    for href, title in zip(hrefs, titles):
-        if not isinstance(href, str):
-            continue
-        path = href.split("?", 1)[0].split("#", 1)[0]
+    for selector in ("div.module-card-item", "div.module-search-item", "li.vodlist_item"):
+        for card in _select_nodes(root, selector, limit):
+            selected = None
+            for title_selector in ("div.module-card-item-title a", "h4 a", "h3 a", "a"):
+                for anchor in _select_nodes(card, title_selector, 1000):
+                    path = anchor.attrs.get("href", "").split('?', 1)[0].split('#', 1)[0]
+                    name = " ".join((anchor.plain_text() or anchor.attrs.get("title", "")).split())[:1000]
+                    if _PAN_DETAIL_PATH.fullmatch(path) and name:
+                        selected = (path, name)
+                        break
+                if selected:
+                    break
+            if selected and selected[0] not in seen:
+                seen.add(selected[0])
+                rows.append({"vod_id": selected[0], "vod_name": selected[1]})
+                if len(rows) >= limit:
+                    return rows
+        if rows:
+            return rows
+    for anchor in _select_nodes(root, "a", limit):
+        path = anchor.attrs.get("href", "").split("?", 1)[0].split("#", 1)[0]
         if not _PAN_DETAIL_PATH.fullmatch(path) or path in seen:
             continue
-        name = " ".join(title.split())[:1000] if isinstance(title, str) else ""
+        name = " ".join((anchor.plain_text() or anchor.attrs.get("title", "")).split())[:1000]
         if not name:
             continue
         seen.add(path)
@@ -292,6 +369,9 @@ def _detail_result(ids, result):
         for key in ("http_status", "redirect", "rate_limited"):
             if key in item and isinstance(item[key], (bool, int)) and not isinstance(item[key], str):
                 safe[key] = item[key]
+        from .panshare_matrix import ERROR_CLASSES
+        if item.get("error_class") in ERROR_CLASSES:
+            safe["error_class"] = item["error_class"]
         safe_errors.append(safe or {"reason": "detail_request_failed"})
     return SpiderDetails(aligned, [*safe_errors, *alignment_errors])
 
@@ -444,6 +524,14 @@ class PanWebShareSpider(Spider):
         self._next_page_number = 1
         self._category_next_url = None
         self._category_next_page_number = 1
+        self._allow_path_fallback = False
+        self._search_spec = ("query", self.path)
+
+    def _search_first_page_url(self, keyword):
+        kind, path = self._search_spec
+        if kind == "path_wd":
+            return self.base + path.format(keyword=quote(keyword, safe=""))
+        return self.base + path + "?" + urlencode({self.query_param: keyword})
 
     def capabilities(self):
         base = super().capabilities()
@@ -513,8 +601,7 @@ class PanWebShareSpider(Spider):
 
         keyword, quick, page_number = _validate_search_inputs(keyword, quick, page)
         if page_number == 1:
-            current = self.base + self.path
-            current += "?" + urlencode({self.query_param: keyword})
+            current = self._search_first_page_url(keyword)
             self._next_page_number = 2
         else:
             if page_number != self._next_page_number:
@@ -558,7 +645,7 @@ class PanWebShareSpider(Spider):
             "_spider_titles": [row.get("title", "") for row in rows]}
 
     def detailContent(self, ids):
-        from .panshare_matrix import ProviderRateLimited, _error_status, _start_task
+        from .panshare_matrix import ProviderRateLimited, _error_class, _error_status, _start_task
 
         ids = _validate_detail_ids(ids, pan_paths=True)
         pending = {}
@@ -589,8 +676,10 @@ class PanWebShareSpider(Spider):
                 try:
                     rows.append(future.result())
                 except Exception as exc:
+                    status = _error_status(exc)
                     errors.append({
-                        "http_status": _error_status(exc),
+                        "http_status": status,
+                        "error_class": _error_class(exc, status),
                         "redirect": bool(getattr(exc, "redirect", False)),
                         "rate_limited": (
                             _error_status(exc) == 429 or
@@ -610,8 +699,7 @@ class PanWebShareHJSpider(PanWebShareSpider):
 
         keyword, quick, page_number = _validate_search_inputs(keyword, quick, page)
         if page_number == 1:
-            current = self.base + self.path
-            current += "?" + urlencode({self.query_param: keyword})
+            current = self._search_first_page_url(keyword)
             self._next_page_number = 2
         else:
             if page_number != self._next_page_number:
@@ -651,33 +739,27 @@ class PanWebShareHJSpider(PanWebShareSpider):
 
     def _detail(self, path):
         from .panshare_matrix import ProviderRateLimited, _soft_block, extract_quark_links_and_pwd
-        from .spider_dsl import extract_html_link_rows
+        from .spider_dsl import _descendants, _select_nodes, select_html_nodes
 
         if not isinstance(path, str) or not self._DETAIL_PATH.fullmatch(path):
             raise ValueError("invalid Spider detail id")
         body = self.request(path)
         if _soft_block(body):
             raise ProviderRateLimited("upstream challenge", http_status=200)
-        rows = extract_html_link_rows(
-            body,
-            "div.hj-download-row",
-            "h4",
-            "a",
-            limit=100,
-        )
-        if not rows:
-            # Some HJ pages retain the reviewed PanWebShare download markup.
-            # Parse the already fetched document; do not issue a second GET.
-            standard = super()._standard_detail(path, body)
-            if standard.get("vod_play_url"):
-                return [standard]
         results = []
-        for row in rows:
-            title = " ".join(row.get("title", "").split())[:1000]
-            links = []
-            for href in row.get("links", []):
-                links.extend(extract_quark_links_and_pwd(href))
-            links = list(dict.fromkeys(links))
+        for row in select_html_nodes(body, "div.hj-download-row", limit=100):
+            headings = _select_nodes(row, "h4", 1)
+            title = headings[0].plain_text()[:1000] if headings else ""
+            values = []
+            for child in (row, *_descendants(row)):
+                for attr in ("href", "data-clipboard-text", "data-url", "data-href",
+                             "data-pwd", "data-code"):
+                    if attr in child.attrs:
+                        values.append(f'{attr}="{child.attrs[attr]}"')
+                if child.tag == "input" and "value" in child.attrs:
+                    values.append(child.attrs["value"])
+            values.append(row.plain_text())
+            links = extract_quark_links_and_pwd("\n".join(values))
             for link in links:
                 results.append({
                     "vod_id": path,
@@ -685,12 +767,18 @@ class PanWebShareHJSpider(PanWebShareSpider):
                     "vod_play_url": f"{title or '夸克分享'}${link}",
                     "_spider_titles": [title] if title else [],
                 })
+        if not results:
+            # Some HJ pages retain the reviewed PanWebShare download markup.
+            # Parse the already fetched document; do not issue a second GET.
+            standard = super()._standard_detail(path, body)
+            if standard.get("vod_play_url"):
+                return [standard]
         if not results and _soft_block(body):
             raise ProviderRateLimited("upstream challenge", http_status=200)
         return results
 
     def detailContent(self, ids):
-        from .panshare_matrix import ProviderRateLimited, _error_status, _start_task
+        from .panshare_matrix import ProviderRateLimited, _error_class, _error_status, _start_task
 
         ids = _validate_detail_ids(ids, pan_paths=True)
         pending = {}
@@ -724,6 +812,7 @@ class PanWebShareHJSpider(PanWebShareSpider):
                     status = _error_status(exc)
                     errors.append({
                         "http_status": status,
+                        "error_class": _error_class(exc, status),
                         "redirect": bool(getattr(exc, "redirect", False)),
                         "rate_limited": status == 429 or isinstance(exc, ProviderRateLimited),
                     })
@@ -815,7 +904,7 @@ class DslHtmlSpider(Spider):
         return aligned
 
     def detailContent(self, ids):
-        from .panshare_matrix import ProviderRateLimited, _error_status, _start_task
+        from .panshare_matrix import ProviderRateLimited, _error_class, _error_status, _start_task
 
         ids = _validate_detail_ids(ids)
         pending = {}
@@ -848,6 +937,7 @@ class DslHtmlSpider(Spider):
                 except Exception as exc:
                     status = _error_status(exc)
                     errors.append({"http_status": status,
+                                   "error_class": _error_class(exc, status),
                                    "redirect": bool(getattr(exc, "redirect", False)),
                                    "rate_limited": status == 429 or
                                    isinstance(exc, ProviderRateLimited)})
@@ -925,7 +1015,7 @@ class _DocumentRuleSpider(Spider):
         return aligned
 
     def _rule_details(self, ids):
-        from .panshare_matrix import ProviderRateLimited, _error_status
+        from .panshare_matrix import ProviderRateLimited, _error_class, _error_status
 
         ids = _validate_detail_ids(ids)
         rows = []
@@ -941,6 +1031,7 @@ class _DocumentRuleSpider(Spider):
                 status = _error_status(exc)
                 errors.append({
                     "http_status": status,
+                    "error_class": _error_class(exc, status),
                     "redirect": bool(getattr(exc, "redirect", False)),
                     "rate_limited": status == 429 or isinstance(exc, ProviderRateLimited),
                 })
@@ -1247,7 +1338,7 @@ def spider_capability_map():
 
 def fetch_spider(node, keyword, limit, max_pages):
     """Run one reviewed adapter and normalize VOD records to Quark candidates."""
-    from .panshare_matrix import (ProviderRateLimited, _error_status,
+    from .panshare_matrix import (ERROR_CLASSES, ProviderRateLimited, _error_class, _error_status,
                                   canonical_share, extract_quark_links_and_pwd)
 
     started = time.monotonic()
@@ -1260,6 +1351,13 @@ def fetch_spider(node, keyword, limit, max_pages):
         raise ValueError("unknown Spider adapter")
     spider = factory()
     spider.init(node, deadline)
+    allow_fallback = bool(node.get('spider') in ('panwebshare', 'panwebshare_hj')
+                          and node.get('_allow_path_fallback', True))
+    memory_key = _memory_key(node, spider)
+    attempted_paths = []
+    if allow_fallback:
+        remembered = _get_search_path(memory_key)
+        attempted_paths = ([remembered] if remembered else []) + [p for p in _search_path_candidates(spider) if p != remembered]
 
     page_limit = max(1, min(int(max_pages), 3))
     candidate_limit = max(1, int(limit))
@@ -1270,7 +1368,34 @@ def fetch_spider(node, keyword, limit, max_pages):
     current_ids = set()
     while page <= page_limit and time.monotonic() < deadline:
         try:
-            response = spider.searchContent(keyword, False, str(page))
+            if page == 1 and allow_fallback and attempted_paths:
+                response = None
+                last_404_exc = None
+                for candidate_spec in attempted_paths:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Spider deadline")
+                    spider._search_spec = candidate_spec
+                    spider.next_url = None
+                    spider._next_page_number = 1
+                    try:
+                        response = spider.searchContent(keyword, False, '1')
+                        if isinstance(response, SpiderPage) and response.rows:
+                            _remember_search_path(memory_key, candidate_spec)
+                        break
+                    except Exception as candidate_exc:
+                        status = _error_status(candidate_exc)
+                        if status in (404, 410):
+                            last_404_exc = candidate_exc
+                            if _get_search_path(memory_key) == candidate_spec:
+                                _forget_search_path(memory_key)
+                            continue
+                        raise
+                if response is None:
+                    if last_404_exc is not None:
+                        raise last_404_exc
+                    raise ValueError("invalid Spider page")
+            else:
+                response = spider.searchContent(keyword, False, str(page))
             if not isinstance(response, SpiderPage) or not isinstance(response.rows, list):
                 raise ValueError("invalid Spider page")
             report["pages"] += 1
@@ -1336,6 +1461,10 @@ def fetch_spider(node, keyword, limit, max_pages):
                         entries = detail_errors if isinstance(detail_errors, list) else [{}] * int(detail_errors)
                         report["errors"] += len(entries)
                         report["partial"] = True
+                        error_classes = [entry.get("error_class") for entry in entries
+                                         if isinstance(entry, dict) and entry.get("error_class") in ERROR_CLASSES]
+                        if error_classes and not report.get("error_class"):
+                            report["error_class"] = error_classes[0]
                         statuses = [entry.get("http_status", 0) for entry in entries
                                     if isinstance(entry, dict) and entry.get("http_status", 0)]
                         if statuses and not report.get("http_status"):
@@ -1380,6 +1509,7 @@ def fetch_spider(node, keyword, limit, max_pages):
                     report["errors"] += 1
                     report["partial"] = True
                     report["http_status"] = _error_status(exc)
+                    report["error_class"] = _error_class(exc, report["http_status"])
                     report["redirect"] = bool(getattr(exc, "redirect", False))
                     report["rate_limited"] = (report.get("rate_limited", False)
                                                or report["http_status"] == 429
@@ -1406,6 +1536,7 @@ def fetch_spider(node, keyword, limit, max_pages):
             report["errors"] += 1
             report["partial"] = True
             report["http_status"] = _error_status(exc)
+            report["error_class"] = _error_class(exc, report["http_status"])
             report["redirect"] = bool(getattr(exc, "redirect", False))
             report["rate_limited"] = (report["http_status"] == 429
                                        or isinstance(exc, ProviderRateLimited))
@@ -1418,6 +1549,7 @@ def fetch_spider(node, keyword, limit, max_pages):
         report["truncated"] = True
     if time.monotonic() >= deadline and len(items) < candidate_limit:
         report["truncated"] = True
+    report["upstream_partial"] = bool(report["partial"])
     report["partial"] = report["partial"] or report["truncated"]
     report["candidates"] = len(items)
     report["seconds"] = round(time.monotonic() - started, 3)
