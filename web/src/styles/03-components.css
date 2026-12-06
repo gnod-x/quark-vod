@@ -835,4 +835,17 @@
 
   }
 
+  button:active:not(:disabled):not(.cinema-item):not(.button-primary):not(.primary):not(.button-danger):not(.btn-danger):not(.danger),
+  a.button:active:not(.button-primary):not(.primary):not(.button-danger):not(.btn-danger):not(.danger) {
+    background: color-mix(in srgb, currentColor 12%, var(--bg-subtle));
+  }
+
+  :is(.button-primary, .primary):active:not(:disabled) {
+    background: color-mix(in srgb, #000 14%, var(--accent));
+  }
+
+  :is(.button-danger, .btn-danger, .danger):active:not(:disabled) {
+    background: color-mix(in srgb, var(--danger) 18%, var(--danger-soft));
+  }
+
 }

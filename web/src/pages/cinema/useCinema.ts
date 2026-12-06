@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { BASE } from '../../core/base';
 import { usePageScope } from '../../core/hooks';
 import { backgroundJob, session } from '../../state/session';
+import { notify } from '../../state/feedback';
 import { confirmDialog } from '../../state/dialog';
 import { errorMessage, isAbort, type NoticeState } from '../settings/pageSupport';
 import type { Activity, Catalogue, CinemaItem, Discovery, Envelope, Episode, Job, JobData, RawPanResponse, RetainedTask, SearchMeta, Source, SourceInspection, SourceLookupState, Work } from './types';
@@ -43,6 +44,7 @@ export function useCinema() {
   const [files, setFiles] = useState<Source[] | null>(null);
   const [sourceLookup, setSourceLookup] = useState<SourceLookupState>('idle');
   const [sourceInspection, setSourceInspection] = useState<SourceInspection | null>(null);
+  const [filesDialogOpen, setFilesDialogOpen] = useState(false);
   const [replacement, setReplacement] = useState<Source | null>(null);
   const [reason, setReason] = useState('corrupted');
   const [job, setJob] = useState<Job | null>(initial?.job || null);
@@ -53,6 +55,7 @@ export function useCinema() {
   const [activity, setActivity] = useState<Activity | null>(null);
   const operation = useRef<Activity | null>(null);
   const operationId = useRef(0);
+  const lastScrolledJobId = useRef<string | null>(initial?.job?.id ?? null);
   const [playerNotice, setPlayerNotice] = useState<NoticeState>({ text: '' });
   const sourceBusy = activity?.phase === 'searching' || activity?.phase === 'expanding';
   const actionBusy = activity !== null;
@@ -120,6 +123,7 @@ export function useCinema() {
     generation.current++;
     setSources([]);
     setFiles(null);
+    setFilesDialogOpen(false);
     setSourceLookup('idle');
     setSourceInspection(null);
     setReplacement(null);
@@ -344,8 +348,10 @@ export function useCinema() {
     if (active.phase === 'searching') setSourceLookup('error');
     if (active.phase === 'expanding') setSourceInspection(previous => previous ? { ...previous, state: 'error' } : previous);
     setSourceNotice({ text: errorMessage(error), tone: 'error' });
+    notify(errorMessage(error), 'error');
   }
   async function requestSources(active: Activity): Promise<Source[]> {
+    setFilesDialogOpen(false);
     setSourceLookup('searching');
     setSourceInspection(null);
     setFiles(null);
@@ -388,6 +394,7 @@ export function useCinema() {
     setJob(next);
     setSourceNotice({ text: '' });
     setReplacement(null);
+    notify('已提交点播任务，正在处理…', 'info');
   }
   async function smartPlay() {
     const active = begin('smart', 'searching');
@@ -429,6 +436,7 @@ export function useCinema() {
     const active = begin('files', 'expanding');
     if (!active) return;
     try {
+      setFilesDialogOpen(true);
       setSourceInspection({ source: row, state: 'checking', matchCount: 0 });
       setFiles(null);
       setSourceNotice({ text: '' });
@@ -535,14 +543,47 @@ export function useCinema() {
   }
   async function copyShare(href: string) {
     try {
-      if (!navigator.clipboard?.writeText) throw new Error('当前浏览器无法复制，请使用“打开夸克链接”。');
-      await navigator.clipboard.writeText(href);
-      if (session.epoch === epoch.current) setNotice({ text: '已复制分享链接。', tone: 'success' });
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(href);
+      else {
+        const origin = document.activeElement;
+        const textarea = document.createElement('textarea');
+        textarea.className = 'sr-only';
+        textarea.value = href;
+        textarea.readOnly = true;
+        // A fallback inside the active dialog remains focusable in the top layer.
+        (document.querySelector('dialog[open] .dialog-content') || document.body).append(textarea);
+        try {
+          textarea.select();
+          textarea.setSelectionRange(0, href.length);
+          if (!document.execCommand?.('copy')) throw new Error('复制失败，请长按分享链接复制或使用 HTTPS 后重试。');
+        }
+        finally {
+          textarea.remove();
+          if (origin instanceof HTMLElement && origin.isConnected) origin.focus({ preventScroll: true });
+        }
+      }
+      if (session.epoch === epoch.current) {
+        setNotice({ text: '已复制分享链接。', tone: 'success' });
+        notify('已复制分享链接。', 'success');
+      }
     }
     catch (error) {
-      if (session.epoch === epoch.current) setNotice({ text: errorMessage(error), tone: 'error' });
+      if (session.epoch === epoch.current) {
+        setNotice({ text: errorMessage(error), tone: 'error' });
+        notify(errorMessage(error), 'error');
+      }
     }
   }
+  useEffect(() => {
+    if (!job || replacement || filesDialogOpen || job.id === lastScrolledJobId.current) return;
+    lastScrolledJobId.current = job.id;
+    const element = document.getElementById('cinemaPlaybackStatus');
+    if (!element) return;
+    const rect = element.getBoundingClientRect();
+    if (rect.top < 64 || rect.bottom > window.innerHeight) element.scrollIntoView?.({
+      block: 'start', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+    });
+  }, [job?.id, replacement, filesDialogOpen]);
   useEffect(() => {
       backgroundJob.value = null;
       retainedTask = null;
@@ -645,7 +686,7 @@ export function useCinema() {
     []);
   return {
     discovery, libraryTab, setLibraryTab, searchResults, searchMeta, rawPan, keyword, setKeyword,
-    work, catalogue, selectedItem, variant, setVariant, sources, files, sourceLookup, sourceInspection, replacement, setReplacement,
+    work, catalogue, selectedItem, variant, setVariant, sources, files, sourceLookup, sourceInspection, replacement, setReplacement, filesDialogOpen, setFilesDialogOpen,
     reason, setReason, job, parked, playerUrl, player, loading, catalogueBusy, sourceBusy, actionBusy,
     notice, sourceNotice, playerNotice, setPlayerNotice, activity, generation, browse, loadDiscovery, search, rawSearch, runCinemaSearch,
     loadCatalogue, choose, chooseEpisode, findSources, smartPlay, start, expand, subscribe, poll, restoreTask, preview, copyShare,

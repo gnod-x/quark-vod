@@ -227,12 +227,15 @@ with sync_playwright() as p:
         page.get_by_role('button',name='第 3 集 第三集',exact=True).click();page.locator('#cinemaSourcesButton').click();page.locator('#cinemaSources .cinema-source').wait_for(state='visible')
         assert next(v for suffix,method,v in reversed(calls) if suffix.endswith('/sources'))['episode']==3
         page.get_by_role('button',name='检查包内文件',exact=True).click();page.locator('#cinemaFileList .cinema-source').wait_for(state='visible')
+        assert page.locator('#cinemaFiles').evaluate('(e) => e instanceof HTMLDialogElement && e.open')
         page.locator('#cinemaFileList').get_by_role('button',name='点播此源',exact=True).click();page.wait_for_function("document.querySelector('#cinemaTaskMessage').textContent.includes('入口已激活')")
+        page.locator('#cinemaFiles').wait_for(state='detached')
         assert next(v for suffix,method,v in reversed(calls) if suffix.endswith('/add'))=={'token':'b'*24}
         page.locator('#cinemaPreview').click()
         assert page.locator('#cinemaPlayer').get_attribute('src').startswith('/services/vod/play?')
         page.locator('#cinemaSources .source-more > summary').first.click()
         page.locator('#cinemaSources').get_by_role('button',name='换用此源',exact=True).click();page.locator('#cinemaReason').select_option('wrong_audio');page.locator('#cinemaReplace').click();page.locator('#confirmDialog').wait_for(state='visible');assert 'wrong_audio' not in page.locator('#confirmDialog').inner_text();assert '音轨不符' in page.locator('#confirmDialog').inner_text();page.locator('#confirmDialogAccept').click();page.wait_for_timeout(100)
+        page.locator('#cinemaReplacement').wait_for(state='detached')
         assert next(v for suffix,method,v in reversed(calls) if suffix.endswith('/replace'))['reason']=='wrong_audio'
         page.locator('#cinemaSubscribe').click();page.wait_for_function("document.querySelector('#cinemaSourceMessage').textContent.includes('已订阅')")
         capture(page,path=str(OUT/f'cinema-{width}.png'),full_page=True)

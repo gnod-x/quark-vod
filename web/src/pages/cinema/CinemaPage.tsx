@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { navigate } from '../../state/router';
 import { maintainWork } from '../../state/workspace';
+import { BusinessDialog } from '../../components/BusinessDialog';
 import { Icon } from '../../components/Icons';
 import { ResponsiveTable } from '../../components/ResponsiveTable';
 import { LocalNotice, PageHeading, number, safePublicUrl } from '../settings/pageSupport';
@@ -36,10 +37,13 @@ function PosterArtwork({ item, titleFallback }: { item: CinemaItem | null; title
 }
 export default function CinemaPage() {
   const cinema = useCinema();
+  const dialogOrigin = useRef<HTMLElement | null>(null);
+  const filesFocusPending = useRef(false);
+  const replaceWasBusy = useRef(false);
   const {
     discovery, libraryTab, setLibraryTab, searchResults, searchMeta, rawPan, keyword, setKeyword,
     work, catalogue, selectedItem, variant, setVariant, sources, files, sourceLookup, sourceInspection,
-    replacement, setReplacement,
+    replacement, setReplacement, filesDialogOpen, setFilesDialogOpen,
     reason, setReason, job, parked, loading, catalogueBusy, sourceBusy, actionBusy, activity,
     notice, sourceNotice, generation, browse, loadDiscovery, search, rawSearch, runCinemaSearch,
     loadCatalogue, choose, chooseEpisode, findSources, smartPlay, start, expand, subscribe, restoreTask, copyShare,
@@ -51,6 +55,27 @@ export default function CinemaPage() {
   const version = generation.current;
   const [showSearch, setShowSearch] = useState(false);
   useEffect(() => { setShowSearch(searchResults !== null || rawPan !== null); }, [searchResults, rawPan]);
+  useEffect(() => {
+    if (filesDialogOpen) filesFocusPending.current = true;
+    else if (filesFocusPending.current && !actionBusy) {
+      filesFocusPending.current = false;
+      // Closing during inspection can leave its trigger disabled until the
+      // request settles. Restore it then, unless the user has moved focus.
+      if (document.activeElement === document.body && dialogOrigin.current?.isConnected)
+        dialogOrigin.current.focus({ preventScroll: true });
+    }
+  }, [filesDialogOpen, actionBusy]);
+  useEffect(() => {
+    if (!replacement) {
+      replaceWasBusy.current = false;
+      return;
+    }
+    if (actionBusy) replaceWasBusy.current = true;
+    else if (replaceWasBusy.current) {
+      replaceWasBusy.current = false;
+      document.getElementById('cinemaReplace')?.focus({ preventScroll: true });
+    }
+  }, [replacement, actionBusy]);
   function renderSourcesTable(rows: Source[],
     insideFile = false,
     tableId?: string) {
@@ -100,16 +125,17 @@ export default function CinemaPage() {
             return <div class="row-actions">
             <button type="button" class="button-secondary source-play" disabled={blocked || sourceBusy || inspectedWithoutMatch}
               title={inspectedWithoutMatch ? '分享内没有找到符合当前作品和季集的文件' : undefined}
-              onClick={() => void start(row, version)}>
+              onClick={() => { if (insideFile) setFilesDialogOpen(false); void start(row, version); }}>
               <Icon name="play" />{row.reuse_saved ? '播放已存文件' : '点播此源'}
             </button>
             {!row.reuse_saved && !insideFile && <button type="button" class="button-ghost"
-              disabled={sourceBusy || blocked} onClick={() => void expand(row, version)} aria-label="检查包内文件">查包内</button>}
+              disabled={sourceBusy || blocked} onClick={event => { dialogOrigin.current = event.currentTarget; event.currentTarget.focus(); void expand(row, version); }} aria-label="检查包内文件">查包内</button>}
             {!row.reuse_saved && <details class="source-more"><summary aria-label="更多操作">更多</summary>
-              {shareHref && <button type="button" class="button-ghost"
+              <div class="source-more-actions">{shareHref && <button type="button" class="button-ghost"
                 onClick={() => void copyShare(shareHref)}><Icon name="copy" />复制链接</button>}
               <button type="button" class="button-ghost" disabled={blocked || sourceBusy}
-                onClick={() => setReplacement(row)}>换用此源</button>
+                onClick={event => { dialogOrigin.current = insideFile ? document.getElementById('cinemaSourcesButton') : event.currentTarget;
+                  event.currentTarget.focus(); if (insideFile) setFilesDialogOpen(false); setReplacement(row); }}>换用此源</button></div>
             </details>}
           </div>;
           }
@@ -401,8 +427,9 @@ export default function CinemaPage() {
             </div>}
           </div>
         </section>
-        {sourceInspection && <section id="cinemaFiles" class="section stack">
-          <div class="section-head"><div><h2>分享内文件检查</h2>
+        {filesDialogOpen && sourceInspection && <BusinessDialog id="cinemaFiles" titleId="cinemaFilesTitle"
+          returnFocus={dialogOrigin.current} title="分享内文件检查" closeId="cinemaFilesClose" onClose={() => setFilesDialogOpen(false)}>
+          <div class="section-head"><div>
             <p class="muted cinema-source-explainer">{sourceInspection.source.name}</p></div>
             <span class={'chip ' + (sourceInspection.state === 'matched' ? 'found'
               : sourceInspection.state === 'missing' ? 'no_source'
@@ -421,26 +448,28 @@ export default function CinemaPage() {
             分享目录已读取，但没有找到符合当前作品和季集的文件。这条分享不能点播当前选择。
           </p>}
           {sourceInspection.state === 'error' && <div class="cinema-inspection-result" role="status">
-            检查没有完成。可重试包内检查；状态不明时不会把分享标记为可点播。
+            {sourceNotice.text || '检查没有完成。可重试包内检查；状态不明时不会把分享标记为可点播。'}
           </div>}
           {sourceInspection.state === 'error' && <button type="button" class="button-secondary"
             disabled={blocked || sourceBusy} onClick={() => void expand(sourceInspection.source, version)}>
             重新检查包内文件
           </button>}
           {files !== null && <div id="cinemaFileList">{renderSourcesTable(files, true, 'cinemaFilesTable')}</div>}
-        </section>}
-        {replacement && <section id="cinemaReplacement" class="section stack">
-          <h2>确认换源</h2><p id="cinemaReplacementTitle">{replacement.name}</p>
-          <div class="toolbar"><label class="field">换源原因<select id="cinemaReason" value={reason}
+        </BusinessDialog>}
+        {replacement && <BusinessDialog id="cinemaReplacement" titleId="cinemaReplacementHeading"
+          returnFocus={dialogOrigin.current} title="确认换源" closeId="cinemaReplacementClose" onClose={() => setReplacement(null)}>
+          <p id="cinemaReplacementTitle">{replacement.name}</p>
+          <label class="field">换源原因<select id="cinemaReason" value={reason}
             onChange={event => setReason(event.currentTarget.value)}>
             {[['corrupted', '原片源无法播放'], ['wrong_episode', '季集不符'], ['dv_color_issue', '杜比视界颜色异常'],
               ['wrong_audio', '音轨不符'], ['hardcoded_ad', '内嵌广告']].map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select></label>
-          <button id="cinemaReplace" type="button" class="button button-danger" disabled={blocked}
-            onClick={() => void start(replacement, version, true)}>确认换用此源</button>
+          <div class="dialog-actions">
           <button id="cinemaCancelReplace" type="button" class="button-secondary" disabled={actionBusy}
-            onClick={() => setReplacement(null)}>取消</button></div>
-        </section>}
+            onClick={() => setReplacement(null)}>取消</button>
+          <button id="cinemaReplace" type="button" class="button button-danger" disabled={blocked}
+            onClick={() => void start(replacement, version, true)}>确认换用此源</button></div>
+        </BusinessDialog>}
       </div>
     </div>
   </section>

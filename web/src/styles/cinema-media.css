@@ -534,7 +534,7 @@
   #cinemaReplacement {
     box-shadow: none;
   }
-  @media (hover: hover) {
+  @media (hover: hover) and (pointer: fine) {
     .cinema-page .cinema-item:hover {
       background: transparent;
     }
@@ -900,6 +900,162 @@
     .cinema-primary-action > button {
       font-size: 11px;
       padding-inline: 8px;
+    }
+  }
+}
+
+@layer pages {
+  .cinema-source .source-more {
+    padding: 0;
+  }
+  .source-more > summary {
+    margin: 0;
+  }
+  .source-more:not([open]) > .source-more-actions {
+    display: none;
+  }
+  .source-more-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .source-more-actions > button {
+    align-self: center;
+    min-height: 44px;
+    line-height: 1.5;
+  }
+  .cinema-dialog {
+    max-height: 85dvh;
+    overflow: hidden;
+  }
+  #cinemaFiles {
+    width: min(720px, calc(100vw - 32px));
+  }
+  .cinema-dialog .dialog-content {
+    display: flex;
+    flex-direction: column;
+    max-height: inherit;
+    padding: 0;
+  }
+  .cinema-dialog-header {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 16px 24px;
+    background: var(--bg-surface);
+    border-bottom: 1px solid var(--line);
+  }
+  .cinema-dialog-header h2 {
+    min-width: 0;
+    margin: 0;
+  }
+  .cinema-dialog-body {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 24px;
+    overflow-wrap: anywhere;
+  }
+  .cinema-dialog[open] {
+    animation: cinema-dialog-in 180ms var(--ease-out);
+  }
+  .cinema-player-actions > :is(button, a) {
+    min-height: 44px;
+    line-height: 1.5;
+    align-self: center;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+  @keyframes cinema-dialog-in {
+    from { opacity: 0; transform: scale(.96); }
+    to { opacity: 1; transform: scale(1); }
+  }
+  @keyframes cinema-sheet-in {
+    from { opacity: 0; transform: translateY(16px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes cinema-dialog-fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+}
+@layer responsive {
+  @media (max-width: 720px) {
+    .toast-region {
+      bottom: calc(12px + env(safe-area-inset-bottom));
+      right: 16px;
+    }
+    .cinema-dialog, #cinemaFiles {
+      margin: auto 0 0;
+      width: 100%;
+      max-width: 100%;
+      max-height: 85dvh;
+      border-radius: 18px 18px 0 0;
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+    .cinema-dialog .dialog-content {
+      padding: 0;
+    }
+    .cinema-dialog-header {
+      padding: 12px 16px;
+    }
+    .cinema-dialog-body {
+      padding: 16px;
+    }
+    .cinema-dialog[open] {
+      animation: cinema-sheet-in 220ms var(--ease-out);
+    }
+    .cinema-source .row-actions > button,
+    .cinema-source .source-more > summary,
+    .cinema-source .source-more-actions > button {
+      min-height: 44px;
+      background: var(--bg-subtle);
+      line-height: 1.5;
+    }
+    .cinema-source .row-actions > .source-play {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .source-more > summary {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .source-more-actions {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .cinema-source .source-more-actions > button {
+      min-width: 0;
+      width: 100%;
+    }
+    .cinema-source .row-actions button:active:not(:disabled),
+    .cinema-source .source-more > summary:active {
+      background: color-mix(in srgb, var(--accent) 16%, var(--bg-subtle));
+      transform: scale(.97);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .cinema-dialog[open] {
+      animation-name: cinema-dialog-fade;
+    }
+    button:active:not(:disabled), a.button:active,
+    .cinema-source .row-actions button:active:not(:disabled),
+    .cinema-source .source-more > summary:active {
+      transform: none;
     }
   }
 }

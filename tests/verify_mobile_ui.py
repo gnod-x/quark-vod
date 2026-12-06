@@ -15,6 +15,7 @@ from playwright.sync_api import sync_playwright
 import verify_ui_phase2 as fixture
 from ui_media_fixture import catalogue, poster_svg
 from mobile_browser_scenarios import run_scenarios
+from cinema_dialog_checks import check_cinema_dialogs
 
 
 OUT = Path(os.environ.get('VOD_UI_EVIDENCE', '/tmp/ai-work/quark-mobile-ui/after'))
@@ -87,6 +88,9 @@ def main():
                     if 'item' in data:
                         selected_id = (route.request.post_data_json or {}).get('id')
                         data['item'] = next(row for row in stress_catalogue() if row['id'] == selected_id)
+                    if 'candidates' in data:
+                        seed = data['candidates']
+                        data['candidates'] = [dict(seed[index % len(seed)], token=f'synthetic-{index}') for index in range(80)]
                     for index, row in enumerate(data.get('candidates', data.get('files', []))):
                         row['quality'] = [
                             {'level': '4k', 'label': '2160p HDR 国英双语'},
@@ -135,6 +139,7 @@ def main():
                 page.locator('#cinemaSources .quality-chip').first.wait_for()
                 page.locator('#cinemaSources').get_by_role('button', name='检查包内文件', exact=True).first.click()
                 page.wait_for_function("() => document.querySelector('#cinemaSources').textContent.includes('找到 1 个文件')")
+                check_cinema_dialogs(page, inspect, width=width, theme=theme)
                 inspect('详情')
                 page.locator('#cinemaBackToLibrary').click()
                 page.locator('.cinema-item[data-id="44"]:visible').click()

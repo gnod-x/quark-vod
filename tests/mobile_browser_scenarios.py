@@ -12,6 +12,7 @@ import tempfile
 from urllib.parse import urlsplit
 
 from PIL import Image, ImageDraw
+from cinema_dialog_checks import check_cinema_dialogs
 
 
 def shape_discovery(catalogue):
@@ -182,9 +183,9 @@ def run_scenarios(playwright, url, fixture, catalogue, checks, out, capture):
                         page.locator('#cinemaLibraryTable .cinema-item').first.wait_for()
 
                         def inspect(state):
-                            for close in page.locator('.toast button').all():
-                                if close.is_visible():
-                                    close.click()
+                            # Cleanup only: WebKit can still be scrolling after a tab tap.
+                            # Native dialog controls below retain real pointer/keyboard checks.
+                            page.locator('.toast button').evaluate_all('buttons => buttons.forEach(button => button.click())')
                             font_audit = scale_text(page, scale)
                             # Check after every lazy image has occupied its natural size.
                             # Test-only eager decoding exposes every intrinsic ratio;
@@ -218,6 +219,10 @@ def run_scenarios(playwright, url, fixture, catalogue, checks, out, capture):
                             inspect(state)
                         page.locator('.cinema-item[data-id="42"]:visible').click()
                         page.locator('#cinemaEpisodes button').first.wait_for()
+                        page.locator('#cinemaSourcesButton').click()
+                        page.locator('#cinemaSources').get_by_role('button', name='检查包内文件', exact=True).first.click()
+                        page.wait_for_function("() => document.querySelector('#cinemaSources').textContent.includes('找到 1 个文件')")
+                        check_cinema_dialogs(page, inspect, width=width, theme=theme, scenario=name)
                         inspect('详情')
                         page.locator('#cinemaBackToLibrary').click()
                         page.locator('.cinema-item[data-id="44"]:visible').click()

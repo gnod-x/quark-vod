@@ -49,7 +49,7 @@
   }
 
   button:active:not(:disabled), a.button:active {
-    transform: scale(.98);
+    transform: scale(.97);
   }
 
   button:disabled, [aria-disabled="true"] {

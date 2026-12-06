@@ -302,6 +302,9 @@ def expand_cinema(page):
     page.locator('#cinemaPreview').wait_for(state='visible')
     page.locator('#cinemaSources').get_by_role('button', name='检查包内文件', exact=True).first.click()
     page.wait_for_function("() => document.querySelector('#cinemaSources').textContent.includes('找到 1 个文件')")
+    assert page.locator('#cinemaFiles').evaluate('(e) => e instanceof HTMLDialogElement && e.open')
+    page.locator('#cinemaFilesClose').click()
+    page.locator('#cinemaFiles').wait_for(state='detached')
     page.locator('#cinemaPoster img').evaluate('(e) => e.decode()')
 
 

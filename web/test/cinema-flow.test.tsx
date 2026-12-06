@@ -3,11 +3,17 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import CinemaPage from '../src/pages/cinema/CinemaPage';
 import { getQualityBadge } from '../src/pages/cinema/quality';
 import type { QualityHint, Source } from '../src/pages/cinema/types';
+import { ToastRegion } from '../src/components/ToastRegion';
+import { ConfirmDialog } from '../src/components/ConfirmDialog';
+import { cancelDialogs, confirmDialog as mockedConfirm } from '../src/state/dialog';
+import { clearNotifications, notices } from '../src/state/feedback';
 import { backgroundJob, session } from '../src/state/session';
 
 const { request, confirm } = vi.hoisted(() => ({ request: vi.fn(), confirm: vi.fn() }));
 vi.mock('../src/core/http', () => ({ api: request }));
-vi.mock('../src/state/dialog', () => ({ confirmDialog: confirm }));
+vi.mock('../src/state/dialog', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/state/dialog')>(), confirmDialog: confirm,
+}));
 vi.mock('../src/state/workspace', () => ({ maintainWork: vi.fn() }));
 const item = { id: 42, title: '流程验证剧集', media_type: 'tv' };
 const source = { token: 'synthetic-source', name: '流程验证剧集 S01E01' };
@@ -60,6 +66,8 @@ function expectQualityChips(root: Element, fullLabel = false) {
   });
 }
 beforeEach(() => {
+  clearNotifications();
+  cancelDialogs();
   request.mockReset();
   confirm.mockReset();
   confirm.mockResolvedValue(true);
@@ -142,6 +150,89 @@ describe('cinema quality badges', () => {
     click('cinemaRawSearch');
     await screen.findByText('直搜分享0');
     expectQualityChips(document.getElementById('cinemaRawTable')!, true);
+  });
+});
+
+describe('cinema business dialogs', () => {
+  it('opens inspection immediately, preserves its badge on close, and closes on file playback', async () => {
+    const inspection = deferred<unknown>();
+    fixture(path => {
+      if (path.endsWith('/sources')) return { candidates: [source] };
+      if (path.endsWith('/files')) return inspection.promise;
+      if (path.endsWith('/add')) return { job: 'file-dialog-flow' };
+      return {};
+    });
+    await openWork();
+    click('cinemaSourcesButton');
+    const trigger = await screen.findByRole('button', { name: '检查包内文件' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const dialog = document.getElementById('cinemaFiles')!;
+    expect(dialog.tagName).toBe('DIALOG');
+    expect(dialog.hasAttribute('open')).toBe(true);
+    expect(dialog.textContent).toContain('正在打开分享并核对当前作品、季集和版本');
+    click('cinemaFilesClose');
+    expect(document.getElementById('cinemaFiles')).toBeNull();
+    inspection.resolve({ files: [{ ...source, token: 'file-token', name: '精确文件.mkv' }] });
+    await waitFor(() => expect(document.getElementById('cinemaSources')?.textContent).toContain('找到 1 个文件'));
+    expect(document.getElementById('cinemaFiles')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    fireEvent.click(trigger);
+    await screen.findByText('精确文件.mkv');
+    fireEvent.click(document.querySelector<HTMLButtonElement>('#cinemaFileList .source-play')!);
+    await waitFor(() => expect(count('/add')).toBe(1));
+    expect(document.getElementById('cinemaFiles')).toBeNull();
+    expect(notices.value.some(item => item.message.includes('已提交点播任务'))).toBe(true);
+  });
+  it('keeps replacement after dangerous cancellation and closes only after confirmed submission', async () => {
+    const actual = await vi.importActual<typeof import('../src/state/dialog')>('../src/state/dialog');
+    confirm.mockImplementation(actual.confirmDialog);
+    fixture(path => {
+      if (path.endsWith('/sources')) return { candidates: [source] };
+      if (path.endsWith('/replace')) return { job: 'replacement-flow' };
+      return {};
+    });
+    await openWork();
+    render(<ConfirmDialog />);
+    click('cinemaSourcesButton');
+    fireEvent.click(await screen.findByRole('button', { name: '换用此源' }));
+    expect(document.getElementById('cinemaReplacement')?.hasAttribute('open')).toBe(true);
+    fireEvent.change(document.getElementById('cinemaReason')!, { target: { value: 'wrong_audio' } });
+    click('cinemaReplace');
+    await waitFor(() => expect(document.getElementById('confirmDialog')?.hasAttribute('open')).toBe(true));
+    expect(document.getElementById('confirmDialog')?.textContent).toContain('音轨不符');
+    click('confirmDialogCancel');
+    await waitFor(() => expect((document.getElementById('cinemaReplace') as HTMLButtonElement).disabled).toBe(false));
+    expect(document.getElementById('cinemaReplacement')?.hasAttribute('open')).toBe(true);
+    await waitFor(() => expect(document.activeElement?.id).toBe('cinemaReplace'));
+    expect(count('/replace')).toBe(0);
+    click('cinemaReplace');
+    await waitFor(() => expect(document.getElementById('confirmDialog')?.hasAttribute('open')).toBe(true));
+    click('confirmDialogAccept');
+    await waitFor(() => expect(count('/replace')).toBe(1));
+    await waitFor(() => expect(document.getElementById('cinemaReplacement')).toBeNull());
+    expect(JSON.parse(request.mock.calls.find(([path]) => String(path).endsWith('/replace'))![1].body).reason).toBe('wrong_audio');
+    expect(mockedConfirm).toHaveBeenCalledTimes(2);
+  });
+  it.each([true, false])('copies over HTTP with textarea fallback, success=%s', async success => {
+    render(<ToastRegion />);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: vi.fn(() => {
+      const textarea = document.querySelector<HTMLTextAreaElement>('textarea.sr-only')!;
+      expect(textarea.value).toBe('https://pan.quark.cn/s/synthetic');
+      expect(textarea.hasAttribute('style')).toBe(false);
+      return success;
+    }) });
+    fixture(path => path.endsWith('/sources') ? { candidates: [{ ...source, share_url: 'https://pan.quark.cn/s/synthetic' }] } : {});
+    await openWork();
+    click('cinemaSourcesButton');
+    fireEvent.click(await screen.findByRole('button', { name: '复制链接' }));
+    await waitFor(() => expect(notices.value.some(item => item.tone === (success ? 'success' : 'error'))).toBe(true));
+    expect(notices.value.at(-1)?.message).toContain(success ? '已复制' : '复制失败');
+    expect(document.getElementById('notice')?.textContent).toContain(success ? '已复制' : '复制失败');
+    if (!success) expect(document.getElementById('cinemaMessage')?.textContent).toContain('复制失败');
+    expect(document.querySelector('textarea.sr-only')).toBeNull();
+    expect(count('/add')).toBe(0);
   });
 });
 
@@ -238,6 +329,9 @@ describe('cinema action feedback and isolation', () => {
     expect((screen.getByRole('button', { name: '点播此源' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/分享目录已读取，但没有找到符合当前作品和季集的文件/)).toBeTruthy();
     expect(document.getElementById('cinemaSourceMessage')?.textContent).not.toContain('正在读取分享包');
+    click('cinemaFilesClose');
+    expect(document.getElementById('cinemaSources')?.textContent).toContain('没有匹配文件');
+    expect(document.getElementById('cinemaFiles')).toBeNull();
   });
   it('shows source or submission failures and releases the action gate', async () => {
     let failSearch = true;
@@ -330,6 +424,27 @@ describe('cinema action feedback and isolation', () => {
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     await waitFor(() => expect((document.getElementById('cinemaReplace') as HTMLButtonElement).disabled).toBe(false));
     expect(count('/replace')).toBe(0);
+  });
+  it('closing inspection dialog does not re-scroll for an existing job', async () => {
+    fixture(path => path.endsWith('/sources') ? { candidates: [source] }
+      : path.endsWith('/add') ? { job: 'job-existing', msg: '已提交' }
+        : path.includes('/job?') ? { state: 'failed', message: '入库或转存暂时失败' }
+          : path.endsWith('/files') ? { files: [{ ...source, token: 'file-1', name: '第一集.mkv' }] } : {});
+    await openWork();
+    click('cinemaSourcesButton');
+    const play = await screen.findByRole('button', { name: '点播此源' });
+    const status = document.getElementById('cinemaPlaybackStatus')!;
+    const scrollIntoView = vi.fn();
+    status.scrollIntoView = scrollIntoView;
+    status.getBoundingClientRect = () => ({ top: -200, bottom: -40, left: 0, right: 390, width: 390, height: 160, x: 0, y: -200, toJSON: () => ({}) });
+    fireEvent.click(play);
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
+    await screen.findByText('入库或转存暂时失败');
+    fireEvent.click(screen.getByRole('button', { name: '检查包内文件' }));
+    await screen.findByText('第一集.mkv');
+    fireEvent.click(document.getElementById('cinemaFilesClose')!);
+    await waitFor(() => expect(document.getElementById('cinemaFiles')).toBeNull());
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
   });
   it('reports clipboard refusal instead of claiming success', async () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
