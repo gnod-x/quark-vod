@@ -87,12 +87,22 @@ PYTHONPATH=app python tests/verify_sticky_topbar.py
 PYTHONPATH=app python tests/verify_webui_refactor.py
 PYTHONPATH=app python tests/verify_navigation_contract.py
 PYTHONPATH=app VOD_UI_EVIDENCE=/path/to/evidence python -B tests/verify_ui_phase2.py
+PYTHONPATH=app VOD_UI_EVIDENCE=/path/to/evidence VOD_UI_CAPTURE=1 python -B tests/verify_mobile_ui.py
 PYTHONPATH=app python tests/verify_workbench_live.py
 ```
 
 Chromium 使用合成凭据/状态/媒体。矩阵要求 1440 / 1024 / 820 / 768 / 390 / 320 × 浅深 × 11 路由；`VOD_UI_SCREENSHOTS=1` 显式保留关键截图，矩阵证据路径以测试参数为准。非 editable wheel 另用 `--runtime-python` 验证实际安装版本的 API/worker。
 
 `verify_ui_phase2.py` 在容器 loopback 启动合成 HTTP 后端，HTML 使用生产 CSP，并读取实际构建资源；海报由浏览器本地 fixture 提供。它检查展开后的作品/选集/片源、28 项维护能力、任务计划、搜索源编辑和其余业务页，断言根节点零横向溢出、控件宽高、零 console/pageerror/HTTP 错误、无内联资源与内存令牌边界。包含影院首页海报墙、详情与管理页的浅深主题 PC/手机 PNG 及 JSON 矩阵写到 `VOD_UI_EVIDENCE`。`VOD_UI_QUICK=1` 仅用于调试 1440/390 浅色，不能代替完整验收。
+
+`verify_mobile_ui.py` 复用同一隔离服务，需安装 Python Playwright 与 Pillow；优先使用 `VOD_BROWSER_EXECUTABLE`，否则查找 Playwright 管理的 Chromium。
+默认完整运行 **388 个状态**：320/360/390/430/768/820/1024/1440px 双主题全部路由共 248 状态，另有 Chromium min12/text115/text130 四个手机宽度双主题和 WebKit iPhone 390/430px 双主题共 140 状态。
+使用 16/30/20 条片库/追更/发现合成记录、缺年份评分、长中文/连续英文标题、坏图、不同自然比例海报、无图详情与画质徽标。
+可复用的 `tests/mobile_layout_checks.js` 检查卡片相交、卡片子元素边界、2:3 比例、文字封面与徽标重叠、非预期文字裁切、同行标题与控件对齐，以及季/版本控件错行。
+允许有完整行的省略号和 line-clamp；继承页面零横向溢出、触控尺寸、CSP 和内存令牌检查。
+字号场景通过外部同源测试样式表逐节点模拟文本放大，不是页面缩放或物理 Android 字体膨胀；每次切页还原基准，并逐节点断言字号/行高确为 115% 或 130%，避免复用节点累乘。min12 使用 Chromium profile 的真实最小字号偏好；WebKit 保留 iPhone UA、DPR 与触摸参数，不能代替物理 Safari 验收。
+`VOD_UI_CAPTURE=1` 保存 19 张 PNG 联系表：11 张默认矩阵与 text130/WebKit 各四张片库、追更、详情和文字封面详情；包含浅深主题与相应手机宽度，截图按 CSS 像素输出以避免 DPR 裁图。详情保留完整页面，其余页保留首屏。
+`VOD_UI_WIDTHS=320,390`、`VOD_UI_SCENARIOS`、`VOD_UI_SCENARIOS_ONLY=1`、`VOD_UI_SCENARIO_WIDTHS` 仅供局部调试，不得用于完整验收时缩减矩阵。
 
 Python 包包含已生成资源、TS/TSX 源码及锁文件，不包含 `node_modules`、构建缓存、证据或真实凭据。无 Node 或未安装 Vite 的 sdist 离线 Python 回归跳过前端重建，不能误称其已验证前端构建。API/worker、wheel/sdist、受限容器、实际代理与设备播放各有独立门禁，见[验收记录](../docs/web-ui-acceptance.md)。
 
