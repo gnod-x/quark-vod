@@ -66,7 +66,17 @@ def check_cinema_dialogs(page, inspect, *, width, theme, scenario='chromium'):
     alignment = actions.locator('button').evaluate_all('''buttons => buttons.map(e => {
       const r=e.getBoundingClientRect(); return {center:r.y+r.height/2, height:r.height};
     })''')
-    assert len(alignment) == 2 and abs(alignment[0]['center'] - alignment[1]['center']) <= 1, alignment
+    # TV candidates add a third action. It may wrap below copy/replace while
+    # the original pair stays aligned and every button remains unobstructed.
+    assert len(alignment) >= 2, alignment
+    assert abs(alignment[0]['center'] - alignment[1]['center']) <= 1, alignment
+    for button in actions.locator('button').all():
+        button.scroll_into_view_if_needed()
+        assert button.evaluate('''element => {
+          const r = element.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+          return element === hit || element.contains(hit);
+        }'''), button.inner_text()
     assert all(row['height'] >= 44 for row in alignment), alignment
     inspect('候选更多对齐')
     more.scroll_into_view_if_needed()

@@ -45,6 +45,8 @@ flowchart LR
 
 分享只读检查新增独立的 `share_profile.py`：优先队列递归扫描完整目录，以夸克原生尺寸、文件名及祖先目录生成分级画质证据，统一复用严格的全上下文身份选择器。影院搜索、批量检查、原始分享浏览、点播预览和审计共享这些证据；所有 `verified` 保持 false。完整树使用按分享/账号/季隔离的 128 项进程 LRU，私密画像持久化于单独的 `DATA_DIR/share_profile_cache.db`（0600、WAL、2000 项上限）。该库不属于主状态库迁移，schema 3 保持不变；临时网络错误只短暂冷却，截断不能证明缺失，转存和审计的严格枚举仍拒绝截断。纯缓存查询不访问网络或创建旁文件。token 边界、时限、证据与接口见[分享画像与递归验源](share-profile.md)。
 
+同季偏好由 `season_preferences.py` 独立保存到 `DATA_DIR/season_preferences.json`（0600、跨进程锁、原子替换、最多 2000 项），按分类/片名年份/季/版本隔离，主库 schema 仍为 3。人工精确文件决定画质与目录轨道；跨源缺集降级不会覆盖仍有效的高清 auto 主源，人工/换源偏好也不被自动播放覆盖。历史审计和已完成转存可作为季锁兜底。严格匹配的已播集可补本地零空间 STRM/NFO 占位，云端只转存播放集，既有文件、单集保护和 save intent 协议保留；详见[同季锁源与零空间占位](season-consistency.md)。
+
 SQLite 保存转存状态、保存意图恢复字段、STRM 映射、访问计数与清理队列。历史 `plays` 统计代表访问会话次数（亦暴露为 `playback_access_sessions`），不证明实际观影进度或播完。到期清理结合 Jellyfin 观看进度判定，绝不依据未完结的访问会话淘汰影片。每次播放解析都会刷新保留时间，但同一转存 30 分钟内的连续 Range 请求只记一次访问。自动预热、导入或播放标记不能覆盖用户显式置顶；写库失败向上传播，日志仅记录操作名与异常类型，不泄露片名或凭据。SQLite 启用 WAL 模式；跨进程文件锁置于 `VOD_DATA_DIR/locks`，可选媒体库根目录由 `VOD_CINEMA2_DIR` 独立控制。
 
 `app/quark_vod/db.py` 通过 SQLite `PRAGMA user_version` 管理单调递增的 schema 版本：

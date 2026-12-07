@@ -68,8 +68,10 @@ def source_evidence(cat, title, season, episodes, aliases=(), *, require_matrix=
                 selected = transfer.select_share_video(files, title, season, ep, aliases=aliases)
                 if not selected:
                     continue
-                from quark_vod.quality import quality_hint
-                quality = quality_hint(selected.get('name', ''), candidate.name)
+                from quark_vod.quality import video_quality_hint
+                quality = video_quality_hint(selected.get('share') or selected,
+                    relative_path=selected.get('path') or selected.get('relative_path', ''),
+                    share_title=candidate.name)
                 is4k = quality.get('level') == '4k'
                 old = found.get(ep)
                 if old and (old['is_4k'] or not is4k):
@@ -452,6 +454,14 @@ def quality_upgrade(limit=10):
             continue
         stats['checked'] += 1
         try:
+            if row['season'] > 0:
+                from quark_vod import season_preferences
+                pref = season_preferences.get_season_preference(
+                    row['cat'], row['title'], row['season'], variant=dict(row).get('variant', ''))
+                if (pref and pref.get('source') in ('manual', 'replace')
+                        and pref.get('preferred_tier') not in ('', 'unknown', '4k')):
+                    stats['deferred'] += 1
+                    continue
             old_quality = _old_upgrade_quality(row)
             if not old_quality:
                 stats['deferred'] += 1

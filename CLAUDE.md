@@ -40,9 +40,13 @@ Spider 配置只引用源码审核的 production 规则名称/版本及精确 HT
 
 分享画像使用独立 `share_profile_cache.db`（0600/WAL、有界 TTL/LRU），不迁移主库 schema 3，不持久化凭据或分享文件 token。画像与目录浏览允许明确截断，严格转存/审计枚举仍 fail-closed。新增批量/原始文件检查只接受服务端候选 token；画像排序和原生尺寸不能绕过作品、年份、季集、版本及精确 fid 校验，所有画质提示仍 `verified=false`。实现与接口见 `docs/share-profile.md`。
 
+同季分享/画质/目录轨道由 `season_preferences.py` 保存至私密 `season_preferences.json`，不增加主库迁移。混包精确文件选择决定轨道；有效人工偏好与跨源降级前的高清 auto 主源保持优先。历史审计/转存提供季锁兜底，完整证明缺集的锁源沉底。已播且严格匹配的其它集只补本地零空间占位，不整季转存；WebUI 提供三态选集、季锁条、`populate-season`、布尔 `apply_season` 与不打断 job/播放器的静默刷新。协议、边界与回归入口见 `docs/season-consistency.md`。
+
 ## 验证与交付
 
 修改后运行相关单元/业务回归；前端至少运行 `make web-typecheck web-test web-build web-check` 与 `cd web && npm run lint-format`。浏览器与真实 API/worker 检查见 `CONTRIBUTING.md`。fixture 使用合成凭据、临时状态与合成媒体，不访问真实账号。
+
+同季一致性回归集中于 `tests/test_season_consistency_and_populate.py`、`web/test/cinema-flow.test.tsx` 与 `tests/verify_season_consistency_ui.py`；浏览器同时回归 `verify_share_profile_ui.py`、`verify_ui_phase2.py` 和 `verify_mobile_ui.py`，验收结果与历史发行门禁分别记录。
 
 包变更需新建非 editable wheel/sdist 安装验证，以及非 root/只读根/资源受限容器检查。只带项目 wrappers，不捆绑第三方 FFmpeg/jq。未通过的门禁不得记为完成；健康、页面可见、fixture 成功不代表实际云写或播放器验收。
 

@@ -162,5 +162,6 @@ def matches_variant(tags, variant):
 def video_rank(video):
     name = video.get('name') or video.get('file_name') or video.get('path', '')
     tags = parse_media_tags(name, video.get('size') or 0, video.get('media_type', 'movie'),
-                            meta=video.get('share'), relative_path=video.get('path') or video.get('relative_path', ''))
+                            meta=video.get('share') or video,
+                            relative_path=video.get('path') or video.get('relative_path', ''))
     return tags['score'], -(video.get('size') or 0) if tags['oversized'] else (video.get('size') or 0)

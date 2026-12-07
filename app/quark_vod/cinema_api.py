@@ -18,7 +18,8 @@ _OPERATIONS = {
     'inspect-batch': ('inspect_batch', {'tokens', 'force'}),
     'raw-files': ('inspect_raw_share', {'token'}),
     'add': ('add_to_library', {'token'}),
-    'replace': ('replace_to_library', {'token', 'reason'}),
+    'replace': ('replace_to_library', {'token', 'reason', 'apply_season'}),
+    'populate-season': ('populate_season', {'token'}),
     'subscribe': ('subscribe_season', {'id', 'media_type', 'season', 'episode', 'variant'}),
 }
 
@@ -71,11 +72,13 @@ def _valid_payload(operation, payload):
                 and all(isinstance(token, str) and re.fullmatch(r'[A-Za-z0-9_-]{16,128}', token)
                         for token in tokens)
                 and ('force' not in payload or type(payload['force']) is bool))
-    if operation in ('files', 'raw-files', 'add', 'replace'):
+    if operation in ('files', 'raw-files', 'add', 'replace', 'populate-season'):
         token = payload.get('token')
         if not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,128}', token):
             return False
         if operation == 'replace' and payload.get('reason', 'corrupted') not in ('dv_color_issue', 'wrong_audio', 'wrong_episode', 'hardcoded_ad', 'corrupted'):
+            return False
+        if operation == 'replace' and 'apply_season' in payload and type(payload['apply_season']) is not bool:
             return False
         return True
     if type(payload.get('id')) is not int or not 0 < payload['id'] < 2**53:

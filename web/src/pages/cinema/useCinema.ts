@@ -63,7 +63,8 @@ export function useCinema() {
   const [rawFilesDialogOpen, setRawFilesDialogOpen] = useState(false);
   const rawController = useRef<AbortController | null>(null);
   const [filesDialogOpen, setFilesDialogOpen] = useState(false);
-  const [replacement, setReplacement] = useState<Source | null>(null);
+  const [replacement, updateReplacement] = useState<Source | null>(null);
+  const [applySeason, setApplySeason] = useState(true);
   const [reason, setReason] = useState('corrupted');
   const [job, setJob] = useState<Job | null>(initial?.job || null);
   const [parked, setParked] = useState<RetainedTask | null>(null);
@@ -124,6 +125,10 @@ export function useCinema() {
     }
     setPlayerUrl(null);
     setPlayerNotice({ text: '' });
+  }
+  function setReplacement(row: Source | null) {
+    setApplySeason(true);
+    updateReplacement(row);
   }
   function detachTask() {
     stopPlayer();
@@ -342,6 +347,20 @@ export function useCinema() {
       if (version === generation.current) setCatalogueBusy(false);
     }
   }
+  async function refreshCatalogueSilent(targetWork: Work) {
+    const version = generation.current;
+    try {
+      const data = await cinemaRequest<Catalogue>('catalogue', { ...targetWork, episode: 0 }, 'catalogue-refresh');
+      const activeWork = current.current.work;
+      if (version !== generation.current || !activeWork || activeWork.id !== targetWork.id
+        || activeWork.media_type !== targetWork.media_type || activeWork.season !== targetWork.season
+        || activeWork.variant !== targetWork.variant) return;
+      current.current.catalogue = data;
+      setCatalogue(data);
+    } catch {
+      // Catalogue status is supplementary; a refresh failure cannot change playback.
+    }
+  }
   function choose(item: CinemaItem) {
     clearRawInspection();
     listGeneration.current++;
@@ -485,6 +504,7 @@ export function useCinema() {
     const data = await cinemaRequest<{ job: string }>(replace ? 'replace' : 'add', {
       token: row.token,
       ...(replace ? { reason } : {}),
+      ...(replace && work?.media_type === 'tv' ? { apply_season: applySeason } : {}),
     }, 'start');
     if (!owns(active)) return;
     const next: Job = {
@@ -609,19 +629,37 @@ export function useCinema() {
     catch (error) { operationError(error, active); }
     finally { finish(active); }
   }
+  async function populateSeason(row: Source, version: number) {
+    if (version !== generation.current || work?.media_type !== 'tv') return;
+    const active = begin('populate', 'populating');
+    if (!active) return;
+    const targetWork = work;
+    try {
+      const data = await cinemaRequest<{ populated_count: number }>('populate-season', { token: row.token }, 'populate');
+      if (!owns(active)) return;
+      const text = `已同步入库本季 ${data.populated_count} 集占位（不占网盘空间）`;
+      setSourceNotice({ text, tone: 'success' });
+      notify(text, 'success');
+      await refreshCatalogueSilent(targetWork);
+    } catch (error) { operationError(error, active); }
+    finally { finish(active); }
+  }
   async function poll(id: string) {
     try {
       const data = await cinemaRequest<JobData>('job?id=' + encodeURIComponent(id),
         undefined,
         `job:${id}`);
       if (current.current.job?.id !== id) return;
-      setJob(previous => previous?.id === id ? {
-          ...previous,
+      const ready = data.state === 'ready' && current.current.job.data?.state !== 'ready';
+      const next = {
+          ...current.current.job,
           data,
           message: data.message + (data.cleanup_pending ? '；旧片源清理仍待重试。' : ''),
           pollError: undefined
-        }
-        : previous);
+        };
+      current.current.job = next;
+      setJob(next);
+      if (ready && current.current.work) void refreshCatalogueSilent(current.current.work);
     }
     catch (error) {
       if (!isAbort(error) && current.current.job?.id === id) setJob(previous => previous?.id === id ? {
@@ -836,8 +874,8 @@ export function useCinema() {
     inspections, activeInspectionToken, batchInspectAvailable, batchBusy, onlyMatched, setOnlyMatched, inspectMoreSources, sortSourcesByQuality,
     inspectRaw, rawInspection, rawFilesDialogOpen, setRawFilesDialogOpen,
     work, catalogue, selectedItem, variant, setVariant, sources, files, sourceLookup, sourceInspection, replacement, setReplacement, filesDialogOpen, setFilesDialogOpen,
-    reason, setReason, job, parked, playerUrl, player, loading, catalogueBusy, sourceBusy, actionBusy,
+    reason, setReason, applySeason, setApplySeason, job, parked, playerUrl, player, loading, catalogueBusy, sourceBusy, actionBusy,
     notice, sourceNotice, playerNotice, setPlayerNotice, activity, generation, browse, loadDiscovery, search, rawSearch, runCinemaSearch,
-    loadCatalogue, choose, chooseEpisode, findSources, smartPlay, start, expand, subscribe, poll, restoreTask, preview, copyShare,
+    loadCatalogue, choose, chooseEpisode, findSources, smartPlay, start, expand, subscribe, populateSeason, poll, restoreTask, preview, copyShare,
   };
 }

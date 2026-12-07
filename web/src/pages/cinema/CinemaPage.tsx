@@ -9,7 +9,7 @@ import { useCinema, terminal } from './useCinema';
 import { PlaybackStatus } from './PlaybackStatus';
 import { formatDuration } from './quality';
 import { InventoryMeta, QualityChip, QualityCountsChips, ShareFileTree, ShareProfileSummary } from './ShareProfile';
-import type { CinemaItem, InspectionState, RawPanItem, Source } from './types';
+import type { CinemaItem, Episode, InspectionState, RawPanItem, Source } from './types';
 export { safeCinemaPlayUrl } from './useCinema';
 const inspectionLabels: Record<InspectionState, string> = {
   checking: '正在检查分享', matched: '已找到文件', missing: '没有匹配文件', dead: '分享已失效',
@@ -45,15 +45,22 @@ export default function CinemaPage() {
     replacement, setReplacement, filesDialogOpen, setFilesDialogOpen,
     inspections, activeInspectionToken, batchInspectAvailable, batchBusy, onlyMatched, setOnlyMatched, inspectMoreSources, sortSourcesByQuality,
     inspectRaw, rawInspection, rawFilesDialogOpen, setRawFilesDialogOpen,
-    reason, setReason, job, parked, loading, catalogueBusy, sourceBusy, actionBusy, activity,
+    reason, setReason, applySeason, setApplySeason, job, parked, loading, catalogueBusy, sourceBusy, actionBusy, activity,
     notice, sourceNotice, generation, browse, loadDiscovery, search, rawSearch, runCinemaSearch,
-    loadCatalogue, choose, chooseEpisode, findSources, smartPlay, start, expand, subscribe, restoreTask, copyShare,
+    loadCatalogue, choose, chooseEpisode, findSources, smartPlay, start, expand, subscribe, populateSeason, restoreTask, copyShare,
   } = cinema;
   const scopeWork = work || { id: 0, media_type: 'movie' as const, variant: '' };
   const taskBusy = Boolean(job && !terminal(job));
   const blocked = actionBusy || taskBusy;
   const unavailable = !work || catalogueBusy || work.media_type === 'tv' && !work.episode;
   const version = generation.current;
+  const seasonLock = catalogue?.season_lock;
+  const lockTier = seasonLock?.preferred_tier;
+  const lockLabel = lockTier && ['4k', '2k', '1080p', '720p', 'sd'].includes(lockTier) ? lockTier.toUpperCase() : '已锁源';
+  const episodeSaved = (episode: Episode) => Boolean(episode.saved)
+    || (episode.number === scopeWork.episode && sources.some(source => source.reuse_saved));
+  const episodePending = (episode: Episode) => !episodeSaved(episode) && (episode.in_library || episode.strm_state === 'pending');
+  const hasLibraryEpisodes = catalogue?.episodes.some(episode => episodeSaved(episode) || episodePending(episode));
   const [showSearch, setShowSearch] = useState(false);
   const [filesTab, setFilesTab] = useState<'matches' | 'tree'>('matches');
   useEffect(() => { setFilesTab('matches'); }, [activeInspectionToken, filesDialogOpen]);
@@ -101,6 +108,7 @@ export default function CinemaPage() {
             <div class="source-tags">
               <QualityChip quality={row.quality} reuseSaved={row.reuse_saved} />
               {(row.sources || []).map(name => <span key={name} class="chip source-node">{name}</span>)}
+              {row.season_locked && !row.sources?.includes('本季锁源') && <span class="chip source-node">本季锁源</span>}
               {row.reuse_saved && <span class="chip done">已保存</span>}
             </div>
             <strong title={row.name}>{row.name}</strong>
@@ -148,7 +156,9 @@ export default function CinemaPage() {
                 onClick={() => void copyShare(shareHref)}><Icon name="copy" />复制链接</button>}
               <button type="button" class="button-ghost" disabled={blocked || sourceBusy}
                 onClick={event => { dialogOrigin.current = insideFile ? document.getElementById('cinemaSourcesButton') : event.currentTarget;
-                  event.currentTarget.focus(); if (insideFile) setFilesDialogOpen(false); setReplacement(row); }}>换用此源</button></div>
+                  event.currentTarget.focus(); if (insideFile) setFilesDialogOpen(false); setReplacement(row); }}>换用此源</button>
+              {!insideFile && scopeWork.media_type === 'tv' && !cannotPlay(stateOf(row)) && <button type="button" class="button-ghost"
+                disabled={blocked || sourceBusy} onClick={() => void populateSeason(row, version)}>仅入库本季占位</button>}</div>
             </details>}
           </div>;
           }
@@ -415,12 +425,32 @@ export default function CinemaPage() {
               <option value={value} key={value}>{label}</option>)}
           </select></label>
         </div>
+        {scopeWork.media_type === 'tv' && seasonLock && (seasonLock.has_lock || (seasonLock.library_episodes ?? 0) > 0) &&
+          <div id="cinemaSeasonLock" class="cinema-season-lock">
+            <div class="cinema-season-lock-summary">
+              <span class="chip cinema-season-tier" title={seasonLock.quality_label}>{lockLabel}</span>
+              <span>已入库 {seasonLock.library_episodes ?? 0}/{seasonLock.aired_episodes ?? catalogue?.episodes.filter(episode => episode.aired).length ?? 0} 集
+                {' · '}已转存 {seasonLock.saved_episodes ?? 0} 集</span>
+            </div>
+            {(seasonLock.share_title || seasonLock.dir_prefix) && <p class="cinema-season-origin" title={[seasonLock.share_title, seasonLock.dir_prefix].filter(Boolean).join(' · ')}>
+              {[seasonLock.share_title, seasonLock.dir_prefix].filter(Boolean).join(' · ')}</p>}
+            <p class="muted">仅转存播放集，其余已入库集为 0 空间占位，后续集优先沿用同源同画质。</p>
+          </div>}
+        {hasLibraryEpisodes && <div class="cinema-episode-legend" aria-label="集数状态图例">
+          <span class="legend-saved">已转存</span><span class="legend-pending">已入库占位</span><span class="legend-none">未入库</span>
+        </div>}
         <div id="cinemaEpisodes" class="episode-list" aria-label="选择播放集数">
-          {(catalogueBusy ? [] : catalogue?.episodes || []).map(episode => <button key={episode.number} type="button"
+          {(catalogueBusy ? [] : catalogue?.episodes || []).map(episode => {
+            const saved = episodeSaved(episode);
+            const pending = episodePending(episode);
+            const state = !episode.aired ? '尚未播出' : saved ? '已转存' : pending ? '已入库待点播' : '';
+            return <button key={episode.number} type="button"
             disabled={!episode.aired || catalogueBusy} aria-pressed={episode.number === scopeWork.episode}
-            aria-label={`第 ${episode.number} 集 ${episode.name || ''}${episode.aired ? '' : ' 尚未播出'}`}
-            class={episode.number === scopeWork.episode && sources.some(source => source.reuse_saved) ? 'episode-saved' : ''}
-            title={episode.name || `第 ${episode.number} 集`} onClick={() => chooseEpisode(episode)}>{episode.number}</button>)}
+            aria-label={`第 ${episode.number} 集 ${episode.name || ''}${state ? ` ${state}` : ''}`}
+            class={saved ? 'episode-saved' : pending ? 'episode-in-library' : ''}
+            title={`${episode.name || `第 ${episode.number} 集`} · ${state || '未入库'}`}
+            onClick={() => chooseEpisode(episode)}>{episode.number}</button>;
+          })}
         </div>
         <LocalNotice id="cinemaSourceMessage" value={sourceNotice} />
       </section>
@@ -466,6 +496,10 @@ export default function CinemaPage() {
                 : sourceInspection.state === 'missing' ? '未找到当前集文件'
                   : inspectionLabels[sourceInspection.state]}
             </span></div>
+          {scopeWork.media_type === 'tv' && !sourceInspection.source.reuse_saved && !cannotPlay(sourceInspection.state) &&
+            <div class="toolbar cinema-season-actions"><button type="button" class="button-secondary" disabled={blocked || sourceBusy}
+              aria-busy={activity?.kind === 'populate'} onClick={() => void populateSeason(sourceInspection.source, version)}>
+              {activity?.kind === 'populate' ? '正在入库本季…' : '仅入库本季占位'}</button></div>}
           {sourceInspection.state === 'checking' && <p class="loading-state" role="status">
             正在打开分享并核对当前作品、季集和版本…
           </p>}
@@ -518,6 +552,11 @@ export default function CinemaPage() {
             {[['corrupted', '原片源无法播放'], ['wrong_episode', '季集不符'], ['dv_color_issue', '杜比视界颜色异常'],
               ['wrong_audio', '音轨不符'], ['hardcoded_ad', '内嵌广告']].map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select></label>
+          {scopeWork.media_type === 'tv' && <label class="checkbox-field cinema-apply-season">
+            <input id="cinemaApplySeason" type="checkbox" checked={applySeason} disabled={actionBusy}
+              onChange={event => setApplySeason(event.currentTarget.checked)} />
+            <span>同步锁定本季其余未转存集并补齐占位（保持同源同画质）</span>
+          </label>}
           <div class="dialog-actions">
           <button id="cinemaCancelReplace" type="button" class="button-secondary" disabled={actionBusy}
             onClick={() => setReplacement(null)}>取消</button>

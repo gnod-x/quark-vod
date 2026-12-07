@@ -22,6 +22,8 @@ db.init_db()
 
 class PlaybackTests(unittest.TestCase):
     def setUp(self):
+        # Season preferences are durable and must be isolated from prior cases.
+        (Path(config.DATA_DIR) / 'season_preferences.json').unlink(missing_ok=True)
         for table in ('transfers','strm_map','plays','cleanup_queue','source_audits','dead_sources','user_pinned','playback_access'):
             db._conn().execute('DELETE FROM '+table)
         db._conn().commit()

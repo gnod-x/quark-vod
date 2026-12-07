@@ -167,14 +167,16 @@ class ConfirmedNonVideo(TransferFailed):
     """A successful bounded read proved the saved object is not a video."""
 
 class QuarkTransfer:
-    def inspect_share_video(self, share_url, title, season=0, episode=0, timeout=60, *, aliases=(), variant="", selected_fid=""):
+    def inspect_share_video(self, share_url, title, season=0, episode=0, timeout=60, *, aliases=(), variant="", selected_fid="", preferred_dir="", preferred_tier=""):
         """Read-only bounded share inspection; reuse the real transfer selector."""
         previous = getattr(_request_context, 'deadline', None)
         _request_context.deadline = min(previous, time.monotonic()+timeout) if previous else time.monotonic()+timeout
         try:
             token, pwd_id, roots = self.resolve_share(share_url)
             files = self.share_files(token, pwd_id, roots, season=season if episode else None)
-            return self.select_share_video(files, title, season, episode, aliases=aliases, variant=variant, selected_fid=selected_fid)
+            return self.select_share_video(files, title, season, episode, aliases=aliases, variant=variant,
+                                           selected_fid=selected_fid, preferred_dir=preferred_dir,
+                                           preferred_tier=preferred_tier, share_title='')
         finally:
             _request_context.deadline = previous
 
@@ -740,7 +742,8 @@ class QuarkTransfer:
         return ep_map
 
     # ── 高层：一次完整转存 ────────────────────────────
-    def transfer(self, cat, title, season, episode, share_url, share_pwd="", *, variant='', selected_fid='', transfer_id=None):
+    def transfer(self, cat, title, season, episode, share_url, share_pwd="", *, variant='', selected_fid='', transfer_id=None,
+                 preferred_dir="", preferred_tier=""):
         """完整转存流程：转存 -> 移入点播目录 -> 匹配视频文件 -> 入库排队清理。
 
         返回 (transfer_id, video_remote_path)。
@@ -748,12 +751,15 @@ class QuarkTransfer:
         from .coordination import playback_lease, file_lock
         from .identity import Work
         work = Work(cat, title, season, episode, variant)
+        _request_context.last_selected_video = None
         name = 'work:' + repr(work.key)
         with playback_lease(), file_lock(name, timeout=config.TRANSFER_TIMEOUT), _transfer_semaphore:
             prior_deadline = getattr(_request_context, 'deadline', None)
             _request_context.deadline = time.monotonic() + config.TRANSFER_TIMEOUT
             try:
-                return self._do_transfer(*work.args, share_url, share_pwd, variant=variant, selected_fid=selected_fid, _transfer_id=transfer_id)
+                return self._do_transfer(*work.args, share_url, share_pwd, variant=variant, selected_fid=selected_fid,
+                                         _transfer_id=transfer_id, preferred_dir=preferred_dir,
+                                         preferred_tier=preferred_tier)
             finally:
                 _request_context.deadline = prior_deadline
 
@@ -1019,15 +1025,18 @@ class QuarkTransfer:
         return tid,target
 
     def select_share_video(self, files, title, season, episode, *, aliases=(), variant="",
-                           selected_fid="", episode_offset=0, aired="", share_title=""):
+                           selected_fid="", episode_offset=0, aired="", share_title="",
+                           preferred_dir="", preferred_tier=""):
         matches = self.match_share_videos(files, title, season, episode, aliases=aliases,
                                          variant=variant, selected_fid=selected_fid,
                                          episode_offset=episode_offset, aired=aired,
-                                         share_title=share_title)
+                                         share_title=share_title, preferred_dir=preferred_dir,
+                                         preferred_tier=preferred_tier)
         return matches[0] if matches else None
 
     def match_share_videos(self, files, title, season, episode, *, aliases=(), variant="",
-                           selected_fid="", episode_offset=0, aired="", share_title=""):
+                           selected_fid="", episode_offset=0, aired="", share_title="",
+                           preferred_dir="", preferred_tier=""):
         from .search import (SearchResult, score_search_result, _extract_season_from_name,
                              _extract_season_coverage)
         from .identity import split_title
@@ -1249,9 +1258,20 @@ class QuarkTransfer:
                 videos=matched
             elif len(features)>1:
                 raise TransferFailed('电影分享含多个无法确认身份的正片，拒绝按体积猜选')
-        return self.match_episode_videos(videos,season,episode)
+        matches = self.match_episode_videos(videos,season,episode)
+        if not selected_fid and (preferred_dir or preferred_tier) and matches:
+            from .quality import video_quality_hint, video_rank
+            from .season_preferences import dir_affinity, tier_preference_key
+            matches = sorted(matches, key=lambda video: (
+                dir_affinity(video.get('path') or video.get('relative_path') or video.get('file_name', ''), preferred_dir),
+                tier_preference_key(video_quality_hint(video.get('share') or video,
+                    relative_path=video.get('path') or video.get('relative_path', ''),
+                    share_title=share_title).get('tier', 'unknown'), preferred_tier),
+                video_rank(video)), reverse=True)
+        return matches
 
-    def _do_transfer(self, cat, title, season, episode, share_url, share_pwd='', *, variant='', selected_fid='', _transfer_id=None):
+    def _do_transfer(self, cat, title, season, episode, share_url, share_pwd='', *, variant='', selected_fid='',
+                     _transfer_id=None, preferred_dir='', preferred_tier=''):
         """Save one selected video into a deterministic work/source directory.
 
         A durable save intent plus task ID prevents blind duplicate saves after a
@@ -1262,6 +1282,17 @@ class QuarkTransfer:
         import hashlib
         from .identity import Work
         work = Work(cat, title, season, episode, variant)
+        if season > 0 and not selected_fid and not (preferred_dir or preferred_tier):
+            try:
+                from . import season_preferences
+                from .panshare_matrix import canonical_share
+                pref = season_preferences.get_season_preference(cat, title, season, variant=variant)
+                if pref and not db.is_dead_source(pref.get('share_url', '')):
+                    preferred_tier = pref.get('preferred_tier') or ''
+                    if canonical_share(share_url) == pref.get('share_url'):
+                        preferred_dir = pref.get('dir_prefix') or ''
+            except Exception:
+                preferred_dir = preferred_tier = ''
         self.ensure_ready()
         state_options = dict(work.options)
         if _transfer_id is not None:
@@ -1283,10 +1314,13 @@ class QuarkTransfer:
             files = self.share_files(stoken, pwd_id, root_items, season=season if episode else None)
             search_title, aliases = strm_manager.library_search_identity(work.cat, work.title, work.season)
             episode_offset,aired=strm_manager.episode_context(work.cat,work.title,season,episode) if episode else (0,'')
-            best = self.select_share_video(files, search_title, season, episode, aliases=aliases, variant=variant, selected_fid=selected_fid,episode_offset=episode_offset,aired=aired)
+            best = self.select_share_video(files, search_title, season, episode, aliases=aliases, variant=variant,
+                selected_fid=selected_fid, episode_offset=episode_offset, aired=aired,
+                preferred_dir=preferred_dir, preferred_tier=preferred_tier, share_title='')
             if not best or (not episode and best['size'] < 350 * 1024**2):
                 raise TransferFailed('分享内没有匹配的正片或目标集')
             selected = best['share']
+            _request_context.last_selected_video = best
             if config.QUARK_SCOUT_COOKIES:
                 main_token, main_pwd, main_roots = self.resolve_share(share_url, account='main')
                 main_parent = str(selected.get('parent_fid','0'))

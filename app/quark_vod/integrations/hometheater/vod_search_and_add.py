@@ -31,6 +31,7 @@ from types import SimpleNamespace
 BASE = paths.BASE_DIR
 from quark_vod.integrations.hometheater import tmdb_populate
 from quark_vod import config, db, search, search_ai, share_profile, strm_manager
+from quark_vod import season_preferences
 from quark_vod.panshare_matrix import PanshareMatrix
 from quark_vod import coordination
 from quark_vod.openlist_client import OpenListClient
@@ -426,6 +427,20 @@ def source_search(payload):
     work=_work(payload);item=work['item'];season=work['season'];episode=work['episode']
     aliases=_aliases(work)
     locked_url, locked_4k, locked_title=db.get_locked_4k_share(item['cat'],work['folder'],season,episode,**_options(work))
+    season_pref = None
+    season_sources = {}
+    if season > 0:
+        try:
+            season_pref = season_preferences.get_season_preference(item['cat'], work['folder'], season,
+                                                                     variant=work['variant'])
+            if season_pref and season_pref.get('share_url') and not db.is_dead_source(season_pref['share_url']):
+                from quark_vod.panshare_matrix import canonical_share
+                season_sources[canonical_share(season_pref['share_url'])] = season_pref.get('share_title') or work['folder']
+            for sticky in db.get_season_sticky_shares(item['cat'], work['folder'], season,
+                    variant=work['variant'], limit=2):
+                season_sources.setdefault(sticky['share_url'], sticky.get('share_title') or work['folder'])
+        except Exception:
+            season_pref = None
     try:
         report=search.search_report(work['folder'],aliases=aliases,season=season,episode=episode,deadline_seconds=7.5)
     except Exception as exc:
@@ -508,6 +523,17 @@ def source_search(payload):
             year='',poster='',episodes=[],share_url=locked_url,pan_type='quark',sources=['已审核锁源'])
         scored.append([100,locked,True,'',False,None])
 
+    if season_sources:
+        from quark_vod.panshare_matrix import canonical_share
+        present = {canonical_share(row[1].share_url) for row in scored}
+        for share_url, label in season_sources.items():
+            if not share_url or share_url in present or db.is_dead_source(share_url):
+                continue
+            pinned = search.SearchResult(engine='panshare', source='season_lock', name=label,
+                year='', poster='', episodes=[], share_url=share_url, pan_type='quark',
+                sources=['本季锁源'])
+            scored.append([99, pinned, False, '', False, None])
+
     def _effective_4k(row):
         if row[2]:
             return bool(locked_4k)
@@ -528,8 +554,19 @@ def source_search(payload):
             state == 'missing' and not cached['summary']['truncated'])
         return (0 if rejected else 1, 0)
 
-    scored.sort(key=lambda row:(*tuple(-value for value in cached_rank(row)), -int(row[2]),-(row[0]>=85),
-        -int(_effective_4k(row)),-row[0],row[1].share_url))
+    from quark_vod.panshare_matrix import canonical_share
+    if season_pref and season_pref.get('preferred_tier') not in ('', 'unknown'):
+        from quark_vod.season_preferences import tier_preference_key
+        tier_key = lambda row: tier_preference_key(
+            (evidence.get(row[1].share_url) or {}).get('quality', {}).get('tier', 'unknown'),
+            season_pref['preferred_tier'])
+    else:
+        tier_key = lambda row: (0, 0, 0)
+    scored.sort(key=lambda row:(cached_rank(row)[0] == 0,
+        -int(bool(locked_url) and canonical_share(row[1].share_url)==canonical_share(locked_url)),
+        -int(canonical_share(row[1].share_url) in season_sources),
+        *tuple(-value for value in cached_rank(row)), -int(row[2]), -(row[0]>=85),
+        tuple(-value for value in tier_key(row)), -int(_effective_4k(row)), -row[0], row[1].share_url))
     candidates=[]
     for score,candidate,is_locked,ai_reason,ai_verified,j in scored[:80]:
         token=secrets.token_urlsafe(18)
@@ -542,9 +579,13 @@ def source_search(payload):
         elif quality['level']=='unknown' and j and j.get('quality') in ('4k_dv','4k'):
             quality={'level':'4k','tier':'4k','label':'AI 识别疑似 4K·待实测',
                      'evidence':'ai_filename','verified':False}
-        candidates.append({'token':token,'name':candidate.name,'sources':candidate.sources,'score':score,
+        season_locked = canonical_share(candidate.share_url) in season_sources
+        sources = list(candidate.sources or [])
+        if season_locked and '本季锁源' not in sources:
+            sources.append('本季锁源')
+        candidates.append({'token':token,'name':candidate.name,'sources':sources,'score':score,
                            'quality':quality,'share_url':candidate.share_url,
-                           'locked':is_locked,'status':'unchecked',
+                           'locked':is_locked,'season_locked':season_locked,'status':'unchecked',
                            **cached,
                            **({'ai_reason':ai_reason,'ai_verified':ai_verified} if ai_reason or ai_verified else {})})
     saved=db.find_done_transfer(item['cat'],work['folder'],season,episode,**_options(work))
@@ -671,17 +712,19 @@ def _queue_preheat(cat, folder, season, episode, *, variant=''):
 
 def _ensure_metadata(root, path, work):
     detail=work['detail'];item=work['item'];season=work['season'];episode=work['episode']
+    def missing(destination):
+        return not destination.exists() and not destination.is_symlink()
     if episode:
-        if not (root/'tvshow.nfo').is_file():tmdb_populate.gen_tv_nfo(str(root),detail,detail)
+        if missing(root/'tvshow.nfo'):tmdb_populate.gen_tv_nfo(str(root),detail,detail)
         season_dir=path.parent
-        if not (season_dir/'season.nfo').is_file():
+        if missing(season_dir/'season.nfo'):
             data=next((s for s in detail.get('seasons',[]) if s.get('season_number')==season),None)
             if data is None:raise ValueError('TMDB 季资料缺失，未创建片库元数据')
             tmdb_populate.gen_season_nfo(str(season_dir),detail,detail,data)
-        if not path.with_suffix('.nfo').is_file():
+        if missing(path.with_suffix('.nfo')):
             tmdb_populate.gen_episode_nfo(str(path.with_suffix('.nfo')),
                 (work.get('episode_data') or {}).get('name'),season,episode,work.get('episode_data') or {})
-    elif not (root/'movie.nfo').is_file():
+    elif missing(root/'movie.nfo'):
         tmdb_populate.gen_movie_nfo(str(root),detail,detail)
 
 
@@ -708,6 +751,176 @@ def _pending_entry_lock(cat, folder, season):
         yield
 
 
+def _sync_season_entries(root, work, candidate, *, selected_video=None, profile=None,
+                         update_preference=True, refresh_jellyfin=False):
+    """Register only TMDB-aired episodes with strict matches in one share."""
+    item = work.get('item') or {}
+    season = int(work.get('season') or 0)
+    if item.get('media_type') != 'tv' or season <= 0 or candidate is None:
+        return {'populated_count': 0, 'populated_episodes': [], 'locked_count': 0,
+                'matched_episodes': [], 'library_count': 0, 'preferred_tier': 'unknown',
+                'quality_label': '', 'dir_prefix': ''}
+    detail = work['detail']
+    season_key = ('tv', int(item['id']), season)
+    season_detail = _recall(_details, season_key)
+    if season_detail is None:
+        season_detail = _tmdb(f"tv/{item['id']}/season/{season}")
+        _remember(_details, season_key, season_detail)
+    aired_map = {int(ep['episode_number']): ep for ep in season_detail.get('episodes', [])
+                 if int(ep.get('episode_number') or 0) > 0
+                 and tmdb_populate.is_episode_aired(ep, season, int(ep['episode_number']), detail)}
+    if not aired_map:
+        return {'populated_count': 0, 'populated_episodes': [], 'locked_count': 0,
+                'matched_episodes': [], 'library_count': 0, 'preferred_tier': 'unknown',
+                'quality_label': '', 'dir_prefix': ''}
+    if profile is None:
+        try:
+            profile = share_profile.get_cached_profile(candidate.share_url)
+        except (ValueError, OSError, sqlite3.DatabaseError):
+            profile = None
+    if profile is None:
+        transfer = QuarkTransfer(None)
+        if transfer.is_ready():
+            profile = share_profile.inspect_share_profile(transfer, candidate.share_url,
+                title=work['folder'], aliases=_aliases(work), season=season,
+                share_title=candidate.name, timeout=10, allow_truncated=True)
+    if not isinstance(profile, dict) or not isinstance(profile.get('files'), list):
+        return {'populated_count': 0, 'populated_episodes': [], 'locked_count': 0,
+                'matched_episodes': [], 'library_count': 0, 'preferred_tier': 'unknown',
+                'quality_label': '', 'dir_prefix': ''}
+    if profile.get('status') == 'error':
+        return {'populated_count': 0, 'populated_episodes': [], 'locked_count': 0,
+                'matched_episodes': [], 'library_count': 0, 'preferred_tier': 'unknown',
+                'quality_label': '', 'dir_prefix': ''}
+
+    transfer = QuarkTransfer(None)
+    aliases = _aliases(work)
+    variant = work.get('variant', '')
+    files = profile['files']
+    all_matches = {}
+    for ep_num in sorted(aired_map):
+        found = transfer.match_share_videos(files, work['folder'], season, ep_num,
+            aliases=aliases, variant=variant, share_title=candidate.name)
+        if found:
+            all_matches[ep_num] = found
+    if not all_matches:
+        return {'populated_count': 0, 'populated_episodes': [], 'locked_count': 0,
+                'matched_episodes': [], 'library_count': 0, 'preferred_tier': 'unknown',
+                'quality_label': '', 'dir_prefix': ''}
+
+    chosen = None
+    if selected_video:
+        fid = str((selected_video.get('share') or {}).get('fid') or selected_video.get('fid') or '')
+        if fid:
+            chosen = next((video for found in all_matches.values() for video in found
+                           if str((video.get('share') or {}).get('fid') or video.get('fid') or '') == fid), None)
+    if chosen is None:
+        found = all_matches.get(int(work.get('episode') or 0)) or []
+        chosen = found[0] if found else None
+    if chosen is not None:
+        hint = video_quality_hint(chosen.get('share') or chosen,
+                                  relative_path=chosen.get('path') or chosen.get('relative_path', ''),
+                                  share_title=candidate.name)
+        preferred_tier = hint.get('tier', 'unknown')
+        dir_prefix = season_preferences.extract_dir_prefix(chosen.get('path') or chosen.get('relative_path', ''))
+    else:
+        from collections import Counter
+        tiers = Counter()
+        directories = Counter()
+        for found in all_matches.values():
+            video = found[0]
+            path = video.get('path') or video.get('relative_path', '')
+            hint = video_quality_hint(video.get('share') or video, relative_path=path,
+                                      share_title=candidate.name)
+            tiers[hint.get('tier', 'unknown')] += 1
+            directories[season_preferences.extract_dir_prefix(path)] += 1
+        preferred_tier = max(TIERS, key=lambda tier: (tiers[tier], -TIERS.index(tier)))
+        dir_prefix = max(directories, key=lambda directory: (directories[directory], bool(directory), directory))
+        hint = {'tier': preferred_tier, 'label': f"{preferred_tier.upper()}·文件标注" if preferred_tier != 'unknown' else '分辨率未标注'}
+    quality_label = str(hint.get('label') or '')[:120]
+
+    # Apply the season preference only after strict positive identities have
+    # been established; path and tier affect ranking alone.
+    matches = {}
+    for ep_num in all_matches:
+        ranked = transfer.match_share_videos(files, work['folder'], season, ep_num,
+            aliases=aliases, variant=variant, preferred_dir=dir_prefix,
+            preferred_tier=preferred_tier, share_title=candidate.name)
+        if ranked:
+            matches[ep_num] = ranked[0]
+
+    cinema_root = Path(CINEMA2)
+    if cinema_root.is_symlink():
+        raise ValueError('片库根目录不能是符号链接')
+    root = Path(root)
+    library_path = Path(CINEMA2).absolute()
+    relative_root = root.absolute().relative_to(library_path)
+    cursor = library_path
+    for part in relative_root.parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ValueError('片库目标目录不能是符号链接')
+    root.mkdir(parents=True, exist_ok=True)
+    allowed_root = cinema_root.resolve(strict=True)
+    resolved_root = root.resolve(strict=True)
+    if resolved_root != allowed_root and not resolved_root.is_relative_to(allowed_root):
+        raise ValueError('片库路径越界')
+    populated = []
+    audit_entries = []
+    library_count = 0
+    with _pending_entry_lock(item['cat'], work['folder'], season):
+        for ep_num, video in sorted(matches.items()):
+            ep_work = dict(work, episode=ep_num, episode_data=aired_map[ep_num])
+            path = _work_strm_path(root, ep_work)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            resolved_parent = path.parent.resolve(strict=True)
+            if (path.is_symlink() or resolved_parent != resolved_root
+                    and not resolved_parent.is_relative_to(resolved_root)):
+                continue
+            _ensure_metadata(root, path, ep_work)
+            if path.exists():
+                if not path.is_file() or path.is_symlink():
+                    continue
+                # Existing live and pending entries are byte-for-byte immutable.
+            else:
+                if not _register_pending(path, item['cat'], work['folder'], season, ep_num, ep_work):
+                    continue
+                populated.append(ep_num)
+            mapped = db.get_strm_path(item['cat'], work['folder'], season, ep_num, **_options(work))
+            if not mapped:
+                db.save_strm_map(item['cat'], work['folder'], season, ep_num, str(path), **_options(work))
+            if path.is_file():
+                library_count += 1
+            hint = video_quality_hint(video.get('share') or video,
+                relative_path=video.get('path') or video.get('relative_path', ''), share_title=candidate.name)
+            audit_entries.append({'episode': ep_num, 'has_quark_source': 1,
+                'is_4k': int(hint.get('level') == '4k'), 'best_share_url': candidate.share_url,
+                'best_share_title': candidate.name, 'check_status': 'selected_file'})
+        filtered = []
+        from quark_vod.panshare_matrix import canonical_share
+        for entry in audit_entries:
+            existing = db.get_transfer(item['cat'], work['folder'], season, entry['episode'], **_options(work))
+            if (existing and existing['status'] == 'done'
+                    and existing['share_url']
+                    and canonical_share(existing['share_url']) != canonical_share(candidate.share_url)):
+                continue
+            filtered.append(entry)
+        locked_count = db.save_source_audit_batch(item['cat'], work['folder'], season, filtered,
+            variant=variant, preserve_manual=False)
+        if update_preference:
+            season_preferences.save_season_preference(cat=item['cat'], title=work['folder'],
+                season=season, variant=variant, share_url=candidate.share_url,
+                share_title=candidate.name, dir_prefix=dir_prefix, preferred_tier=preferred_tier,
+                quality_label=quality_label, source='manual', locked_episodes=sorted(matches))
+        db.pin_item(item['cat'], work['folder'], reason='manual_add')
+    if refresh_jellyfin:
+        _refresh_work(work)
+    return {'populated_count': len(populated), 'populated_episodes': populated,
+            'locked_count': locked_count, 'matched_episodes': sorted(matches),
+            'library_count': library_count, 'preferred_tier': preferred_tier,
+            'quality_label': quality_label, 'dir_prefix': dir_prefix}
+
+
 def _do_add(selected,job):
     try:
         work=selected['work'];item=work['item'];detail=work['detail'];candidate=selected['candidate']
@@ -715,10 +928,24 @@ def _do_add(selected,job):
         key=(cat,folder,season,episode)
         if job.get('replace'):
             job['stage']='saving'
-            result=_core_resolve(selected,replace=True,reason=job.get('reason','corrupted'))
+            apply_season = bool(job.get('apply_season', False))
+            if apply_season:
+                result=_core_resolve(selected,replace=True,reason=job.get('reason','corrupted'),
+                                     apply_season=True)
+            else:
+                result=_core_resolve(selected,replace=True,reason=job.get('reason','corrupted'))
             cleanup_pending=bool(result.get('cleanup_pending'))
             message='已替换片源并激活播放入口'
             if cleanup_pending: message+='；旧文件清理尚待重试，新片源可正常播放'
+            if apply_season and item.get('media_type') == 'tv':
+                try:
+                    sync = _sync_season_entries(Path(CINEMA2)/cat/folder, work, candidate,
+                        selected_video=selected.get('inspection'), update_preference=True)
+                    job['season_sync'] = sync
+                    if sync['populated_count']:
+                        message += f"；已同步入库本季其余 {sync['populated_count']} 集占位并锁定{sync['preferred_tier']}片源"
+                except Exception as exc:
+                    logging.getLogger(__name__).warning('season_sync_failed error_type=%s', type(exc).__name__)
             job.update(stage='ready',message=message,cleanup_pending=cleanup_pending,
                        refresh_ok=_refresh_work(work),refresh_attempted=True)
             return
@@ -801,6 +1028,16 @@ def _do_add(selected,job):
         job['stage']='preparing'
         selected.setdefault('selected_fid',inspected.get('fid',''))
         _core_resolve(selected)
+        if item.get('media_type') == 'tv':
+            try:
+                sync = _sync_season_entries(root, work, candidate, selected_video=inspected,
+                                            update_preference=True)
+                job['season_sync'] = sync
+                if sync['populated_count']:
+                    job['message'] = (f"文件已保存，播放入口已激活；已同步入库本季其余 "
+                        f"{sync['populated_count']} 集占位并锁定{sync['preferred_tier']}片源")
+            except Exception as exc:
+                logging.getLogger(__name__).warning('season_sync_failed error_type=%s', type(exc).__name__)
         job.update(stage='ready',refresh_ok=_refresh_work(work),refresh_attempted=True)
     except coordination.Busy as exc:
         job.update(stage='failed', message=str(exc))
@@ -849,15 +1086,21 @@ def job_status(ident):
     links=job.get('links') or {'play_url':'','jellyfin_item_id':None}
     if state in ('ready','preserved') and not job.get('links'):
         links=job['links']=playback_links(job['key'],variant=job.get('variant',''))
-    return {'code':0,'state':state,'message':message,'refresh_ok':job['refresh_ok'],'cleanup_pending':bool(job.get('cleanup_pending')),**links,
+    season_sync = job.get('season_sync')
+    return {'code':0,'state':state,'message':message,'refresh_ok':job['refresh_ok'],'cleanup_pending':bool(job.get('cleanup_pending')),
+            **({'season_sync': {'populated_count': season_sync.get('populated_count', 0),
+                                'locked_count': season_sync.get('locked_count', 0),
+                                'preferred_tier': season_sync.get('preferred_tier', 'unknown')}} if season_sync else {}),**links,
             'cat':job['key'][0],'title':job['key'][1],'season':job['key'][2],'episode':job['key'][3],'variant':job.get('variant',''),'item':(job.get('work') or {}).get('item')}
 
 
-def _core_resolve(selected,replace=False,reason="corrupted"):
+def _core_resolve(selected,replace=False,reason="corrupted",apply_season=False):
     work=selected["work"]; candidate=selected["candidate"]
     if not candidate: raise ValueError("请选择新片源")
     payload={"cat":work["item"]["cat"],"title":work["folder"],"season":work["season"],"episode":work["episode"],
              "share_url":candidate.share_url,"reason":reason,"selected_fid":selected.get("selected_fid",""),**_options(work)}
+    if replace:
+        payload['apply_season'] = bool(apply_season)
     token=config.get_admin_token()
     if not token: raise ValueError("点播管理凭证未配置")
     req=urllib.request.Request(VOD_API+"/api/admin/"+("replace" if replace else "resolve"),
@@ -879,14 +1122,38 @@ def replace_to_library(payload):
     if reason not in ("dv_color_issue","wrong_audio","wrong_episode","hardcoded_ad","corrupted"):
         raise ValueError("请选择有效的换源原因")
     if selected["candidate"] is None: raise ValueError("请选择其他片源")
+    work=selected["work"]
+    apply_season = payload.get('apply_season', work['item'].get('media_type') == 'tv')
+    if type(apply_season) is not bool: raise ValueError('apply_season 必须是布尔值')
     if not _slots.acquire(blocking=False): raise ValueError("点播任务繁忙，请稍后重试")
-    work=selected["work"];key=(work["item"]["cat"],work["folder"],work["season"],work["episode"])
+    key=(work["item"]["cat"],work["folder"],work["season"],work["episode"])
     ident=secrets.token_urlsafe(18)
-    job={"key":key,"work":work,"stage":"queued","message":"已排队换源","refresh_ok":False,"refresh_attempted":False,"replace":True,"reason":reason,"variant":work.get("variant","")}
+    job={"key":key,"work":work,"stage":"queued","message":"已排队换源","refresh_ok":False,"refresh_attempted":False,"replace":True,"reason":reason,"variant":work.get("variant",""),"apply_season":apply_season}
     _remember(_jobs,ident,job,ttl=3600)
     try: _pool.submit(_do_add,selected,job)
     except Exception: _slots.release(); raise
     return {"code":0,"job":ident,"msg":"已开始校验新片源"}
+
+
+def populate_season(payload):
+    selected = _selected(payload)
+    work = selected['work']
+    candidate = selected.get('candidate')
+    if candidate is None or work.get('item', {}).get('media_type') != 'tv' or work.get('season', 0) <= 0:
+        raise ValueError('请选择有效的剧集分享')
+    try:
+        result = _sync_season_entries(Path(CINEMA2)/work['item']['cat']/work['folder'],
+            work, candidate, selected_video=selected.get('inspection'), update_preference=True)
+    except Exception as exc:
+        if isinstance(exc, ValueError):
+            raise
+        raise ValueError('分享检查或本季占位同步暂时失败') from None
+    if not result['matched_episodes']:
+        raise ValueError('该分享中未找到本季已播出的匹配剧集，未写入占位')
+    db.pin_item(work['item']['cat'], work['folder'], reason='manual_add')
+    refresh_ok = _refresh_work(work)
+    return {'code': 0, 'msg': f"已同步本季 {len(result['matched_episodes'])} 集有效播放入口",
+            'refresh_ok': bool(refresh_ok), **result}
 
 
 def replace_source(cat,title,season,episode,candidate,reason="quality_upgrade",*,variant="",selected_fid=""):
@@ -897,6 +1164,7 @@ def replace_source(cat,title,season,episode,candidate,reason="quality_upgrade",*
 
 
 def catalogue(payload):
+    from quark_vod import season_preferences
     variant=db.validate_variant(payload.get("variant",""))
     kind=payload.get("media_type"); ident=int(payload.get("id") or 0)
     if kind not in ("movie","tv") or ident<=0: raise ValueError("作品无效")
@@ -907,20 +1175,77 @@ def catalogue(payload):
     seasons=[{"number":row["season_number"],"name":row.get("name",""),"episodes":row.get("episode_count",0),"air_date":row.get("air_date","")}
              for row in detail.get("seasons",[]) if row.get("season_number",-1)>=0]
     season=int(payload.get("season",next((x["number"] for x in seasons if x["number"]>0),0)))
+    existing=_library_folder(item["cat"],item["title"],item["year"],ident) if kind=='tv' else None
+    folder=existing.name if existing else (f"{item['title']} ({item['year']})" if item.get('year') else item['title'])
+    from quark_vod.panshare_matrix import canonical_share
+    pref = season_preferences.get_season_preference(item['cat'], folder, season, variant=variant) if kind == 'tv' and season > 0 else None
+    if pref and db.is_dead_source(pref.get('share_url', '')):
+        pref = None
     episodes=[]
+    library_count = saved_count = aired_count = 0
     if kind=="tv" and any(row["number"]==season for row in seasons):
         data=_tmdb(f"tv/{ident}/season/{season}")
         _remember(_details,(kind,ident,season),data)
-        existing=_library_folder(item["cat"],item["title"],item["year"],ident)
-        folder=existing.name if existing else (f"{item['title']} ({item['year']})" if item["year"] else item["title"])
+        list_mapped = getattr(db, 'list_season_strm_episodes', None)
+        mapped = list_mapped(item['cat'], folder, season, variant=variant) if callable(list_mapped) else {}
         for ep in data.get("episodes",[]):
             number=ep.get("episode_number",0)
             if number<=0: continue
             row=db.get_transfer(item["cat"],folder,season,number,variant=variant)
+            saved=bool(row and row["status"]=="done")
+            local_path=Path(mapped[number]) if number in mapped else None
+            exists=False
+            state='none'
+            if local_path and not local_path.is_symlink() and local_path.is_file():
+                try:
+                    resolved=local_path.resolve(strict=True)
+                    if resolved.is_relative_to(Path(CINEMA2).resolve()):
+                        exists=True
+                        content=local_path.read_text(encoding='utf-8')
+                        if strm_manager.is_live(content):state='live'
+                        elif strm_manager.is_pending(content):state='pending'
+                except (OSError,ValueError,UnicodeError):
+                    pass
+            get_audit = getattr(db, 'get_source_audit', None)
+            audit = get_audit(item['cat'], folder, season, number, variant=variant) if callable(get_audit) else None
+            locked_tier=('4k' if audit and audit['has_quark_source'] and audit['is_4k'] else
+                         'hd' if audit and audit['has_quark_source'] else '')
+            if (pref and audit and audit['has_quark_source']
+                    and canonical_share(audit['best_share_url']) == canonical_share(pref['share_url'])
+                    and pref.get('preferred_tier') not in ('', 'unknown', None)):
+                locked_tier = pref['preferred_tier']
+            aired=tmdb_populate.is_episode_aired(ep,season,number,detail)
+            in_library=bool(exists or saved)
+            library_count+=int(in_library)
+            saved_count+=int(saved)
+            aired_count+=int(aired)
             episodes.append({"number":number,"name":ep.get("name",""),"air_date":ep.get("air_date",""),
-                             "aired":tmdb_populate.is_episode_aired(ep,season,number,detail),
-                             "saved":bool(row and row["status"]=="done")})
-    return {"code":0,"item":item,"seasons":seasons,"season":season,"episodes":episodes,"variant":variant}
+                             "aired":aired,"saved":saved,"in_library":in_library,
+                             "strm_state":state,"locked_tier":locked_tier})
+    season_lock=None
+    if kind=='tv':
+        from quark_vod import season_preferences as _season_preferences
+        if pref:
+            season_lock={**_season_preferences.public_season_preference(pref),
+                'has_lock':True,'locked_episodes':len(pref.get('locked_episodes') or []),
+                'library_episodes':library_count,'saved_episodes':saved_count,
+                'aired_episodes':aired_count}
+        else:
+            season_lock={'has_lock':False,'share_title':'','share_url':'','preferred_tier':'',
+                'quality_label':'','dir_prefix':'','source':'','locked_episodes':0,
+                'library_episodes':library_count,'saved_episodes':saved_count,
+                'aired_episodes':aired_count,'updated_at':0}
+            get_sticky = getattr(db, 'get_season_sticky_shares', None)
+            sticky = get_sticky(item['cat'], folder, season, variant=variant, limit=1) if callable(get_sticky) else []
+            if sticky:
+                source = sticky[0]
+                season_lock.update(has_lock=True, source=source['origin'],
+                    share_title=source['share_title'], share_url=source['share_url'],
+                    preferred_tier='4k' if source['is_4k'] else 'unknown',
+                    locked_episodes=len(source['episodes']), updated_at=source['updated_at'])
+    result={"code":0,"item":item,"seasons":seasons,"season":season,"episodes":episodes,"variant":variant}
+    if kind=='tv':result['season_lock']=season_lock
+    return result
 
 
 def subscribe_season(payload):

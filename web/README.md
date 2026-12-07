@@ -33,6 +33,8 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 
 当前为 **10 个资源（9 JS + 1 CSS）**：入口、运行时、vendor、共享 core、5 组业务和单份样式。构建门禁为 8–12，API/Hub 白名单仍允许 1–32 个；不能硬编码固定 hash 或绕过最终字节校验。`base: './'`、完整 API 路径字面量和相对资源保证 `/services/vod/` 前缀兼容。
 
+同季锁源交互仍使用这 10 个资源：三态选集、季绑定条、零空间占位同步与换源整季勾选均在影院组内实现，不增加运行时依赖或内联脚本/样式。
+
 ## 源码职责
 
 | 目录/入口 | 职责 |
@@ -139,3 +141,11 @@ Python 包包含已生成资源、TS/TSX 源码及锁文件，不包含 `node_mo
 `#cinemaFiles` 保留原稳定 ID 和焦点/关闭协议，展示公共 DTO 汇总、全包/本季清晰度及截断提示；默认匹配列表补充路径与时长，页签可切只读目录树，支持方向键/Home/End。树仅列画质、名称、大小、时长与匹配或过滤原因。网盘直搜 token 行提供“查包内”，在 `#cinemaRawFiles` 展示同一汇总与树，结果回填原行。新搜索与浏览切换清理原始检查。实现组件集中在 `pages/cinema/ShareProfile.tsx`，协议见[分享画像](../docs/share-profile.md)。
 
 `cinema-flow.test.tsx` 覆盖原画质契约、新计数/时长/季格式、Top-5 与继续批次、同步操作互不阻塞、逐 token 状态、范围/卸载取消、手动优先、排序/筛选及两类只读弹窗。`tests/verify_share_profile_ui.py` 复用生产 CSP 与本地 fixture，对 1440/1024/820/768/390/320px 浅深主题的四类状态检查页面与弹窗零溢出、控件尺寸、无内联/持久凭据及焦点返回。
+
+## 同季锁源与占位
+
+`Catalogue.season_lock` 驱动 `#cinemaSeasonLock` 的画质、入库/已播与已转存计数及来源轨道。选集按钮保留 `aria-pressed`，使用 `.episode-saved` 与 `.episode-in-library` 区分已转存/待点播占位，配合文字图例和状态 aria-label。旧响应缺少新字段时兼容。
+
+候选“更多”和 `#cinemaFiles` 顶部的“仅入库本季占位”调用 `POST populate-season`，复用 operation 门禁。剧集换源的 `#cinemaApplySeason` 每次打开默认勾选，取消时发送 `apply_season:false`；完整 label 可点击并保留危险二次确认。`poll` 首次 ready 与占位成功通过独立 `cinema:catalogue-refresh` 静默更新片目，仅匹配原作品/季/版本/generation 的结果生效，不清 job、候选和播放器，失败不改变任务态。
+
+协议、偏好降级与保护边界见[同季锁源与零空间占位](../docs/season-consistency.md)。前端业务回归在 `cinema-flow.test.tsx`，浏览器新增 `tests/verify_season_consistency_ui.py`，使用生产资源与 CSP 检查六宽度双主题、三态/季锁条、占位刷新、换源勾选和焦点回退，截图由 `VOD_UI_EVIDENCE` 指定。原画像、全站与移动端验收脚本继续作为回归入口。

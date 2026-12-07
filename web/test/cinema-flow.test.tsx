@@ -125,7 +125,9 @@ describe('cinema quality badges', () => {
       if (path.endsWith('/files')) return { files: [...rows, ...saved] };
       return {};
     });
-    await openWork();
+    render(<CinemaPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '流程验证剧集' }));
+    await screen.findByRole('button', { name: /第 1 集 第一集/ });
     click('cinemaSourcesButton');
     await screen.findByText('已存文件0');
     const table = document.getElementById('cinemaSourcesTable')!;
@@ -162,7 +164,9 @@ describe('cinema business dialogs', () => {
       if (path.endsWith('/add')) return { job: 'file-dialog-flow' };
       return {};
     });
-    await openWork();
+    render(<CinemaPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '流程验证剧集' }));
+    await screen.findByRole('button', { name: /第 1 集 第一集/ });
     click('cinemaSourcesButton');
     const trigger = await screen.findByRole('button', { name: '检查包内文件' });
     trigger.focus();
@@ -192,7 +196,9 @@ describe('cinema business dialogs', () => {
       if (path.endsWith('/replace')) return { job: 'replacement-flow' };
       return {};
     });
-    await openWork();
+    render(<CinemaPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '流程验证剧集' }));
+    await screen.findByRole('button', { name: /第 1 集 第一集/ });
     render(<ConfirmDialog />);
     click('cinemaSourcesButton');
     fireEvent.click(await screen.findByRole('button', { name: '换用此源' }));
@@ -237,6 +243,111 @@ describe('cinema business dialogs', () => {
 });
 
 describe('cinema action feedback and isolation', () => {
+  it('renders saved, pending and empty episode states with the season lock strip', async () => {
+    const lockedCatalogue = {
+      ...catalogue,
+      season_lock: {
+        has_lock: true, share_title: '流程验证季包', dir_prefix: 'S01/1080P', preferred_tier: '1080p',
+        library_episodes: 2, saved_episodes: 1, aired_episodes: 2, locked_episodes: 2,
+      },
+      episodes: [
+        { number: 1, name: '第一集', aired: true, saved: true, in_library: true, strm_state: 'live', locked_tier: '1080p' },
+        { number: 2, name: '第二集', aired: true, in_library: true, strm_state: 'pending', locked_tier: '1080p' },
+        { number: 3, name: '第三集', aired: true },
+      ],
+    };
+    request.mockImplementation(async (path: string) => path.endsWith('/discovery')
+      ? { saved: [item], watching: [], trending: [] } : path.endsWith('/catalogue') ? lockedCatalogue : {});
+    render(<CinemaPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '流程验证剧集' }));
+    await screen.findByRole('button', { name: /第 1 集 第一集/ });
+    expect(document.getElementById('cinemaSeasonLock')?.textContent).toContain('1080P');
+    expect(document.getElementById('cinemaSeasonLock')?.textContent).toContain('已入库 2/2 集');
+    expect(document.querySelector('#cinemaEpisodes .episode-saved')).toBeTruthy();
+    expect(document.querySelector('#cinemaEpisodes .episode-in-library')).toBeTruthy();
+    expect(document.querySelector('#cinemaEpisodes button[title*="未入库"]')).toBeTruthy();
+    expect(document.querySelector('.cinema-episode-legend')?.textContent).toContain('已入库占位');
+  });
+
+  it('populates a season and silently refreshes the episode inventory', async () => {
+    let catalogueCalls = 0;
+    const initial = { ...catalogue, episodes: catalogue.episodes.map(episode => ({ ...episode })) };
+    const refreshed = { ...initial, season_lock: { has_lock: true, library_episodes: 2, saved_episodes: 1, aired_episodes: 2 },
+      episodes: initial.episodes.map((episode, index) => index < 2 ? { ...episode, in_library: true, strm_state: 'pending' as const } : episode) };
+    request.mockImplementation(async (path: string) => {
+      if (path.endsWith('/discovery')) return { saved: [item], watching: [], trending: [] };
+      if (path.endsWith('/catalogue')) return ++catalogueCalls === 1 ? initial : refreshed;
+      if (path.endsWith('/sources')) return { candidates: [{ ...source, season_locked: true }] };
+      if (path.endsWith('/populate-season')) return { populated_count: 2, locked_count: 2, preferred_tier: '1080p' };
+      return {};
+    });
+    render(<CinemaPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '流程验证剧集' }));
+    await screen.findByRole('button', { name: /第 1 集 第一集/ });
+    click('cinemaSourcesButton');
+    await screen.findByText(source.name);
+    fireEvent.click(document.querySelector<HTMLDetailsElement>('#cinemaSources .source-more > summary')!);
+    fireEvent.click(document.querySelector<HTMLButtonElement>('#cinemaSources .source-more-actions button:last-child')!);
+    await waitFor(() => expect(count('/populate-season')).toBe(1));
+    await waitFor(() => expect(document.getElementById('cinemaSeasonLock')?.textContent).toContain('已入库 2/2 集'));
+    expect(count('/catalogue')).toBe(2);
+    expect(notices.value.some(item => item.message.includes('不占网盘空间'))).toBe(true);
+    expect(document.getElementById('cinemaTask')?.hasAttribute('hidden')).toBe(true);
+  });
+
+  it('defaults replacement to season sync and sends an explicit false when unchecked', async () => {
+    fixture(path => {
+      if (path.endsWith('/sources')) return { candidates: [source] };
+      if (path.endsWith('/replace')) return { job: 'replacement-season-flow' };
+      return {};
+    });
+    await openWork();
+    click('cinemaSourcesButton');
+    fireEvent.click(await screen.findByRole('button', { name: '换用此源' }));
+    expect((document.getElementById('cinemaApplySeason') as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(document.getElementById('cinemaApplySeason')!);
+    click('cinemaReplace');
+    await waitFor(() => expect(count('/replace')).toBe(1));
+    const body = JSON.parse(request.mock.calls.find(([path]) => String(path).endsWith('/replace'))![1].body);
+    expect(body).toMatchObject({ token: source.token, reason: 'corrupted', apply_season: false });
+  });
+
+  it('refreshes catalogue once when a job becomes ready while retaining the job and active player', async () => {
+    let catalogueCalls = 0;
+    const refreshed = { ...catalogue, season_lock: { has_lock: true, library_episodes: 1, saved_episodes: 1, aired_episodes: 2 } };
+    const catalogueRefresh = deferred<typeof refreshed>();
+    request.mockImplementation(async (path: string) => {
+      if (path.endsWith('/discovery')) return { saved: [item], watching: [], trending: [] };
+      if (path.endsWith('/catalogue')) return ++catalogueCalls === 1 ? catalogue : catalogueRefresh.promise;
+      if (path.endsWith('/sources')) return { candidates: [source] };
+      if (path.endsWith('/add')) return { job: 'ready-refresh-flow' };
+      if (path.includes('/job?')) return { state: 'ready', message: '入口读取已核验', play_url: '/play?id=fixture' };
+      return {};
+    });
+    await openWork();
+    click('cinemaSmart');
+    await screen.findByText('播放入口已就绪');
+    await waitFor(() => expect(count('/catalogue')).toBe(2));
+    click('cinemaPreview');
+    const video = document.getElementById('cinemaPlayer') as HTMLVideoElement;
+    await waitFor(() => expect(video.hidden).toBe(false));
+    const src = video.getAttribute('src');
+    const pauses = vi.mocked(HTMLMediaElement.prototype.pause).mock.calls.length;
+    const loads = vi.mocked(HTMLMediaElement.prototype.load).mock.calls.length;
+    catalogueRefresh.resolve(refreshed);
+    await waitFor(() => expect(document.getElementById('cinemaSeasonLock')?.textContent).toContain('已入库 1/2 集'));
+    expect(document.getElementById('cinemaTask')?.hasAttribute('hidden')).toBe(false);
+    expect(document.getElementById('cinemaTaskMessage')?.textContent).toContain('入口读取已核验');
+    expect(document.getElementById('cinemaPlayer')).toBe(video);
+    expect(video.getAttribute('src')).toBe(src);
+    expect(video.hidden).toBe(false);
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalledTimes(pauses);
+    expect(HTMLMediaElement.prototype.load).toHaveBeenCalledTimes(loads);
+    click('cinemaRetryStatus');
+    await waitFor(() => expect(request.mock.calls.filter(([path]) => String(path).includes('/job?'))).toHaveLength(2));
+    expect(count('/catalogue')).toBe(2);
+  });
+
   it('mixes lazy TMDB posters and deterministic covers while rejecting untrusted image URLs', async () => {
     const poster = 'https://image.tmdb.org/t/p/w500/synthetic.jpg';
     const unsafe = ['https://untrusted.invalid/poster.jpg', `${poster}?token=private`, `${poster}#fragment`,

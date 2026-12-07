@@ -18,7 +18,25 @@ export interface Work {
 export interface Episode {
   number: number;
   name?: string;
-  aired: boolean
+  aired: boolean;
+  saved?: boolean;
+  in_library?: boolean;
+  strm_state?: 'live' | 'pending' | 'none';
+  locked_tier?: string;
+}
+export interface SeasonLock {
+  has_lock: boolean;
+  share_title?: string;
+  share_url?: string;
+  preferred_tier?: string;
+  quality_label?: string;
+  dir_prefix?: string;
+  source?: string;
+  locked_episodes?: number;
+  library_episodes?: number;
+  saved_episodes?: number;
+  aired_episodes?: number;
+  updated_at?: number;
 }
 export interface Catalogue {
   item: CinemaItem;
@@ -28,7 +46,8 @@ export interface Catalogue {
     name?: string
   }
   >;
-  episodes: Episode[]
+  episodes: Episode[];
+  season_lock?: SeasonLock | null;
 }
 export interface Discovery {
   saved: CinemaItem[];
@@ -121,6 +140,7 @@ export interface Source {
   name: string;
   score?: number;
   locked?: boolean;
+  season_locked?: boolean;
   quality?: QualityHint;
   size?: number;
   reuse_saved?: boolean;
@@ -167,7 +187,8 @@ export interface JobData {
   message: string;
   cleanup_pending?: boolean;
   play_url?: string;
-  jellyfin_url?: string
+  jellyfin_url?: string;
+  season_sync?: { populated_count: number; locked_count: number; preferred_tier?: string };
 }
 export interface Job {
   id: string;
@@ -191,8 +212,8 @@ export interface Envelope {
 export interface Activity {
   id: number;
   scope: number;
-  kind: 'smart' | 'sources' | 'files' | 'add' | 'replace' | 'subscribe';
-  phase: 'searching' | 'submitting' | 'expanding' | 'subscribing' | 'confirming';
+  kind: 'smart' | 'sources' | 'files' | 'add' | 'replace' | 'subscribe' | 'populate';
+  phase: 'searching' | 'submitting' | 'expanding' | 'subscribing' | 'confirming' | 'populating';
   startedAt: number;
   sourceName?: string;
 }

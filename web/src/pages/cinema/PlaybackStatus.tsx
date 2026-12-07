@@ -19,6 +19,7 @@ const phases: Record<string, [string, string]> = {
   expanding: ['正在读取包内文件', '只查找当前作品和季集对应的文件。'],
   subscribing: ['正在订阅本季', '订阅提交后，可在“待上架与追更”中查看。'],
   confirming: ['等待换源确认', '确认框中会列出新片源、季集和换源原因。'],
+  populating: ['正在同步本季占位', '只写入零空间的片库入口，不会重复转存文件。'],
 };
 const flowSteps = ['检索候选', '核验匹配', '云端转存', '播放就绪'];
 export function PlaybackStatus({ cinema }: { cinema: ReturnType<typeof useCinema> }) {

@@ -431,6 +431,165 @@ def get_locked_4k_share(cat, title, season=0, episode=0, *, variant=""):
     return None, False, ""
 
 
+def _season_title_matches(cat, stored_title, season, variant, title):
+    from .identity import same_title, split_title
+    if same_title(title, stored_title):
+        return True
+    query_core, query_year = split_title(title)
+    stored_core, stored_year = split_title(stored_title)
+    if query_core.casefold() != stored_core.casefold():
+        return False
+    try:
+        mapped = library_title(cat, stored_title, season, 1, variant=variant)
+        mapped_core, mapped_year = split_title(mapped)
+        if mapped_core.casefold() != query_core.casefold():
+            return False
+        rows = _conn().execute(
+            "SELECT title,strm_path FROM strm_map WHERE cat=? AND season=? AND variant=?",
+            (cat, season, variant)).fetchall()
+        years = set()
+        for row in rows:
+            row_core, row_year = split_title(row['title'])
+            if row_core.casefold() == query_core.casefold():
+                resolved = library_title(cat, row['title'], season, 1, variant=variant)
+                resolved_year = split_title(resolved)[1]
+                if resolved_year:
+                    years.add(resolved_year)
+        known = {year for year in (query_year, stored_year) if year}
+        if query_year and stored_year:
+            return query_year == stored_year
+        if len(years) != 1:
+            return False
+        proven_year = next(iter(years))
+        return all(year == proven_year for year in known)
+    except Exception:
+        return False
+
+
+def get_season_sticky_shares(cat, title, season, *, variant="", limit=3):
+    """Return live same-work season sources in evidence-first order."""
+    if int(season or 0) <= 0:
+        return []
+    variant = validate_variant(variant)
+    limit = max(0, min(int(limit), 20))
+    if not limit:
+        return []
+    con = _conn()
+    dead_status = {'dead', 'not_found', 'invalid', 'expired', 'no_source'}
+    # source_audits title is selected explicitly below to keep the compatibility
+    # title check independent of the caller's exact year spelling.
+    audit_rows = con.execute(
+        "SELECT title,episode,has_quark_source,is_4k,best_share_url AS share_url,"
+        "best_share_title AS share_title,check_status AS status,checked_at AS updated_at,"
+        "'audit' AS origin FROM source_audits WHERE cat=? AND season=? AND variant=? "
+        "AND has_quark_source=1 AND best_share_url<>''", (cat, season, variant)).fetchall()
+    evidence = []
+    for row in audit_rows:
+        if not _season_title_matches(cat, row['title'], season, variant, title):
+            continue
+        status = str(row['status'] or '').lower()
+        if status in dead_status or is_dead_source(row['share_url']):
+            continue
+        evidence.append(dict(row))
+    # Transfer rows include a title for same-work compatibility.
+    transfer_rows = con.execute(
+        "SELECT title,episode,share_url,updated_at,'transfer' AS origin FROM transfers "
+        "WHERE cat=? AND season=? AND variant=? AND status='done' AND share_url<>'' "
+        "ORDER BY updated_at DESC,id DESC", (cat, season, variant)).fetchall()
+    done = [dict(row) for row in transfer_rows
+            if _season_title_matches(cat, row['title'], season, variant, title)
+            and not is_dead_source(row['share_url'])]
+    selected = [row for row in evidence if str(row['status'] or '').lower() == 'selected_file']
+    others = [row for row in evidence if str(row['status'] or '').lower() != 'selected_file']
+    from .panshare_matrix import canonical_share
+    def coverage(url):
+        return len({int(item['episode']) for item in evidence
+                    if canonical_share(item.get('share_url') or '') == url})
+    selected.sort(key=lambda row: (int(row['updated_at'] or 0),
+                                   coverage(canonical_share(row['share_url'])),
+                                   int(row['episode'] or 0)), reverse=True)
+    done.sort(key=lambda row: (int(row['updated_at'] or 0), int(row['episode'] or 0)), reverse=True)
+    others.sort(key=lambda row: (coverage(canonical_share(row['share_url'])),
+                                 int(row.get('is_4k') or 0), int(row.get('updated_at') or 0)),
+                reverse=True)
+    result = []
+    seen = set()
+    for row in selected + done + others:
+        url = canonical_share(row.get('share_url') or '')
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        episodes = sorted({int(item['episode']) for item in evidence
+                           if canonical_share(item.get('share_url') or '') == url})
+        result.append({'share_url': url, 'share_title': str(row.get('share_title') or row.get('share_url') or '')[:200],
+                       'is_4k': bool(row.get('is_4k')), 'origin': row['origin'],
+                       'episodes': episodes, 'updated_at': int(row.get('updated_at') or 0)})
+        if len(result) >= limit:
+            break
+    return result
+
+
+def list_season_strm_episodes(cat, title, season, *, variant=""):
+    if int(season or 0) <= 0:
+        return {}
+    variant = validate_variant(variant)
+    rows = _conn().execute(
+        "SELECT cat,title,season,episode,strm_path FROM strm_map "
+        "WHERE cat=? AND season=? AND variant=? ORDER BY episode", (cat, season, variant)).fetchall()
+    return {int(row['episode']): row['strm_path'] for row in rows
+            if _season_title_matches(cat, row['title'], season, variant, title)}
+
+
+def save_source_audit_batch(cat, title, season, entries, *, variant="", preserve_manual=False):
+    """Atomically persist a bounded set of episode source evidence."""
+    if int(season or 0) <= 0:
+        return 0
+    variant = validate_variant(variant)
+    normalized = []
+    for item in entries:
+        episode = int(item.get('episode') or 0)
+        if not 0 < episode <= 10000:
+            continue
+        normalized.append((episode, int(bool(item.get('has_quark_source'))),
+                           int(bool(item.get('is_4k'))), str(item.get('best_share_url') or '')[:500],
+                           str(item.get('best_share_title') or '')[:200],
+                           str(item.get('check_status') or 'unknown')[:32]))
+    normalized = normalized[:500]
+    if not normalized:
+        return 0
+    con = _conn()
+    changed = 0
+    con.execute('BEGIN IMMEDIATE')
+    try:
+        timestamp = now()
+        for episode, has_source, is_4k, url, label, status in normalized:
+            if preserve_manual:
+                old = con.execute(
+                    "SELECT has_quark_source,best_share_url,check_status FROM source_audits "
+                    "WHERE cat=? AND title=? AND season=? AND episode=? AND variant=?",
+                    (cat, title, season, episode, variant)).fetchone()
+                if (old and old['has_quark_source'] and old['check_status'] == 'selected_file'
+                        and old['best_share_url'] and not is_dead_source(old['best_share_url'])):
+                    from .panshare_matrix import canonical_share
+                    if status == 'not_found':
+                        pass
+                    elif has_source and canonical_share(url) == canonical_share(old['best_share_url']):
+                        status = 'selected_file'
+                    else:
+                        continue
+            con.execute(
+                "INSERT OR REPLACE INTO source_audits "
+                "(cat,title,season,episode,has_quark_source,is_4k,best_share_url,best_share_title,checked_at,check_status,variant) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (cat, title, season, episode, has_source, is_4k, url, label, timestamp, status, variant))
+            changed += 1
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    return changed
+
+
 def bump_audit_checked_at(cat, title, season, share_url, ts=None):
     """把同一分享源在该季下所有剧集的 checked_at 刷新到最新。
 

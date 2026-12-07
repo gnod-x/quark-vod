@@ -403,7 +403,8 @@
     background: var(--accent);
     color: var(--accent-ink);
   }
-  #cinemaEpisodes .episode-saved::after {
+  #cinemaEpisodes .episode-saved::after,
+  #cinemaEpisodes .episode-in-library::after {
     position: absolute;
     content: "";
     bottom: 5px;
@@ -415,6 +416,88 @@
   }
   #cinemaEpisodes .episode-saved[aria-pressed="true"]::after {
     background: var(--accent-ink);
+  }
+  #cinemaEpisodes .episode-in-library::after {
+    width: 6px;
+    height: 6px;
+    left: calc(50% - 3px);
+    border: 1px solid var(--ink-muted);
+    background: transparent;
+  }
+  #cinemaEpisodes .episode-in-library[aria-pressed="true"]::after {
+    border-color: var(--accent-ink);
+  }
+  .cinema-season-lock {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: var(--bg-subtle);
+  }
+  .cinema-season-lock-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+  .cinema-season-tier {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 650;
+  }
+  .cinema-season-lock p {
+    margin: 0;
+    font-size: 12px;
+  }
+  .cinema-season-origin {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink-muted);
+  }
+  .cinema-episode-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    color: var(--ink-muted);
+    font-size: 12px;
+  }
+  .cinema-episode-legend > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .cinema-episode-legend > span::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--good);
+  }
+  .cinema-episode-legend .legend-pending::before {
+    border: 1px solid var(--ink-muted);
+    background: transparent;
+  }
+  .cinema-episode-legend .legend-none::before {
+    border: 1px solid var(--ink-muted);
+    border-radius: 2px;
+    background: transparent;
+  }
+  .cinema-apply-season {
+    min-width: 0;
+    min-height: 44px;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--bg-subtle);
+  }
+  .cinema-apply-season > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .cinema-page .cinema-playback {
     gap: 22px;
@@ -916,6 +999,7 @@
   }
   .source-more-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
   }
@@ -1195,6 +1279,9 @@
     .cinema-source .source-more-actions > button {
       min-width: 0;
       width: 100%;
+    }
+    .cinema-source .source-more-actions > button:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
     }
     .cinema-source .row-actions button:active:not(:disabled),
     .cinema-source .source-more > summary:active {

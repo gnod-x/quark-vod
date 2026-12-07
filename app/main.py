@@ -859,6 +859,7 @@ class ResolveRequest(BaseModel):
     variant: str = Field(default="",pattern="^(hdr|sdr|dubbed|remux)?$")
     share_url: str = Field(max_length=500)
     selected_fid: str = Field(default="",max_length=200)
+    apply_season: bool = False
     reason: str = Field(default="corrupted",pattern="^(dv_color_issue|wrong_audio|wrong_episode|hardcoded_ad|corrupted|quality_upgrade)$")
 
 

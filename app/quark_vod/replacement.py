@@ -124,6 +124,8 @@ def replace(req, transfer, finish, invalidate):
 def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=None):
     path = _journal_path(work)
     state = json.loads(path.read_text()) if path.exists() else None
+    checked = None
+    checked_quality = None
     if state:
         candidate = db.get_transfer_by_id(state["candidate_id"])
         if not candidate:
@@ -173,6 +175,9 @@ def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=No
             raise ReplacementUnavailable("新片源尚未通过身份与季集校验", status=422) from exc
         if not checked:
             raise ReplacementUnavailable("新片源尚未通过身份与季集校验", status=422)
+        from .quality import video_quality_hint
+        checked_quality = video_quality_hint(checked.get('share') or checked.get('name', ''),
+            relative_path=checked.get('path', ''))
         if old and req.selected_fid:
             # A different file in one share is a valid replacement; the same
             # deterministic slot would merely overwrite the current object.
@@ -226,8 +231,10 @@ def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=No
                 con.execute("UPDATE transfers SET status='done',error=NULL,updated_at=? WHERE id=?", (timestamp, tid))
                 con.execute("INSERT OR REPLACE INTO replacement_commits(candidate_id,old_transfer_id,committed_at) VALUES(?,?,?)",
                             (tid, state.get("old_id"), timestamp))
-                con.execute("INSERT OR REPLACE INTO source_audits(cat,title,season,episode,variant,has_quark_source,is_4k,best_share_url,best_share_title,checked_at,check_status) VALUES(?,?,?,?,?,1,0,?,?,?,'selected_file')",
-                            (*work.args, work.variant, req.share_url, "", timestamp))
+                is_4k = int(bool(checked_quality and checked_quality.get('level') == '4k'))
+                con.execute("INSERT OR REPLACE INTO source_audits(cat,title,season,episode,variant,has_quark_source,is_4k,best_share_url,best_share_title,checked_at,check_status) VALUES(?,?,?,?,?,1,?,?,?,?,'selected_file')",
+                            (*work.args, work.variant, is_4k, req.share_url,
+                             (checked or {}).get('name', ''), timestamp))
                 if old and old["share_url"] and canonical_share(old["share_url"]) != canonical_share(req.share_url):
                     con.execute("INSERT OR REPLACE INTO dead_sources(source_url,source_type,reason,created_at,expires_at) VALUES(?,'panshare',?,?,?)",
                                 (canonical_share(old["share_url"]) or old["share_url"], state["reason"], timestamp, timestamp + 7*86400))
@@ -244,6 +251,13 @@ def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=No
     if state.get("old_id"):
         invalidate(state["old_id"])
     invalidate(tid)
+    if work.season > 0 and bool(getattr(req, 'apply_season', False)):
+        try:
+            _apply_season_hint(work, req, transfer, checked, checked_quality)
+        except Exception:
+            # The single-episode replacement has already committed. Season
+            # hints are opportunistic and must never roll it back.
+            pass
     if state.get('preserve_old'):
         return {'ok': True, 'transfer_id': tid, 'state': 'ready',
                 'preserved_transfer_id': state['old_id'], 'cleanup_pending': True}
@@ -251,3 +265,76 @@ def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=No
     if retired:
         path.unlink()
     return {"ok": True, "transfer_id": tid, "state": "ready", "cleanup_pending": not retired}
+
+
+def _apply_season_hint(work, req, transfer, checked, quality):
+    from . import season_preferences
+    from .quality import video_quality_hint
+    if checked is None:
+        checked = transfer.inspect_share_video(req.share_url, work.title, work.season, work.episode,
+                                               selected_fid=req.selected_fid, **work.options)
+    if not checked:
+        return
+    quality = quality or video_quality_hint(checked.get('share') or checked.get('name', ''),
+                                             relative_path=checked.get('path', ''))
+    directory = season_preferences.extract_dir_prefix(checked.get('path', ''))
+
+    def save_preference(episodes):
+        season_preferences.save_season_preference(cat=work.cat, title=work.title, season=work.season,
+            variant=work.variant, share_url=req.share_url, share_title=checked.get('name', ''),
+            dir_prefix=directory, preferred_tier=quality.get('tier', 'unknown'),
+            quality_label=quality.get('label', ''), source='replace',
+            locked_episodes=sorted(set(episodes) | {work.episode}))
+
+    from . import db, share_profile
+    try:
+        profile = share_profile.get_cached_profile(req.share_url)
+    except Exception:
+        profile = None
+    if profile is None:
+        try:
+            from . import strm_manager
+            title, aliases = strm_manager.library_search_identity(work.cat, work.title, work.season)
+            profile = share_profile.inspect_share_profile(transfer, req.share_url, title=title,
+                aliases=aliases, season=work.season, share_title=checked.get('name', ''),
+                timeout=8, allow_truncated=True)
+        except Exception:
+            profile = None
+    if not profile or not isinstance(profile.get('files'), list):
+        save_preference([work.episode])
+        return
+    from . import strm_manager
+    title, aliases = strm_manager.library_search_identity(work.cat, work.title, work.season)
+    entries = []
+    selector = getattr(transfer, 'match_share_videos', None)
+    if not callable(selector):
+        save_preference([work.episode])
+        return
+    from .transfer import QuarkTransfer
+    episodes = set(db.list_season_strm_episodes(*work.args[:3], variant=work.variant))
+    for file in profile['files']:
+        episode = QuarkTransfer.extract_episode_num(file.get('relative_path') or file.get('file_name', ''), work.season)
+        if episode is not None and 1 <= episode <= 10000:
+            episodes.add(episode)
+    for episode in sorted(ep for ep in episodes if 1 <= ep <= 10000)[:500]:
+        try:
+            matched = selector(profile['files'], title, work.season, episode, aliases=aliases,
+                               variant=work.variant, preferred_dir=directory,
+                               preferred_tier=quality.get('tier', ''))
+        except Exception:
+            break
+        if not matched:
+            continue
+        saved = db.get_transfer(work.cat, work.title, work.season, episode, **work.options)
+        if saved and saved['status'] == 'done':
+            continue
+        video = matched[0]
+        hint = video_quality_hint(video.get('share') or video,
+            relative_path=video.get('path') or video.get('relative_path', ''),
+            share_title=checked.get('name', ''))
+        entries.append({'episode': episode, 'has_quark_source': 1,
+            'is_4k': int(hint.get('level') == '4k'), 'best_share_url': req.share_url,
+            'best_share_title': checked.get('name', ''), 'check_status': 'selected_file'})
+    db.save_source_audit_batch(work.cat, work.title, work.season, entries,
+                               variant=work.variant, preserve_manual=False)
+    save_preference([entry['episode'] for entry in entries])

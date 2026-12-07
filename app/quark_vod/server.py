@@ -191,6 +191,9 @@ def _finish(work, tid, remote):
 
 def _resolve_once(work):
     from . import search
+    from . import season_preferences
+    from .panshare_matrix import canonical_share
+    from .quality import video_quality_hint, video_rank
     # Saved playback never waits behind a slow save of another episode.
     with coordination.playback_lease():
         row=db.find_done_transfer(*work.args, **work.options)
@@ -218,15 +221,46 @@ def _resolve_once(work):
             raise PlaybackUnavailable('网盘服务或 Cookie 尚未就绪', 'not_configured')
         tried = set()
         last_error = None
+        pref = None
+        if work.season > 0:
+            try:
+                pref = season_preferences.get_season_preference(*work.args[:3], variant=work.variant)
+            except Exception:
+                pref = None
+        try:
+            title, aliases = strm_manager.library_search_identity(work.cat, work.title, work.season)
+        except Exception:
+            title, aliases = work.title, ()
 
-        def attempt(candidate):
+        def attempt(candidate, *, preferred_dir='', preferred_tier=''):
             nonlocal last_error
-            if candidate.share_url in tried or (candidate.source != 'resume' and db.is_dead_source(candidate.share_url)):
+            share_key = canonical_share(candidate.share_url) or candidate.share_url
+            if share_key in tried or (candidate.source != 'resume' and db.is_dead_source(candidate.share_url)):
                 return None
-            tried.add(candidate.share_url)
+            tried.add(share_key)
             try:
                 # transfer validates the target file before saving it.
-                tid, remote = tr.transfer(*work.args, candidate.share_url, **work.options)
+                kwargs = dict(work.options)
+                if preferred_dir or preferred_tier:
+                    import inspect
+                    try:
+                        transfer_callable = getattr(tr.transfer, 'side_effect', None) or tr.transfer
+                        parameters = inspect.signature(transfer_callable).parameters.values()
+                        if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters):
+                            supports = True
+                        else:
+                            names = {p.name for p in parameters}
+                            supports = {'preferred_dir', 'preferred_tier'} <= names
+                    except (TypeError, ValueError):
+                        supports = False
+                    if supports:
+                        kwargs.update(preferred_dir=preferred_dir, preferred_tier=preferred_tier)
+                try:
+                    from .transfer import _request_context
+                    _request_context.last_selected_video = None
+                except Exception:
+                    pass
+                tid, remote = tr.transfer(*work.args, candidate.share_url, **kwargs)
             except Exception as exc:
                 from .transfer import TransferNotReady, TransferNeedsReview
                 if isinstance(exc, TransferNeedsReview):
@@ -246,7 +280,62 @@ def _resolve_once(work):
                 last_error = PlaybackUnavailable('转存未返回文件')
                 return None
             # Once saved, failure of the reading side must NOT save another copy.
-            return _finish(work, tid, remote)
+            result = _finish(work, tid, remote)
+            from .transfer import _request_context
+            selected_video = getattr(_request_context, 'last_selected_video', None)
+            source_path = (selected_video or {}).get('path') or ''
+            actual_hint = video_quality_hint((selected_video or {}).get('share') or selected_video
+                    or os.path.basename(remote), relative_path=source_path or remote,
+                    share_title=candidate.name)
+            actual = actual_hint.get('tier', 'unknown')
+            if pref and pref.get('preferred_tier') not in ('', 'unknown'):
+                preferred = pref['preferred_tier']
+                tier_order = ('4k', '2k', '1080p', '720p', 'sd', 'unknown')
+                if actual in tier_order and preferred in tier_order and tier_order.index(actual) > tier_order.index(preferred):
+                    print(f'[{config.SERVICE_NAME}] 同季画质降级 S{work.season:02d}E{work.episode:02d}: preferred={preferred} actual={actual}', flush=True)
+            if work.season > 0 and candidate.source != 'resume':
+                # A durable hint from the exact saved path prevents arbitrary
+                # metadata from being treated as verified playback quality.
+                tier = actual
+                directory = season_preferences.extract_dir_prefix(source_path) if source_path else ''
+                if not source_path:
+                    try:
+                        profile = share_profile.get_cached_profile(candidate.share_url)
+                        summary = share_profile.summarize_profile(profile, title=title, season=work.season,
+                            episode=work.episode, aliases=aliases, variant=work.variant,
+                            share_title=candidate.name) if profile else None
+                        matched = (summary or {}).get('matched_files') or []
+                        if matched:
+                            source_file = representative(matched, candidate)
+                            hint = video_quality_hint(source_file.get('share') or source_file,
+                                relative_path=source_file.get('path') or source_file.get('relative_path', ''),
+                                share_title=candidate.name)
+                            tier = hint.get('tier') or tier
+                            directory = season_preferences.extract_dir_prefix(
+                                source_file.get('path') or source_file.get('relative_path', ''))
+                    except Exception:
+                        pass
+                try:
+                    season_preferences.save_season_preference(cat=work.cat, title=work.title,
+                        season=work.season, variant=work.variant, share_url=candidate.share_url,
+                        share_title=candidate.name, dir_prefix=directory,
+                        preferred_tier=tier, quality_label=actual_hint.get('label', ''),
+                        source='auto', locked_episodes=[work.episode])
+                except Exception:
+                    pass
+            return result
+
+        def representative(matched, candidate):
+            if not pref or pref.get('preferred_tier') in ('', 'unknown', None):
+                return matched[0]
+            from .season_preferences import tier_preference_key
+            def preference(video):
+                path = video.get('path') or video.get('relative_path', '')
+                tier = video_quality_hint(video.get('share') or video,
+                    relative_path=path, share_title=candidate.name).get('tier', 'unknown')
+                return (tier_preference_key(tier, pref['preferred_tier']),
+                        season_preferences.dir_affinity(path, pref.get('dir_prefix', '')), video_rank(video))
+            return max(matched, key=preference)
 
         # Resume a durable save before consulting public search or switching source.
         unfinished = db.get_transfer(*work.args, **work.options)
@@ -265,9 +354,70 @@ def _resolve_once(work):
             # This audit row is already keyed by the exact category/title/season/episode
             # and the auditor checked the target file. Re-scoring its display title can
             # discard valid sources with release labels such as "(德国版)".
-            result = attempt(candidate)
+            same_share = bool(pref and canonical_share(locked) == pref.get('share_url'))
+            result = attempt(candidate,
+                preferred_dir=(pref.get('dir_prefix', '') if same_share else ''),
+                preferred_tier=(pref.get('preferred_tier', '') if pref else ''))
             if result:
                 return result
+
+        if work.season > 0:
+            sticky = []
+            if pref and pref.get('share_url') and not db.is_dead_source(pref['share_url']):
+                sticky.append(search.SearchResult(engine='panshare', source='season_lock',
+                    name=pref.get('share_title') or work.title, year='', poster='', episodes=[],
+                    share_url=pref['share_url'], pan_type='quark'))
+            try:
+                for row in db.get_season_sticky_shares(*work.args[:3], variant=work.variant, limit=2):
+                    sticky.append(search.SearchResult(engine='panshare', source='season_audit',
+                        name=row.get('share_title') or work.title, year='', poster='', episodes=[],
+                        share_url=row['share_url'], pan_type='quark'))
+            except Exception:
+                pass
+            unique = []
+            seen = set()
+            for candidate in sticky:
+                key = canonical_share(candidate.share_url)
+                if key and key not in seen:
+                    seen.add(key)
+                    unique.append(candidate)
+                if len(unique) >= 2:
+                    break
+            for candidate in unique:
+                key = canonical_share(candidate.share_url)
+                if key in tried or db.is_dead_source(candidate.share_url):
+                    continue
+                try:
+                    cached = share_profile.get_cached_profile(candidate.share_url)
+                    summary = share_profile.summarize_profile(cached, title=title,
+                        season=work.season, episode=work.episode, aliases=aliases,
+                        variant=work.variant, share_title=candidate.name) if cached else None
+                    if (cached and cached.get('status') not in ('error',)
+                            and not cached.get('truncated') and summary
+                            and summary.get('match_count') == 0):
+                        continue
+                except Exception:
+                    pass
+                same_share = bool(pref and key == pref.get('share_url'))
+                result = attempt(candidate,
+                    preferred_dir=(pref.get('dir_prefix', '') if same_share else ''),
+                    preferred_tier=(pref.get('preferred_tier', '') if pref else ''))
+                if result:
+                    if not locked:
+                        try:
+                            from .transfer import _request_context
+                            actual_video = getattr(_request_context, 'last_selected_video', None)
+                            actual = video_quality_hint((actual_video or {}).get('share') or actual_video
+                                or os.path.basename(result.remote_path),
+                                relative_path=(actual_video or {}).get('path') or result.remote_path,
+                                share_title=candidate.name)
+                            db.save_source_audit(*work.args, has_quark_source=1,
+                                is_4k=int(actual.get('level') == '4k'), best_share_url=candidate.share_url,
+                                best_share_title=candidate.name,
+                                check_status='selected_file', **work.options)
+                        except Exception:
+                            pass
+                    return result
         try:
             title, aliases = strm_manager.library_search_identity(work.cat, work.title, work.season)
             report = search.search_report(title, aliases=aliases, season=work.season, episode=work.episode)
@@ -294,7 +444,11 @@ def _resolve_once(work):
                     continue
                 usable.append(candidate)
                 if summary and summary['matched_files']:
-                    ranked.append((video_rank(summary['matched_files'][0]), candidate))
+                    match = representative(summary['matched_files'], candidate)
+                    tier = video_quality_hint(match.get('share') or match,
+                        relative_path=match.get('path') or match.get('relative_path', ''),
+                        share_title=candidate.name).get('tier', 'unknown')
+                    ranked.append((tier, video_rank(match), candidate))
                 else:
                     unchecked.append(candidate)
             candidates=usable
@@ -306,7 +460,7 @@ def _resolve_once(work):
                         summary=share_profile.summarize_profile(profile, transfer=tr, title=title,
                             season=work.season, episode=work.episode, aliases=aliases,
                             variant=work.variant, share_title=candidate.name)
-                        return summary['matched_files'][0] if summary['matched_files'] else None
+                        return representative(summary['matched_files'], candidate) if summary['matched_files'] else None
                     return tr.inspect_share_video(candidate.share_url,title,work.season,work.episode,
                                                   timeout=8,aliases=aliases,**work.options)
                 finally:db.close()
@@ -322,20 +476,29 @@ def _resolve_once(work):
                 for future in as_completed(previews,timeout=9):
                     try:
                         checked=future.result()
-                        if isinstance(checked,dict):ranked.append((video_rank(checked),previews[future]))
+                        if isinstance(checked,dict):
+                            tier = video_quality_hint(checked.get('share') or checked,
+                                relative_path=checked.get('path') or checked.get('relative_path', ''),
+                                share_title=previews[future].name).get('tier', 'unknown')
+                            ranked.append((tier, video_rank(checked), previews[future]))
                     except Exception:pass
             except FutureTimeout:pass
             finally:
                 for future in previews:
                     if not future.done():future.cancel()
             if ranked:
-                order=[candidate for _,candidate in sorted(ranked,key=lambda pair:pair[0],reverse=True)]
+                if pref and pref.get('preferred_tier') not in ('', 'unknown'):
+                    from .season_preferences import tier_preference_key
+                    order=[candidate for tier,_,candidate in sorted(ranked,
+                        key=lambda row:(tier_preference_key(row[0],pref['preferred_tier']),row[1]),reverse=True)]
+                else:
+                    order=[candidate for _,_,candidate in sorted(ranked,key=lambda row:row[1],reverse=True)]
                 candidates=order+[candidate for candidate in candidates if candidate not in order]
         search_deadline = time.monotonic() + config.TRANSFER_TIMEOUT
         for candidate in candidates[:8]:
             if time.monotonic() > search_deadline:
                 break
-            result = attempt(candidate)
+            result = attempt(candidate, preferred_tier=(pref.get('preferred_tier', '') if pref else ''))
             if result:
                 return result
         if last_error is not None:

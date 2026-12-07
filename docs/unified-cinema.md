@@ -10,6 +10,7 @@
 | `web/scripts/build.mjs` | 相对依赖拓扑重写、最终字节 SHA-256、确定性 manifest 与只读 check |
 | `app/quark_vod/static/admin*`、`admin_assets.py` | 已打包同源资源、白名单/hash/MIME/文件身份校验与安全响应头 |
 | `app/main.py`、`cinema_api.py` | 单 ASGI worker HTTP API、发现、精确文件选择、任务与播放入口 |
+| `season_preferences.py` | schema 外的同季分享、画质与目录轨道偏好，私密原子 JSON |
 | `workbench_api/library/operations` | 服务端作品 key、冻结只读预检、固定操作计划与本地操作 |
 | `workbench_media/metadata/calendar/people_images/legacy` | 原有引擎适配器，各自独立开关和安全核验 |
 | `workbench_settings/memory*_api` | revisioned 非秘密偏好、只影响未来识别的记忆覆盖 |
@@ -38,6 +39,8 @@
 网页试播仅接受同源 `/play`，重写时保留 BASE 反代前缀。正式客户端通过 STRM `/play` 或 `/pending`、精确身份/save-intent 协调、OpenList 和有界媒体路径播放；Jellyfin2 与独立安装 FFmpeg 承担解码、音轨字幕选择和观看状态。网页不是新播放器后端。
 
 逐集请求分别合并；同作品、季、版本的新转存串行。已保存且验证过的对象可通过共享播放 lease 读取，不等待另一集转存。换源仍在维护 lease 与精确 Work/variant 锁下完成，只有新源激活和提交成功后才考虑精确旧文件清理。
+
+剧集片目返回 `season_lock` 及每集 `saved/in_library/strm_state/locked_tier`，WebUI 显示已转存、已入库待点播、未入库三态与本季绑定条。`populate-season` 只接受候选 token，为分享中严格匹配的已播集补本地零空间占位；仅播放集发生云端转存。剧集换源弹窗默认勾选 `apply_season`，false 仅换当前集，true 同步其它未转存集的来源/画质轨道与占位。ready 首次到达及占位成功后，以独立请求序列静默刷新片目，校验原作品/季/版本/generation，不清除 job、候选或当前播放器。历史有效审计/转存可回退为季锁，拉黑偏好失效；主库 schema 维持 3。完整策略与接口见[同季锁源](season-consistency.md)。
 
 3.5.2 为未知转存提供管理员隔离恢复：先只读冻结原任务、精确目录、源文件和 STRM 身份，明确接受重复风险后才创建独立目录的唯一候选，成功发布后切换入口；旧行、旧 intent 和旧目录保留。已有任务 ID 或目标时接续原任务，未知结果不自动过期或盲目重提。详见[转存恢复](transfer-recovery.md)。
 
@@ -74,7 +77,7 @@ IPTV/TVBox/EPG 与第三方弹幕仍是独立集成，工作台仅暴露已配�
 
 ## WebUI 点播交互（2026-11-30 开发重构）
 
-找片仍以作品目录为入口；选定季、集和版本后，智能择源依次调用 sources、首候选 add，再轮询 job。页面立即显示检索与提交阶段，候选 token 只在内存中传递，提交只包含 token；换源另含原因并保留危险确认。它不自动播放、不整季转存，也不在 add 失败后自动遍历其它候选。
+找片仍以作品目录为入口；选定季、集和版本后，智能择源依次调用 sources、首候选 add，再轮询 job。页面立即显示检索与提交阶段，候选 token 只在内存中传递，add 只提交 token；换源另含原因，剧集携带布尔 `apply_season` 并保留危险确认。它不自动播放、不整季转存，也不在 add 失败后自动遍历其它候选。
 
 详情操作与点播面板相邻，手机按季集/操作、任务/播放、候选的顺序排列。ready 代表服务端有界读取检查通过；preserved 只保留原入口，不能视为本次重新验源。网络状态读取错误保留最后任务状态并提供刷新，不自动判定为转存失败。未知保存结果先到转存记录核验，不自动重试云写。
 

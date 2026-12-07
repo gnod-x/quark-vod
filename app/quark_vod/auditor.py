@@ -104,6 +104,11 @@ class VodAuditor:
                 for row in cached.values()):
             return True, all(bool(row['is_4k']) for row in cached.values()), '', 'cached hints'
         search_title, aliases = strm_manager.library_search_identity(cat, title, season)
+        try:
+            from . import season_preferences
+            preference = season_preferences.get_season_preference(cat, title, season)
+        except Exception:
+            preference = None
         best = {}
         missing = set()
         attempted = set()
@@ -117,8 +122,21 @@ class VodAuditor:
             try:
                 token, pwd_id, roots = self.tr.resolve_share(url)
                 files = self.tr.share_files(token, pwd_id, roots)
+                options = {}
+                if preference and preference.get('share_url') == url:
+                    options = {'preferred_dir': preference.get('dir_prefix', ''),
+                               'preferred_tier': preference.get('preferred_tier', '')}
                 for ep in targets:
-                    video = self.tr.select_share_video(files, search_title, season, ep, aliases=aliases)
+                    try:
+                        import inspect
+                        params = inspect.signature(self.tr.select_share_video).parameters.values()
+                        supports = (any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+                                    or {'preferred_dir', 'preferred_tier'} <=
+                                    set(inspect.signature(self.tr.select_share_video).parameters))
+                    except (TypeError, ValueError):
+                        supports = False
+                    video = self.tr.select_share_video(files, search_title, season, ep, aliases=aliases,
+                                                       **(options if supports else {}))
                     if not video:
                         row = cached[ep]
                         if row and row['best_share_url'] == url:
@@ -137,6 +155,8 @@ class VodAuditor:
         # Existing file evidence is independent of search coverage. Recheck up
         # to two locked shares, even when the current search cannot find them.
         locked = {}
+        if preference and preference.get('share_url') and not db.is_dead_source(preference['share_url']):
+            locked[preference['share_url']] = preference.get('share_title') or title
         for row in cached.values():
             if (row and row['has_quark_source'] and row['best_share_url'] and
                     str(row['check_status'] or '').lower() not in invalid_status):
@@ -158,20 +178,31 @@ class VodAuditor:
                 inspect_source(candidate.share_url, candidate.name)
                 if all(ep in best and best[ep][0] for ep in targets):
                     break
+        batch_entries = []
         if search_complete and not inspection_errors:
             for ep in set(targets) - best.keys():
                 # Complete configured search plus successful enumerations is scoped absence evidence.
-                db.save_source_audit(cat, title, season, ep, has_quark_source=0, is_4k=0,
-                                     check_status='no_source')
+                batch_entries.append({'episode': ep, 'has_quark_source': 0, 'is_4k': 0,
+                                      'check_status': 'no_source'})
         # Complete enumeration can disprove this episode without disproving the
         # public share or changing evidence for episodes outside this request.
         for ep in missing - best.keys():
-            db.save_source_audit(cat, title, season, ep, has_quark_source=0, is_4k=0,
-                                 check_status='not_found')
+            batch_entries.append({'episode': ep, 'has_quark_source': 0, 'is_4k': 0,
+                                  'check_status': 'not_found'})
         for ep, (is4k, url, label) in best.items():
-            db.save_source_audit(cat, title, season, ep, has_quark_source=1, is_4k=int(is4k),
-                best_share_url=url, best_share_title=label,
-                check_status='valid_4k' if is4k else 'valid_hd')
+            batch_entries.append({'episode': ep, 'has_quark_source': 1, 'is_4k': int(is4k),
+                'best_share_url': url, 'best_share_title': label,
+                'check_status': 'valid_4k' if is4k else 'valid_hd'})
+        if force:
+            for entry in batch_entries:
+                db.save_source_audit(cat, title, season, entry['episode'],
+                    has_quark_source=entry.get('has_quark_source', 0),
+                    is_4k=entry.get('is_4k', 0),
+                    best_share_url=entry.get('best_share_url', ''),
+                    best_share_title=entry.get('best_share_title', ''),
+                    check_status=entry.get('check_status', 'unknown'))
+        else:
+            db.save_source_audit_batch(cat, title, season, batch_entries, preserve_manual=True)
         # A season is usable only when every requested episode has an exact file.
         # Partial enumeration must not be reported as a complete HD/4K source.
         complete = bool(targets) and len(best) == len(targets)
