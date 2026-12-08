@@ -3,12 +3,12 @@
   "entry": "admin.html",
   "assets": [
     "admin-core-9a491b800a49.js",
-    "admin-entry-74f5c3104a8e.js",
+    "admin-entry-a5951abc8dbb.js",
     "admin-group-cinema-0e360620767e.js",
     "admin-group-enhance-74855dee5e16.js",
     "admin-group-settings-e4bf27816ee2.js",
     "admin-group-storage-46285956722a.js",
-    "admin-group-tasks-f61756650372.js",
+    "admin-group-tasks-eb386be8df5c.js",
     "admin-rolldown-runtime-2c55c133304e.js",
     "admin-style-c9b4dc87bfec.css",
     "admin-vendor-678f390d64f6.js"

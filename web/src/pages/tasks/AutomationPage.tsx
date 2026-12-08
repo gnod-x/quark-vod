@@ -35,6 +35,7 @@ export default function AutomationPage({ runId }: { runId?: string }) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>();
   const settingsDisclosure = useRef<HTMLDetailsElement>(null);
   const form = useRef<HTMLFormElement>(null);
+  const firstView = useRef(true);
   const dirty = Boolean(draft && JSON.stringify(draft) !== baseline);
   useDirty('automation', dirty);
   const clearTimer = () => { if (timer.current) clearTimeout(timer.current); timer.current = undefined; };
@@ -83,8 +84,16 @@ export default function AutomationPage({ runId }: { runId?: string }) {
   function selectView(next: 'runs' | 'settings') {
     if (next === view) return;
     setView(next);
-    requestAnimationFrame(() => tabs.current?.scrollIntoView({ block: 'start', behavior: 'instant' }));
   }
+  useEffect(() => {
+    if (firstView.current) {
+      firstView.current = false;
+      return;
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      tabs.current?.scrollIntoView({ block: 'start', behavior: 'instant' });
+    }));
+  }, [view]);
   function revealSettingsField(field: HTMLElement) {
     selectView('settings');
     setOpen(true);
