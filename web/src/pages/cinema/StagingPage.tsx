@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { usePageScope } from '../../core/hooks';
 import { ResponsiveTable } from '../../components/ResponsiveTable';
 import { DialogDisclosure } from '../../components/DialogDisclosure';
@@ -25,6 +25,9 @@ interface StagingResponse {
 }
 export default function StagingPage() {
   const { request } = usePageScope();
+  const [view, setView] = useState<'pool' | 'calendar'>('pool');
+  const tabs = useRef<HTMLDivElement>(null);
+  const panels = useRef<HTMLDivElement>(null);
   const [data, setData] = useState<StagingResponse>({
       items: [],
       calendar: []
@@ -33,6 +36,13 @@ export default function StagingPage() {
   const [notice, setNotice] = useState<NoticeState>({
       text: ''
     });
+  function selectView(next: 'pool' | 'calendar') {
+    if (next === view) return;
+    const pastStart = panels.current && tabs.current
+      && panels.current.getBoundingClientRect().top < tabs.current.getBoundingClientRect().bottom;
+    setView(next);
+    if (pastStart) requestAnimationFrame(() => panels.current?.scrollIntoView({ block: 'start', behavior: 'instant' }));
+  }
   async function load() {
     setBusy(true);
     try {
@@ -67,7 +77,7 @@ export default function StagingPage() {
     onClick={
       () => void load()
     }
-    >刷新孵化池</button>
+    >刷新列表</button>
   }
   >暂未出源的作品等待复核；已订阅剧集按追更日历检查。</PageHeading>
   <LocalNotice id="stagingMessage" value={
@@ -80,8 +90,25 @@ export default function StagingPage() {
     <div><dt>正在追看</dt><dd>{data.calendar.filter(item => item.is_user_watching).length}</dd></div>
     <div><dt>已排播出日</dt><dd>{data.calendar.filter(item => item.next_air_date).length}</dd></div>
   </dl>
-  <div class="staging-grid">
-  <section class="section">
+  <div ref={tabs} class="staging-tabs" role="tablist" aria-label="待上架与追更列表"
+    onKeyDown={event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const next = event.key === 'Home' ? 'pool' : event.key === 'End' ? 'calendar' : view === 'pool' ? 'calendar' : 'pool';
+      selectView(next);
+      tabs.current?.querySelector<HTMLButtonElement>(next === 'pool' ? '#stagingPoolTab' : '#stagingCalendarTab')?.focus();
+    }}>
+    <button id="stagingPoolTab" type="button" role="tab" aria-selected={view === 'pool'}
+      aria-controls="stagingPoolPanel" tabIndex={view === 'pool' ? 0 : -1} onClick={() => selectView('pool')}>
+      待上架<span class="staging-tab-count">{data.items.length}</span>
+    </button>
+    <button id="stagingCalendarTab" type="button" role="tab" aria-selected={view === 'calendar'}
+      aria-controls="stagingCalendarPanel" tabIndex={view === 'calendar' ? 0 : -1} onClick={() => selectView('calendar')}>
+      追更日历<span class="staging-tab-count">{data.calendar.length}</span>
+    </button>
+  </div>
+  <div ref={panels} class="staging-grid">
+  <section id="stagingPoolPanel" class="section" role="tabpanel" aria-labelledby="stagingPoolTab" hidden={view !== 'pool'}>
   <div class="section-head"><div><h2>孵化池</h2><p>等待新源，按下次检查时间复核。</p></div><span class="chip pending">{data.items.length} 项</span></div>
   <ResponsiveTable<StagingItem> id="stagingRows" rows={
     data.items
@@ -145,7 +172,7 @@ export default function StagingPage() {
   }
   />
   </section>
-  <section class="section">
+  <section id="stagingCalendarPanel" class="section" role="tabpanel" aria-labelledby="stagingCalendarTab" hidden={view !== 'calendar'}>
   <div class="section-head"><div><h2>追更日历</h2><p>已订阅作品的播出安排。</p></div><span class="chip watching">{data.calendar.length} 部</span></div>
   <ResponsiveTable<CalendarItem> id="calendarRows" rows={
     data.calendar

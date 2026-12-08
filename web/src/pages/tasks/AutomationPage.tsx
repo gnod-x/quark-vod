@@ -28,6 +28,8 @@ export default function AutomationPage({ runId }: { runId?: string }) {
   const [open, setOpen] = useState(true);
   const [activeDialog, setActiveDialog] = useState('');
   const [saveNotice, setSaveNotice] = useState({ message: '', failed: false });
+  const [view, setView] = useState<'runs' | 'settings'>('runs');
+  const tabs = useRef<HTMLDivElement>(null);
   const active = useRef(true);
   const latestRuns = useRef<Run[]>([]);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>();
@@ -78,7 +80,13 @@ export default function AutomationPage({ runId }: { runId?: string }) {
     event.currentTarget.setCustomValidity(validSchedules(schedules.map(value => value.trim()).filter(Boolean)) ? '' : '请填写有效五段 cron；支持数字、*、范围、逗号和步长。');
     updateJob(id, { schedules });
   }
+  function selectView(next: 'runs' | 'settings') {
+    if (next === view) return;
+    setView(next);
+    requestAnimationFrame(() => tabs.current?.scrollIntoView({ block: 'start', behavior: 'instant' }));
+  }
   function revealSettingsField(field: HTMLElement) {
+    selectView('settings');
     setOpen(true);
     if (settingsDisclosure.current) settingsDisclosure.current.open = true;
     setActiveDialog(field.closest('.dialog-disclosure')?.id || '');
@@ -147,10 +155,30 @@ if (!dry && !await confirmDialog({ title: '单次运行“' + job.label + '”�
       <div class={attentionCount ? 'needs-attention' : ''}><dt>需关注</dt><dd>{runs ? attentionCount : '—'}</dd><small>失败、中断或结果待确认</small></div>
       <div><dt>调度配置</dt><dd>{draft ? draft.enabled ? '已启用' : '已暂停' : '读取中'}</dd><small>{dirty ? '尚有未保存修改' : draft ? '设置保存状态' : '等待配置读取'}</small></div>
     </dl>
-<section class="surface section"><div class="section-head"><h2>执行记录</h2><button id="automationRefreshRuns" type="button" class="button-secondary" disabled={loadingRuns} onClick={() => void loadRuns()}>刷新记录</button></div>
+    <div ref={tabs} class="automation-tabs" role="tablist" aria-label="任务中心视图"
+      onKeyDown={event => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        const next = event.key === 'Home' ? 'runs' : event.key === 'End' ? 'settings' : view === 'runs' ? 'settings' : 'runs';
+        selectView(next);
+        tabs.current?.querySelector<HTMLButtonElement>(next === 'runs' ? '#automationRunsTab' : '#automationSettingsTab')?.focus();
+      }}>
+      <button id="automationRunsTab" type="button" role="tab" aria-selected={view === 'runs'}
+        aria-controls="automationRunsPanel" tabIndex={view === 'runs' ? 0 : -1} onClick={() => selectView('runs')}>
+        执行记录<span class="automation-tab-count">{runs ? runList.length : '—'}</span>
+      </button>
+      <button id="automationSettingsTab" type="button" role="tab" aria-selected={view === 'settings'}
+        aria-controls="automationSettingsPanel" tabIndex={view === 'settings' ? 0 : -1} onClick={() => selectView('settings')}>
+        计划设置{dirty && <span class="automation-tab-count">未保存</span>}
+      </button>
+    </div>
+    <div class="automation-panels">
+    <section id="automationRunsPanel" class="surface section" role="tabpanel"
+      aria-labelledby="automationRunsTab" hidden={view !== 'runs'}>
+      <div class="section-head"><h2>执行记录</h2><button id="automationRefreshRuns" type="button" class="button-secondary" disabled={loadingRuns} onClick={() => void loadRuns()}>刷新记录</button></div>
       <p id="automationWorker" class="muted">{worker?.status ? `上次上报：${workerNames[worker.status] || '状态未知'} · ${date(worker.updated_at)}${stale ? ' · 上报已过期，当前状态待确认。' : ''}` : '任务进程尚无运行记录。'}{runs?.max_active != null ? ` · 并发预算 ${runs.max_active}` : ''}</p>
       <ResponsiveTable id="automationRuns" columns={columns} rows={runs?.runs || []} rowKey={run => run.id || run.run_id || ''} loading={!runs && loadingRuns} empty="尚无执行记录。作品维护或计划任务运行后可在这里查看进度与报告。" /></section>
-    {runId && <RunDetailCard key={runId} runId={runId} />}
+    <section id="automationSettingsPanel" role="tabpanel" aria-labelledby="automationSettingsTab" hidden={view !== 'settings'}>
     <details ref={settingsDisclosure} id="automationSettingsDisclosure" class="surface section settings-disclosure"
       open={open} onToggle={event => setOpen(event.currentTarget.open)}>
       <summary>计划与 AI 模型设置{dirty ? ' · 有未保存修改' : ''}</summary>
@@ -258,5 +286,8 @@ if (!dry && !await confirmDialog({ title: '单次运行“' + job.label + '”�
         </fieldset>
       </form>
     </details>
+    </section>
+    </div>
+    {runId && <RunDetailCard key={runId} runId={runId} />}
   </div>;
 }

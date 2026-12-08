@@ -417,7 +417,11 @@ def main():
                                    'lifecycle': ['#pinEditorTrigger', '#banEditorTrigger'],
                                    'staging': ['#stagingRows .disclosure-trigger', '#calendarRows .disclosure-trigger']}
                     if tab in disclosures:
+                        if tab == 'automation':
+                            page.locator('#automationSettingsTab').click()
                         for selector in disclosures[tab]:
+                            if tab == 'staging':
+                                page.locator('#stagingCalendarTab' if selector.startswith('#calendarRows') else '#stagingPoolTab').click()
                             trigger = page.locator('#panel-' + tab).locator(selector).first
                             trigger.click()
                             page.wait_for_timeout(90)

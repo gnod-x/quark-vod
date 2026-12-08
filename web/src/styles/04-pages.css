@@ -1594,10 +1594,54 @@
     line-height: 1.55;
   }
 
+  .staging-tabs,
+  .automation-tabs {
+    position: sticky;
+    top: var(--topbar-height);
+    z-index: 10;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding-block: 8px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-surface);
+  }
+
+  .automation-tabs {
+    scroll-margin-top: var(--topbar-height);
+  }
+
+  .staging-tabs > button,
+  .automation-tabs > button {
+    min-height: 44px;
+    gap: 8px;
+    background: transparent;
+    color: var(--ink-muted);
+  }
+
+  .staging-tabs > button[aria-selected="true"],
+  .automation-tabs > button[aria-selected="true"] {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 650;
+  }
+
+  .staging-tab-count,
+  .automation-tab-count {
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .automation-panels {
+    min-width: 0;
+    scroll-margin-top: calc(var(--topbar-height) + 76px);
+  }
+
   .staging-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
+    scroll-margin-top: calc(var(--topbar-height) + 76px);
   }
 
   #pinForm, #banForm {

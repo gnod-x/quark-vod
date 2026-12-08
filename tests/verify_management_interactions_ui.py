@@ -119,6 +119,7 @@ def main():
                 matrix.append({'width': width, 'theme': theme, 'scenario': 'remove-source-restores-focus'})
 
                 fixture.navigate(page, 'automation')
+                page.locator('#automationSettingsTab').click()
                 if width in (1440, 390) and theme == 'light':
                     page.locator('#jobEditor-ai_night_workerTrigger').click()
                     expect(page.locator('#jobEditor-ai_night_workerDialog')).not_to_contain_text('已读取配置版本')

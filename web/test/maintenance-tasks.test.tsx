@@ -154,6 +154,27 @@ mocks.request.mockImplementation(async (path: string) => path === '/api/admin/au
     expect(mocks.request.mock.calls.filter(([path]) => path === '/api/admin/automation/runs')).toHaveLength(1);
     expect(screen.getByText('合成电影（2026）')).toBeTruthy();
   });
+  it('switches to task plans directly and preserves the selected view without another runs read', async () => {
+    taskFixture();
+    const view = render(<AutomationPage />);
+    await screen.findByText('作品巡检');
+    const records = view.container.querySelector<HTMLButtonElement>('#automationRunsTab')!;
+    const settings = view.container.querySelector<HTMLButtonElement>('#automationSettingsTab')!;
+    expect(records.getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(settings);
+    expect(settings.getAttribute('aria-selected')).toBe('true');
+    expect(view.container.querySelector('#automationSettingsPanel')?.hasAttribute('hidden')).toBe(false);
+    expect(view.container.querySelector('#automationRunsPanel')?.hasAttribute('hidden')).toBe(true);
+    expect(view.container.querySelectorAll('#automationJobs article[data-job]')).toHaveLength(2);
+    expect(mocks.request.mock.calls.filter(([path]) => path === '/api/admin/automation/runs')).toHaveLength(1);
+    fireEvent.click(view.container.querySelector('#automationReload')!);
+    await waitFor(() => expect(mocks.request.mock.calls.filter(([path]) => path === '/api/admin/automation')).toHaveLength(2));
+    expect(settings.getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(settings, { key: 'Home' });
+    expect(records.getAttribute('aria-selected')).toBe('true');
+    expect(view.container.querySelector('#automationRunsPanel')?.hasAttribute('hidden')).toBe(false);
+    expect(mocks.request.mock.calls.filter(([path]) => path === '/api/admin/automation/runs')).toHaveLength(1);
+  });
   it('polls active visible runs every five seconds and clears the timer on unmount', async () => {
     vi.useFakeTimers(); taskFixture('running'); const view = render(<AutomationPage />); await settle();
     await act(async () => { await vi.advanceTimersByTimeAsync(4999); });

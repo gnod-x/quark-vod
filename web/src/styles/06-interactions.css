@@ -159,6 +159,45 @@
 
 @layer responsive {
   @media (max-width: 720px) {
+    .staging-page :is(#stagingRows, #calendarRows) > tr,
+    #automationRuns > tr {
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 12px 16px;
+    }
+
+    .staging-page :is(#stagingRows, #calendarRows) td:first-child:not(.empty-cell),
+    #automationRuns td:first-child:not(.empty-cell) {
+      grid-column: 1;
+      grid-row: 1;
+      align-self: center;
+    }
+
+    .staging-page :is(#stagingRows, #calendarRows) td[data-label="操作"],
+    #automationRuns td[data-label="操作"] {
+      grid-column: 2;
+      grid-row: 1;
+      align-items: flex-end;
+      align-self: center;
+    }
+
+    .staging-page :is(#stagingRows, #calendarRows) td:first-child::before,
+    .staging-page :is(#stagingRows, #calendarRows) td[data-label="操作"]::before,
+    #automationRuns td:first-child::before,
+    #automationRuns td[data-label="操作"]::before {
+      display: none;
+    }
+
+    .staging-page :is(#stagingRows, #calendarRows) td:nth-child(4),
+    #automationRuns td[data-label="结果"] {
+      grid-column: 1 / -1;
+    }
+
+    .staging-page .disclosure-trigger,
+    #automationRuns button {
+      min-height: 44px;
+      padding-inline: 10px;
+    }
+
     .cinema-dialog {
       width: 100%;
       margin: auto 0 0;
