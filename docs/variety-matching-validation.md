@@ -1,6 +1,6 @@
 # 综艺分类与期数匹配修复验收
 
-2026-12-08，工作台 `dev` 的未提交开发修复，基础提交 `46129e6256f0c4186dc8a44a43fb65ef9b9501f7`。候选验证完成后，用户明确授权生产部署，已切换至 `3.7.0-variety-match-20261208`。版本仍为 3.7.0，SQLite schema 仍为 3。
+2026-12-08 历史批次：当时工作台 `dev` 的未提交开发修复，基础提交 `46129e6256f0c4186dc8a44a43fb65ef9b9501f7`。候选验证完成后，用户明确授权生产部署，已切换至 `3.7.0-variety-match-20261208`。版本仍为 3.7.0，SQLite schema 仍为 3。
 
 结构化脱敏收据见 [variety-matching-verification.json](variety-matching-verification.json)。
 
@@ -35,7 +35,7 @@ sdist SHA-256：`a6f8e93ec6609e953d9f314ae6eff346c7f0a72b726e0206992a3dbceaae651
 `综艺` TV 库 `/cinema2/综艺`，原 13 库不变、无刷新/搬迁。生产中重读截图同分享得到
 49 文件且未截断，E11/E12 各匹配一个对应正片；线上查包接口同样通过。
 
-当前目录 `/home/dong/releases/quark-vod/3.7.0-variety-match-20261208`，指定应用回滚为
+当批目录 `/home/dong/releases/quark-vod/3.7.0-variety-match-20261208`，指定应用回滚为
 `3.7.0-management-ui-fix-20261208`；保留现役数据库，保护快照不自动恢复。
 本轮未提交或推送源码，没有针对未提交工作树的云端 CI，不将历史 CI 当作当前结果。
 完整本机证据见[部署记录](/home/dong/projects/hometheater/docs/quark-variety-deployment.md)。
@@ -43,3 +43,5 @@ sdist SHA-256：`a6f8e93ec6609e953d9f314ae6eff346c7f0a72b726e0206992a3dbceaae651
 没有真实云保存、媒体解码、通知或用户设备播放验收；只读文件匹配及合成转存保护通过
 不能替代这些结果。前端未修改，原视觉矩阵为历史基线。本轮部署、归档和临时资源清理
 依据用户统一保留规则执行，固定报告有界轮换，受保护/未知项保留并报告。
+
+后续资源身份改造已一并提交 `dev` 并完成新的本机部署，当前状态见[资源身份验收](source-identity-validation.md)。

@@ -3,7 +3,7 @@
 2026-12-08 原始分析与实施规格。用户随后授权实现；当前代码行为以
 [资源身份解析](source-identity.md)为准，本轮结果见[验收记录](source-identity-validation.md)。
 以下故障复现针对当时现役 `3.7.0-variety-match-20261208`，不是新实现的运行结果。
-生产仍保持该发行。结构化历史诊断见 [source-identity-diagnosis.json](source-identity-diagnosis.json)。
+后续提交与本机部署状态见验收记录。结构化历史诊断见 [source-identity-diagnosis.json](source-identity-diagnosis.json)。
 
 ## 1. 本次故障已经定位
 
