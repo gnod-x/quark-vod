@@ -67,4 +67,10 @@ backup API 快照、切换 API，healthy 后启动新发行唯一 worker。切�
 只回退应用，保留数据库和后续用户活动。完整本机收据和边界见
 [部署记录](/home/dong/projects/hometheater/docs/quark-source-identity-deployment.md)。
 
+新 API 随后重新枚举真实分享：76 集各且仅命中独立对应文件，实际查包 handler 76 次与
+精确文件身份一致；五文件分享仍缺 E01，2015 美版及错年份均拒绝。主库摘要保持。
+生产尚无该作品目录/NFO；保存前上下文另以真实 TMDB 资料在隔离目录生成 78 份 NFO，
+76 集核验通过后回收，不表示生产已入库。收据为现役发行
+`verification/live-source-identity.json`，未转存、播放、预热或确认身份。
+
 本轮没有真实夸克转存、媒体解码、用户终端播放或新的公开 Release。
