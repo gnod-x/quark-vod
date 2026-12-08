@@ -14,14 +14,18 @@ interface Props {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onOpen?: () => void;
+  fallbackFocus?: () => HTMLElement | null;
 }
 
-export function revealInvalidField(form: HTMLFormElement | null): HTMLElement | null {
+export function revealInvalidField(form: HTMLFormElement | null, reveal?: (field: HTMLElement) => void): HTMLElement | null {
   const field = firstInvalidField(form);
   if (!field) return null;
-  const disclosure = field.closest('.dialog-disclosure');
-  const dialog = disclosure?.querySelector<HTMLDialogElement>(':scope > dialog');
-  if (dialog && !dialog.open) disclosure?.querySelector<HTMLButtonElement>(':scope > .disclosure-trigger')?.click();
+  if (reveal) reveal(field);
+  else {
+    const disclosure = field.closest('.dialog-disclosure');
+    const dialog = disclosure?.querySelector<HTMLDialogElement>(':scope > dialog');
+    if (dialog && !dialog.open) disclosure?.querySelector<HTMLButtonElement>(':scope > .disclosure-trigger')?.click();
+  }
   requestAnimationFrame(() => { if (field.isConnected) { field.focus(); field.reportValidity(); } });
   return field;
 }
@@ -35,7 +39,7 @@ function firstInvalidField(form: HTMLFormElement | null | undefined) {
 // removes it from its owning form's validation and revision checks.
 export function DialogDisclosure({
   id, title, label, children, className = '', triggerClass = '', disabled,
-  open: controlledOpen, onOpenChange, onOpen,
+  open: controlledOpen, onOpenChange, onOpen, fallbackFocus,
 }: Props) {
   const [localOpen, setLocalOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -48,9 +52,10 @@ export function DialogDisclosure({
   return <div id={id} class={`dialog-disclosure ${className}`} onInvalidCapture={event => {
     const field = event.target;
     if (!(field instanceof HTMLInputElement || field instanceof HTMLSelectElement || field instanceof HTMLTextAreaElement)) return;
-    const first = firstInvalidField(field.form);
-    if (first !== field || open) return;
+    if (open) return;
     event.preventDefault();
+    const first = firstInvalidField(field.form);
+    if (first !== field) return;
     change(true);
     requestAnimationFrame(() => { if (field.isConnected) { field.focus(); field.reportValidity(); } });
   }}>
@@ -61,7 +66,7 @@ export function DialogDisclosure({
       {label || title}<Icon name="chevron" />
     </button>
     <BusinessDialog id={`${id}Dialog`} titleId={`${id}Title`} title={title}
-      closeId={`${id}Close`} open={open} returnFocus={trigger.current} onClose={() => change(false)}>
+      closeId={`${id}Close`} open={open} returnFocus={() => trigger.current} fallbackFocus={fallbackFocus} onClose={() => change(false)}>
       <fieldset class="plain-fieldset stack" disabled={disabled}>{children}</fieldset>
       <div class="dialog-return">
         <button type="button" class="button-secondary" onClick={() => change(false)}>返回页面</button>

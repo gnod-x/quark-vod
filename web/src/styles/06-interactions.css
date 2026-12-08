@@ -19,7 +19,9 @@
 
   .dialog-return {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
+    gap: 10px;
     padding-top: 16px;
     border-top: 1px solid var(--line);
   }
@@ -204,7 +206,9 @@
     }
 
     .dialog-return > button {
+      flex: 1 1 140px;
       width: 100%;
+      min-height: 44px;
     }
   }
 }

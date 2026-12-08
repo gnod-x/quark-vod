@@ -73,9 +73,11 @@ export default function ConfigurationPage() {
   const [baseline, setBaseline] = useState('');
   const [runtimeDirty, setRuntimeDirty] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [activeDialog, setActiveDialog] = useState('');
   const [notice, setNotice] = useState<NoticeState>({
       text: '正在读取集成设置…'
     });
+  const [saveNotice, setSaveNotice] = useState<NoticeState>({ text: '' });
   const dirty = Boolean(config) && JSON.stringify(input(draft)) !== baseline;
   useDirty('configuration',
     dirty || runtimeDirty);
@@ -118,6 +120,7 @@ export default function ConfigurationPage() {
       setConfig(data);
       setDraft(next);
       setBaseline(JSON.stringify(input(next)));
+      setSaveNotice({ text: '' });
       setNotice({
           text: `已读取版本 ${data.revision}。修改在保存后的下一次任务启动时生效。`
         });
@@ -156,18 +159,24 @@ export default function ConfigurationPage() {
           ...data
         });
       setBaseline(JSON.stringify(input(draft)));
-      setNotice({
+      const result: NoticeState = {
           text: `集成设置已保存 · 版本 ${data.revision}。未触发任务，也未启用计划。`,
           tone: 'success'
-        });
+        };
+      setNotice(result);
+      setSaveNotice(result);
       notify('集成设置已保存。',
         'success');
     }
     catch (error) {
-      if (!isAbort(error)) setNotice({
+      if (!isAbort(error)) {
+        const result: NoticeState = {
           text: `${errorMessage(error)} 当前输入已保留；版本冲突时请先复制需保留内容，重新读取后人工合并。`,
           tone: 'error'
-        });
+        };
+        setNotice(result);
+        setSaveNotice(result);
+      }
     }
     finally {
       setBusy(false);
@@ -189,7 +198,8 @@ export default function ConfigurationPage() {
   }
   >在网页中完成基础连接、账号凭据与可选影院集成配置。</PageHeading>
   {(dirty || runtimeDirty) && <div class="dirty-banner" role="status">有未保存的配置修改，请在对应分节保存后离开。</div>}
-  <RuntimeSetupSection onDirtyChange={setRuntimeDirty} />
+  <RuntimeSetupSection onDirtyChange={setRuntimeDirty} activeDialog={activeDialog}
+    onActiveDialogChange={setActiveDialog} />
   <div class="stack integration-settings">
   <div class="section-head"><div><h2>订阅与服务入口</h2><p>订阅偏好和播放入口独立于基础连接保存。</p></div></div>
   <LocalNotice id="configurationMessage" value={
@@ -207,8 +217,12 @@ export default function ConfigurationPage() {
     !config
   }
   class="stack">
-  <DialogDisclosure id="integrationSubscriptions" className="section settings-section flat-section" title="订阅与接收范围" disabled={busy}>
-  <div class="settings-intro"><h3>订阅与接收范围</h3><p>推荐来源与允许接收消息的账号。</p></div>
+  <DialogDisclosure id="integrationSubscriptions" className="section settings-section flat-section" title="订阅与接收范围" disabled={busy}
+    open={activeDialog === 'subscriptions'} onOpenChange={value => setActiveDialog(value ? 'subscriptions' : '')}
+    label={<span class="setting-entry"><strong>订阅与接收范围</strong>
+      <small>{draft.rss_url ? 'RSS 已配置' : 'RSS 未配置'} · {lines(draft.douban_feeds).length} 条豆瓣订阅 · {lines(draft.telegram_allowed_chat_ids).length} 个白名单账号</small>
+    </span>}>
+  <p class="muted">推荐来源与允许接收消息的账号。</p>
   <div class="form-grid">
   <label class="field">推荐 RSS 地址<input id="config-rss_url" type="url" value={
     draft.rss_url
@@ -253,11 +267,15 @@ export default function ConfigurationPage() {
   />
   </label>
   </div>
-  <LocalNotice id="integrationSubscriptionsMessage" value={notice} />
+  <LocalNotice id="integrationSubscriptionsMessage" value={saveNotice} />
   <button type="submit" class="button-primary" disabled={!dirty || busy}>保存集成设置</button>
   </DialogDisclosure>
-  <DialogDisclosure id="integrationLinks" className="section settings-section flat-section" title="服务入口" disabled={busy}>
-  <div class="settings-intro"><h3>服务入口</h3><p>为影院、直播与播放器提供明确的跳转入口。</p></div>
+  <DialogDisclosure id="integrationLinks" className="section settings-section flat-section" title="服务入口" disabled={busy}
+    open={activeDialog === 'links'} onOpenChange={value => setActiveDialog(value ? 'links' : '')}
+    label={<span class="setting-entry"><strong>服务入口</strong>
+      <small>已配置 {linkFields.filter(([key]) => draft[key].trim()).length} / {linkFields.length} 个入口</small>
+    </span>}>
+  <p class="muted">为影院、直播与播放器提供明确的跳转入口。</p>
   <div class="form-grid">{
     linkFields.map(([key,
           label]) => <label class="field" key={
@@ -280,7 +298,7 @@ export default function ConfigurationPage() {
       </label>)
   }
   </div>
-  <LocalNotice id="integrationLinksMessage" value={notice} />
+  <LocalNotice id="integrationLinksMessage" value={saveNotice} />
   <button type="submit" class="button-primary" disabled={!dirty || busy}>保存集成设置</button>
   </DialogDisclosure>
   <p id="configurationSecrets" class="muted">{
@@ -295,7 +313,7 @@ export default function ConfigurationPage() {
   </p>
   <div class="toolbar save-bar">
   <button type="submit" class="button button-primary" disabled={
-    !dirty
+    !dirty || busy
   }
   >保存集成设置</button>
   <span class={dirty ? 'dirty-indicator' : 'muted'} role="status">{

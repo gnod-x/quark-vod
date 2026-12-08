@@ -77,6 +77,7 @@ export default function NotificationsPage() {
   const [baseline, setBaseline] = useState('');
   const [busy, setBusy] = useState(false);
   const [invalid, setInvalid] = useState('');
+  const [credentialsOpen, setCredentialsOpen] = useState(false);
   const [notice, setNotice] = useState<NoticeState>({
       text: '正在读取通知配置。'
     });
@@ -143,7 +144,9 @@ export default function NotificationsPage() {
           text: validation.message,
           tone: 'error'
         });
-      fields.current?.querySelector<HTMLElement>(`#${validation.field}`)?.focus();
+      const field = fields.current?.querySelector<HTMLElement>(`#${validation.field}`);
+      if (!field?.closest('#notificationCredentialsDialog')) setCredentialsOpen(false);
+      requestAnimationFrame(() => { if (field?.isConnected) field.focus(); });
       return;
     }
     const telegram: TelegramInput = {
@@ -342,7 +345,8 @@ export default function NotificationsPage() {
   <small id="notificationChatHelp">填写有符号数字 ID；个人通常为正数，群组通常以 -100 开头。</small>
   </label>
   </fieldset>
-  <DialogDisclosure id="notificationCredentials" className="notification-danger" title="移除通知凭据" disabled={busy}>
+  <DialogDisclosure id="notificationCredentials" className="notification-danger" title="移除通知凭据" disabled={busy}
+    open={credentialsOpen} onOpenChange={setCredentialsOpen}>
   <label class="check">
   <input id="notificationClear" type="checkbox" checked={
     draft.clear

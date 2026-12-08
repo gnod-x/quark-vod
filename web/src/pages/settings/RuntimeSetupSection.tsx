@@ -168,7 +168,13 @@ function serialize(draft: RuntimeDraft) {
   };
 }
 
-export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void }) {
+interface RuntimeSetupProps {
+  onDirtyChange?: (dirty: boolean) => void;
+  activeDialog?: string;
+  onActiveDialogChange?: (id: string) => void;
+}
+
+export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledActiveDialog, onActiveDialogChange }: RuntimeSetupProps) {
   const { request } = usePageScope();
   const [data, setData] = useState<RuntimeSettingsResponse | null>(null);
   const [draft, setDraft] = useState<RuntimeDraft>(emptyDraft);
@@ -177,7 +183,12 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
   const [cookie, setCookie] = useState('');
   const [testResult, setTestResult] = useState<TestResult | null>(null);
   const [testOpen, setTestOpen] = useState(false);
+  const [localActiveDialog, setLocalActiveDialog] = useState('');
+  const testOrigin = useRef<HTMLElement | null>(null);
   const [testNotice, setTestNotice] = useState<NoticeState>({ text: '' });
+  const [saveNotice, setSaveNotice] = useState<NoticeState>({ text: '' });
+  const [cookieNotice, setCookieNotice] = useState<NoticeState>({ text: '' });
+  const [oauthNotice, setOauthNotice] = useState<NoticeState>({ text: '' });
   const [notice, setNotice] = useState<NoticeState>({ text: '正在读取基础连接与开箱就绪状态…' });
   const [oauth, setOauth] = useState<OfficialOAuthStatus | null>(null);
   const [oauthBusy, setOauthBusy] = useState(false);
@@ -187,6 +198,21 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
   const oauthSessionIdRef = useRef('');
 
   const dirty = Boolean(data) && JSON.stringify(serialize(draft)) !== baseline;
+  const activeDialog = controlledActiveDialog ?? localActiveDialog;
+  function setActiveDialog(id: string) {
+    if (onActiveDialogChange) onActiveDialogChange(id);
+    else setLocalActiveDialog(id);
+  }
+
+  function feedback(kind: 'save' | 'cookie' | 'oauth', value: NoticeState) {
+    setNotice(value);
+    ({ save: setSaveNotice, cookie: setCookieNotice, oauth: setOauthNotice })[kind](value);
+  }
+
+  const dialogState = (id: string) => ({
+    open: activeDialog === id,
+    onOpenChange: (value: boolean) => { if (value) setTestOpen(false); setActiveDialog(value ? id : ''); },
+  });
 
   useEffect(() => {
     onDirtyChange?.(dirty);
@@ -247,14 +273,14 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
       });
       applyResponse(next);
       setTestResult(null);
-      setNotice({
+      feedback('save', {
         text: `基础连接配置已保存 · 版本 ${next.revision}（新输入密钥已清空并热生效）。`,
         tone: 'success',
       });
       notify('基础连接配置已保存并热生效。', 'success');
     } catch (error) {
       if (!isAbort(error)) {
-        setNotice({
+        feedback('save', {
           text: `${errorMessage(error)}${dirty ? ' 当前输入已保留。' : ''}`,
           tone: 'error',
         });
@@ -264,12 +290,14 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
     }
   }
 
-  async function runTest() {
+  async function runTest(origin: HTMLElement) {
     if (!data || busy) return;
     if (dirty) {
       setNotice({ text: '当前有未保存修改，请先点击“保存基础配置”再测试连接。', tone: 'warning' });
       return;
     }
+    testOrigin.current = origin;
+    setActiveDialog('test');
     setTestOpen(true);
     setTestResult(null);
     setBusy('test');
@@ -311,7 +339,7 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
         body: JSON.stringify({ cookie: raw }),
         sequenceKey: 'runtime-cookie',
       });
-      setNotice({
+      feedback('cookie', {
         text: res.cookie_alive
           ? '夸克 Cookie 已保存并验证有效。'
           : `夸克 Cookie 已保存，但验证未通过（${res.cookie_status || '请核对 Cookie 值'}）。`,
@@ -327,7 +355,7 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
       }
     } catch (error) {
       if (!isAbort(error)) {
-        setNotice({ text: errorMessage(error), tone: 'error' });
+        feedback('cookie', { text: errorMessage(error), tone: 'error' });
       }
     } finally {
       setBusy('');
@@ -348,7 +376,7 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
       setOauthSessionId(started.session_id);
       setOauthAuthorizeUrl(started.authorize_url);
       if (popup) popup.location.href = started.authorize_url;
-      setNotice({ text: '已打开夸克官方授权页。完成授权后返回此页面，系统会自动等待结果。', tone: 'warning' });
+      feedback('oauth', { text: '已打开夸克官方授权页。完成授权后返回此页面，系统会自动等待结果。', tone: 'warning' });
       const deadline = Date.now() + started.expires_in * 1000;
       let firstPoll = true;
       while (Date.now() < deadline) {
@@ -366,16 +394,16 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
           oauthSessionIdRef.current = '';
           setOauthAuthorizeUrl('');
           setOauth({ configured: true, source: 'server' });
-          setNotice({ text: '夸克官方授权已完成。Cookie 仍用于分享读取和转存后核验，两者职责不同。', tone: 'success' });
+          feedback('oauth', { text: '夸克官方授权已完成。Cookie 仍用于分享读取和转存后核验，两者职责不同。', tone: 'success' });
           notify('夸克官方授权已完成。', 'success');
           return;
         }
       }
       setOauthSessionId('');
       oauthSessionIdRef.current = '';
-      setNotice({ text: '授权等待已超时，请重新点击“开始官方授权”。', tone: 'warning' });
+      feedback('oauth', { text: '授权等待已超时，请重新点击“开始官方授权”。', tone: 'warning' });
     } catch (error) {
-      if (!isAbort(error)) setNotice({ text: `官方授权失败：${errorMessage(error)}`, tone: 'error' });
+      if (!isAbort(error)) feedback('oauth', { text: `官方授权失败：${errorMessage(error)}`, tone: 'error' });
     } finally {
       setOauthBusy(false);
       oauthPopup.current = null;
@@ -395,11 +423,11 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
           method: 'POST', body: JSON.stringify({ session_id: sessionId }), sequenceKey: 'official-oauth-cancel',
         });
       } catch (error) {
-        if (!isAbort(error)) setNotice({ text: `取消授权等待失败：${errorMessage(error)}`, tone: 'error' });
+        if (!isAbort(error)) feedback('oauth', { text: `取消授权等待失败：${errorMessage(error)}`, tone: 'error' });
       }
     }
     setOauthBusy(false);
-    setNotice({ text: '已取消本次官方授权等待。', tone: 'warning' });
+    feedback('oauth', { text: '已取消本次官方授权等待。', tone: 'warning' });
   }
 
   useEffect(() => {
@@ -434,9 +462,11 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
 
     <LocalNotice id="runtimeMessage" value={notice} />
 
-    {testNotice.text && <button type="button" class="button-secondary" onClick={() => setTestOpen(true)}>查看最近连接检测</button>}
-    {testOpen && <BusinessDialog id="runtimeTestDialog" titleId="runtimeTestTitle" title="基础连接检测"
-      closeId="runtimeTestClose" returnFocus={document.getElementById('runtimeTest')} onClose={() => setTestOpen(false)}>
+    {testNotice.text && <button id="runtimeTestLastResult" type="button" class="button-secondary"
+      onClick={event => { testOrigin.current = event.currentTarget; setActiveDialog('test'); setTestOpen(true); }}>查看最近连接检测</button>}
+    {testOpen && activeDialog === 'test' && <BusinessDialog id="runtimeTestDialog" titleId="runtimeTestTitle" title="基础连接检测"
+      closeId="runtimeTestClose" returnFocus={testOrigin.current}
+      fallbackFocus={() => document.getElementById('runtimeTestLastResult')} onClose={() => { setTestOpen(false); setActiveDialog(''); }}>
     <LocalNotice id="runtimeTestMessage" value={testNotice} />
     {testResult && <div id="runtimeTestResult" class="notice">
       <strong>最近连接检测结果：</strong>
@@ -449,17 +479,12 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
     <p class="muted">关闭只收起检测窗口，检查仍会继续。可在本页再次查看结果。</p>
     </BusinessDialog>}
 
-    <form id="runtimeConfigForm" onInvalidCapture={event => {
-      const target = event.target;
-      if (target instanceof HTMLElement) {
-        const disclosure = target.closest('details');
-        if (disclosure) disclosure.open = true;
-      }
-    }} onSubmit={(event) => void save(event)} aria-busy={Boolean(busy)} class="stack">
+    <form id="runtimeConfigForm" onSubmit={(event) => void save(event)} aria-busy={Boolean(busy)} class="stack">
       <fieldset id="runtimeFields" disabled={!data} class="stack">
         <DialogDisclosure id="runtimeOpenList" className="section settings-section" title="OpenList 连接" disabled={Boolean(busy)}
+          {...dialogState('openlist')}
           label={<span class="setting-entry"><strong>OpenList 连接</strong><small>{draft.openlist_api || '填写服务地址与管理员账号'}</small></span>}>
-        <div class="settings-intro"><h3>OpenList 连接</h3><p>连接服务地址、播放器地址和管理员账号。</p></div>
+        <p class="muted">连接服务地址、播放器地址和管理员账号。</p>
         <div class="form-grid">
           <label class="field">OpenList 服务地址（OPENLIST_API）
             <input id="rt-openlist_api" type="url" required placeholder="http://openlist:5244 或 http://127.0.0.1:5244"
@@ -487,12 +512,13 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
             </label>
           </div>
         </div>
-        <LocalNotice id="runtimeOpenListMessage" value={notice} />
+        <LocalNotice id="runtimeOpenListMessage" value={saveNotice} />
         <button type="submit" class="button-primary" disabled={!dirty || Boolean(busy)}>保存基础配置</button>
         </DialogDisclosure>
         <DialogDisclosure id="runtimeMounts" className="section settings-section" title="网盘挂载与播放" disabled={Boolean(busy)}
+          {...dialogState('mounts')}
           label={<span class="setting-entry"><strong>网盘挂载与播放</strong><small>{draft.quark_mount || '填写写入与播放路径'}</small></span>}>
-        <div class="settings-intro"><h3>网盘挂载与播放</h3><p>区分写入路径与播放路径，供不同终端访问。</p></div>
+        <p class="muted">区分写入路径与播放路径，供不同终端访问。</p>
         <div class="form-grid">
           <label class="field">夸克写入挂载路径（QUARK_MOUNT）
             <input id="rt-quark_mount" required value={draft.quark_mount}
@@ -517,10 +543,13 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
           </label>
         </div>
 
-        <LocalNotice id="runtimeMountsMessage" value={notice} />
+        <LocalNotice id="runtimeMountsMessage" value={saveNotice} />
         <button type="submit" class="button-primary" disabled={!dirty || Boolean(busy)}>保存基础配置</button>
         </DialogDisclosure>
-        <DialogDisclosure id="runtimeCinema" className="section runtime-optional" title="可选影院与刮削 · TMDB / Jellyfin" disabled={Boolean(busy)}>
+        <DialogDisclosure id="runtimeCinema" className="section runtime-optional" title="可选影院与刮削 · TMDB / Jellyfin" disabled={Boolean(busy)}
+          {...dialogState('cinema')} label={<span class="setting-entry"><strong>可选影院与刮削 · TMDB / Jellyfin</strong>
+            <small>TMDB {s?.tmdb_key_configured ? '已配置' : '未配置'} · Jellyfin {draft.jellyfin_enabled ? '已启用' : '未启用'}</small>
+          </span>}>
         <p class="muted">配置元数据来源与媒体库接入，未启用时可保持留空。</p>
         <div class="form-grid">
           <div class="field">
@@ -564,10 +593,13 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
           </div>
         </div>
 
-        <LocalNotice id="runtimeCinemaMessage" value={notice} />
+        <LocalNotice id="runtimeCinemaMessage" value={saveNotice} />
         <button type="submit" class="button-primary" disabled={!dirty || Boolean(busy)}>保存基础配置</button>
         </DialogDisclosure>
-        <DialogDisclosure id="runtimeAi" className="section runtime-optional" title="AI 智能搜片与文件名识别" disabled={Boolean(busy)}>
+        <DialogDisclosure id="runtimeAi" className="section runtime-optional" title="AI 智能搜片与文件名识别" disabled={Boolean(busy)}
+          {...dialogState('ai')} label={<span class="setting-entry"><strong>AI 智能搜片与文件名识别</strong>
+            <small>{draft.ai_enabled ? `已启用 · ${draft.ai_model || '待填写模型'}` : '未启用 · 使用拼音与规则模式'}</small>
+          </span>}>
         <p class="muted">选填模型接口与凭据；任务中心的 AI 计划独立控制。</p>
         <div class="form-grid">
           <div class="field field-wide">
@@ -600,18 +632,19 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
           </div>
         </div>
 
-        <LocalNotice id="runtimeAiMessage" value={notice} />
+        <LocalNotice id="runtimeAiMessage" value={saveNotice} />
         <button type="submit" class="button-primary" disabled={!dirty || Boolean(busy)}>保存基础配置</button>
         </DialogDisclosure>
         <div class="toolbar save-bar">
           <button id="runtimeSave" type="submit" class="button button-primary" disabled={!dirty || Boolean(busy)}>保存基础配置</button>
-          <button id="runtimeTest" type="button" disabled={Boolean(busy) || !data} onClick={() => void runTest()}>测试连接</button>
+          <button id="runtimeTest" type="button" disabled={Boolean(busy) || !data} onClick={event => void runTest(event.currentTarget)}>测试连接</button>
           <span class={dirty ? 'dirty-indicator' : 'muted'} role="status">{dirty ? '基础配置有未保存修改。' : '基础配置已同步。'}</span>
         </div>
       </fieldset>
     </form>
 
     <DialogDisclosure id="runtimeCookie" title="夸克账号 Cookie" className="section settings-disclosure"
+      {...dialogState('cookie')}
       disabled={Boolean(busy)} label={`夸克账号 Cookie · ${s?.quark_cookie_configured ? '已配置' : '待配置'}`}>
     <form id="runtimeCookieForm" onSubmit={(event) => void saveCookie(event)} class="stack runtime-cookie">
       <label class="field">粘贴夸克 Cookie 请求头
@@ -622,11 +655,14 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
       <div class="toolbar">
         <button id="runtimeSaveCookie" type="submit" class="button-secondary" disabled={Boolean(busy) || !cookie.trim()}>保存并验证 Cookie</button>
       </div>
-      <LocalNotice id="runtimeCookieMessage" value={notice} />
+      <LocalNotice id="runtimeCookieMessage" value={cookieNotice} />
     </form>
     </DialogDisclosure>
 
-    <DialogDisclosure id="quarkOfficialOAuth" title="夸克官方 Skill 授权（OAuth）" className="section settings-disclosure">
+    <DialogDisclosure id="quarkOfficialOAuth" title="夸克官方 Skill 授权（OAuth）" className="section settings-disclosure"
+      {...dialogState('oauth')} label={<span class="setting-entry"><strong>夸克官方 Skill 授权（OAuth）</strong>
+        <small>{oauthBusy ? '等待官方授权完成' : oauth?.configured ? '授权状态正常' : '需要时可发起官方授权'}</small>
+      </span>}>
       <p class="muted">用于官方开放接口写入和转存。授权令牌仅保存在服务端私密配置中，不会进入浏览器存储；现有 Cookie 不会被替换。</p>
       <div class="toolbar">
         <span class={'chip ' + (oauth?.configured ? 'complete' : 'unconfigured')}>{oauth?.configured ? `已授权（${oauth.source === 'environment' ? '环境变量' : '服务端保存'}）` : '尚未授权'}</span>
@@ -636,7 +672,7 @@ export function RuntimeSetupSection({ onDirtyChange }: { onDirtyChange?: (dirty:
         {oauthBusy && <button id="quarkOfficialOAuthCancel" type="button" onClick={() => void cancelOfficialOAuth()}>取消等待</button>}
       </div>
       {oauthBusy && oauthAuthorizeUrl && <p class="muted">如果授权页未自动打开，请<a href={oauthAuthorizeUrl} target="_blank" rel="noopener noreferrer">手动打开夸克官方授权页</a>。</p>}
-      <LocalNotice id="quarkOfficialOAuthMessage" value={notice} />
+      <LocalNotice id="quarkOfficialOAuthMessage" value={oauthNotice} />
       <small class="muted">请在夸克官方页面完成登录和授权；本页面不会显示授权码或 Token。完成后再按需测试转存。</small>
       {oauthBusy && <p class="muted">关闭保留授权等待；需要停止时请点击“取消等待”。</p>}
     </DialogDisclosure>

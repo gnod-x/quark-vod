@@ -92,7 +92,9 @@ if (!await confirmDialog({ title: '请求安全取消此任务？', body: '已�
     {message && <InlineNotice message={message} tone={run ? 'error' : undefined} />}
 <div class="toolbar"><button type="button" class="button-secondary" data-action="refresh" disabled={busy} onClick={() => void poll(true)}>刷新详情</button>{
       data?.cancellable && run && activeRun(run) && !data.cancel_requested && !run.cancel_requested && <button type="button" class="button-danger" data-action="cancel" disabled={busy} onClick={() => void cancel()}>请求安全取消</button>}</div>
-    <button type="button" class="button-secondary" data-action="close" onClick={() => void navigate('#automation')}>关闭详情</button>
+    <div class="dialog-return">
+      <button type="button" class="button-secondary" data-action="close" onClick={() => void navigate('#automation')}>关闭详情</button>
+    </div>
     </section>
   </BusinessDialog>;
 }

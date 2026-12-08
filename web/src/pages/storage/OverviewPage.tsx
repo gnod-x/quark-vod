@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { usePageScope } from '../../core/hooks';
 import { navigate } from '../../state/router';
 import { notify } from '../../state/feedback';
@@ -113,6 +113,7 @@ export default function OverviewPage() {
   const [busy, setBusy] = useState(false);
   const [quotaBusy, setQuotaBusy] = useState(false);
   const [quotaOpen, setQuotaOpen] = useState(false);
+  const quotaOrigin = useRef<HTMLElement | null>(null);
   const [notice, setNotice] = useState<NoticeState>({
       text: ''
     });
@@ -141,7 +142,9 @@ export default function OverviewPage() {
       setBusy(false);
     }
   }
-  async function loadQuota() {
+  async function loadQuota(origin?: HTMLElement) {
+    if (quotaBusy) return;
+    if (origin) quotaOrigin.current = origin;
     setQuotaOpen(true);
     setQuotaBusy(true);
     setQuotaNotice({ text: '正在读取网盘空间…' });
@@ -276,20 +279,22 @@ export default function OverviewPage() {
     quotaBusy
   }
   onClick={
-    () => void loadQuota()
+    event => void loadQuota(event.currentTarget)
   }
   >{
     quotaBusy ? '正在统计…' : '统计网盘空间'
   }
   </button>
   </div>
-  {quotaNotice.text && <button id="quotaLastResult" type="button" class="button-secondary" onClick={() => setQuotaOpen(true)}>
+  {quotaNotice.text && <button id="quotaLastResult" type="button" class="button-secondary"
+    onClick={event => { quotaOrigin.current = event.currentTarget; setQuotaOpen(true); }}>
     {quotaBusy ? '查看统计进度' : '查看最近空间统计'}
   </button>}
   {quota && <p class="muted">上次统计：{number(used)} / {number(total)} GiB · 使用率 {number(percent)}%</p>}
   <p class="muted">点击统计，在详情中查看当前占用、清理阈值与目录分布。</p>
   {quotaOpen && <BusinessDialog id="quotaDialog" titleId="quotaDialogTitle" title="网盘空间统计"
-    closeId="quotaDialogClose" returnFocus={document.getElementById('quota')} onClose={() => setQuotaOpen(false)}>
+    closeId="quotaDialogClose" returnFocus={quotaOrigin.current}
+    fallbackFocus={() => document.getElementById('quotaLastResult')} onClose={() => setQuotaOpen(false)}>
   <LocalNotice id="quotaMessage" value={
     quotaNotice
   }
@@ -395,7 +400,10 @@ export default function OverviewPage() {
     />
     </div>
   }
-  <button type="button" class="button-secondary" disabled={quotaBusy} onClick={() => void loadQuota()}>重新统计空间</button>
+  <div class="dialog-return">
+    <button type="button" class="button-secondary" disabled={quotaBusy} onClick={() => void loadQuota()}>重新统计空间</button>
+    <button type="button" class="button-secondary" onClick={() => setQuotaOpen(false)}>返回页面</button>
+  </div>
   </BusinessDialog>}
   </section>
   <section class="section overview-audit">

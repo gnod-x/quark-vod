@@ -259,6 +259,11 @@ export default function SourcesPage() {
     });
   const [busy, setBusy] = useState('');
   const [editing, setEditing] = useState('');
+  const editingRef = useRef('');
+  function changeEditing(key: string) {
+    editingRef.current = key;
+    setEditing(key);
+  }
   const [keywords, setKeywords] = useState<Record<string,
   string>>({
     });
@@ -350,6 +355,7 @@ export default function SourcesPage() {
     setStatus(nextStatus);
     setResults({
       });
+    return next;
   }
   async function run(key: string,
     action: () => Promise<void>) {
@@ -371,8 +377,10 @@ export default function SourcesPage() {
   async function save(event: Event) {
     event.preventDefault();
     if (!config) return;
-    const editorIndex = nodes.findIndex(node => node.key === editing);
-    let saved = false;
+    const editorKey = editingRef.current;
+    const editorIndex = nodes.findIndex(node => node.key === editorKey);
+    const editorId = nodes[editorIndex]?.id;
+    let returnIndex = -1;
     if (!nodes.length && !await confirmDialog({
           title: '关闭全部搜索源？',
           body: '保存空配置后，新搜源请求将没有可用节点；已存媒体和正在执行的请求快照不受影响。',
@@ -400,18 +408,21 @@ export default function SourcesPage() {
               }),
             sequenceKey: 'source-save'
           });
-        await load();
-        setEditing('');
+        const next = await load();
+        if (editorKey && editingRef.current === editorKey) {
+          const byId = next.findIndex(node => node.id === editorId);
+          returnIndex = byId >= 0 ? byId : Math.min(editorIndex, next.length - 1);
+          changeEditing('');
+        }
         setNotice({
             text: '搜索配置已保存，新请求使用新快照。',
             tone: 'success'
           });
         notify('搜索配置已保存。',
           'success');
-        saved = true;
       });
-    if (saved && editorIndex >= 0) requestAnimationFrame(() => {
-      document.getElementById(`sourceEditor-${editorIndex}Trigger`)?.focus({ preventScroll: true });
+    if (returnIndex >= 0) requestAnimationFrame(() => {
+      document.getElementById(`sourceEditor-${returnIndex}Trigger`)?.focus({ preventScroll: true });
     });
   }
   async function reload() {
@@ -493,7 +504,7 @@ export default function SourcesPage() {
   }
   function add() {
     const key = `new-${++newSequence.current}`;
-    setEditing(key);
+    changeEditing(key);
     setNodes(current => [...current,
         {
           key,
@@ -581,7 +592,7 @@ export default function SourcesPage() {
   }
   class="stack">
   <fieldset class="plain-fieldset stack">
-  <div id="sourceList" class="stack">{
+  <div id="sourceList" class="stack" tabIndex={-1}>{
     !nodes.length && <p class="empty-state">没有配置搜索节点。新增可信搜索源后保存；空配置会关闭搜索。</p>
   }
   {
@@ -592,7 +603,8 @@ export default function SourcesPage() {
         : ({ pansou: 'PanSou', spider: 'Spider', html: 'HTML', tg_web: 'TG', json: 'JSON', fongmi: 'FongMi' } as Record<string, string>)[node.provider] || node.provider;
       return <DialogDisclosure id={`sourceEditor-${index}`} className="source" key={node.key}
         title={`${node.name || node.id || '新节点'} · 编辑与测速`} disabled={Boolean(busy) || !config}
-        open={editing === node.key} onOpenChange={value => setEditing(value ? node.key : '')} label={<>
+        open={editing === node.key} onOpenChange={value => changeEditing(value ? node.key : '')}
+        fallbackFocus={() => document.getElementById('sourceList')} label={<>
           <span class="source-summary-main"><strong>{node.name || node.id || '新节点'}</strong>
             <span class="source-summary-tags"><span class="chip provider-badge" data-provider={provider}>{provider}</span>
               <span title={node.enabled ? '已启用' : '已关闭'} class={'chip source-enabled ' + (node.enabled ? 'complete' : 'disabled')}>{node.enabled ? '已启用' : '已关闭'}</span>
@@ -604,10 +616,9 @@ export default function SourcesPage() {
           </span>
           <span class="source-edit-label">编辑</span>
         </>}>
-      <fieldset disabled={Boolean(busy) || !config} class="plain-fieldset stack">
       <div class="source-body stack">
       <div class="form-grid">
-      <label class="field">唯一标识<input required pattern="[A-Za-z][A-Za-z0-9_.-]{0,63}" value={
+      <label class="field">唯一标识<input required pattern={'[A-Za-z][A-Za-z0-9_.\\-]{0,63}'} value={
         node.id
       }
       onInput={
@@ -775,7 +786,15 @@ export default function SourcesPage() {
       }
       >单节点测速</button>
       <button type="button" class="button button-danger" onClick={
-        () => { setEditing(''); setNodes(current => current.filter(item => item.key !== node.key)); }
+        () => {
+          changeEditing('');
+          setNodes(current => current.filter(item => item.key !== node.key));
+          const nextIndex = Math.min(index, nodes.length - 2);
+          requestAnimationFrame(() => {
+            const id = nextIndex >= 0 ? `sourceEditor-${nextIndex}Trigger` : 'addNode';
+            document.getElementById(id)?.focus({ preventScroll: true });
+          });
+        }
       }
       >移除此节点</button>
       </div>{
@@ -793,7 +812,6 @@ export default function SourcesPage() {
         <span class="muted">保存全部节点修改。关闭保留本页输入。</span>
       </div>
       </div>
-      </fieldset>
       </DialogDisclosure>; })
   }
   </div>

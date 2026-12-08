@@ -348,6 +348,18 @@ describe('通知与设置版本保护',
         expect(bodies[0].telegram.bot_token).toBe(newToken);
         expect(document.body.textContent).not.toContain(newToken);
       });
+    it('清除凭据与通知开关联动失败时关闭凭据弹窗并聚焦页面开关', async () => {
+      request.mockResolvedValue(notification);
+      render(<NotificationsPage />);
+      await screen.findByDisplayValue('-10012');
+      fireEvent.click(document.querySelector('#notificationCredentialsTrigger')!);
+      fireEvent.click(document.querySelector('#notificationClear')!);
+      fireEvent.click(document.querySelector('#notificationCredentialsDialog button[type="submit"]')!);
+      await waitFor(() => expect(document.activeElement?.id).toBe('notificationEnabled'));
+      expect(document.querySelector('#notificationCredentialsDialog')?.hasAttribute('open')).toBe(false);
+      expect(document.querySelector('#notificationMessage')?.textContent).toContain('关闭 Telegram');
+      expect(request.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false);
+    });
     it('搜索源保存提交服务端revision，冲突保留节点编辑',
       async () => {
         request.mockImplementation(async (path: string,

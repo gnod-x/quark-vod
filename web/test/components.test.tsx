@@ -8,6 +8,7 @@ import { ReportViewer } from '../src/components/ReportViewer';
 import { ResponsiveTable } from '../src/components/ResponsiveTable';
 import { notify, notices, clearNotifications } from '../src/state/feedback';
 import { connectSession, disconnect } from '../src/state/session';
+import { BusinessDialog } from '../src/components/BusinessDialog';
 
 afterEach(() => { cancelDialogs(); clearNotifications(); vi.useRealTimers(); });
 describe('shared native components', () => {
@@ -48,6 +49,19 @@ describe('shared native components', () => {
 
 
 describe('dialog and feedback lifecycle', () => {
+  it('closes on an intentional backdrop press but ignores a drag from dialog content', () => {
+    const onClose = vi.fn();
+    const { container } = render(<BusinessDialog id="business" titleId="businessTitle"
+      title="合成详情" closeId="businessClose" onClose={onClose}><p id="businessText">可选择的详情文字</p></BusinessDialog>);
+    const dialog = container.querySelector<HTMLDialogElement>('#business')!;
+    const content = container.querySelector('#businessText')!;
+    content.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    fireEvent.click(dialog);
+    expect(onClose).not.toHaveBeenCalled();
+    dialog.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    fireEvent.click(dialog);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
   it('deduplicates repeated notices, expires them, and clears every pending timer', () => {
     vi.useFakeTimers();
     notify('设置已保存', 'success'); notify('设置已保存', 'success');

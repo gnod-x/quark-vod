@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import { usePageScope } from '../../core/hooks';
 import { confirmDialog } from '../../state/dialog';
 import { notify } from '../../state/feedback';
@@ -46,9 +46,12 @@ export default function ToolsPage() {
   const [busy, setBusy] = useState('');
   const [dialog, setDialog] = useState<'report' | 'search' | null>(null);
   const [reportTitle, setReportTitle] = useState('诊断报告');
+  const reportOrigin = useRef<HTMLElement | null>(null);
+  const searchOrigin = useRef<HTMLElement | null>(null);
   const [reportNotice, setReportNotice] = useState<NoticeState>({ text: '' });
   const [searchStarted, setSearchStarted] = useState(false);
   const [cookie, setCookie] = useState('');
+  const [cookieNotice, setCookieNotice] = useState<NoticeState>({ text: '' });
   const [title, setTitle] = useState('');
   const [cat, setCat] = useState('');
   const [season, setSeason] = useState('0');
@@ -78,6 +81,7 @@ export default function ToolsPage() {
     catch (error) {
       if (!isAbort(error)) {
         if (key === 'probe' || key === 'heal') setReportNotice({ text: errorMessage(error), tone: 'error' });
+        if (key === 'cookie') setCookieNotice({ text: errorMessage(error), tone: 'error' });
         setNotice({
           text: errorMessage(error),
           tone: 'error'
@@ -88,7 +92,8 @@ export default function ToolsPage() {
       setBusy('');
     }
   }
-  async function probe() {
+  async function probe(origin: HTMLElement) {
+    reportOrigin.current = origin;
     if (!await confirmDialog({
           title: '验证网盘连接与写权限？',
           body: '将检查当前夸克账号、读取与转存能力，可能创建后删除一个独立测试文件；测试不操作现有媒体文件。',
@@ -121,7 +126,8 @@ export default function ToolsPage() {
           'success');
       });
   }
-  async function heal() {
+  async function heal(origin: HTMLElement) {
+    reportOrigin.current = origin;
     if (!await confirmDialog({
           title: '执行全库自愈巡检？',
           body: '将核查已上架 STRM 和保存状态；只有维护开关开启、保护信息可确认且无人播放时，才修复允许的失效入口。未知状态会停止修改。',
@@ -153,6 +159,7 @@ export default function ToolsPage() {
   }
   async function saveCookie(event: Event) {
     event.preventDefault();
+    if (busy) return;
     const value = cookie;
     setCookie('');
     await action('cookie',
@@ -165,15 +172,19 @@ export default function ToolsPage() {
               }),
             sequenceKey: 'cookie'
           });
-        setNotice({
+        const cookieValue: NoticeState = {
             text: data.cookie_alive ? '账号凭据已更新并验证。' : '凭据已更新，但验证未通过，请检查服务端诊断。',
             tone: data.cookie_alive ? 'success' : 'error'
-          });
+          };
+        setCookieNotice(cookieValue);
+        setNotice(cookieValue);
       });
   }
   async function search(event: Event) {
     event.preventDefault();
     if (busy) return;
+    searchOrigin.current = event instanceof SubmitEvent && event.submitter instanceof HTMLElement
+      ? event.submitter : document.querySelector('#searchForm button');
     setDialog('search');
     setSearchStarted(true);
     setResult(null);
@@ -222,7 +233,7 @@ export default function ToolsPage() {
     Boolean(busy)
   }
   onClick={
-    () => void probe()
+    event => void probe(event.currentTarget)
   }
   >验证连接与写权限</button>
   </div><div class="diagnostic-action"><h3>自愈巡检</h3>
@@ -231,17 +242,16 @@ export default function ToolsPage() {
     Boolean(busy)
   }
   onClick={
-    () => void heal()
+    event => void heal(event.currentTarget)
   }
   >执行自愈检查</button>
   </div></div>
   <DialogDisclosure id="cookieEditor" title="更新夸克 Cookie">
-  <LocalNotice id="cookieEditorMessage" value={notice} />
+  <LocalNotice id="cookieEditorMessage" value={cookieNotice} />
   <form id="cookieForm" class="stack" onSubmit={
     saveCookie
   }
   >
-  <h3>更新夸克 Cookie</h3>
   <label class="field">新的 Cookie<textarea id="cookie" required rows={
     5
   }
@@ -264,7 +274,8 @@ export default function ToolsPage() {
   </form>
   </DialogDisclosure>
   </div>{
-    reportNotice.text && <button type="button" class="button-secondary" onClick={() => setDialog('report')}>查看最近诊断报告</button>
+    reportNotice.text && <button id="diagnosticLastResult" type="button" class="button-secondary"
+      onClick={event => { reportOrigin.current = event.currentTarget; setDialog('report'); }}>查看最近诊断报告</button>
   }
   </section>
   <section class="section diagnostic-search">
@@ -311,11 +322,13 @@ export default function ToolsPage() {
   }
   >搜索并查看证据</button>
   </form>
-  {searchStarted && <button id="searchLastResult" type="button" class="button-secondary" onClick={() => setDialog('search')}>
+  {searchStarted && <button id="searchLastResult" type="button" class="button-secondary"
+    onClick={event => { searchOrigin.current = event.currentTarget; setDialog('search'); }}>
     查看最近搜索证据{result ? ` · ${number(result.total_candidates, 0)} 个候选` : ''}
   </button>}
   {dialog === 'search' && <BusinessDialog id="searchEvidenceDialog" titleId="searchEvidenceTitle"
-    title="搜索与五维评分证据" closeId="searchEvidenceClose" onClose={() => setDialog(null)}>
+    title="搜索与五维评分证据" closeId="searchEvidenceClose" onClose={() => setDialog(null)}
+    returnFocus={searchOrigin.current} fallbackFocus={() => document.getElementById('searchLastResult')}>
   <LocalNotice id="searchState" value={
     searchNotice
   }
@@ -411,7 +424,8 @@ export default function ToolsPage() {
   </BusinessDialog>}
   </section>
   {dialog === 'report' && <BusinessDialog id="diagnosticReportDialog" titleId="diagnosticReportTitle"
-    title={reportTitle} closeId="diagnosticReportClose" onClose={() => setDialog(null)}>
+    title={reportTitle} closeId="diagnosticReportClose" onClose={() => setDialog(null)}
+    returnFocus={reportOrigin.current} fallbackFocus={() => document.getElementById('diagnosticLastResult')}>
     <LocalNotice id="diagnosticReportMessage" value={reportNotice} />
     {report !== null && <ReportViewer value={report} />}
     <p class="muted">关闭只收起报告，正在执行的检查仍会继续。返回页面后可再次查看结果。</p>

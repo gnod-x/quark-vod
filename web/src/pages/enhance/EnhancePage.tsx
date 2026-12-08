@@ -96,11 +96,11 @@ export default function EnhancePage() {
           {!busy && !shown.length && <p class="empty-state">没有匹配能力。请调整范围、分类或关键词。</p>}
         </div>
       </section>
-      {feature && <BusinessDialog id="featureDialog" titleId="featureDialogTitle" title={feature.title}
+      {feature && <BusinessDialog id="featureDialog" titleId="selectedFeatureTitle" title={feature.title}
         closeId="featureDialogClose" returnFocus={dialogOrigin.current} open={featureOpen}
         onClose={() => setFeatureOpen(false)}>
       <section id="operationPanel" class="feature-detail">
-{feature && <><div class="section-head"><h2 id="selectedFeatureTitle">{feature.title}</h2><span id="selectedFeatureStatus" class={'chip ' + feature.status}>{featureStates[feature.status] || '状态待确认'}</span></div><p id="selectedFeatureSummary">{
+{feature && <><div class="section-head"><span id="selectedFeatureStatus" class={'chip ' + feature.status}>{featureStates[feature.status] || '状态待确认'}</span></div><p id="selectedFeatureSummary">{
           feature.reason || feature.description || '实际修改以本次只读预检结果为准。'}</p>
 <div id="selectedFeatureVerification"><ObiStrip items={[{ label: '代码支持', value: fact(feature.available, '已支持', '不支持') }, { label: '依赖配置', value: fact(feature.configured, '已配置', '待配置') }, { label: '当前开启', value: fact(feature.enabled, '已开启',
             '已关闭') }, { label: '最近验证', value: feature.last_verified || '尚无端到端验证记录' }]} /></div>

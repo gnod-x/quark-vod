@@ -26,6 +26,8 @@ export default function AutomationPage({ runId }: { runId?: string }) {
   const [message, setMessage] = useState('正在读取任务与模型配置…');
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(true);
+  const [activeDialog, setActiveDialog] = useState('');
+  const [saveNotice, setSaveNotice] = useState({ message: '', failed: false });
   const active = useRef(true);
   const latestRuns = useRef<Run[]>([]);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>();
@@ -76,20 +78,36 @@ export default function AutomationPage({ runId }: { runId?: string }) {
     event.currentTarget.setCustomValidity(validSchedules(schedules.map(value => value.trim()).filter(Boolean)) ? '' : '请填写有效五段 cron；支持数字、*、范围、逗号和步长。');
     updateJob(id, { schedules });
   }
+  function revealSettingsField(field: HTMLElement) {
+    setOpen(true);
+    if (settingsDisclosure.current) settingsDisclosure.current.open = true;
+    setActiveDialog(field.closest('.dialog-disclosure')?.id || '');
+  }
+  const dialogState = (id: string) => ({
+    open: activeDialog === id,
+    onOpenChange: (value: boolean) => setActiveDialog(value ? id : ''),
+  });
   async function save() {
     if (!draft || busy) return;
     const invalidJob = jobs.find(job => job.id !== 'auto_sync' && draft.tasks[job.id] && !validSchedules(draft.tasks[job.id].schedules.map(value => value.trim()).filter(Boolean)));
-if (invalidJob) { setOpen(true); if (settingsDisclosure.current) settingsDisclosure.current.open = true; const input = form.current?.querySelector<HTMLTextAreaElement>(`[data-job="${invalidJob.id}"] [data-field="schedules"]`);
-      if (input?.closest('details')) input.closest('details')!.open = true;
-      input?.setCustomValidity('请填写有效五段 cron（分 时 日 月 星期）。'); input?.focus(); input?.reportValidity(); setMessage('请修正 ' + invalidJob.label + ' 的时间表，输入已保留。'); setFailed(true); return; }
+    if (invalidJob) {
+      const input = form.current?.querySelector<HTMLTextAreaElement>(`[data-job="${invalidJob.id}"] [data-field="schedules"]`);
+      input?.setCustomValidity('请填写有效五段 cron（分 时 日 月 星期）。');
+      revealInvalidField(form.current, revealSettingsField);
+      const text = '请修正 ' + invalidJob.label + ' 的时间表，输入已保留。';
+      setMessage(text); setFailed(true); setSaveNotice({ message: text, failed: true });
+      return;
+    }
     setBusy(true); setFailed(false);
     const tasks = Object.fromEntries(Object.entries(draft.tasks).map(([id, task]) => [id, { ...task, enabled: id === 'auto_sync' ? false : task.enabled, schedules: task.schedules.map(value => value.trim()).filter(Boolean) }]));
     try {
 const result = await request<AutomationSettings>('/api/admin/automation', { method: 'PUT', sequenceKey: 'settings-save', body: JSON.stringify({ revision: draft.revision, enabled: draft.enabled, timezone: draft.timezone.trim(), ai: { ...draft.ai,
         base_url: draft.ai.base_url.trim(), primary_model: draft.ai.primary_model.trim(), fallback_models: draft.ai.fallback_models.map(value => value.trim()).filter(Boolean) }, tasks }) });
       if (!active.current) return;
-      setDraft(result); setBaseline(JSON.stringify(result)); setMessage('任务与模型配置已保存 · 版本 ' + result.revision + '。'); notify('任务与模型配置已保存。', 'success');
-    } catch (error) { const text = taskError(error); if (text && active.current) { setMessage(text + ' 当前输入已保留；版本冲突请重新读取后人工合并。'); setFailed(true); } }
+      setDraft(result); setBaseline(JSON.stringify(result)); setMessage('任务与模型配置已保存 · 版本 ' + result.revision + '。');
+      setSaveNotice({ message: '任务与模型配置已保存 · 版本 ' + result.revision + '。', failed: false }); notify('任务与模型配置已保存。', 'success');
+    } catch (error) { const text = taskError(error); if (text && active.current) { const message = text + ' 当前输入已保留；版本冲突请重新读取后人工合并。';
+      setMessage(message); setFailed(true); setSaveNotice({ message, failed: true }); } }
     finally { if (active.current) setBusy(false); }
   }
   async function runJob(job: Job, dry: boolean) {
@@ -137,21 +155,12 @@ if (!dry && !await confirmDialog({ title: '单次运行“' + job.label + '”�
       open={open} onToggle={event => setOpen(event.currentTarget.open)}>
       <summary>计划与 AI 模型设置{dirty ? ' · 有未保存修改' : ''}</summary>
       <p class="muted">保存后在下次任务启动时生效。人工单次运行保持原有计划开关。</p>
-      <form id="automationForm" ref={form} noValidate onInvalidCapture={event => {
-        let parent = event.target instanceof HTMLElement ? event.target.parentElement : null;
-        while (parent && parent !== form.current) {
-          if (parent instanceof HTMLDetailsElement) parent.open = true;
-          parent = parent.parentElement;
-        }
-      }} onSubmit={event => {
+      <form id="automationForm" ref={form} noValidate onSubmit={event => {
         event.preventDefault();
-        if (revealInvalidField(form.current)) { setOpen(true); return; }
-        if (!form.current?.checkValidity()) {
-          setOpen(true);
-          const invalid = form.current?.querySelector<HTMLElement>(':invalid:not(fieldset)');
-          const disclosure = invalid?.closest('details');
-          if (disclosure) disclosure.open = true;
-          form.current?.reportValidity(); return;
+        if (revealInvalidField(form.current, revealSettingsField)) {
+          const message = '请修正设置中的无效字段，输入已保留。';
+          setMessage(message); setFailed(true); setSaveNotice({ message, failed: true });
+          return;
         }
         void save();
       }}>
@@ -188,7 +197,7 @@ if (!dry && !await confirmDialog({ title: '单次运行“' + job.label + '”�
                     <button type="button" class="button-ghost" data-run="true" disabled={busy || dirty}
                       onClick={() => void runJob(job, true)}>预演检查</button>
                   <DialogDisclosure id={`jobEditor-${job.id}`} title={`${job.label} · 计划与运行预算`}
-                    className="job-edit" label="编辑" disabled={busy}>
+                    className="job-edit" label="编辑" disabled={busy} {...dialogState(`jobEditor-${job.id}`)}>
                     <p class="muted job-description">{job.description}</p>
                     <label class="check"><input type="checkbox" data-field="enabled" checked={settings.enabled}
                       onChange={event => updateJob(job.id, { enabled: event.currentTarget.checked })} />允许按计划自动运行</label>
@@ -200,7 +209,7 @@ if (!dry && !await confirmDialog({ title: '单次运行“' + job.label + '”�
                         data-field="timeout" value={settings.timeout_seconds}
                         onInput={event => updateJob(job.id, { timeout_seconds: Number(event.currentTarget.value) })} /></label>
                     </div>
-                    <InlineNotice message={message} tone={failed ? 'error' : undefined} />
+                    <InlineNotice message={saveNotice.message} tone={saveNotice.failed ? 'error' : undefined} />
                     <div class="toolbar save-bar">
                       <button type="submit" class="button-primary" disabled={busy || !dirty}>保存任务与模型设置</button>
                       <span class="muted">关闭保留本页输入；保存后在下次运行时生效。</span>
@@ -211,7 +220,8 @@ if (!dry && !await confirmDialog({ title: '单次运行“' + job.label + '”�
               </article>;
             })}
           </div>
-          <DialogDisclosure id="automationAiDisclosure" title="AI 模型与进阶推理设置" className="settings-disclosure" disabled={busy}>
+          <DialogDisclosure id="automationAiDisclosure" title="AI 模型与进阶推理设置" className="settings-disclosure" disabled={busy}
+            {...dialogState('automationAiDisclosure')}>
             <p class="muted">模型 endpoint、主备模型与各类任务的思考强度。凭据沿用服务端配置。</p>
             <label class="check"><input id="automationAiEnabled" type="checkbox" checked={draft?.ai.enabled || false}
               onChange={event => updateAi('enabled', event.currentTarget.checked)} />允许任务使用 AI</label>
@@ -233,7 +243,7 @@ if (!dry && !await confirmDialog({ title: '单次运行“' + job.label + '”�
                 </select>
               </label>)}
             </div>
-            <InlineNotice message={message} tone={failed ? 'error' : undefined} />
+            <InlineNotice message={saveNotice.message} tone={saveNotice.failed ? 'error' : undefined} />
             <div class="toolbar save-bar">
               <button type="submit" class="button-primary" disabled={busy || !dirty}>保存任务与模型设置</button>
               <span class="muted">关闭保留本页输入；保存后在下次运行时生效。</span>

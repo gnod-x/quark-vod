@@ -61,6 +61,13 @@ export default function LifecyclePage() {
       bans: []
     });
   const [busy, setBusy] = useState(false);
+  const [pinNotice, setPinNotice] = useState<NoticeState>({ text: '' });
+  const [banNotice, setBanNotice] = useState<NoticeState>({ text: '' });
+  function feedback(action: LifecycleAction['action'], value: NoticeState) {
+    setNotice(value);
+    if (action === 'pin') setPinNotice(value);
+    if (action === 'ban') setBanNotice(value);
+  }
   const [notice, setNotice] = useState<NoticeState>({
       text: ''
     });
@@ -96,7 +103,7 @@ export default function LifecyclePage() {
           sequenceKey: 'lifecycle-mutation'
         });
       await load();
-      setNotice({
+      feedback(body.action, {
           text: message,
           tone: 'success'
         });
@@ -106,7 +113,7 @@ export default function LifecyclePage() {
       if (body.action === 'ban') setUrl('');
     }
     catch (error) {
-      if (!isAbort(error)) setNotice({
+      if (!isAbort(error)) feedback(body.action, {
           text: errorMessage(error),
           tone: 'error'
         });
@@ -251,7 +258,7 @@ export default function LifecyclePage() {
 <div class="section-head"><div><h2>作品保护</h2><p>以分类和准确片名登记保护。</p></div><span class="chip watching">{data.pins.length} 部受保护</span></div>
   <DialogDisclosure id="pinEditor" title="新增作品保护" label="保护作品">
   <p class="muted">按分类和准确片名登记保护；关闭后保留本页输入。</p>
-  <LocalNotice id="pinEditorMessage" value={notice} />
+  <LocalNotice id="pinEditorMessage" value={pinNotice} />
   <form id="pinForm" class="toolbar" onSubmit={
     event => {
       event.preventDefault();
@@ -338,12 +345,12 @@ export default function LifecyclePage() {
   <p class="muted">拉黑影响后续候选选择，不会自动删除已存文件。</p>
   <DialogDisclosure id="banEditor" title="拉黑坏源分享" label="拉黑分享">
   <p class="muted">只影响后续候选选择，不会自动删除已存文件。</p>
-  <LocalNotice id="banEditorMessage" value={notice} />
+  <LocalNotice id="banEditorMessage" value={banNotice} />
   <form id="banForm" class="toolbar" onSubmit={
     event => {
       event.preventDefault();
       if (!/^https:\/\/pan\.quark\.cn\/s\/[A-Za-z0-9]+(?:[/?#]|$)/.test(url.trim())) {
-    setNotice({
+    feedback('ban', {
         text: '请填写有效的夸克分享链接。',
         tone: 'error'
       });
