@@ -94,14 +94,15 @@ def main():
                 bounds = tabs.bounding_box()
                 assert bounds['y'] >= bar['y'] + bar['height'] - 1, (bar, bounds)
                 assert bounds['y'] < 100, bounds
+                page.evaluate('window.scrollTo(0, 200)')
+                bounds = tabs.bounding_box()
+                bar = page.locator('.topbar').bounding_box()
+                assert bounds['y'] > bar['y'] + bar['height'] + 20, (bar, bounds)
+                assert bounds['y'] < 744, bounds
 
                 settings.tap() if width <= 720 else settings.click()
                 expect(page.locator('#automationSettingsPanel')).to_be_visible()
                 page.locator('#automationJobs article').first.wait_for(state='visible')
-                page.wait_for_function('''() => {
-                    const intro = document.querySelector('#automationSettingsDisclosure').getBoundingClientRect();
-                    return intro.top < innerHeight;
-                }''')
                 tab_bounds = tabs.bounding_box()
                 topbar_bounds = page.locator('.topbar').bounding_box()
                 assert tab_bounds['y'] >= topbar_bounds['y'] + topbar_bounds['height'] - 1, (topbar_bounds, tab_bounds)

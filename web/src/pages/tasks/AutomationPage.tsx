@@ -90,9 +90,15 @@ export default function AutomationPage({ runId }: { runId?: string }) {
       firstView.current = false;
       return;
     }
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      tabs.current?.scrollIntoView({ block: 'start', behavior: 'instant' });
-    }));
+    requestAnimationFrame(() => {
+      const element = tabs.current;
+      if (!element) return;
+      const topbarHeight = Number.parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue('--topbar-height'),
+      ) || 0;
+      const top = window.scrollY + element.getBoundingClientRect().top - topbarHeight;
+      window.scrollTo({ top: Math.max(0, top), behavior: 'instant' });
+    });
   }, [view]);
   function revealSettingsField(field: HTMLElement) {
     selectView('settings');
