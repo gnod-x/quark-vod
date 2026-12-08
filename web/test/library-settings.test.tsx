@@ -203,7 +203,7 @@ describe('通知与设置版本保护',
             }
           });
         fireEvent.submit(document.querySelector('#configurationForm')!);
-        await screen.findByText(/当前输入已保留/);
+        await waitFor(() => expect(document.querySelector('#configurationMessage')?.textContent).toContain('当前输入已保留'));
         expect((rss as HTMLInputElement).value).toBe('https://new.invalid/rss');
         const put = request.mock.calls.find(([path,
               options]) => path === '/api/admin/workbench/settings' && options?.method === 'PUT');
@@ -252,6 +252,7 @@ describe('通知与设置版本保护',
         expect(passInput.value).toBe('');
         fireEvent.click(document.querySelector('#runtimeTest')!);
         await waitFor(() => expect(document.querySelector('#runtimeTestResult')?.textContent).toContain('登录正常'));
+        fireEvent.click(document.querySelector('#runtimeCookieTrigger')!);
         const cookieInput = document.querySelector<HTMLTextAreaElement>('#rt-cookie')!;
         fireEvent.input(cookieInput, { target: { value: 'synthetic-cookie-val' } });
         fireEvent.submit(document.querySelector('#runtimeCookieForm')!);
@@ -274,6 +275,7 @@ describe('通知与设置版本保护',
         render(<ConfigurationPage />);
         await screen.findByText('尚未授权');
         await waitFor(() => expect((document.querySelector('#quarkOfficialOAuthStart') as HTMLButtonElement).disabled).toBe(false));
+        fireEvent.click(document.querySelector('#quarkOfficialOAuthTrigger')!);
         fireEvent.click(document.querySelector('#quarkOfficialOAuthStart')!);
         await waitFor(() => expect(document.querySelector('#runtimeMessage')?.textContent).toContain('官方授权已完成'));
         expect(open).toHaveBeenCalledWith('about:blank', '_blank');
@@ -333,11 +335,11 @@ describe('通知与设置版本保护',
             }
           });
         fireEvent.submit(document.querySelector('#notificationForm')!);
-        await screen.findByText(/当前输入已保留/);
+        await waitFor(() => expect(document.querySelector('#notificationMessage')?.textContent).toContain('当前输入已保留'));
         expect(token.value).toBe(newToken);
         fail = false;
         fireEvent.submit(document.querySelector('#notificationForm')!);
-        await screen.findByText(/新 token 输入已清空/);
+        await waitFor(() => expect(document.querySelector('#notificationMessage')?.textContent).toContain('新 token 输入已清空'));
         expect(token.value).toBe('');
         const bodies = request.mock.calls.filter(([,
               options]) => options?.method === 'PUT').map(([,
@@ -412,6 +414,7 @@ describe('通知与设置版本保护',
           });
         render(<SourcesPage />);
         const name = await screen.findByDisplayValue('合成源');
+        fireEvent.click(document.querySelector('#sourceEditor-0Trigger')!);
         fireEvent.input(name,
           {
             target: {
@@ -419,7 +422,7 @@ describe('通知与设置版本保护',
             }
           });
         fireEvent.submit(document.querySelector('#sourceForm')!);
-        await screen.findByText(/当前输入已保留/);
+        await waitFor(() => expect(document.querySelector('#sourceMessage')?.textContent).toContain('当前输入已保留'));
         expect((name as HTMLInputElement).value).toBe('修改后名称');
         const put = request.mock.calls.find(([,
               options]) => options?.method === 'PUT');

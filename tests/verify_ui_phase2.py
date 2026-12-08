@@ -108,7 +108,7 @@ class Fixture:
             {'id': 'tg', 'name': '公开频道 TG', 'provider': 'tg_web', 'channels': ['fixture_public'], 'base': 'https://t.me', 'enabled': True},
         ]
         for node in nodes:
-            node.update(timeout=8, path='/search')
+            node.update(timeout=6, path='/search')
         transfers = [dict(id=i, title=title, status=status, cat='剧集' if i != 2 else '电影',
                           season=1 if i != 2 else 0, episode=7 if i == 1 else 3,
                           file_size=size, updated_at=NOW - i * 1800,
@@ -263,7 +263,7 @@ def layout(page, route, variant='default'):
 
 def capture(page, name, full_page=True):
     for close in page.locator('.toast button').all():
-        if close.is_visible():
+        if close.is_visible() and close.evaluate('(e) => !document.querySelector("dialog:modal") || e.closest("dialog:modal")'):
             close.click()
     page.evaluate('window.scrollTo(0, 0)')
     # Keeping the caret avoids Playwright adding/restoring empty style attributes
@@ -383,7 +383,7 @@ def main():
                     elif tab == 'automation':
                         page.wait_for_function("() => document.querySelectorAll('#automationJobs article').length === 4")
                     elif tab == 'sources':
-                        page.wait_for_function("() => document.querySelectorAll('#sourceList details').length === 5")
+                        page.wait_for_function("() => document.querySelectorAll('#sourceList > .source').length === 5")
                     elif tab == 'enhance':
                         page.wait_for_function("() => document.querySelectorAll('#featureList button').length === 28")
                         page.locator('#workSearch button').click()
@@ -392,6 +392,8 @@ def main():
                     elif tab == 'overview':
                         page.locator('#quota').click()
                         page.locator('#quotaProgress svg').wait_for()
+                        matrix.append({'width': width, 'theme': theme, **layout(page, tab, 'space-dialog')})
+                        page.locator('#quotaDialogClose').click()
                     elif tab == 'configuration':
                         page.wait_for_function("() => !document.querySelector('#configurationFields').disabled")
                     page.wait_for_timeout(90)
@@ -404,19 +406,36 @@ def main():
                         name = f'{"pc-1440" if width == 1440 else "mobile-390"}-{theme}-{screen}.png'
                         capture(page, name)
                         screenshots.append(name)
-                    disclosures = {'sources': ['#sourceList details > summary'],
-                                   'automation': ['#automationAiDisclosure > summary', '.job-edit > summary'],
-                                   'enhance': ['#memoryDisclosure > summary', '#skipDisclosure > summary'],
-                                   'configuration': ['.runtime-optional > summary'],
-                                   'notifications': ['details > summary'],
-                                   'transfers': ['.transfer-details > summary']}
+                    disclosures = {'sources': ['#sourceList > .source > .disclosure-trigger'],
+                                   'automation': ['#automationAiDisclosureTrigger', '.job-edit > .disclosure-trigger'],
+                                   'enhance': ['#memoryDisclosureTrigger', '#skipDisclosureTrigger'],
+                                   'configuration': ['#runtimeOpenListTrigger', '#runtimeMountsTrigger', '#runtimeCinemaTrigger',
+                                                     '#runtimeAiTrigger', '#runtimeCookieTrigger', '#quarkOfficialOAuthTrigger',
+                                                     '#integrationSubscriptionsTrigger', '#integrationLinksTrigger'],
+                                   'notifications': ['#notificationCredentialsTrigger', '#notificationGuideTrigger'],
+                                   'transfers': ['.transfer-details > .disclosure-trigger'],
+                                   'lifecycle': ['#pinEditorTrigger', '#banEditorTrigger'],
+                                   'staging': ['#stagingRows .disclosure-trigger', '#calendarRows .disclosure-trigger']}
                     if tab in disclosures:
                         for selector in disclosures[tab]:
-                            summary = page.locator('#panel-' + tab).locator(selector).first
-                            summary.click()
+                            trigger = page.locator('#panel-' + tab).locator(selector).first
+                            trigger.click()
                             page.wait_for_timeout(90)
+                            dialog = page.locator('dialog.cinema-dialog[open]')
+                            assert dialog.count() == 1, (tab, selector)
+                            assert dialog.evaluate('(e) => e.matches(":modal") && e.contains(document.activeElement)')
+                            bounds = dialog.bounding_box()
+                            assert bounds and bounds['x'] >= 0 and bounds['width'] <= width
+                            if width <= 720:
+                                assert abs(bounds['y'] + bounds['height'] - 844) <= 2, bounds
                             matrix.append({'width': width, 'theme': theme, **layout(page, tab, selector)})
-                            summary.click()
+                            if width in (1440, 390) and theme == 'light':
+                                name = f'{width}-{tab}-{selector.split()[0].replace("#", "").replace(".", "")}.png'
+                                capture(page, name, full_page=False)
+                                screenshots.append(name)
+                            page.keyboard.press('Escape')
+                            assert dialog.count() == 0
+                            assert trigger.evaluate('(e) => e === document.activeElement')
                     if tab == 'enhance':
                         page.locator('[data-feature=identity]').click()
                         page.wait_for_function("() => document.querySelector('#operationPanel').getBoundingClientRect().top < innerHeight")
@@ -425,10 +444,12 @@ def main():
                         page.locator('#previewResult[data-state=ready]').wait_for()
                         assert page.get_by_role('button', name='确认执行', exact=True).is_disabled()
                         matrix.append({'width': width, 'theme': theme, **layout(page, tab, 'frozen-preview-unconfirmed')})
+                        page.locator('#featureDialogClose').click()
                     if tab == 'automation':
                         page.evaluate('(run) => { location.hash = "#tasks/" + run; }', RUN)
                         page.locator('#runDetail').wait_for()
                         matrix.append({'width': width, 'theme': theme, **layout(page, tab, 'run-deep-link')})
+                        page.locator('#runDetailClose').click()
                     if width == 390 and theme == 'light' and tab == 'cinema':
                         page.locator('#mobileNavToggle').click()
                         matrix.append({'width': width, 'theme': theme, **layout(page, 'drawer')})

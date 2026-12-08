@@ -1,0 +1,210 @@
+@layer components {
+  .dialog-disclosure {
+    min-width: 0;
+  }
+
+  .disclosure-trigger {
+    gap: 10px;
+    max-width: 100%;
+    text-align: left;
+    white-space: normal;
+  }
+
+  .disclosure-trigger > svg {
+    width: 16px;
+    height: 16px;
+    flex: 0 0 16px;
+    color: var(--ink-muted);
+  }
+
+  .dialog-return {
+    display: flex;
+    justify-content: flex-end;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+  }
+
+  .record-more {
+    min-width: 0;
+    padding: 0;
+  }
+
+  .record-more > summary {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: var(--radius-control);
+  }
+
+  .record-more:not([open]) > .record-more-actions {
+    display: none;
+  }
+
+  .record-more-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .record-more-actions > button {
+    min-height: 44px;
+    line-height: 1.5;
+  }
+}
+
+@layer pages {
+  .cinema-dialog {
+    width: min(760px, calc(100vw - 32px));
+  }
+
+  .cinema-dialog-header > h2 {
+    display: block;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+  }
+
+  .cinema-dialog-header > button {
+    flex: 0 0 44px;
+  }
+
+  .cinema-dialog-body > .run-detail,
+  .cinema-dialog-body > .feature-detail {
+    min-width: 0;
+    padding: 0;
+  }
+
+  .cinema-dialog-body .run-detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cinema-dialog-body .form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .cinema-dialog-body .save-bar {
+    position: static;
+    flex-wrap: wrap;
+  }
+
+  .maintenance-disclosure > .disclosure-trigger,
+  .settings-disclosure > .disclosure-trigger,
+  .runtime-optional > .disclosure-trigger,
+  .settings-section > .disclosure-trigger,
+  .notification-guide > .disclosure-trigger {
+    justify-content: space-between;
+    width: 100%;
+    padding: 14px 16px;
+    font-weight: 600;
+  }
+
+  .dialog-disclosure.settings-section {
+    display: block;
+  }
+
+  .setting-entry {
+    display: grid;
+    min-width: 0;
+    gap: 4px;
+  }
+
+  .setting-entry > small {
+    color: var(--ink-muted);
+    font-size: 13px;
+    font-weight: 400;
+    overflow-wrap: anywhere;
+  }
+
+  .source > .disclosure-trigger {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto 16px;
+    align-items: center;
+    gap: 16px;
+    width: 100%;
+    padding: 16px 12px;
+    background: transparent;
+    border-radius: var(--radius-control);
+  }
+
+  .source > .disclosure-trigger:hover {
+    background: var(--bg-subtle);
+  }
+
+  .source-edit-label {
+    color: var(--accent);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .source .source-body {
+    padding: 0;
+    border: 0;
+  }
+
+  .job-edit {
+    display: inline-block;
+    padding: 0;
+  }
+
+  .staging-page .dialog-disclosure > button,
+  .transfer-details > button {
+    white-space: nowrap;
+  }
+}
+
+@layer responsive {
+  @media (max-width: 720px) {
+    .cinema-dialog {
+      width: 100%;
+      margin: auto 0 0;
+    }
+
+    .cinema-dialog-body .form-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .source > .disclosure-trigger {
+      grid-template-columns: minmax(0, 1fr) auto 16px;
+      gap: 12px;
+      padding: 16px 4px;
+    }
+
+    .source-edit-label {
+      display: none;
+    }
+
+    .source-summary-health {
+      display: grid;
+      justify-items: end;
+    }
+
+    .record-more-actions {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .record-more-actions > button {
+      min-width: 0;
+      width: 100%;
+    }
+
+    .record-more-actions > button:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
+    }
+
+    .row-actions > .dialog-disclosure > button,
+    .row-actions > .record-more > summary,
+    .job-actions > button,
+    .job-actions > .dialog-disclosure > button {
+      min-height: 44px;
+      background: var(--bg-subtle);
+    }
+
+    .dialog-return > button {
+      width: 100%;
+    }
+  }
+}

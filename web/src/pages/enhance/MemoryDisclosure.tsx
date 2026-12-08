@@ -3,6 +3,7 @@ import { useDirty, usePageScope } from '../../core/hooks';
 import { confirmDialog } from '../../state/dialog';
 import { notify } from '../../state/feedback';
 import InlineNotice from '../../components/InlineNotice';
+import { DialogDisclosure } from '../../components/DialogDisclosure';
 import { errorText } from './types';
 
 interface MemoryItem {
@@ -22,7 +23,6 @@ const blank = (): MemoryItem => ({ raw_name: '', clean_title: '', media_type: 'm
 const numericFields = [{ key: 'year', title: '年份', min: 1800, max: 2200 }, { key: 'season', title: '季号', min: 0, max: 999 }, { key: 'episode', title: '集号', min: 0, max: 99999 }] as const;
 export default function MemoryDisclosure() {
   const { request } = usePageScope();
-  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [list, setList] = useState<MemoryList | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
@@ -102,8 +102,9 @@ const data = await request<{ revision: string }>('/api/admin/workbench/memory', 
     } catch (error) { const text = errorText(error); if (text) { setMessage(text + ' 当前输入已保留，编辑版本未变化；请先复制修改，再查询并选择最新记录合并。'); setFailed(true); } }
     finally { if (mounted.current) setBusy(false); }
   }
-  return <details id="memoryDisclosure" class="surface section maintenance-disclosure" open={open} onToggle={event => { const value = event.currentTarget.open; setOpen(value); if (value && !list && !loading) void load(); }}>
-    <summary>识别记忆 · 单条查询与编辑{dirty ? ' · 有未保存修改' : ''}</summary>
+  return <DialogDisclosure id="memoryDisclosure" title="识别记忆 · 单条查询与编辑"
+    className="maintenance-disclosure" label={`识别记忆 · 单条查询与编辑${dirty ? ' · 有未保存修改' : ''}`}
+    onOpen={() => { if (!list && !loading) void load(); }}>
     <p class="muted">仅影响未来文件名识别，不修改已有 STRM / NFO，不启动 AI、刮削或旧同步。</p>
     <div id="memoryMessage"><InlineNotice message={message} tone={failed ? 'error' : undefined} /></div>
 <form id="memorySearch" class="toolbar" onSubmit={event => { event.preventDefault(); void load(); }}><label class="field">文件名或片名<input id="memoryQuery" type="search" maxLength={160} value={query} onInput={event => setQuery(event.currentTarget.value)}
@@ -123,5 +124,5 @@ const data = await request<{ revision: string }>('/api/admin/workbench/memory', 
 </div><div class="toolbar save-bar"><button type="submit" class="button" disabled={busy}>保存这条记忆</button><button id="memoryDelete" type="button" class="button-danger" hidden={!editor?.existing} disabled={busy} onClick={() => void mutate(true)}>
         删除这条记忆</button><span class={dirty ? 'dirty-indicator' : 'muted'} role="status">{dirty ? '当前有未保存的修改' : '当前输入与编辑版本一致'}</span></div></fieldset>
     </form>
-  </details>;
+  </DialogDisclosure>;
 }

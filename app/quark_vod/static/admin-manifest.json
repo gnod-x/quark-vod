@@ -2,15 +2,15 @@
   "version": 1,
   "entry": "admin.html",
   "assets": [
-    "admin-core-554591b68809.js",
-    "admin-entry-215ac3fca44f.js",
-    "admin-group-cinema-5137b78b4993.js",
-    "admin-group-enhance-2aa584d6ba30.js",
-    "admin-group-settings-4556b9d7cedb.js",
-    "admin-group-storage-ae885d69154c.js",
-    "admin-group-tasks-7b0b0933328a.js",
+    "admin-core-3a375c6fadf9.js",
+    "admin-entry-dfe962c329df.js",
+    "admin-group-cinema-1c4056fa7fec.js",
+    "admin-group-enhance-558a1dd8513f.js",
+    "admin-group-settings-4e0e73ba0e2a.js",
+    "admin-group-storage-811b2cd9bbce.js",
+    "admin-group-tasks-063d35512251.js",
     "admin-rolldown-runtime-2c55c133304e.js",
-    "admin-style-1e27862936c6.css",
+    "admin-style-28443127f4a5.css",
     "admin-vendor-678f390d64f6.js"
   ]
 }

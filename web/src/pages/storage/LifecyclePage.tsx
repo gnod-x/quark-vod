@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { usePageScope } from '../../core/hooks';
 import { ResponsiveTable } from '../../components/ResponsiveTable';
+import { DialogDisclosure } from '../../components/DialogDisclosure';
 import { confirmDialog } from '../../state/dialog';
 import { notify } from '../../state/feedback';
 import { LocalNotice, PageHeading, date, errorMessage, isAbort, type NoticeState } from '../settings/pageSupport';
@@ -248,6 +249,9 @@ export default function LifecyclePage() {
   </section>
   <section class="section">
 <div class="section-head"><div><h2>作品保护</h2><p>以分类和准确片名登记保护。</p></div><span class="chip watching">{data.pins.length} 部受保护</span></div>
+  <DialogDisclosure id="pinEditor" title="新增作品保护" label="保护作品">
+  <p class="muted">按分类和准确片名登记保护；关闭后保留本页输入。</p>
+  <LocalNotice id="pinEditorMessage" value={notice} />
   <form id="pinForm" class="toolbar" onSubmit={
     event => {
       event.preventDefault();
@@ -281,6 +285,7 @@ export default function LifecyclePage() {
   }
   >保护此作品</button>
   </form>
+  </DialogDisclosure>
   <ResponsiveTable<Pin> id="pinRows" rows={
     data.pins
   }
@@ -331,6 +336,9 @@ export default function LifecyclePage() {
   <section class="section">
   <h2>坏源黑名单</h2>
   <p class="muted">拉黑影响后续候选选择，不会自动删除已存文件。</p>
+  <DialogDisclosure id="banEditor" title="拉黑坏源分享" label="拉黑分享">
+  <p class="muted">只影响后续候选选择，不会自动删除已存文件。</p>
+  <LocalNotice id="banEditorMessage" value={notice} />
   <form id="banForm" class="toolbar" onSubmit={
     event => {
       event.preventDefault();
@@ -362,6 +370,7 @@ onInput={
 }
 >拉黑此分享</button>
 </form>
+</DialogDisclosure>
 <ResponsiveTable<Ban> id="banRows" rows={
   data.bans
 }

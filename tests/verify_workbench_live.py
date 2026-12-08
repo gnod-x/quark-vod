@@ -160,7 +160,7 @@ db.close()
     from playwright.sync_api import sync_playwright
     browser_results=[]
     with sync_playwright() as playwright:
-        browser=playwright.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
+        browser=playwright.chromium.launch(executable_path=os.environ.get('VOD_BROWSER_EXECUTABLE', '/usr/bin/chromium'),headless=True,args=['--no-sandbox'])
         for width in (1440,390):
             context=browser.new_context(viewport={'width':width,'height':950 if width>500 else 844},color_scheme='dark' if width==1440 else 'light',reduced_motion='reduce');page=context.new_page();errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
             response = page.goto(origin + '/admin#enhance')

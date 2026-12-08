@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { useDirty, usePageScope } from '../../core/hooks';
 import { confirmDialog } from '../../state/dialog';
 import { notify } from '../../state/feedback';
+import { DialogDisclosure } from '../../components/DialogDisclosure';
 import { LocalNotice, PageHeading, errorMessage, isAbort, type NoticeState } from './pageSupport';
 interface NotificationConfig {
   revision: number;
@@ -269,10 +270,10 @@ export default function NotificationsPage() {
     fields
   }
   id="notificationFields" disabled={
-    busy || !config
+    !config
   }
   class="stack">
-  <section class="section settings-section flat-section">
+  <fieldset class="plain-fieldset section settings-section flat-section" disabled={busy}>
   <div class="settings-intro"><h2>发送与提醒</h2><p>决定发送通道及需要接收的事件。</p></div>
   <div class="stack">
   <label class="check">
@@ -298,10 +299,10 @@ export default function NotificationsPage() {
   }
   />接收观看提醒</label>
   <p class="muted">新片上架、升级等观看提醒；发送通道按各自启用设置生效。</p>
-  </div></section>
+  </div></fieldset>
   <section class="section settings-section flat-section">
   <div class="settings-intro"><h2>Telegram 接收配置</h2><p>密钥只写入服务端。已有 token 不会回填。</p></div>
-  <div class="form-grid">
+  <fieldset class="plain-fieldset form-grid" disabled={busy}>
   <label class="field">Bot token<input id="notificationToken" type="password" maxLength={
     222
   }
@@ -340,8 +341,8 @@ export default function NotificationsPage() {
   aria-describedby="notificationChatHelp notificationMessage" />
   <small id="notificationChatHelp">填写有符号数字 ID；个人通常为正数，群组通常以 -100 开头。</small>
   </label>
-  </div>
-  <details class="notification-danger"><summary>移除通知凭据</summary>
+  </fieldset>
+  <DialogDisclosure id="notificationCredentials" className="notification-danger" title="移除通知凭据" disabled={busy}>
   <label class="check">
   <input id="notificationClear" type="checkbox" checked={
     draft.clear
@@ -352,10 +353,12 @@ export default function NotificationsPage() {
   }
   aria-describedby="notificationClearHelp" />清除已保存的 Bot token</label>
   <p id="notificationClearHelp" class="muted">清除前请关闭 Telegram，且不要同时填写新 token。保存时生效。</p>
-  </details></section>
+  <LocalNotice id="notificationCredentialsMessage" value={notice} />
+  <button type="submit" class="button-danger" disabled={!dirty || busy}>保存通知设置</button>
+  </DialogDisclosure></section>
   <div class="toolbar save-bar">
   <button id="saveNotifications" class="button button-primary" type="submit" disabled={
-    !dirty
+    !dirty || busy
   }
   >保存通知设置</button>
   <button id="testNotifications" type="button" disabled={
@@ -373,13 +376,13 @@ export default function NotificationsPage() {
   <p id="notificationTestHelp" class="muted">测试使用已保存配置；修改后请先保存。限流时请按提示等待，不要连续发送。</p>
   </fieldset>
   </form>
-  <details class="section notification-guide"><summary>首次连接 Telegram · 设置指南</summary>
+  <DialogDisclosure id="notificationGuide" className="section notification-guide" title="首次连接 Telegram · 设置指南">
   <ol>
   <li>在 Telegram 打开官方 <a href="https://t.me/BotFather" target="_blank" rel="noopener noreferrer">@BotFather</a>，发送 /newbot 创建机器人，复制它提供的 token。</li>
   <li>打开自己的机器人并发送 /start；群组接收则先把机器人加入群组并发送一条消息。</li>
   <li>个人 chat ID 可通过 @userinfobot 查询；群组可通过 @RawDataBot 查看消息中的 chat.id，取得后可将查询机器人移出群组。不要向这些机器人提供 Bot token。</li>
   <li>填写 token 和 chat ID，启用并保存，再发送测试；在接收端确认消息。</li>
   </ol>
-  </details>
+  </DialogDisclosure>
   </div>;
 }

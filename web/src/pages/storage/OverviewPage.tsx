@@ -5,6 +5,7 @@ import { notify } from '../../state/feedback';
 import { ObiStrip } from '../../components/ObiStrip';
 import { CalibratedGauge } from '../../components/CalibratedGauge';
 import { ResponsiveTable } from '../../components/ResponsiveTable';
+import { BusinessDialog } from '../../components/BusinessDialog';
 import { LocalNotice, PageHeading, date, errorMessage, isAbort, number, state, type NoticeState } from '../settings/pageSupport';
 interface Capability {
   cookie_alive?: boolean;
@@ -111,6 +112,7 @@ export default function OverviewPage() {
   const [quota, setQuota] = useState<Quota | null>(null);
   const [busy, setBusy] = useState(false);
   const [quotaBusy, setQuotaBusy] = useState(false);
+  const [quotaOpen, setQuotaOpen] = useState(false);
   const [notice, setNotice] = useState<NoticeState>({
       text: ''
     });
@@ -140,7 +142,9 @@ export default function OverviewPage() {
     }
   }
   async function loadQuota() {
+    setQuotaOpen(true);
     setQuotaBusy(true);
+    setQuotaNotice({ text: '正在读取网盘空间…' });
     try {
       setQuota(await request<Quota>('/api/admin/quota',
           {
@@ -279,6 +283,13 @@ export default function OverviewPage() {
   }
   </button>
   </div>
+  {quotaNotice.text && <button id="quotaLastResult" type="button" class="button-secondary" onClick={() => setQuotaOpen(true)}>
+    {quotaBusy ? '查看统计进度' : '查看最近空间统计'}
+  </button>}
+  {quota && <p class="muted">上次统计：{number(used)} / {number(total)} GiB · 使用率 {number(percent)}%</p>}
+  <p class="muted">点击统计，在详情中查看当前占用、清理阈值与目录分布。</p>
+  {quotaOpen && <BusinessDialog id="quotaDialog" titleId="quotaDialogTitle" title="网盘空间统计"
+    closeId="quotaDialogClose" returnFocus={document.getElementById('quota')} onClose={() => setQuotaOpen(false)}>
   <LocalNotice id="quotaMessage" value={
     quotaNotice
   }
@@ -384,6 +395,8 @@ export default function OverviewPage() {
     />
     </div>
   }
+  <button type="button" class="button-secondary" disabled={quotaBusy} onClick={() => void loadQuota()}>重新统计空间</button>
+  </BusinessDialog>}
   </section>
   <section class="section overview-audit">
   <h2>锁源巡检</h2>

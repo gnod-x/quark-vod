@@ -10,6 +10,7 @@ import ObiStrip from '../../components/ObiStrip';
 import CalibratedGauge from '../../components/CalibratedGauge';
 import ReportViewer from '../../components/ReportViewer';
 import InlineNotice from '../../components/InlineNotice';
+import { BusinessDialog } from '../../components/BusinessDialog';
 import { activeRun, taskError, type Run, type RunDetail, type RunEvent } from './types';
 interface Props { runId: string }
 export function runTitle(run: Run): string {
@@ -70,8 +71,9 @@ if (!await confirmDialog({ title: '请求安全取消此任务？', body: '已�
   const run = data?.run;
   const progress = data?.progress ?? run?.progress;
   const value = typeof progress === 'number' && Number.isFinite(progress) ? Math.min(100, Math.max(0, progress <= 1 ? progress * 100 : progress)) : null;
-  return <section id="runDetail" class="surface section run-detail stack" tabIndex={-1}>
-    <div class="section-head"><h2>任务详情</h2><button type="button" class="button-secondary" data-action="close" onClick={() => void navigate('#automation')}>关闭详情</button></div>
+  return <BusinessDialog id="runDetailDialog" titleId="runDetailTitle" title="任务详情"
+    closeId="runDetailClose" onClose={() => void navigate('#automation')}>
+    <section id="runDetail" class="run-detail stack" tabIndex={-1}>
 {run && <><div class="run-summary" role="status"><ObiStrip items={[{ label: '任务', value: runTitle(run) }, { label: '状态', value: runStates[run.status] || '结果待确认' }, { label: '冻结范围', value: run.scope_summary || run.scope_label || '以执行报告为准' }, {
       label: '配置快照', value: run.settings_revision != null ? '版本 ' + run.settings_revision : '未报告' }]} /></div><details class="run-identifiers"><summary>任务标识与配置快照</summary><p class="muted">任务 ID：{runId}</p></details>
       {value != null && <CalibratedGauge label="任务进度" value={value} max={100} marks={[{ value: 0, label: '开始' }, { value: 100, label: '完成' }]} />}
@@ -90,5 +92,7 @@ if (!await confirmDialog({ title: '请求安全取消此任务？', body: '已�
     {message && <InlineNotice message={message} tone={run ? 'error' : undefined} />}
 <div class="toolbar"><button type="button" class="button-secondary" data-action="refresh" disabled={busy} onClick={() => void poll(true)}>刷新详情</button>{
       data?.cancellable && run && activeRun(run) && !data.cancel_requested && !run.cancel_requested && <button type="button" class="button-danger" data-action="cancel" disabled={busy} onClick={() => void cancel()}>请求安全取消</button>}</div>
-  </section>;
+    <button type="button" class="button-secondary" data-action="close" onClick={() => void navigate('#automation')}>关闭详情</button>
+    </section>
+  </BusinessDialog>;
 }

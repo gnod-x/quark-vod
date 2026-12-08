@@ -4,6 +4,7 @@ import { confirmDialog } from '../../state/dialog';
 import { notify } from '../../state/feedback';
 import { CalibratedGauge } from '../../components/CalibratedGauge';
 import { ResponsiveTable } from '../../components/ResponsiveTable';
+import { DialogDisclosure } from '../../components/DialogDisclosure';
 import { LocalNotice, PageHeading, date, errorMessage, isAbort, number, splitList, state, type NoticeState } from './pageSupport';
 interface SearchNode {
   id: string;
@@ -257,6 +258,7 @@ export default function SourcesPage() {
   const [status, setStatus] = useState<PluginStatus>({
     });
   const [busy, setBusy] = useState('');
+  const [editing, setEditing] = useState('');
   const [keywords, setKeywords] = useState<Record<string,
   string>>({
     });
@@ -369,6 +371,8 @@ export default function SourcesPage() {
   async function save(event: Event) {
     event.preventDefault();
     if (!config) return;
+    const editorIndex = nodes.findIndex(node => node.key === editing);
+    let saved = false;
     if (!nodes.length && !await confirmDialog({
           title: '关闭全部搜索源？',
           body: '保存空配置后，新搜源请求将没有可用节点；已存媒体和正在执行的请求快照不受影响。',
@@ -397,13 +401,18 @@ export default function SourcesPage() {
             sequenceKey: 'source-save'
           });
         await load();
+        setEditing('');
         setNotice({
             text: '搜索配置已保存，新请求使用新快照。',
             tone: 'success'
           });
         notify('搜索配置已保存。',
           'success');
+        saved = true;
       });
+    if (saved && editorIndex >= 0) requestAnimationFrame(() => {
+      document.getElementById(`sourceEditor-${editorIndex}Trigger`)?.focus({ preventScroll: true });
+    });
   }
   async function reload() {
     if (dirty && !await confirmDialog({
@@ -484,6 +493,7 @@ export default function SourcesPage() {
   }
   function add() {
     const key = `new-${++newSequence.current}`;
+    setEditing(key);
     setNodes(current => [...current,
         {
           key,
@@ -570,10 +580,7 @@ export default function SourcesPage() {
     save
   }
   class="stack">
-  <fieldset disabled={
-    Boolean(busy) || !config
-  }
-  class="stack">
+  <fieldset class="plain-fieldset stack">
   <div id="sourceList" class="stack">{
     !nodes.length && <p class="empty-state">没有配置搜索节点。新增可信搜索源后保存；空配置会关闭搜索。</p>
   }
@@ -583,8 +590,9 @@ export default function SourcesPage() {
       const capability = status.spider_capabilities?.find(row => row.adapter === node.spider);
       const provider = node.provider === 'spider' && node.spider === 'dsl_html' ? 'DSL'
         : ({ pansou: 'PanSou', spider: 'Spider', html: 'HTML', tg_web: 'TG', json: 'JSON', fongmi: 'FongMi' } as Record<string, string>)[node.provider] || node.provider;
-      return <details class="source" key={node.key} open={node.key.startsWith('new-')}>
-        <summary>
+      return <DialogDisclosure id={`sourceEditor-${index}`} className="source" key={node.key}
+        title={`${node.name || node.id || '新节点'} · 编辑与测速`} disabled={Boolean(busy) || !config}
+        open={editing === node.key} onOpenChange={value => setEditing(value ? node.key : '')} label={<>
           <span class="source-summary-main"><strong>{node.name || node.id || '新节点'}</strong>
             <span class="source-summary-tags"><span class="chip provider-badge" data-provider={provider}>{provider}</span>
               <span title={node.enabled ? '已启用' : '已关闭'} class={'chip source-enabled ' + (node.enabled ? 'complete' : 'disabled')}>{node.enabled ? '已启用' : '已关闭'}</span>
@@ -594,7 +602,9 @@ export default function SourcesPage() {
             <span>{sample?.attempts ? `${number((sample.success_rate_24h || 0) * 100)}% 成功` : '尚无采样'}</span>
             <small class="muted">{sample?.p95_seconds == null ? 'P95 待采样' : `P95 ${number(sample.p95_seconds, 2)} 秒`}</small>
           </span>
-        </summary>
+          <span class="source-edit-label">编辑</span>
+        </>}>
+      <fieldset disabled={Boolean(busy) || !config} class="plain-fieldset stack">
       <div class="source-body stack">
       <div class="form-grid">
       <label class="field">唯一标识<input required pattern="[A-Za-z][A-Za-z0-9_.-]{0,63}" value={
@@ -765,7 +775,7 @@ export default function SourcesPage() {
       }
       >单节点测速</button>
       <button type="button" class="button button-danger" onClick={
-        () => setNodes(current => current.filter(item => item.key !== node.key))
+        () => { setEditing(''); setNodes(current => current.filter(item => item.key !== node.key)); }
       }
       >移除此节点</button>
       </div>{
@@ -777,17 +787,23 @@ export default function SourcesPage() {
         }
         />
       }
+      <LocalNotice id={`node-save-${index}`} value={notice} />
+      <div class="toolbar save-bar">
+        <button type="submit" class="button-primary" disabled={!dirty || Boolean(busy)}>保存搜索配置</button>
+        <span class="muted">保存全部节点修改。关闭保留本页输入。</span>
       </div>
-      </details>; })
+      </div>
+      </fieldset>
+      </DialogDisclosure>; })
   }
   </div>
   <div class="toolbar save-bar">
-  <button id="addNode" type="button" onClick={
+  <button id="addNode" type="button" disabled={Boolean(busy) || !config} onClick={
     add
   }
   >新增搜索节点</button>
   <button id="saveSources" class="button button-primary" type="submit" disabled={
-    !dirty
+    !dirty || Boolean(busy) || !config
   }
   >保存搜索配置</button>
   <span id="sourceDirty" class={dirty ? 'dirty-indicator' : 'muted'} role="status">{

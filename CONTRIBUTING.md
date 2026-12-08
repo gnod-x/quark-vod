@@ -70,6 +70,8 @@ PYTHONPATH=app python tests/verify_workbench_live.py
 
 必须保留已有业务断言；只有契约真实变化时才同步 fixture/selector。例如原生 JS confirm 已迁为 `#confirmDialogAccept`，不能删除确认步骤来使测试通过。验证季集联动、冻结预检失效、浏览器前进后退、任务同页深链、列表焦点/滚动、海报降级、切季卸载试播、离页恢复任务、dirty 守卫、CAS 冲突、只写 token、429、Dialog 取消/Escape/焦点回退及迟到响应。
 
+管理表单统一为 `DialogDisclosure` 后，通过 `<id>Trigger` 打开 `<id>Dialog`，关闭使用 `<id>Close`；不要继续以 `details.open` 操纵节点或 AI 编辑。`verify_management_interactions_ui.py` 在桌面/手机双主题下验证草稿、409、保存中关闭、成功回焦、隐藏字段校验、迟到结果/错误、危险确认取消及任务历史；全部写请求由合成 fixture 拦截。
+
 响应矩阵为 6 宽度（1440 / 1024 / 820 / 768 / 390 / 320）× 浅深系统主题 × 11 路由；检查零横向溢出、精细指针桌面 36px / 触屏与窄屏 44px 操作目标、无 pageerror 和浏览器 token 持久化。截图、DOM 检查与真实 API/独立 worker 联调各自必要；fixture 成功不证明云保存、AI、通知送达或用户设备解码。
 
 ## 包、CI 与版本

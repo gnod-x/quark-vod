@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { DialogDisclosure } from '../../components/DialogDisclosure';
 import { useDirty, usePageScope } from '../../core/hooks';
 import { confirmDialog } from '../../state/dialog';
 import { notify } from '../../state/feedback';
@@ -203,10 +204,10 @@ export default function ConfigurationPage() {
   }
   >
   <fieldset id="configurationFields" disabled={
-    !config || busy
+    !config
   }
   class="stack">
-  <section class="section settings-section flat-section">
+  <DialogDisclosure id="integrationSubscriptions" className="section settings-section flat-section" title="订阅与接收范围" disabled={busy}>
   <div class="settings-intro"><h3>订阅与接收范围</h3><p>推荐来源与允许接收消息的账号。</p></div>
   <div class="form-grid">
   <label class="field">推荐 RSS 地址<input id="config-rss_url" type="url" value={
@@ -252,8 +253,10 @@ export default function ConfigurationPage() {
   />
   </label>
   </div>
-  </section>
-  <section class="section settings-section flat-section">
+  <LocalNotice id="integrationSubscriptionsMessage" value={notice} />
+  <button type="submit" class="button-primary" disabled={!dirty || busy}>保存集成设置</button>
+  </DialogDisclosure>
+  <DialogDisclosure id="integrationLinks" className="section settings-section flat-section" title="服务入口" disabled={busy}>
   <div class="settings-intro"><h3>服务入口</h3><p>为影院、直播与播放器提供明确的跳转入口。</p></div>
   <div class="form-grid">{
     linkFields.map(([key,
@@ -277,7 +280,9 @@ export default function ConfigurationPage() {
       </label>)
   }
   </div>
-  </section>
+  <LocalNotice id="integrationLinksMessage" value={notice} />
+  <button type="submit" class="button-primary" disabled={!dirty || busy}>保存集成设置</button>
+  </DialogDisclosure>
   <p id="configurationSecrets" class="muted">{
     config && Object.entries({
         AI: config.secrets?.ai_configured,

@@ -83,9 +83,14 @@ describe('memory revisions', () => {
       if (options?.method === 'PUT') throw Error('版本冲突');
       return { revision, items: [item], total: 1 };
     });
-    const view = render(<MemoryDisclosure />); const disclosure = view.container.querySelector('details') as HTMLDetailsElement;
-    disclosure.open = true; fireEvent(disclosure, new Event('toggle')); await screen.findByText('legacy.collection → 合集');
+    const view = render(<MemoryDisclosure />);
+    fireEvent.click(view.container.querySelector('#memoryDisclosureTrigger')!);
+    await screen.findByText('legacy.collection → 合集');
     fireEvent.click(screen.getByText('legacy.collection → 合集')); fireEvent.input(view.container.querySelector('#memory-clean_title') as HTMLInputElement, { target: { value: '未保存标题' } });
+    fireEvent.click(view.container.querySelector('#memoryDisclosureClose')!);
+    fireEvent.click(view.container.querySelector('#memoryDisclosureTrigger')!);
+    expect((view.container.querySelector('#memory-clean_title') as HTMLInputElement).value).toBe('未保存标题');
+    expect(mocks.request.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(0);
     revision = 'revision-B'; fireEvent.submit(view.container.querySelector('#memorySearch') as HTMLFormElement); await waitFor(() => expect(mocks.request.mock.calls.length).toBeGreaterThanOrEqual(2)); await settle();
     fireEvent.submit(view.container.querySelector('#memoryForm') as HTMLFormElement); await screen.findByText(/版本冲突/);
     const put = mocks.request.mock.calls.find(([, options]) => options?.method === 'PUT');
@@ -108,8 +113,7 @@ describe('authoritative memory refresh', () => {
       return { revision: ++listReads === 1 ? 'list-A' : 'newer-list-C', items: [item], total: 1 };
     });
     const view = render(<MemoryDisclosure />);
-    const details = view.container.querySelector('details') as HTMLDetailsElement;
-    details.open = true;
+    fireEvent.click(view.container.querySelector('#memoryDisclosureTrigger')!);
     await screen.findByText('manual.mkv → 手动记忆 · 手动覆盖');
     fireEvent.click(screen.getByText('manual.mkv → 手动记忆 · 手动覆盖'));
     fireEvent.input(view.container.querySelector('#memory-clean_title') as HTMLInputElement, { target: { value: '已保存标题' } });
@@ -133,11 +137,12 @@ mocks.request.mockImplementation(async (path: string) => path === '/api/admin/au
   }
   it('reveals invalid AI fields inside a closed disclosure and keeps the unsaved draft', async () => {
     taskFixture(); const view = render(<AutomationPage />); await screen.findByText('每日简报');
-    const disclosure = view.container.querySelector<HTMLDetailsElement>('#automationAiDisclosure')!;
+    const disclosure = view.container.querySelector<HTMLDialogElement>('#automationAiDisclosureDialog')!;
+    fireEvent.click(view.container.querySelector('#automationAiDisclosureTrigger')!);
     fireEvent.click(view.container.querySelector('#automationAiEnabled')!);
-    disclosure.open = false;
+    fireEvent.click(view.container.querySelector('#automationAiDisclosureClose')!);
     fireEvent.submit(view.container.querySelector('#automationForm')!);
-    expect(disclosure.open).toBe(true);
+    await waitFor(() => expect(disclosure.open).toBe(true));
     expect((view.container.querySelector('#automationAiEnabled') as HTMLInputElement).checked).toBe(true);
     expect(mocks.request.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false);
   });

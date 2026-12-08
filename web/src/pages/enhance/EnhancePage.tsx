@@ -4,6 +4,7 @@ import { featureStates } from '../../core/model';
 import { navigate } from '../../state/router';
 import ObiStrip from '../../components/ObiStrip';
 import InlineNotice from '../../components/InlineNotice';
+import { BusinessDialog } from '../../components/BusinessDialog';
 import WorkScopeBar from './WorkScopeBar';
 import OperationEditor from './OperationEditor';
 import MemoryDisclosure from './MemoryDisclosure';
@@ -22,6 +23,7 @@ export default function EnhancePage() {
   const { request } = usePageScope();
   const [features, setFeatures] = useState<Feature[]>([]);
   const [selected, setSelected] = useState('');
+  const [featureOpen, setFeatureOpen] = useState(false);
   const [mode, setMode] = useState<Mode>('all');
   const [status, setStatus] = useState('all');
   const [domain, setDomain] = useState('all');
@@ -33,7 +35,7 @@ export default function EnhancePage() {
   const [message, setMessage] = useState('正在读取实际能力与配置状态…');
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const operationPanel = useRef<HTMLElement>(null);
+  const dialogOrigin = useRef<HTMLElement | null>(null);
   async function load() {
     setBusy(true); setFailed(false);
     try {
@@ -44,20 +46,16 @@ export default function EnhancePage() {
     finally { setBusy(false); }
   }
   useEffect(() => { void load(); }, [request]);
-  useEffect(() => {
-    if (!selected) return;
-    operationPanel.current?.scrollIntoView({
-      block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-    });
-  }, [selected]);
   const shown = useMemo(() => features.filter(feature => {
     const searchable = [feature.title, feature.id, feature.reason, domains[feature.domain || ''], ...(feature.operations || []).map(op => op.title)].join(' ').toLowerCase();
     return featureInMode(feature, mode) && (status === 'all' || feature.status === status) && (domain === 'all' || feature.domain === domain) && (!query.trim() || searchable.includes(query.trim().toLowerCase()));
   }), [features, mode, status, domain, query]);
   const feature = features.find(feature => feature.id === selected);
-  const filterChange = (callback: () => void) => { callback(); setOperation(null); setSelected(''); };
+  const filterChange = (callback: () => void) => { callback(); setOperation(null); setSelected(''); setFeatureOpen(false); };
   function choose(feature: Feature) {
-    setSelected(feature.id); setOperation(null);
+    dialogOrigin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (selected !== feature.id) setOperation(null);
+    setSelected(feature.id); setFeatureOpen(true);
   }
   return <div class="stack enhance-page">
     <div class="page-heading"><div><h1>作品维护</h1><p>选择已登记范围，核对只读预检后，再提交受保护的单次维护。</p></div><button id="featureReload" type="button" class="button-secondary" disabled={busy} onClick={() => void load()}>重新读取能力</button></div>
@@ -98,7 +96,10 @@ export default function EnhancePage() {
           {!busy && !shown.length && <p class="empty-state">没有匹配能力。请调整范围、分类或关键词。</p>}
         </div>
       </section>
-      <section ref={operationPanel} id="operationPanel" class="surface section feature-detail" hidden={!feature}>
+      {feature && <BusinessDialog id="featureDialog" titleId="featureDialogTitle" title={feature.title}
+        closeId="featureDialogClose" returnFocus={dialogOrigin.current} open={featureOpen}
+        onClose={() => setFeatureOpen(false)}>
+      <section id="operationPanel" class="feature-detail">
 {feature && <><div class="section-head"><h2 id="selectedFeatureTitle">{feature.title}</h2><span id="selectedFeatureStatus" class={'chip ' + feature.status}>{featureStates[feature.status] || '状态待确认'}</span></div><p id="selectedFeatureSummary">{
           feature.reason || feature.description || '实际修改以本次只读预检结果为准。'}</p>
 <div id="selectedFeatureVerification"><ObiStrip items={[{ label: '代码支持', value: fact(feature.available, '已支持', '不支持') }, { label: '依赖配置', value: fact(feature.configured, '已配置', '待配置') }, { label: '当前开启', value: fact(feature.enabled, '已开启',
@@ -113,7 +114,7 @@ export default function EnhancePage() {
           {operation && <OperationEditor key={operation.id + '-' + operationGeneration} operation={operation} scope={scope} kind={kind} onKind={setKind} onScope={setScope} onClose={() => setOperation(null)} />}
         </>}
       </section>
-      {!feature && <section id="featureDetailEmpty" class="feature-detail-empty"><h2>选择能力，查看可用操作</h2><p>这里将显示代码、配置、开关与验证四维状态，以及当前可用操作。</p></section>}
+      </BusinessDialog>}
     </div>
     <div class="maintenance-disclosures stack"><MemoryDisclosure /><SkipDisclosure work={scope.work} /></div>
   </div>;

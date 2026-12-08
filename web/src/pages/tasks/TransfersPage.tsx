@@ -6,6 +6,8 @@ import { confirmDialog } from '../../state/dialog';
 import { notify } from '../../state/feedback';
 import ResponsiveTable from '../../components/ResponsiveTable';
 import InlineNotice from '../../components/InlineNotice';
+import { DialogDisclosure } from '../../components/DialogDisclosure';
+import { MoreActions } from '../../components/MoreActions';
 import { taskError } from './types';
 
 interface Transfer {
@@ -143,7 +145,8 @@ if (!await confirmDialog({ title: force ? '核查并强制重置这条转存？'
         disabled={busyId !== null} onClick={() => void recover(item)}>
         {busyId === String(item.id) ? '正在核验或恢复…' : '核验并恢复'}</button>}
       <button type="button" class="button-ghost" disabled={busyId !== null} onClick={() => void action(item, 'preheat')}>预热</button>
-      <details class="transfer-details"><summary aria-label={`任务 #${item.id} · 诊断详情`}>详情</summary>
+      <DialogDisclosure id={`transferDetail-${item.id}`} title={`转存 #${item.id} · ${item.title}`}
+        className="transfer-details" label="详情">
         <dl class="structured-report">
           <div><dt>任务 ID</dt><dd>#{item.id}</dd></div>
           <div><dt>完整片名</dt><dd>{item.title}</dd></div>
@@ -155,12 +158,12 @@ if (!await confirmDialog({ title: force ? '核查并强制重置这条转存？'
           {item.error && <div><dt>异常原因</dt><dd class="cell-error">{item.error}</dd></div>}
           {item.recovery_origin_id && <div><dt>原任务</dt><dd>#{item.recovery_origin_id}</dd></div>}
         </dl>
-      </details>
-      <details class="actions"><summary aria-label="更多操作">更多</summary>
+      </DialogDisclosure>
+      <MoreActions label={`转存 #${item.id} 的更多操作`}>
         <button type="button" class="button-ghost" disabled={busyId !== null} onClick={() => void action(item, 'pin')}>置顶</button>
         <button type="button" class="button-ghost" disabled={busyId !== null} onClick={() => void action(item, 'reset')}>重置</button>
         <button type="button" class="button-danger" disabled={busyId !== null} onClick={() => void action(item, 'force')}>核查并强制重置</button>
-      </details>
+      </MoreActions>
     </div> },
   ];
   const loaded = data?.items || [];

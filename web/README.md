@@ -44,13 +44,13 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 | `core/base.ts`、`model.ts`、`errors.ts`、`format.ts` | 同源前缀、安全路径、路由/状态/21 操作名、197 后端错误码、脱敏与 Cron 等格式化 |
 | `state/` | 内存会话、主题、路由/离开守卫、瞬态反馈、确认框、后台任务与跨页作品查询 |
 | `types/api.ts` 与页内接口 | 共享协议与各页精确 API 类型；不以 `any` 绕过边界 |
-| `components/` | Shell、连接、Toast、原生 Dialog、ObiStrip、Gauge、ResponsiveTable、ReportViewer、InlineNotice |
+| `components/` | Shell、连接、Toast、BusinessDialog、保留表单的 DialogDisclosure、MoreActions、ObiStrip、Gauge、ResponsiveTable、ReportViewer、InlineNotice |
 | `pages/cinema/` | 片库/详情、海报降级、季集、查源/换源、任务恢复和试播，以及孵化/追更日历 |
 | `pages/enhance/` | 单一作品范围、28 能力、参数编辑、冻结预检、识别记忆和跳过规则 |
 | `pages/tasks/` | 执行记录、深链详情、阶段事件、计划/AI 设置、转存状态筛选、受保护重置和冻结核验恢复 |
 | `pages/storage/` | 服务能力/巡检/活动全景、存储标尺、到期、保护与黑名单 |
 | `pages/settings/` | 集成偏好、Sources CAS、通知只写设置、账号与五维搜索诊断 |
-| `styles/00`–`05`、`cinema-media.css` | Token、基础、壳层、组件、业务、响应式与影院专用样式；合并为单个确定性 CSS |
+| `styles/00`–`06`、`cinema-media.css` | Token、基础、壳层、组件、业务、响应式、统一交互与影院专用样式；合并为单个确定性 CSS |
 
 旧命令式 `.js` 页面和 DOM 初始化器已被 TSX 实现替代；不要创建第二套隐藏旧页面、注入 HTML 或依赖持久 DOM 作为业务状态。
 
@@ -74,6 +74,8 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 
 确认框使用原生 `<dialog id="confirmDialog">` 及稳定 Accept/Cancel ID，包含业务对象、范围/标识、后果和具体动词。重读未保存输入用 normal，取消保护/换源/强制重置等风险动作用 danger。支持取消、Escape、焦点约束与回退。
 
+全站详情、编辑与检查结果复用 `BusinessDialog`，桌面居中、720px 及以下底部抽屉，关闭按钮、Escape、遮罩及焦点回退一致。`DialogDisclosure` 以 `<id>Trigger` 打开 `<id>Dialog`，保留容器原 ID；字段始终挂载在原 form 内，关闭只收起且保留草稿/校验/revision。其 disabled 字段组不包含关闭入口，保存期间可返回页面。原生 invalid 事件和任务提交的 `revealInvalidField` 主动打开首个无效字段窗口。自动化的计划总览仍可折叠，各任务与 AI 分别编辑；通知主要设置保持直接可操作。异步统计/诊断保留最近结果和错误入口，不因关闭重复提交。页面映射与本轮证据见[统一管理交互](../docs/management-interactions.md)。
+
 顶栏吸附页面顶部，桌面内容区从固定侧栏右侧开始；锚点滚动预留顶栏高度和间距。960px 以下导航使用遮罩抽屉，不推动正文，支持 Escape、焦点约束、返回焦点和页面滚动位置保留；720px 以下单列表单与记录卡；320px 仍保留所有操作。精细指针桌面控件至少 36px，触屏/窄屏目标至少 44px，并支持可见键盘焦点、语义状态文字和 reduced-motion。
 
 ## 验证与发行边界
@@ -89,6 +91,7 @@ PYTHONPATH=app python tests/verify_sticky_topbar.py
 PYTHONPATH=app python tests/verify_webui_refactor.py
 PYTHONPATH=app python tests/verify_navigation_contract.py
 PYTHONPATH=app VOD_UI_EVIDENCE=/path/to/evidence python -B tests/verify_ui_phase2.py
+PYTHONPATH=app VOD_UI_EVIDENCE=/path/to/evidence python -B tests/verify_management_interactions_ui.py
 PYTHONPATH=app VOD_UI_EVIDENCE=/path/to/evidence VOD_UI_CAPTURE=1 python -B tests/verify_mobile_ui.py
 PYTHONPATH=app python tests/verify_workbench_live.py
 ```
@@ -116,7 +119,7 @@ Python 包包含已生成资源、TS/TSX 源码及锁文件，不包含 `node_mo
 
 候选分享与包内文件共用画质解析：4K 使用强调色；普通高清优先展示后端 label 中的具体清晰度或尺寸；缺省画质显示「未标注」。已保存文件缺省画质时只保留「已保存」标签。网盘直搜沿用相同三类色调，但保留完整 label 与悬停提示；画质标注不代表文件已实测。
 
-任务计划使用舒展无框分隔行，Cron/超时与 AI endpoint/模型字段按需展开。原生校验失败会展开字段所在 disclosure 并保留输入；改排版不能让隐藏的无效字段阻断保存而无反馈。设置采用统一工作面、细线分区、说明栏与舒展两列字段网格，保存栏明确显示 dirty 状态。转存 KPI 的已就绪/处理中/失败计数仅统计当前页，记录总数取当前筛选结果，不能标作全库实时统计。
+任务计划使用舒展无框分隔行，Cron/超时与 AI endpoint/模型字段按需打开编辑窗口。校验失败会打开字段所在窗口、聚焦首个无效字段并保留输入；隐藏字段不能无反馈地阻断保存。设置采用统一工作面、整行入口与舒展两列字段网格，保存栏明确显示 dirty 状态。转存 KPI 的已就绪/处理中/失败计数仅统计当前页，记录总数取当前筛选结果，不能标作全库实时统计。
 
 影院改版保留全部五组 11 路由、稳定 ID、内存态会话、同源 CSP 和 API 语义。识别记忆结果使用可收缩单列网格，完整文件名允许换行。精细指针桌面控件至少 36px（含 `a.button` 与行内 disclosure），触屏与窄屏至少 44px。复选框由完整标签提供点击区域。
 

@@ -4,6 +4,7 @@ import { confirmDialog } from '../../state/dialog';
 import { notify } from '../../state/feedback';
 import ReportViewer from '../../components/ReportViewer';
 import InlineNotice from '../../components/InlineNotice';
+import { DialogDisclosure } from '../../components/DialogDisclosure';
 import { errorText, type Work } from './types';
 interface Rules { revision: string | number; rules?: unknown[]; intents?: unknown[] }
 export default function SkipDisclosure({ work }: { work: Work | null }) {
@@ -34,7 +35,10 @@ export default function SkipDisclosure({ work }: { work: Work | null }) {
     } catch (error) { const text = errorText(error); if (text) { setMessage(text + ' 未确认意图仍受保护，请在插件侧核实。'); setFailed(true); } }
     finally { setBusy(false); }
   }
-return <details id="skipDisclosure" class="surface section maintenance-disclosure" onToggle={event => { if (event.currentTarget.open && !data && !busy) void load(); }}><summary>片头片尾规则与未确认写入</summary><p class="muted">查询为只读。核实仅检查所选作品的插件当前投影，不会重新提交写入。</p><div id="skipMessage">
+return <DialogDisclosure id="skipDisclosure" title="片头片尾规则与未确认写入"
+  className="maintenance-disclosure" onOpen={() => { if (!data && !busy) void load(); }}>
+  <p class="muted">查询为只读。核实仅检查所选作品的插件当前投影，不会重新提交写入。</p><div id="skipMessage">
     <InlineNotice message={message} tone={failed ? 'error' : undefined} /></div><div class="toolbar disclosure-actions"><button id="skipRefresh" type="button" class="button-secondary" disabled={busy} onClick={() => void load()}>刷新规则</button>
-    <button id="skipReconcile" type="button" class="button-secondary" disabled={busy || !work} title={!work ? '请先选择已登记作品' : undefined} onClick={() => void reconcile()}>核实所选作品未确认写入</button></div><div id="skipReport">{data && <ReportViewer value={data} />}</div></details>;
+    <button id="skipReconcile" type="button" class="button-secondary" disabled={busy || !work} title={!work ? '请先选择已登记作品' : undefined} onClick={() => void reconcile()}>核实所选作品未确认写入</button></div><div id="skipReport">{data && <ReportViewer value={data} />}</div>
+  </DialogDisclosure>;
 }

@@ -9,6 +9,7 @@ import { confirmDialog } from '../../state/dialog';
 import { notify } from '../../state/feedback';
 import ResponsiveTable from '../../components/ResponsiveTable';
 import InlineNotice from '../../components/InlineNotice';
+import { DialogDisclosure, revealInvalidField } from '../../components/DialogDisclosure';
 import RunDetailCard, { runTitle } from './RunDetailCard';
 import { activeRun, taskError, type AiSettings, type AutomationSettings, type Job, type JobSettings, type Run, type RunsResponse } from './types';
 
@@ -144,6 +145,7 @@ if (!dry && !await confirmDialog({ title: '单次运行“' + job.label + '”�
         }
       }} onSubmit={event => {
         event.preventDefault();
+        if (revealInvalidField(form.current)) { setOpen(true); return; }
         if (!form.current?.checkValidity()) {
           setOpen(true);
           const invalid = form.current?.querySelector<HTMLElement>(':invalid:not(fieldset)');
@@ -153,8 +155,8 @@ if (!dry && !await confirmDialog({ title: '单次运行“' + job.label + '”�
         }
         void save();
       }}>
-        <fieldset id="automationFields" class="plain-fieldset stack" disabled={!draft || busy}>
-          <div class="settings-section scheduler-settings">
+        <fieldset id="automationFields" class="plain-fieldset stack" disabled={!draft}>
+          <fieldset class="plain-fieldset settings-section scheduler-settings" disabled={busy}>
             <div class="settings-intro"><h3>定时调度</h3><p>总开关与每项计划共同决定是否自动运行。</p></div>
             <div class="form-grid">
               <label class="check"><input id="schedulerEnabled" type="checkbox" checked={draft?.enabled || false}
@@ -162,7 +164,7 @@ if (!dry && !await confirmDialog({ title: '单次运行“' + job.label + '”�
               <label class="field">时区<input id="schedulerTimezone" required value={draft?.timezone || ''}
                 onInput={event => update('timezone', event.currentTarget.value)} /></label>
             </div>
-          </div>
+          </fieldset>
           <div id="automationJobs" class="job-grid">
             {jobs.map(job => {
               const settings = draft?.tasks[job.id];
@@ -185,7 +187,8 @@ if (!dry && !await confirmDialog({ title: '单次运行“' + job.label + '”�
                       onClick={() => void runJob(job, false)}>运行一次</button>
                     <button type="button" class="button-ghost" data-run="true" disabled={busy || dirty}
                       onClick={() => void runJob(job, true)}>预演检查</button>
-                  <details class="job-edit"><summary aria-label="编辑计划与运行预算">编辑</summary>
+                  <DialogDisclosure id={`jobEditor-${job.id}`} title={`${job.label} · 计划与运行预算`}
+                    className="job-edit" label="编辑" disabled={busy}>
                     <p class="muted job-description">{job.description}</p>
                     <label class="check"><input type="checkbox" data-field="enabled" checked={settings.enabled}
                       onChange={event => updateJob(job.id, { enabled: event.currentTarget.checked })} />允许按计划自动运行</label>
@@ -197,14 +200,18 @@ if (!dry && !await confirmDialog({ title: '单次运行“' + job.label + '”�
                         data-field="timeout" value={settings.timeout_seconds}
                         onInput={event => updateJob(job.id, { timeout_seconds: Number(event.currentTarget.value) })} /></label>
                     </div>
-                  </details>
+                    <InlineNotice message={message} tone={failed ? 'error' : undefined} />
+                    <div class="toolbar save-bar">
+                      <button type="submit" class="button-primary" disabled={busy || !dirty}>保存任务与模型设置</button>
+                      <span class="muted">关闭保留本页输入；保存后在下次运行时生效。</span>
+                    </div>
+                  </DialogDisclosure>
                   </div>
                 </>}
               </article>;
             })}
           </div>
-          <details id="automationAiDisclosure" class="settings-disclosure">
-            <summary>AI 模型与进阶推理设置</summary>
+          <DialogDisclosure id="automationAiDisclosure" title="AI 模型与进阶推理设置" className="settings-disclosure" disabled={busy}>
             <p class="muted">模型 endpoint、主备模型与各类任务的思考强度。凭据沿用服务端配置。</p>
             <label class="check"><input id="automationAiEnabled" type="checkbox" checked={draft?.ai.enabled || false}
               onChange={event => updateAi('enabled', event.currentTarget.checked)} />允许任务使用 AI</label>
@@ -226,7 +233,12 @@ if (!dry && !await confirmDialog({ title: '单次运行“' + job.label + '”�
                 </select>
               </label>)}
             </div>
-          </details>
+            <InlineNotice message={message} tone={failed ? 'error' : undefined} />
+            <div class="toolbar save-bar">
+              <button type="submit" class="button-primary" disabled={busy || !dirty}>保存任务与模型设置</button>
+              <span class="muted">关闭保留本页输入；保存后在下次运行时生效。</span>
+            </div>
+          </DialogDisclosure>
           <div class="form-actions save-bar">
             <button id="automationSave" type="submit" class="button-primary" disabled={busy || !dirty}>保存任务与模型设置</button>
             <span id="automationDirty" class={dirty ? 'dirty-indicator' : 'muted'} role="status">

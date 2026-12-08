@@ -5,6 +5,8 @@ import { notify } from '../../state/feedback';
 import { ResponsiveTable } from '../../components/ResponsiveTable';
 import { ObiStrip } from '../../components/ObiStrip';
 import { ReportViewer } from '../../components/ReportViewer';
+import { BusinessDialog } from '../../components/BusinessDialog';
+import { DialogDisclosure } from '../../components/DialogDisclosure';
 import { LocalNotice, PageHeading, errorMessage, isAbort, number, type NoticeState } from './pageSupport';
 interface Candidate {
   name: string;
@@ -42,6 +44,10 @@ interface CookieResult {
 export default function ToolsPage() {
   const { request } = usePageScope();
   const [busy, setBusy] = useState('');
+  const [dialog, setDialog] = useState<'report' | 'search' | null>(null);
+  const [reportTitle, setReportTitle] = useState('诊断报告');
+  const [reportNotice, setReportNotice] = useState<NoticeState>({ text: '' });
+  const [searchStarted, setSearchStarted] = useState(false);
   const [cookie, setCookie] = useState('');
   const [title, setTitle] = useState('');
   const [cat, setCat] = useState('');
@@ -58,15 +64,25 @@ export default function ToolsPage() {
   async function action(key: string,
     run: () => Promise<void>) {
     if (busy) return;
+    if (key === 'probe' || key === 'heal') {
+      setDialog('report');
+      setReport(null);
+      setReportTitle(key === 'probe' ? '网盘连接与写权限' : '自愈巡检');
+      setNotice({ text: '正在核验，请稍候…' });
+      setReportNotice({ text: '正在核验，请稍候…' });
+    }
     setBusy(key);
     try {
       await run();
     }
     catch (error) {
-      if (!isAbort(error)) setNotice({
+      if (!isAbort(error)) {
+        if (key === 'probe' || key === 'heal') setReportNotice({ text: errorMessage(error), tone: 'error' });
+        setNotice({
           text: errorMessage(error),
           tone: 'error'
         });
+      }
     }
     finally {
       setBusy('');
@@ -96,6 +112,7 @@ export default function ToolsPage() {
             sequenceKey: 'probe'
           });
         setReport(data);
+        setReportNotice({ text: '网盘连接与写权限验证已完成，请核对报告与运行概览。', tone: 'success' });
         setNotice({
             text: '网盘连接与写权限验证已完成，请核对报告与运行概览。',
             tone: 'success'
@@ -127,6 +144,7 @@ export default function ToolsPage() {
               method: 'POST',
               sequenceKey: 'heal'
             }));
+        setReportNotice({ text: '自愈巡检已返回，请核对实际修复与暂缓项。', tone: 'success' });
         setNotice({
             text: '自愈巡检已返回，请核对实际修复与暂缓项。',
             tone: 'success'
@@ -155,6 +173,10 @@ export default function ToolsPage() {
   }
   async function search(event: Event) {
     event.preventDefault();
+    if (busy) return;
+    setDialog('search');
+    setSearchStarted(true);
+    setResult(null);
     setSearchNotice({
         text: '正在搜索并核验身份证据…'
       });
@@ -213,6 +235,8 @@ export default function ToolsPage() {
   }
   >执行自愈检查</button>
   </div></div>
+  <DialogDisclosure id="cookieEditor" title="更新夸克 Cookie">
+  <LocalNotice id="cookieEditorMessage" value={notice} />
   <form id="cookieForm" class="stack" onSubmit={
     saveCookie
   }
@@ -238,14 +262,9 @@ export default function ToolsPage() {
   }
   >更新并验证账号</button>
   </form>
+  </DialogDisclosure>
   </div>{
-    report !== null && <details>
-    <summary>查看最近诊断报告</summary>
-    <ReportViewer value={
-      report
-    }
-    />
-    </details>
+    reportNotice.text && <button type="button" class="button-secondary" onClick={() => setDialog('report')}>查看最近诊断报告</button>
   }
   </section>
   <section class="section diagnostic-search">
@@ -292,6 +311,11 @@ export default function ToolsPage() {
   }
   >搜索并查看证据</button>
   </form>
+  {searchStarted && <button id="searchLastResult" type="button" class="button-secondary" onClick={() => setDialog('search')}>
+    查看最近搜索证据{result ? ` · ${number(result.total_candidates, 0)} 个候选` : ''}
+  </button>}
+  {dialog === 'search' && <BusinessDialog id="searchEvidenceDialog" titleId="searchEvidenceTitle"
+    title="搜索与五维评分证据" closeId="searchEvidenceClose" onClose={() => setDialog(null)}>
   <LocalNotice id="searchState" value={
     searchNotice
   }
@@ -384,6 +408,13 @@ export default function ToolsPage() {
     ]
   }
   />
+  </BusinessDialog>}
   </section>
+  {dialog === 'report' && <BusinessDialog id="diagnosticReportDialog" titleId="diagnosticReportTitle"
+    title={reportTitle} closeId="diagnosticReportClose" onClose={() => setDialog(null)}>
+    <LocalNotice id="diagnosticReportMessage" value={reportNotice} />
+    {report !== null && <ReportViewer value={report} />}
+    <p class="muted">关闭只收起报告，正在执行的检查仍会继续。返回页面后可再次查看结果。</p>
+  </BusinessDialog>}
   </div>;
 }

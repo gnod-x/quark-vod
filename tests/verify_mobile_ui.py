@@ -151,7 +151,7 @@ def main():
                     if tab == 'automation':
                         page.locator('#automationJobs article').first.wait_for()
                     elif tab == 'sources':
-                        page.locator('#sourceList details').first.wait_for()
+                        page.locator('#sourceList > .source').first.wait_for()
                     elif tab == 'enhance':
                         page.locator('#featureList button').first.wait_for()
                     inspect(tab)
