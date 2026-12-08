@@ -448,7 +448,7 @@ class PersistentProfileTests(IsolatedCase):
             self.assertIsNotNone(share_profile.get_cached_profile(URL + '2'))
 
     def test_inventory_scope_counts_seasons_and_single_selector_call(self):
-        files = [file(f'单身即地狱/S05/单身即地狱.S05E01.{tier}.mp4', fid=tier,
+        files = [file(f'单身即地狱/S05/单身即地狱.S05E01.{tier if tier != "unknown" else ""}.mp4', fid=tier,
                       video_width=w, video_height=h) for tier, w, h in
                  [('4k', 3840, 2160), ('2k', 2560, 1440), ('1080p', 1920, 1080),
                   ('720p', 1280, 720), ('sd', 854, 480), ('unknown', 0, 0)]]

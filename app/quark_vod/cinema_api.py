@@ -10,6 +10,8 @@ from starlette.concurrency import run_in_threadpool
 
 from . import config, db
 from .coordination import Busy
+from .source_bindings import BindingConflict
+from .source_resolution import IdentityResolutionError
 
 _OPERATIONS = {
     'catalogue': ('catalogue', {'id', 'media_type', 'season', 'episode', 'variant'}),
@@ -21,6 +23,11 @@ _OPERATIONS = {
     'replace': ('replace_to_library', {'token', 'reason', 'apply_season'}),
     'populate-season': ('populate_season', {'token'}),
     'subscribe': ('subscribe_season', {'id', 'media_type', 'season', 'episode', 'variant'}),
+    'identity-preview': ('preview_source_identity', {'token'}),
+    'identity-confirm': ('confirm_source_identity', {'token'}),
+    'identity-revoke': ('revoke_source_identity', {'token'}),
+    'identity-resolve': ('resolve_source_identity', {'token'}),
+    'identity-status': ('source_identity_status', {'token'}),
 }
 
 
@@ -55,6 +62,10 @@ def _call(name, *args, public_prefix=''):
         return JSONResponse({'error': 'cinema_integration_unavailable'}, status_code=503)
     except Busy:
         return JSONResponse({'error': 'cinema_busy'}, status_code=409)
+    except BindingConflict:
+        return JSONResponse({'error': 'source_identity_conflict'}, status_code=409)
+    except IdentityResolutionError as exc:
+        return JSONResponse({'error': exc.code}, status_code=400)
     except (ValueError, TypeError, KeyError):
         return JSONResponse({'error': 'cinema_invalid_request'}, status_code=400)
     except Exception:
@@ -72,7 +83,7 @@ def _valid_payload(operation, payload):
                 and all(isinstance(token, str) and re.fullmatch(r'[A-Za-z0-9_-]{16,128}', token)
                         for token in tokens)
                 and ('force' not in payload or type(payload['force']) is bool))
-    if operation in ('files', 'raw-files', 'add', 'replace', 'populate-season'):
+    if operation in ('files', 'raw-files', 'add', 'replace', 'populate-season') or operation.startswith('identity-'):
         token = payload.get('token')
         if not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,128}', token):
             return False

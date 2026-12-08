@@ -170,7 +170,8 @@ def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=No
         try:
             search_title, aliases = strm_manager.library_search_identity(*work.args[:3])
             checked = transfer.inspect_share_video(req.share_url, search_title, req.season, req.episode,
-                                                  aliases=aliases, selected_fid=req.selected_fid, **work.options)
+                aliases=aliases, selected_fid=req.selected_fid, **work.options,
+                work_context=strm_manager.library_work_context(*work.args, **work.options))
         except Exception as exc:
             raise ReplacementUnavailable("新片源尚未通过身份与季集校验", status=422) from exc
         if not checked:
@@ -268,11 +269,12 @@ def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=No
 
 
 def _apply_season_hint(work, req, transfer, checked, quality):
-    from . import season_preferences
+    from . import season_preferences, strm_manager
     from .quality import video_quality_hint
     if checked is None:
         checked = transfer.inspect_share_video(req.share_url, work.title, work.season, work.episode,
-                                               selected_fid=req.selected_fid, **work.options)
+            selected_fid=req.selected_fid, **work.options,
+            work_context=strm_manager.library_work_context(*work.args, **work.options))
     if not checked:
         return
     quality = quality or video_quality_hint(checked.get('share') or checked.get('name', ''),
@@ -320,7 +322,9 @@ def _apply_season_hint(work, req, transfer, checked, quality):
         try:
             matched = selector(profile['files'], title, work.season, episode, aliases=aliases,
                                variant=work.variant, preferred_dir=directory,
-                               preferred_tier=quality.get('tier', ''))
+                               preferred_tier=quality.get('tier', ''), share_url=req.share_url,
+                               work_context=strm_manager.library_work_context(
+                                   work.cat, work.title, work.season, episode, **work.options))
         except Exception:
             break
         if not matched:

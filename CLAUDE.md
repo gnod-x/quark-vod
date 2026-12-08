@@ -26,6 +26,10 @@
 
 ## 业务与数据保护
 
+资源身份以 `source_identity.py` 为唯一判断内核；查包、审计、保存、换源与恢复共用可信作品上下文。多语别名组合、准确状态、冻结确认/撤销及跨进程记忆见 `docs/source-identity.md`；未知尾注不作为技术规格忽略，明确改编冲突不能被确认或 AI 推翻。人工记忆位于独立 0600 文件，按账号/分享/目录/作品/元数据及精确文件隔离，不迁移 schema 3。当前实现和安装态验收不表示生产已经切换。
+
+综艺分类与期数映射见 `docs/unified-cinema.md`、`docs/share-profile.md`：TV Reality/Talk 新作品进入 `综艺`，已有作品通过精确 TMDB ID 复用原存储分类，不自动搬库。期数/上下段使用已核验 TMDB 分集名或精确本地 NFO，带日期文件必须一致，不能按上下期倍数猜集数；有限拆字/繁体转换仍须完整作品身份。回归为 `tests/test_variety_episode_identity.py`。
+
 管理 API 统一 Bearer 鉴权。支持未设环境变量令牌时通过 `/api/setup/admin-token` 在 WebUI 完成一次性初始化（写为 `0600` 文件 `DATA_DIR/admin-token` 后永久锁定 409）。OpenList、夸克挂载、Cookie、TMDB 与 Jellyfin 基础接入可通过 `/api/admin/runtime-settings` 写入 `0600` 文件 `DATA_DIR/runtime-settings.json` 并热生效，密钥保持只写不回显；`compose.all-in-one.yml` 通过 `VOD_DEFAULT_PANSOU_URL` 为空配置首次启动自动写入默认 PanSou 节点。所有自动任务、AI、Jellyfin 和破坏性维护仍默认为显式 opt-in；`auto_sync` 已退役，人工单次运行不改变计划。模型 endpoint、主备模型、推理设置和任务设置是 revisioned 数据，凭据继续来自显式环境/文件，改变仅作用于下次任务快照。
 
 工作台预检冻结服务端登记身份；浏览器不得提交任意路径、URL 或命令。作品/季集/参数变化立即作废旧预检；执行仍提交冻结 `preview_id`、revision、幂等 key，并由服务端再次核验。

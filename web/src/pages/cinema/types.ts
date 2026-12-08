@@ -106,13 +106,32 @@ export interface TreeFileItem {
   episode_hint?: number;
 }
 export interface TreeDirGroup { dir: string; files: TreeFileItem[] }
-export type InspectionState = 'checking' | 'matched' | 'missing' | 'dead' | 'zip_only' | 'empty_media' | 'error';
+export type InspectionState = 'checking' | 'matched' | 'missing' | 'needs_resolution' | 'conflict' | 'incomplete' | 'dead' | 'zip_only' | 'empty_media' | 'error';
+export interface IdentityOption {
+  token: string;
+  directory: string;
+  files: number;
+  name?: string;
+  bound: boolean;
+  stale: boolean;
+}
+export interface IdentityPreview {
+  preview_token: string;
+  title: string;
+  year: string;
+  season: number;
+  directory: string;
+  files: Array<{ name: string; episode: number; size: number }>;
+  excluded: Array<{ name: string; reason: string }>;
+  expires_in: number;
+}
 export interface CandidateInspection {
   state: InspectionState;
   matchCount: number;
   summary?: ShareSummary;
   tree?: TreeDirGroup[];
   files?: Source[];
+  identity_options?: IdentityOption[];
   error?: string;
 }
 export interface BatchInspectResultItem {

@@ -184,6 +184,7 @@ def _sanitize_short_text(value, limit=40) -> str:
 
 
 def _chat_completion(messages: list[dict], *, max_tokens: int, timeout: float):
+    deadline = time.monotonic() + timeout
     base = (config.AI_PARSE_BASE_URL or "").rstrip("/")
     model = (config.AI_PARSE_MODEL or "").strip()
     if not (base and model):
@@ -216,7 +217,10 @@ def _chat_completion(messages: list[dict], *, max_tokens: int, timeout: float):
         if tok:
             req.add_header("Authorization", f"Bearer {tok}")
         req.add_header("Content-Type", "application/json")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('AI request budget exhausted')
+        with urllib.request.urlopen(req, timeout=remaining) as resp:
             return json.loads(resp.read(1024 * 1024).decode("utf-8"))
 
     try:

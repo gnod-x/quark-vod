@@ -7,7 +7,7 @@ import { confirmDialog } from '../../state/dialog';
 import { errorMessage, isAbort, type NoticeState } from '../settings/pageSupport';
 import { getQualityBadge, qualityTiers } from './quality';
 import type {
-  Activity, BatchInspectResultItem, CandidateInspection, Catalogue, CinemaItem, Discovery, Envelope, Episode, InspectionState,
+  Activity, BatchInspectResultItem, CandidateInspection, Catalogue, CinemaItem, Discovery, Envelope, Episode, InspectionState, IdentityOption,
   Job, JobData, QualityHint, RawInspection, RawPanItem, RawPanResponse, RetainedTask, SearchMeta, ShareSummary,
   Source, SourceInspection, SourceLookupState, TreeDirGroup, Work,
 } from './types';
@@ -569,12 +569,14 @@ export function useCinema() {
       setSourceNotice({ text: '正在读取分享包，核对当前季集的文件…' });
       const data = await cinemaRequest<{
         files: Source[]; state?: InspectionState; summary?: ShareSummary; tree?: TreeDirGroup[]; quality?: QualityHint;
+        identity_options?: IdentityOption[];
       }>('files', { token: row.token }, 'files');
       if (!owns(active)) return;
       const matches = data.files || [];
       const state = data.state || (matches.length ? 'matched' : 'missing');
       updateInspections(previous => ({ ...previous, [row.token]: {
         state, matchCount: matches.length, files: matches, summary: data.summary, tree: data.tree,
+        identity_options: data.identity_options,
       } }));
       setSources(previous => previous.map(item => item.token === row.token ? {
         ...item, summary: data.summary || item.summary, quality: data.quality || item.quality,

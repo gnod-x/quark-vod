@@ -130,7 +130,8 @@ def _inspect(row, transfer):
                 raise RecoveryUnavailable('原目录含未确认对象，请先人工核验')
             search_title, aliases = strm_manager.library_search_identity(*work.args[:3])
             checked = transfer.inspect_share_video(row['share_url'], search_title, row['season'], row['episode'],
-                                                  timeout=30, aliases=aliases, **work.options)
+                timeout=30, aliases=aliases, **work.options,
+                work_context=strm_manager.library_work_context(*work.args, **work.options))
             if not checked or not checked.get('share', {}).get('fid'):
                 raise RecoveryUnavailable('源文件未通过作品与季集核验')
             if row['file_size'] and checked['size'] != row['file_size']:

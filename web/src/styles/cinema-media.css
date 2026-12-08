@@ -1108,6 +1108,37 @@
     overflow-wrap: anywhere;
     word-break: normal;
   }
+  .source-identity-panel {
+    margin-block: 20px;
+    padding-block: 20px;
+    border-block: 1px solid var(--line);
+    min-width: 0;
+  }
+
+  .source-identity-panel p,
+  .source-identity-panel select {
+    overflow-wrap: anywhere;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .source-identity-mapping {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 280px;
+    overflow-y: auto;
+  }
+
+  .source-identity-mapping li {
+    display: grid;
+    grid-template-columns: 76px minmax(0, 1fr);
+    gap: 12px;
+    padding-block: 12px;
+    border-bottom: 1px solid var(--line);
+    overflow-wrap: anywhere;
+  }
+
   .cinema-profile-summary {
     display: grid;
     gap: 12px;

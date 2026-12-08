@@ -1,0 +1,64 @@
+{
+  "title": "甄嬛传 (2011)",
+  "aliases": [
+    "后宫·甄嬛传",
+    "宮廷の諍い女",
+    "후궁견환전",
+    "후궁견환전 : 옹정황제의 여인",
+    "Hou Gong Zhen Huan Zhuan",
+    "The Legend of Zhen Huan",
+    "Zhen Huan Zhuan",
+    "Empresses in The Palace",
+    "Empresses in the Palace",
+    "옹정황제의 여인",
+    "後宮甄嬛傳",
+    "甄嬛傳"
+  ],
+  "profile_status": "ok",
+  "truncated": false,
+  "files": 76,
+  "episode_markers_are_1_to_76": true,
+  "episode_one_parser": [
+    1,
+    "strong"
+  ],
+  "episode_one_filename": "后宫·甄嬛传.Empresses.in.the.Palace.2011.E01.WEB-DL.4k.H265.10bit.AAC-AIU.mp4",
+  "episode_one_reason": "作品名不匹配",
+  "actual_matches": 0,
+  "filename_identity_score": -1,
+  "episodes_matching_current_selector": 0,
+  "episodes_checked": 76,
+  "experiments": [
+    {
+      "case": "actual",
+      "matched": false
+    },
+    {
+      "case": "remove_chinese_prefix_for_diagnosis",
+      "matched": true
+    },
+    {
+      "case": "episode_only_with_same_parents",
+      "matched": true
+    },
+    {
+      "case": "same_name_exact_clean_parent",
+      "matched": false
+    },
+    {
+      "case": "release_alias_as_whole_bilingual_span",
+      "matched": true
+    }
+  ],
+  "network_calls": 0,
+  "cloud_writes": 0,
+  "analysis_date": "2026-12-08",
+  "runtime_generation": "3.7.0-variety-match-20261208",
+  "tmdb_id": 50878,
+  "media_type": "tv",
+  "season": 1,
+  "target_episode": 1,
+  "scope": "Read-only replay of an existing complete inventory with installed production code and server-provided metadata; not a new cloud enumeration or playback test.",
+  "production_code_modified": false,
+  "production_deployed": false
+}

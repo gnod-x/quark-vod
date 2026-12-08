@@ -328,7 +328,7 @@ def matches_kind(result, cat):
     names = ' '.join(getattr(result, 'names', [result.name]))
     if ('动漫' in cat or '动画' in cat) and re.search(r'真人|剧版|电视剧', names):
         return False
-    if ('剧' in cat or '电影' in cat or cat == '欧美大片') and re.search(r'动漫版|动画版|沙雕版', names):
+    if ('剧' in cat or '电影' in cat or '综艺' in cat or cat == '欧美大片') and re.search(r'动漫版|动画版|沙雕版', names):
         return False
     return True
 

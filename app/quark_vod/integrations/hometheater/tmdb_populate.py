@@ -79,10 +79,15 @@ AI_TEXT_PATTERN = re.compile(
 )
 
 CATEGORIES = {
+    "综艺": dict(
+        media="tv", kind="series",
+        params=f"&with_genres=10764|10767&sort_by=popularity.desc&first_air_date.gte={WINDOW_START_YEAR}-01-01",
+        exclude_genres="16,99",
+    ),
     "国产剧集": dict(
         media="tv", kind="series",
         params=f"&with_origin_country=CN&sort_by=popularity.desc&first_air_date.gte={WINDOW_START_YEAR}-01-01",
-        exclude_genres="16,99,10764",
+        exclude_genres="16,99,10764,10767",
     ),
     "国产动漫": dict(
         media="tv", kind="series",
@@ -102,7 +107,7 @@ CATEGORIES = {
     "日本剧集": dict(
         media="tv", kind="series",
         params=f"&with_origin_country=JP&sort_by=popularity.desc&first_air_date.gte={WINDOW_START_YEAR}-01-01",
-        exclude_genres="16,99,10764",  # 排除动画（归日本动漫专区），纯真人日剧
+        exclude_genres="16,99,10764,10767",  # 动画与综艺分别归独立专区
     ),
     "日本电影": dict(
         media="movie", kind="movie",
@@ -112,7 +117,7 @@ CATEGORIES = {
     "欧美剧集": dict(
         media="tv", kind="series",
         params=f"&with_origin_country=US|GB|FR|DE|ES|IT&sort_by=popularity.desc&first_air_date.gte={WINDOW_START_YEAR}-01-01",
-        exclude_genres="16,99,10764",
+        exclude_genres="16,99,10764,10767",
     ),
     "欧美大片": dict(
         media="movie", kind="movie",
@@ -127,7 +132,7 @@ CATEGORIES = {
     "热门韩剧": dict(
         media="tv", kind="series",
         params=f"&with_origin_country=KR&sort_by=popularity.desc&first_air_date.gte={WINDOW_START_YEAR}-01-01",
-        exclude_genres="16,99,10764",
+        exclude_genres="16,99,10764,10767",
     ),
     "韩国电影": dict(
         media="movie", kind="movie",
@@ -142,7 +147,7 @@ CATEGORIES = {
     "泰国剧集": dict(
         media="tv", kind="series",
         params=f"&with_origin_country=TH&sort_by=popularity.desc&first_air_date.gte={WINDOW_START_YEAR}-01-01",
-        exclude_genres="16,99,10764",
+        exclude_genres="16,99,10764,10767",
     ),
 }
 
@@ -355,7 +360,40 @@ def is_blocked(cfg, item, cat=None):
     # 排除"人物"类型结果
     if item.get("media_type") == "person":
         return True
+    if cat == '综艺':
+        genres = item.get('genre_ids') or [g.get('id') for g in item.get('genres', [])]
+        if not {10764, 10767}.intersection(genres) or {16, 99}.intersection(genres):
+            return True
     return False
+
+
+def legacy_variety_ids():
+    """Existing TV identities stay at their original paths when adding the variety section."""
+    from pathlib import Path
+    result = set()
+    categories = {name for name, cfg in CATEGORIES.items() if cfg['media'] == 'tv' and name != '综艺'}
+    categories.update(('国产综艺', '韩国综艺', '日本综艺', '欧美综艺'))
+    for cat in categories:
+        root = Path(CINEMA2)/cat
+        if not root.is_dir() or root.is_symlink():
+            continue
+        for folder in root.iterdir():
+            nfo = folder/'tvshow.nfo'
+            if folder.is_symlink() or nfo.is_symlink() or not nfo.is_file():
+                continue
+            if nfo.stat().st_size > 128*1024:
+                raise ValueError('legacy TV metadata exceeds limit')
+            with nfo.open('rb') as stream:
+                raw = stream.read(128*1024+1)
+            if len(raw) > 128*1024:
+                raise ValueError('legacy TV metadata exceeds limit')
+            doc = ET.fromstring(raw)
+            if doc.tag != 'tvshow':
+                continue
+            values = [doc.findtext('tmdbid') or '']
+            values.extend(item.text or '' for item in doc.findall('uniqueid') if item.get('type') == 'tmdb')
+            result.update(value.strip() for value in values if value.strip().isdigit())
+    return result
 
 
 def download_poster(dir_path, item, kind):
@@ -646,6 +684,11 @@ def main(argv=None):
         kind = cfg["kind"]
         cat_dir = os.path.join(CINEMA2, cat)
         os.makedirs(cat_dir, exist_ok=True)
+        try:
+            legacy_ids = legacy_variety_ids() if cat == '综艺' else set()
+        except (OSError, ValueError, ET.ParseError) as exc:
+            failure(cat, 'legacy_identity', exc)
+            continue
 
         # 建立专区已有影视的 tmdbid 索引，从源头杜绝因 TMDB 官方译名变更产生多目录重复入库 (如《午夜规则》)
         existing_tmdb_ids = {}
@@ -697,6 +740,9 @@ def main(argv=None):
                     break
 
                 item_id_str = str(item.get("id") or "").strip()
+                if item_id_str in legacy_ids:
+                    skip_cnt += 1
+                    continue
                 if item_id_str and item_id_str in existing_tmdb_ids and not args.full:
                     skip_cnt += 1
                     continue

@@ -114,6 +114,7 @@ class VodAuditor:
         attempted = set()
         search_complete = False
         inspection_errors = []
+        episode_contexts = {}
 
         def inspect_source(url, label):
             if url in attempted or db.is_dead_source(url):
@@ -135,9 +136,26 @@ class VodAuditor:
                                     set(inspect.signature(self.tr.select_share_video).parameters))
                     except (TypeError, ValueError):
                         supports = False
+                    if ep not in episode_contexts:
+                        episode_contexts[ep] = strm_manager.episode_metadata(cat, title, season, ep) if ep else {}
+                    episode_options = dict(episode_contexts[ep], share_url=url,
+                        work_context=strm_manager.library_work_context(cat, title, season, ep))
+                    try:
+                        parameters = inspect.signature(self.tr.select_share_video).parameters
+                        if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+                            episode_options = {key: value for key, value in episode_options.items() if key in parameters}
+                    except (TypeError, ValueError):
+                        episode_options = {}
+                    from .transfer import _request_context
+                    _request_context.last_match_resolution = None
                     video = self.tr.select_share_video(files, search_title, season, ep, aliases=aliases,
-                                                       **(options if supports else {}))
+                                                       **(options if supports else {}), **episode_options)
                     if not video:
+                        from .transfer import _request_context
+                        resolution = getattr(_request_context, 'last_match_resolution', None)
+                        if resolution is not None and resolution.state == 'needs_resolution':
+                            inspection_errors.append('source_identity_unresolved')
+                            continue
                         row = cached[ep]
                         if row and row['best_share_url'] == url:
                             missing.add(ep)

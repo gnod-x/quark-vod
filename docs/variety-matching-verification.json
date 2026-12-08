@@ -1,0 +1,180 @@
+{
+  "base_commit": "46129e6256f0c4186dc8a44a43fb65ef9b9501f7",
+  "uncommitted": true,
+  "unittest": [
+    {
+      "suite": "test_variety_episode_identity.py",
+      "tests": 15,
+      "passed": true
+    },
+    {
+      "suite": "test_host_integration.py",
+      "tests": 27,
+      "passed": true
+    },
+    {
+      "suite": "test_share_profile_and_recursion.py",
+      "tests": 50,
+      "passed": true
+    },
+    {
+      "suite": "test_transfer_evolution.py",
+      "tests": 21,
+      "passed": true
+    },
+    {
+      "suite": "test_season_consistency_and_populate.py",
+      "tests": 18,
+      "passed": true
+    },
+    {
+      "suite": "test_cinema_api.py",
+      "tests": 8,
+      "passed": true
+    },
+    {
+      "suite": "test_playback_coordinator.py",
+      "tests": 25,
+      "passed": true
+    },
+    {
+      "suite": "test_transfer_recovery.py",
+      "tests": 12,
+      "passed": true
+    },
+    {
+      "suite": "test_audit_recovery_and_registration.py",
+      "tests": 9,
+      "passed": true
+    },
+    {
+      "suite": "test_search_quality.py",
+      "tests": 43,
+      "passed": true
+    }
+  ],
+  "unittest_total": 228,
+  "name_parser_assertions": 39,
+  "payload": {
+    "result": "passed",
+    "application_files": 111,
+    "copies": [
+      "source",
+      "wheel",
+      "sdist",
+      "wheel-installed",
+      "sdist-installed",
+      "container"
+    ],
+    "source_sha256": "d1a9e439d8a55166dfb3d46da03d820a91080631f6517f7f5b8660ac85d0542c"
+  },
+  "container": {
+    "result": "passed",
+    "uid": 10001,
+    "assets": 10,
+    "bearer": [
+      401,
+      200
+    ],
+    "schema": 3,
+    "variety_mapping": true,
+    "cloud_writes": 0
+  },
+  "replay": {
+    "result": "passed",
+    "inventory_files": 49,
+    "matches": [
+      {
+        "season": 2,
+        "episode": 1,
+        "label": "第1期上",
+        "file": "2026.10.20_第1期上_4K.mp4"
+      },
+      {
+        "season": 2,
+        "episode": 2,
+        "label": "第1期下",
+        "file": "2026.10.21_第1期下_4K.mp4"
+      },
+      {
+        "season": 2,
+        "episode": 11,
+        "label": "第6期上",
+        "file": "2026.11.24_第6期上_4K.mp4"
+      },
+      {
+        "season": 2,
+        "episode": 12,
+        "label": "第6期下",
+        "file": "2026.11.25_第6期下_4K.mp4"
+      },
+      {
+        "season": 2,
+        "episode": 13,
+        "label": "第7期上",
+        "file": "2026.12.01_第7期上_4K.mp4"
+      },
+      {
+        "season": 2,
+        "episode": 14,
+        "label": "第7期下",
+        "file": "2026.12.02_第7期下_4K.mp4"
+      }
+    ],
+    "cloud_writes": 0
+  },
+  "wheel": {
+    "version": "3.7.0",
+    "checks": [
+      "installed_origin",
+      "version",
+      "ui_resources",
+      "cli",
+      "nine_tasks_disabled",
+      "http_health",
+      "bearer_auth",
+      "cinema_empty_library",
+      "model_configuration",
+      "revision_conflict",
+      "shared_cli_api_state",
+      "worker_dry_run",
+      "package_local_job_imports",
+      "wrapper_export"
+    ],
+    "result": "passed"
+  },
+  "sdist": {
+    "version": "3.7.0",
+    "checks": [
+      "installed_origin",
+      "version",
+      "ui_resources",
+      "cli",
+      "nine_tasks_disabled",
+      "http_health",
+      "bearer_auth",
+      "cinema_empty_library",
+      "model_configuration",
+      "revision_conflict",
+      "shared_cli_api_state",
+      "worker_dry_run",
+      "package_local_job_imports",
+      "wrapper_export"
+    ],
+    "result": "passed"
+  },
+  "production_switched": true,
+  "cloud_writes": 0,
+  "deployment": {
+    "generation": "3.7.0-variety-match-20261208",
+    "result": "passed",
+    "live_api_inspection": true,
+    "reported_share_reenumerated": true,
+    "jellyfin_variety_library": "/cinema2/综艺",
+    "receipt_dir": "/home/dong/releases/quark-vod/3.7.0-variety-match-20261208/verification",
+    "cloud_writes": 0,
+    "git_commit_or_push_performed": false,
+    "artifact_cleanup_completed": true,
+    "retention_receipt": "/home/dong/releases/quark-vod/3.7.0-variety-match-20261208/verification/retention-final.json"
+  }
+}

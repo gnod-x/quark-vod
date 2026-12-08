@@ -52,7 +52,8 @@ class EvolutionTests(unittest.TestCase):
         tr=QuarkTransfer()
         for suffix in ('风起澹州','粤语.双语.简繁.特效字幕','-桜都字幕组','-弯弯字幕组'):
             item=self.item('样例.S01E01.'+suffix+'.mkv')
-            self.assertIsNotNone(tr.select_share_video([item],'样例 (2026)',1,1),suffix)
+            self.assertIsNotNone(tr.select_share_video([item],'样例 (2026)',1,1,
+                episode_title='风起澹州' if suffix == '风起澹州' else ''),suffix)
         self.assertIsNone(tr.select_share_video([self.item('其他作品.S01E01.风起澹州.mkv')],'样例 (2026)',1,1))
         self.assertIsNone(tr.select_share_video([self.item('样例.S01E01.幕后花絮.mkv')],'样例 (2026)',1,1))
 

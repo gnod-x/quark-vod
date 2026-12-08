@@ -231,6 +231,8 @@ def _resolve_once(work):
             title, aliases = strm_manager.library_search_identity(work.cat, work.title, work.season)
         except Exception:
             title, aliases = work.title, ()
+        episode_metadata = (strm_manager.episode_metadata(*work.args) if work.episode else {})
+        source_context = strm_manager.library_work_context(*work.args, variant=work.variant)
 
         def attempt(candidate, *, preferred_dir='', preferred_tier=''):
             nonlocal last_error
@@ -303,7 +305,8 @@ def _resolve_once(work):
                         profile = share_profile.get_cached_profile(candidate.share_url)
                         summary = share_profile.summarize_profile(profile, title=title, season=work.season,
                             episode=work.episode, aliases=aliases, variant=work.variant,
-                            share_title=candidate.name) if profile else None
+                            share_title=candidate.name, work_context=source_context,
+                            share_url=candidate.share_url, **episode_metadata) if profile else None
                         matched = (summary or {}).get('matched_files') or []
                         if matched:
                             source_file = representative(matched, candidate)
@@ -391,10 +394,11 @@ def _resolve_once(work):
                     cached = share_profile.get_cached_profile(candidate.share_url)
                     summary = share_profile.summarize_profile(cached, title=title,
                         season=work.season, episode=work.episode, aliases=aliases,
-                        variant=work.variant, share_title=candidate.name) if cached else None
+                        variant=work.variant, share_title=candidate.name, work_context=source_context,
+                        share_url=candidate.share_url, **episode_metadata) if cached else None
                     if (cached and cached.get('status') not in ('error',)
                             and not cached.get('truncated') and summary
-                            and summary.get('match_count') == 0):
+                            and summary.get('resolution_state', 'missing') == 'missing'):
                         continue
                 except Exception:
                     pass
@@ -436,11 +440,12 @@ def _resolve_once(work):
                     profile=share_profile.get_cached_profile(candidate.share_url)
                     summary=share_profile.summarize_profile(profile, title=title, season=work.season,
                         episode=work.episode, aliases=aliases, variant=work.variant,
-                        share_title=candidate.name) if profile else None
+                        share_title=candidate.name, work_context=source_context,
+                        share_url=candidate.share_url, **episode_metadata) if profile else None
                 except (ValueError, OSError, sqlite3.DatabaseError):
                     profile=summary=None
                 if profile and profile['status'] != 'error' and (profile['status'] in ('dead','zip_only','empty_media')
-                        or not profile.get('truncated') and not summary['match_count']):
+                        or not profile.get('truncated') and summary.get('resolution_state', 'missing') == 'missing'):
                     continue
                 usable.append(candidate)
                 if summary and summary['matched_files']:
@@ -459,10 +464,11 @@ def _resolve_once(work):
                             season=work.season, aliases=aliases, share_title=candidate.name, timeout=8)
                         summary=share_profile.summarize_profile(profile, transfer=tr, title=title,
                             season=work.season, episode=work.episode, aliases=aliases,
-                            variant=work.variant, share_title=candidate.name)
+                            variant=work.variant, share_title=candidate.name, work_context=source_context,
+                            share_url=candidate.share_url, **episode_metadata)
                         return representative(summary['matched_files'], candidate) if summary['matched_files'] else None
                     return tr.inspect_share_video(candidate.share_url,title,work.season,work.episode,
-                                                  timeout=8,aliases=aliases,**work.options)
+                                                  timeout=8,aliases=aliases,**work.options,**episode_metadata)
                 finally:db.close()
             for candidate in unchecked[:3]:
                 if not _inspection_slots.acquire(blocking=False):break

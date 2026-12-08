@@ -167,7 +167,9 @@ class ConfirmedNonVideo(TransferFailed):
     """A successful bounded read proved the saved object is not a video."""
 
 class QuarkTransfer:
-    def inspect_share_video(self, share_url, title, season=0, episode=0, timeout=60, *, aliases=(), variant="", selected_fid="", preferred_dir="", preferred_tier=""):
+    def inspect_share_video(self, share_url, title, season=0, episode=0, timeout=60, *,
+                            aliases=(), variant="", selected_fid="", preferred_dir="",
+                            preferred_tier="", aired="", episode_title="", work_context=None):
         """Read-only bounded share inspection; reuse the real transfer selector."""
         previous = getattr(_request_context, 'deadline', None)
         _request_context.deadline = min(previous, time.monotonic()+timeout) if previous else time.monotonic()+timeout
@@ -176,7 +178,9 @@ class QuarkTransfer:
             files = self.share_files(token, pwd_id, roots, season=season if episode else None)
             return self.select_share_video(files, title, season, episode, aliases=aliases, variant=variant,
                                            selected_fid=selected_fid, preferred_dir=preferred_dir,
-                                           preferred_tier=preferred_tier, share_title='')
+                                           preferred_tier=preferred_tier, share_title='',
+                                           aired=aired, episode_title=episode_title,
+                                           work_context=work_context, share_url=share_url)
         finally:
             _request_context.deadline = previous
 
@@ -1026,249 +1030,33 @@ class QuarkTransfer:
 
     def select_share_video(self, files, title, season, episode, *, aliases=(), variant="",
                            selected_fid="", episode_offset=0, aired="", share_title="",
-                           preferred_dir="", preferred_tier=""):
+                           preferred_dir="", preferred_tier="", episode_title="",
+                           work_context=None, share_url=""):
         matches = self.match_share_videos(files, title, season, episode, aliases=aliases,
                                          variant=variant, selected_fid=selected_fid,
                                          episode_offset=episode_offset, aired=aired,
                                          share_title=share_title, preferred_dir=preferred_dir,
-                                         preferred_tier=preferred_tier)
+                                         preferred_tier=preferred_tier, episode_title=episode_title,
+                                         work_context=work_context, share_url=share_url)
         return matches[0] if matches else None
 
     def match_share_videos(self, files, title, season, episode, *, aliases=(), variant="",
                            selected_fid="", episode_offset=0, aired="", share_title="",
-                           preferred_dir="", preferred_tier=""):
-        from .search import (SearchResult, score_search_result, _extract_season_from_name,
-                             _extract_season_coverage)
-        from .identity import split_title
-
-        def trusted_parent(parent):
-            core, year = split_title(title)
-            label = re.sub(r'^[A-Za-z]\s+', '', parent).strip()
-            label = re.sub(r'^(?:(?:\d+[-_ ]+)|(?:\[\d+\]\s*)|(?:[【\[](?:韩综|剧集|综艺|真人秀|韩剧|日剧|美剧|英剧|电影|动漫)[】\]]\s*))+', '', label)
-            if not label.startswith(core):
-                return False
-            rest = label[len(core):]
-            years = re.findall(r'(?<!\d)((?:19|20)\d{2})(?!\d)', rest)
-            if year and any(value != year for value in years):
-                return False
-            rest = re.sub(r'(?<!\d)(?:19|20)\d{2}(?!\d)', '', rest)
-            rest = re.sub(r'(?i)\b(?:Part\s*\d+|Remaster(?:ed)?)\b|单集\s*\d+(?:\.\d+)?\s*[GM]B?|全\s*\d+\s*集|德剧|美剧|英剧|韩剧|日剧|国产剧|泰剧|港剧|台剧|动漫|番剧|韩综|综艺|真人秀', '', rest)
-            return _is_structural_subdir(rest, season)
-
-        structure = set()
-        for item in files:
-            structure.update(item.get('season_structure') or ())
-            for part in (item.get('relative_path') or item.get('file_name') or '').split('/'):
-                structure.update(_extract_season_coverage(part) or ())
-        from .quality import parse_media_tags, matches_variant
-        videos=[]
-        has_local_number = any(self.extract_episode_num(item.get('file_name',''),season)==episode
-                               for item in files)
-        for item in files:
-            if item.get('dir') or item.get('ban') is True or item.get('bad_content') is True:
-                continue
-            if not is_candidate_video(item.get('file_name', ''), item.get('size') or 0):
-                continue
-            from .quality import _positive
-            duration = _positive(item.get('duration') or item.get('video_duration'))
-            if season > 0 and 0 < duration < 300 and (item.get('size') or 0) < 200*1024**2:
-                continue
-            if os.path.splitext(item.get('file_name',''))[1].lower() in SUBTITLE_EXTS:
-                continue
-            if selected_fid and str(item.get('fid','')) != str(selected_fid):
-                continue
-            if variant and not matches_variant(parse_media_tags(item.get('file_name',''),item.get('size') or 0,'tv' if episode else 'movie', meta=item, relative_path=item.get('relative_path', '')),variant):
-                continue
-            confirmed_episode = None
-            path=item.get('relative_path') or item['file_name']
-            file_title = item['file_name']
-            episode_name=file_title
-            date_match=re.search(r'(?<!\d)(20\d{6})(?!\d)',file_title)
-            if date_match:
-                if not aired or date_match.group(1)!=aired:continue
-                episode_name=file_title[:date_match.start()]+f'S{season:02d}E{episode:02d}'+file_title[date_match.end():]
-                file_title=episode_name
-                confirmed_episode=episode
-            # Absolute anime numbering is only safe in an explicitly matching
-            # season/full-package directory, with no local-numbered target.
-            absolute=self.extract_episode_num(file_title,season)
-            parent_labels=(item.get('relative_path') or '').split('/')[:-1]
-            if season != 0 and _EXTRAS_RE.search(path):
-                continue
-            trusted_indexes = [i for i, parent in enumerate(parent_labels) if trusted_parent(parent)]
-            identity_parents = parent_labels[trusted_indexes[-1] + 1:] if trusted_indexes else parent_labels
-            if episode and any(re.match(r'(?i)^(?:S\d{1,2}|Season\s*\d{1,2})\s*[（(]', p)
-                               and not _is_structural_subdir(p, season) for p in parent_labels):
-                continue
-            if episode and trusted_indexes and any(re.search(r'[一-龥]', p)
-                               and not _is_structural_subdir(p, season) for p in identity_parents):
-                continue
-            if (season > 1 and re.fullmatch(r'0*\d{1,4}(?:中字)?', os.path.splitext(file_title)[0])
-                    and not any(_extract_season_from_name(p) == season for p in (*parent_labels, file_title))
-                    and any(value != season for value in structure)):
-                continue
-            group = re.match(r'^[【\[]([^】\]]+)[】\]](?=(?i:S\d+E\d+|EP?\d+)|第\d+集)', file_title)
-            if group:
-                if not trusted_indexes or not any(_extract_season_from_name(p) == season for p in parent_labels):
-                    continue
-                tag = group.group(1)
-                safe_group = (re.fullmatch(r'[A-Za-z0-9._-]{2,24}', tag)
-                              or re.search(r'压制组|字幕组|译制组|综合吧|剧吧|影院|影视|资源|(?i:TV|Sub|Fansub)', tag))
-                if (not safe_group or re.search(r'花絮|番外|预告|特辑|真人版|电影|剧场版|其他', tag)):
-                    continue
-                file_title = file_title[group.end():]
-                file_title = re.sub(r'^第(\d+)集', r'E\1', file_title)
-                episode_name = file_title
-                if self.extract_episode_num(file_title, season) == episode:
-                    confirmed_episode = episode
-            if (episode and season>1 and episode_offset>0 and not has_local_number
-                    and absolute==episode_offset+episode
-                    and not re.search(r'(?i)S\d+[ ._-]*E',file_title)
-                    and any(trusted_parent(parent) for parent in parent_labels)
-                    and any(_extract_season_from_name(parent)==season or '全集' in parent for parent in parent_labels)):
-                episode_name=re.sub(r'(?i)(?:EP?|第)?0*'+str(absolute)+r'(?:集|话)?',f'S{season:02d}E{episode:02d}',file_title,count=1)
-                file_title=episode_name
-                confirmed_episode=episode
-            wanted_year=split_title(title)[1]
-            named_years=re.findall(r'(?<!\d)((?:19|20)\d{2})(?!\d)',item['file_name'])
-            # Later seasons may carry their own release year, distinct from series premiere.
-            parents=path.split('/')[:-1]
-            indicated=[_extract_season_from_name(parent) for parent in parents]
-            explicit_season = _extract_season_from_name(item['file_name'])
-            season_year_allowed = season > 1 and (explicit_season == season or season in indicated)
-            if wanted_year and named_years and wanted_year not in named_years and not season_year_allowed:
-                continue
-            if wanted_year and named_years and wanted_year not in named_years and season_year_allowed:
-                file_years = {int(value) for value in named_years}
-                if max(file_years) < 2010 or abs(max(file_years) - int(wanted_year)) > 10:
-                    continue
-            if episode and any((covered := _extract_season_coverage(parent)) is not None and season not in covered for parent in parents):
-                continue
-            if episode and explicit_season is not None and explicit_season != season:
-                continue
-            if episode:
-                # Variant subdirectories belong to the same file's identity;
-                # an exact ancestor must not hide a conflicting descendant.
-                variant_parent = False
-                for parent in parents:
-                    if re.search(r'(?i)(?<![A-Za-z])(?:Anime|Movie|OVA|OAD|Special|Live[ ._-]*Action)(?![A-Za-z])', parent):
-                        variant_parent = True
-                    sequel_parent = re.sub(r'(?i)(?<!\d)(?:19|20)\d{2}(?!\d)|\b(?:Season\s*\d+|S\d+|2160p?|1080p?|720p?|4k)\b', '', parent)
-                    if re.search(r'(?i)[A-Za-z][ ._-]+[1-9]\d?\s*$', sequel_parent):
-                        variant_parent = True
-                if variant_parent and season != 0:
-                    continue
-                wanted_part = re.search(r'(?i)\bPart[ ._-]*(\d+)\b', title)
-                parts_found = re.findall(r'(?i)\bPart[ ._-]*(\d+)\b', path)
-                if wanted_part and any(int(value)!=int(wanted_part.group(1)) for value in parts_found):
-                    continue
-                file_title = os.path.splitext(file_title)[0]
-                # Reject combined episodes before trimming any identity text.
-                episode_tokens = re.findall(r'(?i)(?<![A-Za-z])EP?0*\d{1,4}\b|(?<=\d)EP?0*\d{1,4}\b', file_title)
-                if len(episode_tokens) > 1:
-                    continue
-                release_suffix = ''
-                token = re.search(r'(?i)S0*(\d{1,2})[ ._-]*EP?0*(\d{1,4})\b', file_title)
-                if token:
-                    if (int(token.group(1)), int(token.group(2))) != (season, episode):
-                        continue
-                    if re.match(r'(?i)[ ._-]*EP?0*\d{1,4}\b', file_title[token.end():]):
-                        continue
-                    release_suffix = file_title[token.end():]
-                    file_title = file_title[:token.start()]
-                else:
-                    episode_match = re.search(r'(?i)\bEP?0*(\d{1,4})\b', file_title)
-                    if episode_match and int(episode_match.group(1)) != episode:
-                        continue
-                    if episode_match:
-                        release_suffix = file_title[episode_match.end():]
-                        file_title = file_title[:episode_match.start()]
-                if re.match(r'\s*[-~～+]\s*\d{1,4}\b', release_suffix):
-                    continue
-                # An explicit edition is identity evidence, not a release group.
-                # Check before generic group removal, including spaced/bracketed
-                # labels and possessives such as "Director's Cut".
-                if re.search(
-                    r"(?i)(?<![A-Za-z0-9])(?:Director(?:[ ._-]*['’]?s)?[ ._-]*Cut"
-                    r"|Theatrical(?:[ ._-]*(?:Cut|Edition|Version))?"
-                    r"|Extended(?:[ ._-]*(?:Cut|Edition|Version))?"
-                    r"|Uncut|Unrated"
-                    r"|Version[ ._-]*\d+)(?![A-Za-z0-9])",
-                    release_suffix,
-                ):
-                    continue
-                if re.search(r'花絮|预告|特辑|采访|幕后|番外|彩蛋|纯享|看点|解说|速看|试看|(?i:\b(?:MV|OP|ED|NCOP|NCED|PV|CM)\b)', release_suffix):
-                    continue
-                if season != 0 and re.search(r'(?i)(?<![A-Za-z])(?:Anime|Movie|OVA|OAD|SP|Special|Live[ ._-]*Action)(?![A-Za-z])', release_suffix):
-                    continue
-                season_match = re.search(r'(?i)(?:第\s*\d+\s*季|Season\s*\d{1,2}|\bS0*\d{1,2}\b)', file_title)
-                if season_match:
-                    file_title = file_title[:season_match.start()] + file_title[season_match.end():]
-                file_title = re.sub(r'(?i)(?:^|[ ._-])(?:20\d{2}|19\d{2})(?=$|[ ._-])', ' ', file_title)
-                file_title = re.sub(r'(?i)(?:\b4k\b|\b2160p?\b|\b1080p?\b|\b720p?\b|\bhdr\d*\b|\bweb[- ]?dl\b|\bbluray\b|\bremux\b)', '', file_title)
-                file_title = file_title.strip(' ._-()[]')
-                if not file_title and not any(trusted_parent(p) for p in parents):
-                    continue
-                if file_title:
-                    score = SearchResult(engine='panshare', source='filename', name=file_title,
-                                         year='', poster='', episodes=[])
-                    if score_search_result(score, title, year=wanted_year, season=season,
-                                           episode=episode, aliases=aliases) < 30:
-                        # Unknown Latin translation or numeric episode labels
-                        # may inherit an exact directory's identity. Known
-                        # conflicting Chinese names/versions never do.
-                        unknown_name = not re.search(r'[一-龥\uac00-\ud7af\u3040-\u30ff]', file_title)
-                        from .search import trusted_initial_alias
-                        alias_identity=trusted_initial_alias(title, path, year=wanted_year,season=season,episode=episode)
-                        explicit_variant = re.search(r'(?i)\b(?:OVA|OAD|SP|Special|Movie|Anime|Live[ ._-]*Action)\b|\d', file_title)
-                        numeric_episode = re.fullmatch(r'0*\d{1,4}', file_title)
-                        if numeric_episode:
-                            unknown_name = int(file_title) == episode
-                            explicit_variant = False
-                        parent_identity = any(trusted_parent(p) for p in parents)
-                        conflicting_parent = any(re.search(r'[一-龥]', p) and not trusted_parent(p)
-                                                 and not _is_structural_subdir(p, season) for p in identity_parents)
-                        # A translated basename loses its title at the episode
-                        # token, but its tail must still be technical metadata.
-                        # Do not silently discard another work/adaptation/part.
-                        safe_suffix = re.sub(
-                            r'(?i)-(?!(?:Part\d*|Movie|OVA|OAD|SP|Special|Anime|Extended|Uncut|Remastered)$)[A-Za-z0-9]{2,14}$',
-                            '', release_suffix)
-                        safe_suffix = re.sub(r'(?i)(?<![A-Za-z0-9])(?:WEB[- ]?DL|WEBRIP|BLURAY|REMUX|2160p?|1080p?|720p?|4k|HDR\d*|HEVC|AVC|AAC|H\.?26[45]|X26[45]|DDP?\d?(?:\.\d)?)(?![A-Za-z0-9])', '', safe_suffix)
-                        suffix_is_metadata = not safe_suffix.strip(' ._-()[]') or parent_identity
-                        if not (alias_identity or unknown_name and not explicit_variant and parent_identity and not conflicting_parent and suffix_is_metadata):
-                            continue
-                        if numeric_episode:
-                            # The exact parent and numeric leaf already prove
-                            # this episode. Do not let the weak-name AI stage
-                            # overwrite that deterministic context later.
-                            confirmed_episode = episode
-            video={'path':path,'name':item['file_name'],'size':item.get('size') or 0,'share':item,'media_type':'tv' if episode else 'movie'}
-            if confirmed_episode is not None:
-                video['_confirmed_episode'] = confirmed_episode
-            videos.append(video)
-        if not episode:
-            features=[v for v in videos if v['size']>=350*1024**2]
-            matched=[]
-            for video in features:
-                candidate=SearchResult(engine='panshare',source='filename',name=video['name'],year='',poster='',episodes=[])
-                if score_search_result(candidate, title, season=0, episode=0, aliases=aliases) >= 30:
-                    matched.append(video)
-            if matched:
-                videos=matched
-            elif len(features)>1:
-                raise TransferFailed('电影分享含多个无法确认身份的正片，拒绝按体积猜选')
-        matches = self.match_episode_videos(videos,season,episode)
-        if not selected_fid and (preferred_dir or preferred_tier) and matches:
-            from .quality import video_quality_hint, video_rank
-            from .season_preferences import dir_affinity, tier_preference_key
-            matches = sorted(matches, key=lambda video: (
-                dir_affinity(video.get('path') or video.get('relative_path') or video.get('file_name', ''), preferred_dir),
-                tier_preference_key(video_quality_hint(video.get('share') or video,
-                    relative_path=video.get('path') or video.get('relative_path', ''),
-                    share_title=share_title).get('tier', 'unknown'), preferred_tier),
-                video_rank(video)), reverse=True)
-        return matches
+                           preferred_dir="", preferred_tier="", episode_title="",
+                           work_context=None, share_url=""):
+        from .source_identity import WorkContext, resolve_inventory
+        context = work_context or WorkContext(title, season, episode, tuple(aliases), variant,
+                                              aired, episode_title, episode_offset=episode_offset)
+        if work_context is not None and episode_offset:
+            from dataclasses import replace
+            context = replace(context, episode_offset=episode_offset)
+        from . import source_bindings
+        bindings = source_bindings.get_bindings(share_url, context, files) if share_url else {}
+        resolution = resolve_inventory(self, files, context, selected_fid=selected_fid,
+            share_title=share_title, preferred_dir=preferred_dir, preferred_tier=preferred_tier,
+            bindings=bindings)
+        _request_context.last_match_resolution = resolution
+        return resolution.matches
 
     def _do_transfer(self, cat, title, season, episode, share_url, share_pwd='', *, variant='', selected_fid='',
                      _transfer_id=None, preferred_dir='', preferred_tier=''):
@@ -1313,10 +1101,14 @@ class QuarkTransfer:
             stoken, pwd_id, root_items = self.resolve_share(share_url)
             files = self.share_files(stoken, pwd_id, root_items, season=season if episode else None)
             search_title, aliases = strm_manager.library_search_identity(work.cat, work.title, work.season)
-            episode_offset,aired=strm_manager.episode_context(work.cat,work.title,season,episode) if episode else (0,'')
+            episode_metadata = strm_manager.episode_metadata(work.cat, work.title, season, episode) if episode else {}
+            episode_offset,_=strm_manager.episode_context(work.cat,work.title,season,episode) if episode else (0,'')
             best = self.select_share_video(files, search_title, season, episode, aliases=aliases, variant=variant,
-                selected_fid=selected_fid, episode_offset=episode_offset, aired=aired,
-                preferred_dir=preferred_dir, preferred_tier=preferred_tier, share_title='')
+                selected_fid=selected_fid, episode_offset=episode_offset, **episode_metadata,
+                preferred_dir=preferred_dir, preferred_tier=preferred_tier, share_title='',
+                work_context=strm_manager.library_work_context(work.cat, work.title, season, episode, variant=variant),
+                share_url=share_url,
+            )
             if not best or (not episode and best['size'] < 350 * 1024**2):
                 raise TransferFailed('分享内没有匹配的正片或目标集')
             selected = best['share']

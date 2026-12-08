@@ -1,5 +1,9 @@
 /** Public error messages are fixed copy; untrusted server text is never echoed. */
 export const catalog: Record<string, string> = {
+  "source_identity_conflict": "目录或确认记忆已变化，请重新查包并预览映射。",
+  "source_identity_scope_limit": "目录文件太多，请选择一个具体文件或更小的目录。",
+  "source_identity_mixed": "这个目录含多种作品命名，请选择具体文件分别确认。",
+  "source_identity_hard_conflict": "文件有明确的季集、年份或版本冲突，不能确认到当前作品。",
   "transfer_manual_review": "原转存缺少任务 ID，请在转存任务页核验并人工恢复。",
   "recovery_unavailable": "恢复核验未通过，原任务已保留。",
   "recovery_conflict": "任务、源文件或播放入口已变化，请重新核验。",

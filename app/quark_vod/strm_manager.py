@@ -665,15 +665,80 @@ def _fuzzy_find(cat, title, season, episode, *, variant=""):
                         return fp
     return None
 
-def episode_context(cat, title, season, episode):
-    """Read bounded local episode metadata; incomplete previous seasons give no offset."""
+def library_work_context(cat, title, season, episode, *, variant=''):
+    """The same canonical identity used by WebUI, reconstructed from bounded local NFO."""
     from pathlib import Path
     import xml.etree.ElementTree as ET
+    from .source_identity import WorkContext
+    search_title, aliases = library_search_identity(cat, title, season)
+    metadata = episode_metadata(cat, title, season, episode) if episode else {}
+    root = Path(config.CINEMA2_DIR).absolute()
+    ident = 0
+    path = root/cat/title/('tvshow.nfo' if episode else 'movie.nfo')
+    try:
+        if path.resolve() == path and path.stat().st_size <= 128*1024:
+            with path.open('rb') as stream:
+                raw = stream.read(128*1024+1)
+            if len(raw) <= 128*1024:
+                doc = ET.fromstring(raw)
+                value = doc.findtext('tmdbid') or ''
+                if value.isdigit():
+                    ident = int(value)
+    except (OSError, ValueError, ET.ParseError):
+        pass
+    return WorkContext(search_title, season, episode, tuple(aliases), variant,
+        metadata.get('aired', ''), metadata.get('episode_title', ''),
+        'tv' if episode else 'movie', ident)
+
+
+def episode_metadata(cat, title, season, episode):
+    """Read the exact episode's local NFO without requiring earlier seasons."""
+    from pathlib import Path
+    from itertools import islice
+    import xml.etree.ElementTree as ET
     if any(not value or value in ('.','..') or '/' in value or chr(92) in value for value in (cat,title)):
-        return 0,''
+        return {}
     root=Path(config.CINEMA2_DIR).absolute()
     work=root/cat/title
-    if work.resolve()!=work or not work.is_dir():return 0,''
+    directory=work/f'Season {season:02d}'
+    if directory.resolve()!=directory or not directory.is_dir():return {}
+    result = None
+    try:
+        paths = list(islice(directory.glob('*.nfo'), 1001))
+        if len(paths) > 1000:
+            return {}
+        for path in paths:
+            if path.is_symlink() or path.stat().st_size>128*1024:
+                continue
+            with path.open('rb') as stream:
+                raw = stream.read(128*1024+1)
+            if len(raw)>128*1024:
+                continue
+            doc=ET.fromstring(raw)
+            if (doc.tag!='episodedetails' or int(doc.findtext('season','-1'))!=season
+                    or int(doc.findtext('episode','-1'))!=episode):
+                continue
+            from .episode_rules import air_date_markers
+            dates = air_date_markers(doc.findtext('aired',''))
+            value = {'aired': dates[0][1] if len(dates)==1 else '',
+                     'episode_title': doc.findtext('title','')[:500]}
+            if result is not None and value != result:
+                return {}
+            result = value
+    except (OSError,ValueError,ET.ParseError):
+        return {}
+    return result or {}
+
+
+def episode_context(cat, title, season, episode):
+    """Incomplete previous seasons disable only the absolute-numbering offset."""
+    from pathlib import Path
+    import xml.etree.ElementTree as ET
+    aired = episode_metadata(cat, title, season, episode).get('aired', '')
+    if any(not value or value in ('.','..') or '/' in value or chr(92) in value for value in (cat,title)):
+        return 0,aired
+    work=Path(config.CINEMA2_DIR).absolute()/cat/title
+    if work.resolve()!=work or not work.is_dir():return 0,aired
     offset=0
     for number in range(1,season):
         directory=work/f'Season {number:02d}'
@@ -685,18 +750,7 @@ def episode_context(cat, title, season, episode):
                 if doc.tag!='episodedetails':continue
                 if int(doc.findtext('season','-1'))==number:
                     episodes.add(int(doc.findtext('episode','-1')))
-            if not episodes or episodes!=set(range(1,max(episodes)+1)):return 0,''
+            if not episodes or episodes!=set(range(1,max(episodes)+1)):return 0,aired
             offset+=len(episodes)
-        except (OSError,ValueError,ET.ParseError):return 0,''
-    aired=''
-    try:
-        for path in list((work/f'Season {season:02d}').glob('*.nfo'))[:1001]:
-            if path.is_symlink() or path.stat().st_size>128*1024:continue
-            doc=ET.fromstring(path.read_bytes())
-            if (doc.tag=='episodedetails' and int(doc.findtext('season','-1'))==season
-                    and int(doc.findtext('episode','-1'))==episode):
-                aired=doc.findtext('aired','').replace('-','')
-                if len(aired)!=8 or not aired.isdigit():aired=''
-                break
-    except (OSError,ValueError,ET.ParseError):pass
+        except (OSError,ValueError,ET.ParseError):return 0,aired
     return offset,aired

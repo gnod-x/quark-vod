@@ -281,7 +281,7 @@ def _best(files):
 def inspection_state(profile, summary):
     if profile['status'] in ('dead', 'zip_only', 'empty_media', 'error'):
         return profile['status']
-    return 'matched' if summary.get('match_count') else 'missing'
+    return summary.get('resolution_state') or ('matched' if summary.get('match_count') else 'missing')
 
 
 def summary_quality(summary):
@@ -302,7 +302,8 @@ def public_summary(summary):
 
 
 def summarize_profile(profile, *, transfer=None, title='', season=0, episode=0,
-                      aliases=(), variant='', share_title='', include_tree=False):
+                      aliases=(), variant='', share_title='', include_tree=False,
+                      aired='', episode_title='', work_context=None, share_url=''):
     transfer = transfer or QuarkTransfer(None)
     raw_files = [_clean_file(item) for item in profile.get('files', [])]
     videos = []
@@ -314,11 +315,15 @@ def summarize_profile(profile, *, transfer=None, title='', season=0, episode=0,
     scope = [item for item in valid if season <= 0 or item['season_hint'] == season]
     previous = getattr(_request_context, 'profile_read_only', False)
     _request_context.profile_read_only = True
+    _request_context.last_match_resolution = None
     try:
         matched = transfer.match_share_videos(raw_files, title, season, episode, aliases=aliases,
-                                              variant=variant, share_title=share_title) if title else []
+                                              variant=variant, share_title=share_title,
+                                              aired=aired, episode_title=episode_title,
+                                              work_context=work_context, share_url=share_url) if title else []
     finally:
         _request_context.profile_read_only = previous
+    resolution = getattr(_request_context, 'last_match_resolution', None)
     matched_ids = {(str((v.get('share') or {}).get('fid') or ''), v['path']) for v in matched}
     # A single-season pack often has only E01/01 leaves without any S01 label.
     # Never apply this fallback to a pack with evidence of later seasons.
@@ -337,17 +342,33 @@ def summarize_profile(profile, *, transfer=None, title='', season=0, episode=0,
     for group in groups.values():
         group['episodes'] = len(group['episodes'])
     from .quality import matches_variant, parse_media_tags
+    from .episode_rules import air_date_markers, variety_episode_label
+    target_issue = variety_episode_label(episode_title)
+    target_dates = air_date_markers(aired)
+    target_date = target_dates[0][1] if len(target_dates) == 1 else ''
     for item in videos:
         item['matched'] = (str(item.get('fid') or ''), item['relative_path']) in matched_ids
+        from .source_identity import file_key
+        decision = resolution.decisions.get(file_key(item)) if resolution else None
         if item['matched']:
             reason = ''
             matched_quality.append(item)
+        elif decision is not None:
+            reason = decision.message
+            item['reason_code'] = decision.code
+            item['resolution_state'] = decision.state
         elif item.get('ban') is True or item.get('bad_content') is True:
             reason = '文件已封禁'
         elif season != 0 and _EXTRAS_RE.search(item['relative_path']):
             reason = '番外/花絮'
         elif season > 0 and item['season_hint'] != season and item['season_hint'] != 0:
             reason = '季号不符'
+        elif episode and variety_episode_label(item['file_name']) and not target_issue:
+            reason = '缺少正式期数映射'
+        elif episode and variety_episode_label(item['file_name']) not in (None, target_issue):
+            reason = '期数或分段不符'
+        elif episode and target_date and any(value != target_date for _, value in air_date_markers(item['file_name'])):
+            reason = '播出日期不符'
         elif episode and item['episode_hint'] is not None and item['episode_hint'] != episode:
             reason = '集数不符'
         elif variant and not matches_variant(parse_media_tags(item['file_name'], item['size'],
@@ -373,6 +394,10 @@ def summarize_profile(profile, *, transfer=None, title='', season=0, episode=0,
                'total_videos': len(videos), 'banned_videos': len(videos) - len(valid),
                'archive_count': profile.get('other_counts', {}).get('archives', 0),
                'subtitle_count': len(raw_files) - len(videos), 'checked_at': profile.get('checked_at', 0)}
+    if resolution is not None:
+        summary['resolution_state'] = ('matched' if matched else 'incomplete' if profile.get('truncated')
+                                       else resolution.state)
+        summary['_resolution'] = resolution
     if include_tree:
         directories = OrderedDict((directory, []) for directory in profile.get('dirs', [])[:120])
         by_path = {item['relative_path']: item for item in videos}

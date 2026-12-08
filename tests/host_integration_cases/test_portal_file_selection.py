@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock
 
 from quark_vod import share_profile
+from quark_vod.source_identity import WorkContext
 from quark_vod.integrations.hometheater import vod_search_and_add as _packaged_portal
 SOURCE = Path(_packaged_portal.__file__)
 TREE = ast.parse(SOURCE.read_text())
@@ -28,6 +29,8 @@ class PortalFileSelectionTests(unittest.TestCase):
         self.slots = SimpleNamespace(acquire=Mock(return_value=True), release=Mock())
         self.ns = {'_selected': lambda _: self.selected, 'QuarkTransfer': lambda _: self.transfer,
             '_aliases': lambda _: (), '_options': lambda _: {},
+            '_source_context': lambda _: WorkContext('Sample (2024)'),
+            '_source_identity_options': lambda *args: [],
             '_remember': self.remember, '_candidates': {}, '_inspect_slots': self.slots,
             'quality_hint': lambda *args: {'level': 'unknown'},
             'secrets': SimpleNamespace(token_urlsafe=lambda _: 'ephemeral-child'), 'time': time}

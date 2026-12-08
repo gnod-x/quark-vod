@@ -65,8 +65,16 @@ def source_evidence(cat, title, season, episodes, aliases=(), *, require_matrix=
             token, pwd, roots = transfer.resolve_share(candidate.share_url)
             files = transfer.share_files(token, pwd, roots)
             for ep in episodes:
-                selected = transfer.select_share_video(files, title, season, ep, aliases=aliases)
+                from quark_vod.transfer import _request_context
+                _request_context.last_match_resolution = None
+                selected = transfer.select_share_video(files, title, season, ep, aliases=aliases,
+                    work_context=strm_manager.library_work_context(cat, title, season, ep),
+                    share_url=candidate.share_url)
                 if not selected:
+                    from quark_vod.transfer import _request_context
+                    resolution = getattr(_request_context, 'last_match_resolution', None)
+                    if resolution is not None and resolution.state in ('needs_resolution', 'incomplete'):
+                        complete = False
                     continue
                 from quark_vod.quality import video_quality_hint
                 quality = video_quality_hint(selected.get('share') or selected,
@@ -480,7 +488,10 @@ def quality_upgrade(limit=10):
                 try:
                     token, pwd, roots = transfer.resolve_share(proposed.share_url)
                     files = transfer.share_files(token, pwd, roots, season=row['season'] if row['episode'] else None)
-                    selected = transfer.select_share_video(files, row['title'], row['season'], row['episode'], variant=variant)
+                    selected = transfer.select_share_video(files, row['title'], row['season'], row['episode'], variant=variant,
+                        work_context=strm_manager.library_work_context(row['cat'], row['title'], row['season'],
+                                                                     row['episode'], variant=variant),
+                        share_url=proposed.share_url)
                     if not selected:
                         continue
                     exact = selected.get('share') or {}

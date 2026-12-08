@@ -25,7 +25,7 @@ def same_title(a, b):
 def media_kind(cat, season=0):
     if '动漫' in cat or '动画' in cat:
         return 'anime'
-    if season > 0 or ('剧' in cat and '电影' not in cat):
+    if season > 0 or ('剧' in cat and '电影' not in cat) or '综艺' in cat:
         return 'tv'
     return 'movie'
 

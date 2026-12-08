@@ -119,6 +119,22 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertEqual(db._conn().execute('SELECT COUNT(*) FROM transfers').fetchone()[0],1)
         self.assertEqual(self.submit_count,0)
 
+    def test_variety_replacement_uses_formal_episode_context_at_both_gates(self):
+        name = '2026.11.24_第6期上_4K.mp4'
+        self.files[0].update(file_name=name, relative_path='换源剧 (2026)/Season 01/'+name)
+        work_directory = self.path.parent.parent
+        (work_directory/'tvshow.nfo').write_text(
+            '<tvshow><title>换源剧</title><year>2026</year><tmdbid>42</tmdbid></tvshow>')
+        metadata = self.path.with_suffix('.nfo')
+        metadata.write_text('<episodedetails><title>第6期上</title><season>1</season>'
+                            '<episode>1</episode><aired>2026-11-24</aired></episodedetails>')
+        with patch.object(self.tr, 'inspect_share_video', wraps=self.tr.inspect_share_video) as inspect:
+            result = self.run_replace()
+        self.assertEqual(inspect.call_args.kwargs['work_context'].tmdb_id, 42)
+        self.assertEqual(self.submit_count, 1)
+        self.assertEqual(self.candidate()['status'], 'done')
+        self.assertEqual(result['transfer_id'], self.candidate()['id'])
+
     def test_save_rejection_keeps_old_and_candidate_is_a_separate_row(self):
         self.mode='reject'
         with self.assertRaises(TransferFailed):self.run_replace()

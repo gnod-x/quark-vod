@@ -1,6 +1,61 @@
 """Single authoritative deterministic episode parser shared with AI classification."""
 import os
 import re
+from datetime import date
+
+_AIR_DATE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})[._-]?(\d{2})[._-]?(\d{2})(?!\d)")
+_VARIETY_RE = re.compile(
+    r"第\s*([0-9零〇一二两三四五六七八九十百]{1,6})\s*期"
+    r"\s*(?:[（(]?\s*([上中下])(?:半)?(?:集|篇|部)?\s*[）)]?)?")
+
+
+def air_date_markers(text):
+    """Return date spans with validated YYYYMMDD values; invalid dates stay explicit."""
+    result = []
+    for match in _AIR_DATE_RE.finditer(text):
+        try:
+            value = date(*map(int, match.groups())).strftime('%Y%m%d')
+        except ValueError:
+            value = ''
+        result.append((match, value))
+    return result
+
+
+def variety_episode_label(text):
+    """A programme's issue/part is not its TMDB episode number."""
+    matches = list(_VARIETY_RE.finditer(text or ''))
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    raw = match.group(1)
+    if raw.isdecimal():
+        number = int(raw)
+    else:
+        if not re.fullmatch(
+                r'(?:[一二两三四五六七八九]百(?:[零〇][一二三四五六七八九]|'
+                r'[一二两三四五六七八九]十[一二三四五六七八九]?)?|'
+                r'[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])', raw):
+            return None
+        digits = dict(zip('零〇一二两三四五六七八九', (0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9)))
+        number = current = 0
+        for char in raw:
+            if char in digits:
+                current = digits[char]
+            else:
+                number += (current or 1) * {'十': 10, '百': 100}[char]
+                current = 0
+        number += current
+    if not 0 < number <= 10000 or re.match(r'\s*[上中下]', text[match.end():]):
+        return None
+    return number, match.group(2) or ''
+
+
+def has_variety_label(text):
+    return bool(_VARIETY_RE.search(text))
+
+
+def replace_variety_label(text, marker):
+    return _VARIETY_RE.sub(lambda _: marker, text, count=1)
 
 _NOISE_RE = re.compile(
     r"(2160[pP]|1080[pP]|720[pP]|576[pP]|480[pP]|4[kK]|[hH]\.?26[45]|[xX]26[45]|hev[cs]|avc|"
@@ -64,8 +119,9 @@ def classify_by_rules(path_or_name, season=1):
     if _S_YEARLIKE_RE.search(stem):
         return None, "weak"   # 交 AI 复核，由模型从原始文件名读出真实集数
 
-    if re.search(r"(?<!\d)20\d{6}(?!\d)", stem):
-        return None, "none"
+    # Mask the whole calendar date before numeric fallbacks: dotted dates
+    # otherwise turn their month/day into fictitious episode numbers.
+    stem = _AIR_DATE_RE.sub(' ', stem)
     clean = _NOISE_RE.sub(" ", stem)
 
     # 规则 A：显式目标季 S{season}E{ep}
@@ -86,6 +142,9 @@ def classify_by_rules(path_or_name, season=1):
         if season == 0 or s_found == season:
             return ep_found, "strong"
         return None, "conflict"
+
+    if _VARIETY_RE.search(stem):
+        return None, "none"
 
     # B2 残留兜底后再判 C/D
     clean = _RESIDUE_RE.sub(" ", clean)

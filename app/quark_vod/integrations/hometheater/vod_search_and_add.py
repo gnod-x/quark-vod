@@ -74,6 +74,9 @@ _lock = threading.RLock()
 _details = OrderedDict()
 _candidates = OrderedDict()
 _raw_candidates = OrderedDict()
+_identity_options = OrderedDict()
+_identity_previews = OrderedDict()
+_identity_tasks = OrderedDict()
 _jobs = OrderedDict()
 _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='portal-add')
 _metadata_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='portal-metadata')
@@ -128,6 +131,8 @@ def guess_category(item):
     tv = item.get('media_type') == 'tv'
     if 16 in genres:
         return '国产动漫' if 'CN' in countries else '日本动漫'
+    if tv and {10764, 10767}.intersection(genres):
+        return '综艺'
     if 'CN' in countries:return '国产剧集' if tv else '国产电影'
     if any(c in countries for c in ['HK','TW']) and not tv:return '港台经典'
     if 'KR' in countries:return '热门韩剧' if tv else '韩国电影'
@@ -177,6 +182,16 @@ def _library_folder(cat, title, year, tmdb_id=None):
                 continue
             if wanted in _nfo_tmdb_ids(path):
                 matches.append(path)
+    if cat == '综艺':
+        for legacy_cat in ('国产剧集', '欧美剧集', '热门韩剧', '日本剧集', '泰国剧集',
+                           '国产综艺', '韩国综艺', '日本综艺', '欧美综艺'):
+            legacy_root = Path(CINEMA2)/legacy_cat
+            if not legacy_root.is_dir() or legacy_root.is_symlink():
+                continue
+            for path in legacy_root.iterdir():
+                if (path.is_dir() and not path.is_symlink() and _has_library_media(path)
+                        and wanted in _nfo_tmdb_ids(path)):
+                    matches.append(path)
     if len(matches) > 1:
         raise ValueError('片库中有多个目录记录了相同 TMDB ID，已停止重复入库')
     return matches[0] if matches else None
@@ -195,6 +210,10 @@ def _summary(item):
     title = tmdb_populate.sanitize(tmdb_populate.fmt_title(item))
     year = (tmdb_populate.fmt_date(item) or '')[:4]
     cat = guess_category(item)
+    if cat == '综艺':
+        existing = _library_folder(cat, title, year, item.get('id'))
+        if existing:
+            cat = existing.parent.name
     return {'id':item['id'],'media_type':item['media_type'],'title':title,'year':year,'cat':cat,
             'original_title':item.get('original_title') or item.get('original_name') or '',
             'poster':IMG_BASE+'/w500'+item['poster_path'] if item.get('poster_path') else '',
@@ -342,7 +361,11 @@ def _work(payload):
     folder=existing_folder.name if existing_folder else requested_folder
     if not folder or folder in ('.','..') or '/' in folder or '\\' in folder:raise ValueError('片名无效')
     return {'item':item,'detail':detail,'folder':folder,'season':season,'episode':episode,
-            'seasons':seasons,'episode_data':ep_data,'variant':db.validate_variant(payload.get('variant',''))}
+            'seasons':seasons,'episode_data':ep_data,
+            'episode_table': tuple((int(row['episode_number']), row.get('name') or '', row.get('air_date') or '')
+                for row in (season_detail.get('episodes', []) if kind == 'tv' else [])
+                if int(row.get('episode_number') or 0) > 0),
+            'variant':db.validate_variant(payload.get('variant',''))}
 
 
 
@@ -403,17 +426,34 @@ def _cached_evidence(candidate, work=None):
         return {}
     if profile is None:
         return {}
-    summary = _profile_summary(profile, work, candidate.name)
+    summary = _profile_summary(profile, work, candidate.name, share_url=candidate.share_url)
     state = share_profile.inspection_state(profile, summary) if work else _raw_profile_state(profile)
     return {'summary': share_profile.public_summary(summary), 'inspection_state': state, 'match_count': summary['match_count'],
             'quality': share_profile.summary_quality(summary)}
 
 
-def _profile_summary(profile, work, label, *, transfer=None, include_tree=False):
+def _source_context(work):
+    from quark_vod.source_identity import WorkContext
+    metadata = work.get('episode_data') or {}
+    item = work.get('item') or {}
+    season = _recall(_details, ('tv', item.get('id'), work['season'])) or {}
+    episodes = work.get('episode_table')
+    if episodes is None:
+        episodes = tuple((int(row['episode_number']), row.get('name') or '', row.get('air_date') or '')
+                         for row in season.get('episodes', []) if int(row.get('episode_number') or 0) > 0)
+    return WorkContext(work['folder'], work['season'], work['episode'], _aliases(work),
+        work.get('variant', ''), metadata.get('air_date') or '', metadata.get('name') or '',
+        item.get('media_type', ''), int(item.get('id') or 0), episode_table=episodes)
+
+
+def _profile_summary(profile, work, label, *, transfer=None, include_tree=False, share_url=''):
+    metadata = (work or {}).get('episode_data') or {}
     return share_profile.summarize_profile(profile, transfer=transfer,
         title=work['folder'] if work else '', season=work['season'] if work else 0,
         episode=work['episode'] if work else 0, aliases=_aliases(work) if work else (),
-        variant=work.get('variant', '') if work else '', share_title=label, include_tree=include_tree)
+        variant=work.get('variant', '') if work else '', share_title=label, include_tree=include_tree,
+        aired=metadata.get('air_date') or '', episode_title=metadata.get('name') or '',
+        work_context=_source_context(work) if work else None, share_url=share_url)
 
 
 def _raw_profile_state(profile):
@@ -550,7 +590,7 @@ def source_search(payload):
         state = cached.get('inspection_state')
         if state == 'matched':
             return (2, len(TIERS) - TIERS.index(cached['quality']['tier']))
-        rejected = state in ('dead', 'zip_only', 'empty_media') or (
+        rejected = state in ('dead', 'zip_only', 'empty_media', 'conflict') or (
             state == 'missing' and not cached['summary']['truncated'])
         return (0 if rejected else 1, 0)
 
@@ -668,11 +708,16 @@ def _inspect(selected):
         tr=QuarkTransfer(None)
         original=work['item'].get('original_title') or ''
         aliases=_aliases(work)
-        video=tr.inspect_share_video(candidate.share_url,work['folder'],work['season'],work['episode'],aliases=aliases,**_options(work))
+        metadata = work.get('episode_data') or {}
+        episode_options = {'aired': metadata.get('air_date') or '', 'episode_title': metadata.get('name') or ''}
+        video=tr.inspect_share_video(candidate.share_url,work['folder'],work['season'],work['episode'],aliases=aliases,
+            work_context=_source_context(work), **_options(work),**episode_options)
         if selected.get('selected_fid'):
             token,pwd_id,root_files=tr.resolve_share(candidate.share_url)
             files=tr.share_files(token,pwd_id,root_files)
-            video=tr.select_share_video(files,work['folder'],work['season'],work['episode'],aliases=aliases,selected_fid=selected['selected_fid'],**_options(work))
+            video=tr.select_share_video(files,work['folder'],work['season'],work['episode'],aliases=aliases,
+                selected_fid=selected['selected_fid'],work_context=_source_context(work),
+                share_url=candidate.share_url, **_options(work),**episode_options)
         if not video:raise ValueError('该分享中没有匹配所选季集的完整视频')
         result={'name':video['name'],'size':video['size'],'fid':str((video.get('share') or {}).get('fid') or video.get('fid') or ''),
                 'quality':video_quality_hint(video.get('share') or video['name'],
@@ -800,7 +845,10 @@ def _sync_season_entries(root, work, candidate, *, selected_video=None, profile=
     all_matches = {}
     for ep_num in sorted(aired_map):
         found = transfer.match_share_videos(files, work['folder'], season, ep_num,
-            aliases=aliases, variant=variant, share_title=candidate.name)
+            aliases=aliases, variant=variant, share_title=candidate.name,
+            work_context=_source_context(work).with_episode(ep_num), share_url=candidate.share_url,
+            aired=aired_map[ep_num].get('air_date') or '',
+            episode_title=aired_map[ep_num].get('name') or '')
         if found:
             all_matches[ep_num] = found
     if not all_matches:
@@ -845,7 +893,8 @@ def _sync_season_entries(root, work, candidate, *, selected_video=None, profile=
     for ep_num in all_matches:
         ranked = transfer.match_share_videos(files, work['folder'], season, ep_num,
             aliases=aliases, variant=variant, preferred_dir=dir_prefix,
-            preferred_tier=preferred_tier, share_title=candidate.name)
+            preferred_tier=preferred_tier, share_title=candidate.name,
+            work_context=_source_context(work).with_episode(ep_num), share_url=candidate.share_url)
         if ranked:
             matches[ep_num] = ranked[0]
 
@@ -1273,7 +1322,8 @@ def _inspect_profile(selected, *, timeout=12, force=False, include_tree=False):
             title=work['item']['title'], aliases=_aliases(work), season=work['season'],
             share_title=candidate.name, timeout=max(0.01, timeout-(time.monotonic()-started)),
             force=force, allow_truncated=True)
-        summary = _profile_summary(profile, work, candidate.name, transfer=transfer, include_tree=include_tree)
+        summary = _profile_summary(profile, work, candidate.name, transfer=transfer,
+                                   include_tree=include_tree, share_url=candidate.share_url)
         result = {'state': share_profile.inspection_state(profile, summary),
                   'summary': summary, 'match_count': summary['match_count'],
                   'quality': share_profile.summary_quality(summary), 'error': profile.get('error', '')}
@@ -1378,7 +1428,167 @@ def list_source_files(payload):
                      'quality': quality})
     return {'code': 0, 'files': rows, 'summary': share_profile.public_summary(result['summary']),
             'quality': result['quality'],
-            'tree': result['summary']['tree'], 'state': result['state']}
+            'tree': result['summary']['tree'], 'state': result['state'],
+            'identity_options': _source_identity_options(selected, result['summary'])}
+
+
+def _source_identity_options(selected, summary):
+    from quark_vod import source_bindings
+    resolution = summary.get('_resolution')
+    if resolution is None or summary.get('truncated'):
+        return []
+    profile = share_profile.get_cached_profile(selected['candidate'].share_url)
+    if not profile or profile.get('status') != 'ok' or profile.get('truncated'):
+        return []
+    context = _source_context(selected['work'])
+    revision, rows = source_bindings.binding_status(selected['candidate'].share_url, context, profile['files'])
+    directories = sorted({(item.get('relative_path') or item['file_name']).rsplit('/', 1)[0]
+                          if '/' in (item.get('relative_path') or '') else '' for item in profile['files']})
+    options = []
+    for directory in directories[:24]:
+        files = source_bindings.scope_files(profile['files'], directory)
+        if not files:
+            continue
+        bound = next((row for row in rows if row['directory'] == directory), None)
+        pending = [item for item in files if resolution.decisions.get(
+            (str(item.get('fid', '')), item.get('relative_path') or item['file_name'])).state == 'needs_resolution']
+        if not pending and not bound:
+            continue
+        token = secrets.token_urlsafe(18)
+        choice = {'selected': selected, 'directory': directory, 'profile': profile,
+                  'revision': revision, 'snapshot': resolution.inventory_revision,
+                  'scope': source_bindings.share_scope(selected['candidate'].share_url),
+                  'context': context, 'binding_id': bound['id'] if bound else '', 'single_key': None}
+        _remember(_identity_options, token, choice, ttl=600, limit=320)
+        options.append({'token': token, 'directory': directory or '根目录', 'files': len(files),
+                        'bound': bool(bound and bound['valid']), 'stale': bool(bound and not bound['valid'])})
+        for item in pending[:8]:
+            token = secrets.token_urlsafe(18)
+            _remember(_identity_options, token, dict(choice, single_key=(str(item.get('fid', '')),
+                item.get('relative_path') or item['file_name']), binding_id=''), ttl=600, limit=320)
+            options.append({'token': token, 'directory': directory or '根目录', 'files': 1,
+                            'name': item['file_name'], 'bound': False, 'stale': False})
+    return options
+
+
+def _identity_choice(token):
+    from quark_vod import source_bindings
+    choice = _recall(_identity_options, token)
+    if choice is None:
+        raise ValueError('身份确认已过期，请重新查包')
+    if choice['scope'] != source_bindings.share_scope(choice['selected']['candidate'].share_url):
+        raise source_bindings.BindingConflict('分享访问账号已变化，请重新查包并预览')
+    return choice
+
+
+def preview_source_identity(payload):
+    from quark_vod import source_bindings, source_resolution
+    choice = _identity_choice(payload['token'])
+    selected = choice['selected']
+    task = _recall(_identity_tasks, choice['scope']+choice['snapshot']+choice['context'].revision) or {}
+    mapping, files, excluded = source_resolution.plan_confirmation(QuarkTransfer(None),
+        choice['profile']['files'], choice['context'], choice['directory'],
+        single_key=choice['single_key'], suggestions=task.get('suggestions'))
+    token = secrets.token_urlsafe(18)
+    frozen = dict(choice, mapping=mapping)
+    _remember(_identity_previews, token, frozen, ttl=300, limit=64)
+    item = selected['work']['item']
+    return {'code': 0, 'preview_token': token, 'title': item['title'], 'year': item.get('year', ''),
+            'season': choice['context'].season, 'directory': choice['directory'] or '根目录',
+            'files': files, 'excluded': excluded, 'expires_in': 300,
+            'message': '确认只保存当前分享目录的身份和分集映射，不转存或播放'}
+
+
+def confirm_source_identity(payload):
+    from quark_vod import source_bindings, source_resolution
+    from quark_vod.source_identity import inventory_fingerprint
+    choice = _recall(_identity_previews, payload['token'])
+    if choice is None:
+        raise ValueError('预览已过期，请重新核对映射')
+    selected = choice['selected']
+    if choice['scope'] != source_bindings.share_scope(selected['candidate'].share_url):
+        raise source_bindings.BindingConflict('分享访问账号已变化，请重新查包并预览')
+    transfer = QuarkTransfer(None)
+    profile = share_profile.inspect_share_profile(transfer, selected['candidate'].share_url,
+        title=choice['context'].title, season=choice['context'].season,
+        force=True, timeout=12, allow_truncated=False)
+    if profile.get('status') != 'ok' or profile.get('truncated'):
+        raise ValueError('分享目录未能完整重新核验，未保存确认')
+    if inventory_fingerprint(profile['files']) != choice['snapshot']:
+        raise source_bindings.BindingConflict('目录内容已变化，请重新查包并预览')
+    if (choice['scope'] != source_bindings.share_scope(selected['candidate'].share_url)
+            or _source_context(selected['work']).revision != choice['context'].revision):
+        raise source_bindings.BindingConflict('作品资料或分享访问账号已变化，请重新预览')
+    # The preview contains exact immutable signatures, no browser-selected path or fid.
+    binding_id = source_bindings.confirm(selected['candidate'].share_url, choice['context'],
+        profile['files'], choice['directory'], choice['mapping'], choice['revision'])
+    selected.pop('inspection', None)
+    return {'code': 0, 'binding_saved': True, 'binding_id': binding_id,
+            'msg': '已记住当前目录的身份，尚未转存或播放'}
+
+
+def revoke_source_identity(payload):
+    from quark_vod import source_bindings
+    choice = _identity_choice(payload['token'])
+    if not choice['binding_id']:
+        raise ValueError('当前目录没有可撤销的确认')
+    source_bindings.revoke(choice['selected']['candidate'].share_url, choice['context'],
+                           choice['binding_id'], choice['revision'])
+    choice['selected'].pop('inspection', None)
+    return {'code': 0, 'msg': '已撤销目录身份确认，未删除任何媒体'}
+
+
+def resolve_source_identity(payload):
+    from quark_vod import source_bindings, source_resolution
+    from quark_vod.source_identity import inventory_fingerprint
+    selected = _selected(payload)
+    candidate = selected.get('candidate')
+    if not candidate:
+        raise ValueError('已保存文件无需解析分享')
+    profile = share_profile.get_cached_profile(candidate.share_url)
+    if not profile or profile.get('status') != 'ok' or profile.get('truncated'):
+        raise ValueError('请先完整检查包内文件')
+    context = _source_context(selected['work'])
+    key = source_bindings.share_scope(candidate.share_url)+inventory_fingerprint(profile['files'])+context.revision
+    with _lock:
+        current = _recall(_identity_tasks, key)
+        if current is not None and current['state'] in ('running', 'complete'):
+            return {'code': 0, 'state': current['state'], 'message': current.get('message', '')}
+        if not _batch_slots.acquire(blocking=False):
+            raise ValueError('解析任务繁忙，请稍后重试')
+        task = {'state': 'running', 'message': '正在解析命名，尚未修改身份映射'}
+        _remember(_identity_tasks, key, task, ttl=600, limit=64)
+
+    def run():
+        try:
+            from quark_vod import source_bindings
+            result = source_resolution.contextual_suggestions(context, profile['files'],
+                scope=source_bindings.share_scope(candidate.share_url))
+            with _lock:
+                task.update(result)
+        finally:
+            _batch_slots.release()
+            db.close()
+    try:
+        _batch_pool.submit(run)
+    except BaseException:
+        _batch_slots.release()
+        raise
+    return {'code': 0, 'state': task['state'], 'message': task['message']}
+
+
+def source_identity_status(payload):
+    from quark_vod import source_bindings
+    from quark_vod.source_identity import inventory_fingerprint
+    selected = _selected(payload)
+    candidate = selected.get('candidate')
+    profile = share_profile.get_cached_profile(candidate.share_url) if candidate else None
+    context = _source_context(selected['work'])
+    key = (source_bindings.share_scope(candidate.share_url)+inventory_fingerprint(profile['files'])+context.revision
+           if profile else '')
+    task = _recall(_identity_tasks, key)
+    return {'code': 0, 'state': task['state'] if task else 'expired',
+            'message': task.get('message', '') if task else '解析已过期，请重新检查'}
 
 
 def _jf_request(path,method="GET",payload=None):

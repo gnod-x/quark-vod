@@ -108,6 +108,24 @@ class RecoveryTests(unittest.TestCase):
         with coordination.playback_lease():
             return recovery.execute(self.old_id, req, self.tr, server._finish, self.invalidate)
 
+    def test_recovery_preview_reuses_formal_variety_episode_context_without_writing(self):
+        name = '2026.11.24_第6期上_4K.mp4'
+        self.file.update(file_name=name, relative_path='恢复剧 (2026)/Season 01/'+name)
+        work_directory = self.path.parent.parent
+        show = work_directory/'tvshow.nfo'
+        metadata = self.path.with_suffix('.nfo')
+        show.write_text('<tvshow><title>恢复剧</title><year>2026</year><tmdbid>42</tmdbid></tvshow>')
+        metadata.write_text('<episodedetails><title>第6期上</title><season>1</season>'
+                            '<episode>1</episode><aired>2026-11-24</aired></episodedetails>')
+        self.addCleanup(show.unlink)
+        self.addCleanup(metadata.unlink)
+        with patch.object(self.tr, 'inspect_share_video', wraps=self.tr.inspect_share_video) as inspect:
+            result = recovery.preview(self.old_id, self.tr)
+        self.assertEqual(inspect.call_args.kwargs['work_context'].tmdb_id, 42)
+        self.assertEqual(result['action'], 'restart')
+        self.official.save_as.assert_not_called()
+        self.assertEqual(dict(db.get_transfer_by_id(self.old_id)), self.old)
+
     def assert_old_untouched(self):
         self.assertEqual(dict(db.get_transfer_by_id(self.old_id)), self.old)
         self.tr.delete_remote.assert_not_called()

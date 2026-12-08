@@ -36,7 +36,7 @@ JF_DB = paths.JELLYFIN2_DB
 MAX_PER_CATEGORY = host_config._number("VOD_HOST_MAX_PER_CATEGORY", 200, 1, 100000)
 # 永久保护免淘汰专区（经典永存）
 PROTECTED_CATEGORIES = set()  # 港台经典不设免死保护，所有专区均受配额与淘汰治理
-TV_CATEGORIES = {"国产剧集", "欧美剧集", "热门韩剧", "国产动漫", "日本动漫", "日本剧集", "泰国剧集"}
+TV_CATEGORIES = {name for name, cfg in tmdb_populate.CATEGORIES.items() if cfg['kind'] == 'series'}
 LIBRARY_REFRESH_MAX_WAIT = 2700
 
 CURRENT_YEAR = datetime.datetime.now().year

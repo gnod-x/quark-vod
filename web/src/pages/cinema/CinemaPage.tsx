@@ -7,6 +7,7 @@ import { ResponsiveTable } from '../../components/ResponsiveTable';
 import { LocalNotice, PageHeading, number, safePublicUrl } from '../settings/pageSupport';
 import { useCinema, terminal } from './useCinema';
 import { PlaybackStatus } from './PlaybackStatus';
+import { SourceIdentityPanel } from './SourceIdentityPanel';
 import { formatDuration } from './quality';
 import { InventoryMeta, QualityChip, QualityCountsChips, ShareFileTree, ShareProfileSummary } from './ShareProfile';
 import type { CinemaItem, Episode, InspectionState, RawPanItem, Source } from './types';
@@ -14,8 +15,9 @@ export { safeCinemaPlayUrl } from './useCinema';
 const inspectionLabels: Record<InspectionState, string> = {
   checking: '正在检查分享', matched: '已找到文件', missing: '没有匹配文件', dead: '分享已失效',
   zip_only: '仅压缩包', empty_media: '无视频文件', error: '检查失败',
+  needs_resolution: '作品身份待确认', conflict: '作品信息有冲突', incomplete: '目录尚未读完',
 };
-const cannotPlay = (state?: InspectionState) => ['missing', 'dead', 'zip_only', 'empty_media'].includes(state || '');
+const cannotPlay = (state?: InspectionState) => ['missing', 'conflict', 'needs_resolution', 'incomplete', 'dead', 'zip_only', 'empty_media'].includes(state || '');
 function PosterArtwork({ item, titleFallback }: { item: CinemaItem | null; titleFallback?: string }) {
   const [failedPoster, setFailedPoster] = useState<string | null>(null);
   const title = item?.title || titleFallback || '作品';
@@ -509,6 +511,19 @@ export default function CinemaPage() {
           {sourceInspection.state === 'missing' && <p class="cinema-inspection-result warning" role="status">
             分享目录已读取，但没有找到符合当前作品和季集的文件。这条分享不能点播当前选择。
           </p>}
+          {sourceInspection.state === 'needs_resolution' && <p class="cinema-inspection-result warning" role="status">
+            已找到视频，但命名还不足以确认作品身份。可核对目录和分集后保存确认。
+          </p>}
+          {sourceInspection.state === 'incomplete' && <p class="cinema-inspection-result warning" role="status">
+            目录尚未完整读取，当前没有确认到目标文件。请重新检查，未列出不代表缺集。
+          </p>}
+          {sourceInspection.state === 'conflict' && <p class="cinema-inspection-result warning" role="status">
+            文件的作品、年份、季集或版本存在明确冲突，请查看文件树中的原因或检查其他分享。
+          </p>}
+          {Boolean(sourceInspection.identity_options?.length) && <SourceIdentityPanel
+            key={sourceInspection.source.token} sourceToken={sourceInspection.source.token}
+            options={sourceInspection.identity_options!} disabled={blocked || sourceBusy}
+            onRefresh={() => void expand(sourceInspection.source, version)} />}
           {['dead', 'zip_only', 'empty_media'].includes(sourceInspection.state) && <p class="cinema-inspection-result warning" role="status">
             {inspectionLabels[sourceInspection.state]}，不能点播当前选择。可关闭弹窗，检查其他候选分享。
           </p>}
