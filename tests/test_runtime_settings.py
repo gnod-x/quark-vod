@@ -33,7 +33,7 @@ sys.path.insert(0, str(ROOT / "app"))
 from fastapi.testclient import TestClient  # noqa: E402
 import main  # noqa: E402
 from quark_vod import config, db, runtime_settings, search_plugins, strm_manager  # noqa: E402
-from quark_vod.integrations.hometheater import people_manager  # noqa: E402
+from quark_vod.integrations.hometheater import people_manager, tmdb_populate  # noqa: E402
 
 
 class RuntimeSettingsTests(unittest.TestCase):
@@ -176,6 +176,21 @@ class RuntimeSettingsTests(unittest.TestCase):
         self.assertFalse(res2.json()["secrets"]["tmdb_key_configured"])
         self.assertEqual(config.get_tmdb_api_key(), "")
         self.assertEqual(config.OPENLIST_ADMIN_PASS, "synthetic-openlist-pass")
+
+    def test_tmdb_status_detects_host_xml_key_when_runtime_setting_is_blank(self):
+        registry = search_plugins.get_registry()
+        key = "synthetic-host-tmdb-key"
+        tmdb_xml = self.root / "tmdb.xml"
+        tmdb_xml.write_text(f"<Config><TmdbApiKey>{key}</TmdbApiKey></Config>", encoding="utf-8")
+        with patch.object(tmdb_populate, "TMDB_XML", str(tmdb_xml)), \
+             patch.object(registry, "status", return_value={"enabled_count": 0}):
+            defaults = runtime_settings._environment_defaults()
+            defaults["tmdb_api_key"] = ""
+            response = runtime_settings._project_public({**defaults, "source": "server"})
+
+        self.assertTrue(response["secrets"]["tmdb_key_configured"])
+        self.assertTrue(response["readiness"]["tmdb_configured"])
+        self.assertNotIn(key, json.dumps(response))
 
     def test_official_oauth_credentials_are_write_only_and_private(self):
         self.client.post("/api/setup/admin-token", json={"token": "oauth-admin-token-9999"})

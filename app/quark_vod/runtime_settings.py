@@ -513,6 +513,18 @@ def _has_env_ai_token() -> bool:
         return False
 
 
+def _tmdb_key_configured(doc) -> bool:
+    """Use the same credential resolver as TMDB requests, returning a flag only."""
+    if bool(doc.get("tmdb_api_key")):
+        return True
+    try:
+        from .integrations.hometheater import tmdb_populate
+
+        return bool(tmdb_populate.read_tmdb_key())
+    except Exception:
+        return False
+
+
 def _project_public(doc):
     from . import config, search_plugins
 
@@ -523,7 +535,7 @@ def _project_public(doc):
     reg_status = search_plugins.get_registry().status(refresh=True)
     enabled_count = int(reg_status.get("enabled_count") or 0)
     openlist_pass_ok = bool(doc["openlist_admin_pass"])
-    tmdb_ok = bool(doc["tmdb_api_key"])
+    tmdb_ok = _tmdb_key_configured(doc)
     jellyfin_key_ok = bool(doc["jellyfin_api_key"])
     ai_enabled = bool(doc.get("ai_enabled"))
     ai_base_url = doc.get("ai_base_url", "")
