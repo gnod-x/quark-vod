@@ -11,6 +11,7 @@ from pathlib import Path
 import tempfile
 
 from . import config, coordination, db, strm_manager
+from .drives import DriveError, parse_share, require_drive
 from .identity import Work
 from .panshare_matrix import canonical_share
 
@@ -115,13 +116,21 @@ def _retire_old(state, transfer):
 
 def replace(req, transfer, finish, invalidate):
     work = Work(req.cat, req.title, req.season, req.episode, req.variant)
-    if not canonical_share(req.share_url):
-        raise ReplacementUnavailable("只接受夸克分享", status=422)
+    try:
+        # Saving is the first mutating capability. This also validates the
+        # share belongs to a registered drive before any cloud inspection.
+        require_drive(parse_share(req.share_url), "save")
+    except DriveError as exc:
+        raise ReplacementUnavailable(str(exc), status=422) from None
     with coordination.file_lock("work:" + repr(work.key), timeout=2):
         return _replace_locked(work, req, transfer, finish, invalidate)
 
 
 def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=None):
+    try:
+        new_ref = parse_share(req.share_url)
+    except DriveError as exc:
+        raise ReplacementUnavailable(str(exc), status=422) from None
     path = _journal_path(work)
     state = json.loads(path.read_text()) if path.exists() else None
     checked = None
@@ -161,6 +170,8 @@ def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=No
     else:
         old = (db.get_transfer_by_id(recovery_from) if recovery_from is not None else
                db.find_done_transfer(*work.args, **work.options) or db.get_transfer(*work.args, **work.options))
+        if old and str(old["pan_type"] or "quark") != new_ref.drive_id:
+            raise ReplacementUnavailable("新旧片源属于不同网盘，当前版本不会跨盘清理旧源", "cross_drive_replacement", 422)
         if recovery_from is not None and (not old or not old['save_started_at'] or old['save_task_id']):
             raise ReplacementUnavailable('旧任务状态已改变，请重新核验', 'recovery_conflict')
         if recovery_from is None and old and canonical_share(old["share_url"]) == canonical_share(req.share_url) and not req.selected_fid:
@@ -190,7 +201,7 @@ def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=No
             if config.write_path(old["remote_path"] or "").startswith(config.write_path(slot) + "/"):
                 raise ReplacementUnavailable("所选文件已是当前片源，请选择其他文件")
         snapshots = _snapshot(work)
-        tid = db.create_transfer(*work.args, share_url=req.share_url, **work.options)
+        tid = db.create_transfer(*work.args, share_url=req.share_url, pan_type=new_ref.drive_id, **work.options)
         state = {"candidate_id": tid, "old_id": old["id"] if old else None,
                  "phase": "preparing", "selected_fid": req.selected_fid,
                  "reason": req.reason, "strm": snapshots}

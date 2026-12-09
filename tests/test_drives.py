@@ -9,7 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 
 from quark_vod.drives import (DRIVES, DriveCapabilities, DriveDescriptor, DriveError,
-                              DriveRegistry, UnsupportedDriveError, parse_share, share_scope)
+                              DriveRegistry, UnsupportedDriveError, driver_for_row,
+                              driver_for_share, parse_share, share_scope)
 from quark_vod.transfer import QuarkTransfer, TransferFailed
 
 
@@ -36,6 +37,17 @@ class DriveRegistryTests(unittest.TestCase):
             DRIVES.require_id("alipan", "save")
         with self.assertRaises(TransferFailed):
             QuarkTransfer.parse_share(ref.canonical_url)
+
+    def test_driver_factory_selects_quark_and_rejects_alipan(self):
+        self.assertIsInstance(driver_for_share("https://pan.quark.cn/s/abc123"), QuarkTransfer)
+        with self.assertRaises(UnsupportedDriveError):
+            driver_for_share("https://www.alipan.com/s/abc123")
+        with self.assertRaises(UnsupportedDriveError):
+            driver_for_row({"pan_type": "alipan"})
+
+    def test_driver_factory_uses_persisted_type_without_default_fallback(self):
+        with self.assertRaises(UnsupportedDriveError):
+            driver_for_row({"pan_type": "future-drive"})
 
     def test_unknown_or_malformed_links_do_not_guess_a_drive(self):
         with self.assertRaises(UnsupportedDriveError):

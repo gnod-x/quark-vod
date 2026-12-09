@@ -14,6 +14,7 @@ import time
 from types import SimpleNamespace
 
 from . import config, coordination, db, strm_manager
+from .drives import DriveError, driver_for_row, require_drive_id
 from .identity import Work
 from . import replacement
 
@@ -91,6 +92,19 @@ def _digest(value):
 
 
 def _inspect(row, transfer):
+    try:
+        try:
+            drive_id = str(row["pan_type"] or "quark")
+        except (KeyError, IndexError, TypeError):
+            drive_id = "quark"
+        require_drive_id(drive_id, "inspect")
+        # Keep the caller's configured/mocked Quark client. The persisted type
+        # is still validated above, while creating a second client here would
+        # bypass account state and test doubles.
+        row_transfer = transfer if drive_id == "quark" else driver_for_row(
+            row, getattr(transfer, "ol", None), "inspect")
+    except DriveError as exc:
+        raise RecoveryUnavailable(str(exc), "unsupported_drive", 422) from None
     work = _work(row)
     state = _state(work)
     latest = db.get_transfer(*work.args, **work.options)
@@ -113,10 +127,10 @@ def _inspect(row, transfer):
         parts = target[len(root):].split('/') if target.startswith(root) else []
         if len(parts) != 2 or not parts[0].startswith('vod_') or any(p in ('', '.', '..') for p in parts):
             raise RecoveryUnavailable('目标边界无法确认', 'transfer_target_rejected')
-        fid = transfer._get_quark_fid(target.rsplit('/', 1)[0])
+        fid = row_transfer._get_quark_fid(target.rsplit('/', 1)[0])
         if not fid:
             raise RecoveryUnavailable('原目录不存在，需先核验账户与原任务')
-        entries = transfer._quark_list_fid(fid)
+        entries = row_transfer._quark_list_fid(fid)
         matches = [f for f in entries if not f['is_dir'] and
                    (str(f['fid']) == str(row['save_file_fid']) if row['save_file_fid'] else f['name'] == parts[1])]
         if len(matches) == 1 and (not row['file_size'] or matches[0]['size'] == row['file_size']):
@@ -129,7 +143,7 @@ def _inspect(row, transfer):
             if entries:
                 raise RecoveryUnavailable('原目录含未确认对象，请先人工核验')
             search_title, aliases = strm_manager.library_search_identity(*work.args[:3])
-            checked = transfer.inspect_share_video(row['share_url'], search_title, row['season'], row['episode'],
+            checked = row_transfer.inspect_share_video(row['share_url'], search_title, row['season'], row['episode'],
                 timeout=30, aliases=aliases, **work.options,
                 work_context=strm_manager.library_work_context(*work.args, **work.options))
             if not checked or not checked.get('share', {}).get('fid'):
@@ -203,7 +217,7 @@ def execute(transfer_id, request, transfer, finish, invalidate):
             try:
                 timestamp = db.now()
                 cursor = con.execute('INSERT INTO transfers(cat,title,season,episode,variant,share_url,share_pwd,pan_type,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                                     (*work.args, work.variant, row['share_url'], row['share_pwd'], 'quark', 'pending', timestamp, timestamp))
+                                     (*work.args, work.variant, row['share_url'], row['share_pwd'], row['pan_type'] or 'quark', 'pending', timestamp, timestamp))
                 state = {'candidate_id': cursor.lastrowid, 'old_id': transfer_id, 'phase': 'preparing',
                          'selected_fid': checked['selected_fid'], 'reason': '管理员确认保留旧提交并隔离恢复',
                          'strm': snapshots, 'preserve_old': True, 'duplicate_risk_accepted': True,

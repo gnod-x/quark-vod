@@ -161,6 +161,34 @@ def require_drive_id(drive_id: str, capability: str) -> DriveDescriptor:
     return DRIVES.require_id(drive_id, capability)
 
 
+def driver_for_share(value: ShareRef | str, openlist_client=None, capability: str = "inspect"):
+    """Return the executable driver for a share, or fail closed.
+
+    The import stays lazy so the registry remains usable by search, cache and
+    database code without importing the transfer implementation in reverse.
+    """
+    ref = parse_share(value) if isinstance(value, str) else value
+    require_drive(ref, capability)
+    if ref.drive_id == "quark":
+        from .transfer import QuarkTransfer
+        return QuarkTransfer(openlist_client)
+    raise UnsupportedDriveError("网盘驱动尚未实现")
+
+
+def driver_for_row(row, openlist_client=None, capability: str = "inspect"):
+    """Select a driver from the persisted row; never use current defaults."""
+    try:
+        value = row["pan_type"]
+    except (KeyError, IndexError, TypeError):
+        value = None
+    drive_id = str(value or "quark")
+    require_drive_id(drive_id, capability)
+    if drive_id == "quark":
+        from .transfer import QuarkTransfer
+        return QuarkTransfer(openlist_client)
+    raise UnsupportedDriveError("网盘驱动尚未实现")
+
+
 def share_scope(value: ShareRef | str) -> str:
     ref = parse_share(value) if isinstance(value, str) else value
     return ref.scope_key
