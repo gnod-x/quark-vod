@@ -681,7 +681,7 @@
     border-radius: var(--radius-surface);
     background: var(--bg-subtle);
     color: var(--ink);
-    pointer-events: auto;
+    pointer-events: none;
     box-shadow: var(--shadow-float);
   }
 
@@ -696,6 +696,7 @@
 
   .toast .icon-button {
     background: transparent;
+    pointer-events: auto;
   }
 
   dialog {

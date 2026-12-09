@@ -51,7 +51,7 @@ export default function WorkScopeBar({ value, onChange, collapsed }: Props) {
     <div id="workGlobalHint" hidden={!collapsed} class="toolbar"><strong>全库维护</strong><span class="muted">不使用作品筛选，实际范围由本次只读预检冻结。</span></div>
     <div id="workScopeContent" hidden={collapsed}>
       <div class="section-head"><div><h2>选择作品范围</h2><p>先选已登记作品，再选择季集。</p></div></div>
-      <form id="workSearch" class="toolbar" onSubmit={event => { event.preventDefault(); void search(); }}>
+      <form id="workSearch" class="toolbar list-filter-bar" onSubmit={event => { event.preventDefault(); void search(); }}>
         <label class="field">片名或年份<input id="workQuery" type="search" value={query} maxLength={160} onInput={event => setQuery(event.currentTarget.value)} /></label>
         <button type="submit" class="button-secondary" disabled={busy} aria-busy={busy}>查找已登记作品</button>
       </form>

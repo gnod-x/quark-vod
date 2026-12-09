@@ -43,7 +43,7 @@
     --space-3: 24px;
     --space-4: 32px;
     --rail-width: 236px;
-    --topbar-height: 54px;
+    --topbar-height: calc(54px + env(safe-area-inset-top, 0px));
     --ease-out: cubic-bezier(.23, 1, .32, 1);
     --ease-drawer: cubic-bezier(.32, .72, 0, 1);
     --bg: var(--bg-canvas);

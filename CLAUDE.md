@@ -50,7 +50,7 @@ Spider 配置只引用源码审核的 production 规则名称/版本及精确 HT
 
 修改后运行相关单元/业务回归；前端至少运行 `make web-typecheck web-test web-build web-check` 与 `cd web && npm run lint-format`。浏览器与真实 API/worker 检查见 `CONTRIBUTING.md`。fixture 使用合成凭据、临时状态与合成媒体，不访问真实账号。
 
-同季一致性回归集中于 `tests/test_season_consistency_and_populate.py`、`web/test/cinema-flow.test.tsx` 与 `tests/verify_season_consistency_ui.py`；浏览器同时回归 `verify_share_profile_ui.py`、`verify_ui_phase2.py` 和 `verify_mobile_ui.py`，验收结果与历史发行门禁分别记录。
+同季一致性回归集中于 `tests/test_season_consistency_and_populate.py`、`web/test/cinema-flow.test.tsx` 与 `tests/verify_season_consistency_ui.py`；浏览器同时回归 `verify_share_profile_ui.py`、`verify_ui_phase2.py` 和 `verify_mobile_ui.py`。长列表筛选吸顶与 H5 布局契约及清单见 `docs/filter-mobile-layout.md`，验收结果与历史发行门禁分别记录在 `docs/web-ui-acceptance.md`。
 
 包变更需新建非 editable wheel/sdist 安装验证，以及非 root/只读根/资源受限容器检查。只带项目 wrappers，不捆绑第三方 FFmpeg/jq。未通过的门禁不得记为完成；健康、页面可见、fixture 成功不代表实际云写或播放器验收。
 

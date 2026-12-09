@@ -6,6 +6,11 @@
   html {
     min-width: 320px;
     scroll-padding-block-start: calc(var(--topbar-height) + 20px);
+    scrollbar-gutter: stable;
+  }
+
+  html:has(dialog:modal) {
+    overflow: hidden;
   }
 
   body {
@@ -13,6 +18,8 @@
     background: var(--bg-canvas);
     color: var(--ink);
     font: 14px/1.65 var(--font-ui);
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
   }
 
   body.navigation-open {
@@ -280,4 +287,13 @@
 
   }
 
+}
+
+@layer responsive {
+  @media (max-width: 720px), (pointer: coarse) {
+    input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), select, textarea {
+      font-size: 16px;
+      line-height: 1.5;
+    }
+  }
 }

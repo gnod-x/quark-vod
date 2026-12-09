@@ -50,18 +50,36 @@ export function Shell({ children }: { children?: ComponentChildren }) {
     for (const node of backgrounds) node.inert = true;
     content.current?.setAttribute('inert', '');
     document.body.classList.add('navigation-open');
-    element.querySelector<HTMLButtonElement>('[aria-current="page"]')?.focus({ preventScroll: true });
+    const controls = () => [...element.querySelectorAll<HTMLElement>('button:not([disabled]), a[href]')]
+      .filter(node => node.getClientRects().length > 0);
+    // Visibility can settle after multiple frames, including reduced-motion transitions.
+    let focusFrame = 0;
+    const focusWhenVisible = () => {
+      if (!element.isConnected || element.inert || document.querySelector('dialog[open]')) return;
+      if (element.contains(document.activeElement)) return;
+      if (getComputedStyle(element).visibility === 'visible') {
+        const selected = element.querySelector<HTMLElement>('[aria-current="page"]');
+        (selected || controls()[0])?.focus({ preventScroll: true });
+        if (element.contains(document.activeElement)) return;
+      }
+      focusFrame = requestAnimationFrame(focusWhenVisible);
+    };
+    focusFrame = requestAnimationFrame(focusWhenVisible);
     const keydown = (event: KeyboardEvent) => {
       if (document.querySelector('dialog[open]')) return;
-      if (event.key === 'Escape') { event.preventDefault(); setDrawer(false); }
+      if (event.key === 'Escape') { event.preventDefault(); setDrawer(false); return; }
       if (event.key !== 'Tab') return;
-      const controls = [...element.querySelectorAll<HTMLButtonElement>('button:not([disabled])')];
-      const first = controls[0]; const last = controls.at(-1);
+      const available = controls();
+      const first = available[0]; const last = available.at(-1);
+      if (!element.contains(document.activeElement)) {
+        event.preventDefault(); (event.shiftKey ? last : first)?.focus({ preventScroll: true }); return;
+      }
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     };
     document.addEventListener('keydown', keydown);
     return () => {
+      cancelAnimationFrame(focusFrame);
       document.removeEventListener('keydown', keydown);
       content.current?.removeAttribute('inert');
       for (const [node, previous] of inertState) node.inert = previous;

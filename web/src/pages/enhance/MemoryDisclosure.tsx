@@ -107,7 +107,7 @@ const data = await request<{ revision: string }>('/api/admin/workbench/memory', 
     onOpen={() => { if (!list && !loading) void load(); }}>
     <p class="muted">仅影响未来文件名识别，不修改已有 STRM / NFO，不启动 AI、刮削或旧同步。</p>
     <div id="memoryMessage"><InlineNotice message={message} tone={failed ? 'error' : undefined} /></div>
-<form id="memorySearch" class="toolbar" onSubmit={event => { event.preventDefault(); void load(); }}><label class="field">文件名或片名<input id="memoryQuery" type="search" maxLength={160} value={query} onInput={event => setQuery(event.currentTarget.value)}
+<form id="memorySearch" class="toolbar dialog-filter-bar" onSubmit={event => { event.preventDefault(); void load(); }}><label class="field">文件名或片名<input id="memoryQuery" type="search" maxLength={160} value={query} onInput={event => setQuery(event.currentTarget.value)}
       /></label><button type="submit" class="button-secondary" disabled={busy || loading}>查询记忆</button><button id="memoryNew" type="button" class="button-secondary" disabled={!list || busy} onClick={() => void select(null)}>新增记忆</button></form>
 <div id="memoryList" class="work-results" aria-busy={loading}>{list?.items.map(item => <button key={item.raw_name} type="button" class="work-result" disabled={busy} onClick={() => void select(item)}>{item.raw_name} → {item.clean_title || '未命名'}{
       item.manual_override ? ' · 手动覆盖' : ''}</button>)}{list?.items.length === 0 && <p class="empty-state">没有匹配的识别记忆，可调整关键词或新增一条。</p>}</div>

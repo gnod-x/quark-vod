@@ -76,12 +76,14 @@ export default function EnhancePage() {
     <WorkScopeBar value={scope} onChange={setScope} collapsed={operation ? kind === 'global' : mode === 'global'} />
     <div class="feature-workspace">
       <section class="surface section feature-catalog" aria-labelledby="featureCatalogTitle"><div class="section-head"><div><h2 id="featureCatalogTitle">维护能力</h2><p>按能力分类选择，状态来自服务端实际检测。</p></div></div>
+<div class="feature-filter-bar list-filter-bar">
 <div class="form-grid feature-filters"><label class="field">维护模式<select id="featureMode" value={mode} onChange={event => filterChange(() => setMode(event.currentTarget.value as Mode))}><option value="work">单作品维护</option><option value="global">全库维护</option>
           <option value="all">全部能力</option></select></label><label class="field">能力分类<select id="featureDomain" value={domain} onChange={event => filterChange(() => setDomain(event.currentTarget.value))}><option value="all">全部分类</option>{
           Object.entries(domains).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label><label class="field">当前状态<select id="featureFilter" value={status} onChange={event => filterChange(() => setStatus(event.currentTarget.value))}>
           <option value="all">全部状态</option>{Object.entries(featureStates).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label><label class="field">查找能力<input id="featureSearch" type="search" value={query} onInput={
           event => filterChange(() => setQuery(event.currentTarget.value))} /></label></div>
         <p id="featureListCount" class="muted">显示 {shown.length} / {features.length} 项 · 选择一项查看详情</p>
+        </div>
 <div id="featureList" class="feature-list" aria-busy={busy}>
           {[...new Set(shown.map(item => item.domain || 'other'))].map(group => <section class="feature-group" key={group}>
             <h3>{domains[group] || '系统能力'}<span class="muted">{shown.filter(item => (item.domain || 'other') === group).length}</span></h3>

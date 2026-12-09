@@ -7,8 +7,9 @@ import AutomationPage from '../src/pages/tasks/AutomationPage';
 import TransfersPage from '../src/pages/tasks/TransfersPage';
 import { emptyScope, normalizeEpisodes, registeredScope, type Operation, type ScopeState } from '../src/pages/enhance/types';
 
-const mocks = vi.hoisted(() => ({ request: vi.fn(), confirm: vi.fn(), navigate: vi.fn(), notify: vi.fn() }));
+const mocks = vi.hoisted(() => ({ request: vi.fn(), confirm: vi.fn(), navigate: vi.fn(), notify: vi.fn(), scroll: vi.fn() }));
 vi.mock('../src/core/http', () => ({ api: mocks.request }));
+vi.mock('../src/core/scroll', () => ({ scrollToListStart: mocks.scroll }));
 vi.mock('../src/state/dialog', () => ({ confirmDialog: mocks.confirm }));
 vi.mock('../src/state/router', () => ({ navigate: mocks.navigate }));
 vi.mock('../src/state/feedback', () => ({ notify: mocks.notify }));
@@ -23,7 +24,11 @@ function bodyAt(path: string) {
   return found?.[1]?.body ? JSON.parse(found[1].body as string) as Record<string, unknown> : undefined;
 }
 async function settle() { await act(async () => { await Promise.resolve(); await Promise.resolve(); }); }
-beforeEach(() => { mocks.request.mockReset(); mocks.confirm.mockReset().mockResolvedValue(true); mocks.navigate.mockReset().mockResolvedValue(true); mocks.notify.mockReset(); Object.defineProperty(document, 'hidden', { configurable: true, value: false }); });
+beforeEach(() => {
+  mocks.request.mockReset(); mocks.confirm.mockReset().mockResolvedValue(true);
+  mocks.navigate.mockReset().mockResolvedValue(true); mocks.notify.mockReset(); mocks.scroll.mockReset();
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+});
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('registered maintenance scopes and frozen preview', () => {
@@ -72,6 +77,40 @@ describe('registered maintenance scopes and frozen preview', () => {
     fireEvent.click(screen.getByLabelText('我已核对作品范围、差异与警告，确认执行此次操作')); fireEvent.click(screen.getByText('确认执行')); await settle();
     fireEvent.click(screen.getByText('切换登记集')); await act(async () => revision({ revision: 7 }));
     expect(mocks.request.mock.calls.some(([path]) => path === '/api/admin/workbench/run')).toBe(false);
+  });
+});
+
+describe('transfer filter scrolling', () => {
+  const rows = (title = '原转存列表') => ({
+    items: [{ id: 1, title, status: 'failed' }], total: 1, page: 1, size: 30,
+  });
+  it('keeps the latest identical filter request loading and scrolls after its success', async () => {
+    const pending: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
+    mocks.request.mockResolvedValueOnce(rows()).mockImplementation(() => new Promise((resolve, reject) => {
+      pending.push({ resolve, reject });
+    }));
+    render(<TransfersPage />);
+    await screen.findByText('原转存列表', { selector: '#transfers strong' });
+    fireEvent.click(screen.getByText('失败', { selector: 'button' })); await settle();
+    fireEvent.click(screen.getByText('失败', { selector: 'button' })); await settle();
+    expect(pending).toHaveLength(2);
+    await act(async () => pending[0]!.reject(Error('被后续同条件请求取消')));
+    expect((screen.getByText('筛选任务') as HTMLButtonElement).disabled).toBe(true);
+    expect(mocks.scroll).not.toHaveBeenCalled();
+    await act(async () => pending[1]!.resolve(rows('最新筛选结果')));
+    await screen.findByText('最新筛选结果', { selector: '#transfers strong' });
+    expect(mocks.scroll).toHaveBeenCalledTimes(1);
+    expect((screen.getByText('筛选任务') as HTMLButtonElement).disabled).toBe(false);
+  });
+  it('does not reuse failed filter scrolling when a normal refresh succeeds', async () => {
+    mocks.request.mockResolvedValueOnce(rows()).mockRejectedValueOnce(Error('筛选请求失败')).mockResolvedValue(rows('刷新后的列表'));
+    render(<TransfersPage />);
+    await screen.findByText('原转存列表', { selector: '#transfers strong' });
+    fireEvent.click(screen.getByText('失败', { selector: 'button' })); await settle();
+    expect(mocks.scroll).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('刷新任务'));
+    await screen.findByText('刷新后的列表', { selector: '#transfers strong' });
+    expect(mocks.scroll).not.toHaveBeenCalled();
   });
 });
 

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { usePageScope } from '../../core/hooks';
+import { scrollToListStart } from '../../core/scroll';
 import { date, bytes, number } from '../../core/format';
 import { state, newRequestKey } from '../../core/model';
 import { confirmDialog } from '../../state/dialog';
@@ -52,18 +53,45 @@ export default function TransfersPage() {
   const [failed, setFailed] = useState(false);
   const mounted = useRef(true);
   const filterRef = useRef(filters);
+  const scrollRequested = useRef<string | null>(null);
+  const scrollReady = useRef(false);
+  const loadGeneration = useRef(0);
+  const filterKey = (value: Filters) => JSON.stringify(value);
   filterRef.current = filters;
-  const load = useCallback(async (current: Filters) => {
+  const applyFilters = (next: Filters) => {
+    scrollRequested.current = filterKey(next);
+    scrollReady.current = false;
+    setFilters(next);
+  };
+  useLayoutEffect(() => {
+    if (!data || !scrollReady.current || scrollRequested.current !== filterKey(filters) || data.page !== filters.page) return;
+    scrollRequested.current = null;
+    scrollReady.current = false;
+    scrollToListStart(document.getElementById('transfers')?.closest<HTMLElement>('.table-wrap') || null,
+      document.querySelector('.transfer-toolbar'));
+  }, [data, filters]);
+  const load = useCallback(async (current: Filters, allowScroll = false) => {
+    const generation = ++loadGeneration.current;
     setLoading(true);
     try {
       const result = await request<TransferPage>('/api/admin/transfers?' + new URLSearchParams({ status: current.status, q: current.query, page: String(current.page), size: '30' }), { sequenceKey: 'transfers' });
-      if (!mounted.current) return;
+      if (!mounted.current || generation !== loadGeneration.current) return;
+      if (allowScroll && scrollRequested.current === filterKey(current)) {
+        scrollReady.current = true;
+      }
       setData(result); setFailed(false);
-    } catch (error) { const text = taskError(error); if (text && mounted.current) { setMessage(text); setFailed(true); } }
-    finally { if (mounted.current) setLoading(false); }
+    } catch (error) {
+      if (!mounted.current || generation !== loadGeneration.current) return;
+      if (allowScroll && scrollRequested.current === filterKey(current)) {
+        scrollRequested.current = null;
+        scrollReady.current = false;
+      }
+      const text = taskError(error); if (text && mounted.current) { setMessage(text); setFailed(true); }
+    }
+    finally { if (mounted.current && generation === loadGeneration.current) setLoading(false); }
   }, [request]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useEffect(() => { void load(filters); }, [filters, load]);
+  useEffect(() => { void load(filters, true); }, [filters, load]);
   async function recover(item: Transfer) {
     if (busyId) return;
     setBusyId(String(item.id)); setFailed(false);
@@ -183,16 +211,16 @@ if (!await confirmDialog({ title: force ? '核查并强制重置这条转存？'
     </dl>
     {message && <InlineNotice message={message} tone={failed ? 'error' : undefined} />}
 <section class="surface section stack transfer-panel"><div class="section-head"><div><h2>转存记录</h2><p>先按状态定位，再展开任务详情核对异常。</p></div></div>
-<div class="transfer-toolbar"><div id="transferStatusFilters" class="pill-list" aria-label="转存状态快捷筛选">{presets.map(([value, title]) => <button key={value} type="button" class="pill" data-status={value} aria-pressed={filters.status === value} onClick={
-      () => { setStatus(value); setFilters({ status: value, query: query.trim(), page: 1 }); }}>{title}</button>)}</div>
-<form id="transferFilters" class="toolbar" onSubmit={event => { event.preventDefault(); setFilters({ status, query: query.trim(), page: 1 }); }}><label class="field">任务状态<select id="taskStatus" value={status} onChange={
+<div class="transfer-toolbar list-filter-bar"><div id="transferStatusFilters" class="pill-list" aria-label="转存状态快捷筛选">{presets.map(([value, title]) => <button key={value} type="button" class="pill" data-status={value} aria-pressed={filters.status === value} onClick={
+      () => { setStatus(value); applyFilters({ status: value, query: query.trim(), page: 1 }); }}>{title}</button>)}</div>
+<form id="transferFilters" class="toolbar" onSubmit={event => { event.preventDefault(); applyFilters({ status, query: query.trim(), page: 1 }); }}><label class="field">任务状态<select id="taskStatus" value={status} onChange={
         event => setStatus(event.currentTarget.value)}><option value="">全部状态</option>{[['pending', '待处理'], ['searching', '搜索中'], ['found', '已找到'], ['saving', '保存中'], ['done', '已保存'], ['failed', '失败'], ['no_source', '暂未出源'], ['cleaned', '已清理']].map(([value,
         label]) => <option key={value} value={value}>{label}</option>)}</select></label><label class="field">片名<input id="taskQuery" type="search" value={query} onInput={event => setQuery(event.currentTarget.value)} /></label>
         <button type="submit" class="button-secondary" disabled={loading}>筛选任务</button></form></div>
       <ResponsiveTable id="transfers" rowClass={() => 'transfer-record'} columns={columns} rows={data?.items || []} rowKey={item => String(item.id)} loading={loading && !data} empty="当前筛选下没有任务，试试其他状态或片名。" />
-<div class="toolbar pager" aria-label="记录分页"><button id="prevPage" type="button" class="button-secondary" disabled={loading || page <= 1} onClick={() => setFilters(current => ({ ...current, page: page - 1 }))}>上一页</button><span id="pageInfo">{
-        total ? `共 ${number(total, 0)} 条 · 第 ${page} / ${Math.max(1, Math.ceil(total / size))} 页` : '共 0 条任务'}</span><button id="nextPage" type="button" class="button-secondary" disabled={loading || page * size >= total} onClick={() => setFilters(current => ({
-        ...current, page: page + 1 }))}>下一页</button></div>
+<div class="toolbar pager" aria-label="记录分页"><button id="prevPage" type="button" class="button-secondary" disabled={loading || page <= 1} onClick={() => applyFilters({ ...filters, page: page - 1 })}>上一页</button><span id="pageInfo">{
+        total ? `共 ${number(total, 0)} 条 · 第 ${page} / ${Math.max(1, Math.ceil(total / size))} 页` : '共 0 条任务'}</span><button id="nextPage" type="button" class="button-secondary" disabled={loading || page * size >= total}
+        onClick={() => applyFilters({ ...filters, page: page + 1 })}>下一页</button></div>
     </section>
   </div>;
 }

@@ -7,7 +7,7 @@ This file exercises native browser focus and first-frame behavior.
 import json
 import os
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from verify_webui_refactor import OUT, TOKEN, install_fixture, navigate
 
@@ -16,6 +16,69 @@ def connect(page):
     page.locator("#token").fill(TOKEN)
     page.locator("#connect button").click()
     page.locator("#workspace").wait_for(state="visible")
+
+
+def drawer_focus_matrix(browser, calls, unexpected, errors):
+    matrix = []
+    for motion in ("reduce", "no-preference"):
+        for width in (320, 390, 960):
+            for theme in ("light", "dark"):
+                context = browser.new_context(
+                    viewport={"width": width, "height": 844}, has_touch=True,
+                    color_scheme=theme, reduced_motion=motion,
+                )
+                page = context.new_page()
+                page.set_default_timeout(8000)
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                install_fixture(page, {}, calls, unexpected)
+                page.goto("http://fixture.test/services/vod/admin#configuration")
+                connect(page)
+                page.wait_for_function("!document.querySelector('#configurationFields').disabled")
+                page.evaluate("window.scrollTo(0, 240)")
+                before = page.evaluate("scrollY")
+                toggle = page.locator("#mobileNavToggle")
+                bounds = toggle.bounding_box()
+                assert bounds
+                # Tap the on-screen sticky header directly. Locator.tap()
+                # scrolls its logical layout box into view before input.
+                page.touchscreen.tap(bounds["x"] + bounds["width"] / 2,
+                                     bounds["y"] + bounds["height"] / 2)
+                page.wait_for_function("""() => document.querySelector(
+                  '#workspaceRail [aria-current=page]') === document.activeElement""")
+                rail = page.locator("#workspaceRail")
+                assert rail.get_attribute("aria-modal") == "true"
+                assert page.locator(".topbar").evaluate("element => element.inert")
+                after_open = page.evaluate("scrollY")
+                assert abs(after_open - before) <= 1, {
+                    "width": width, "theme": theme, "motion": motion,
+                    "before": before, "after_open": after_open,
+                }
+                controls = rail.locator('a[href], button:not([disabled])')
+                assert controls.first.evaluate("element => element.matches('a.brand')")
+                controls.first.focus()
+                page.keyboard.press("Shift+Tab")
+                assert controls.last.evaluate("element => element === document.activeElement")
+                page.keyboard.press("Tab")
+                assert controls.first.evaluate("element => element === document.activeElement")
+                # A pointer blur can place focus outside the drawer. Tab must
+                # re-enter at the correct edge in either keyboard direction.
+                for key, target in (("Tab", controls.first), ("Shift+Tab", controls.last)):
+                    page.evaluate("document.activeElement.blur()")
+                    assert not rail.evaluate("element => element.contains(document.activeElement)")
+                    page.keyboard.press(key)
+                    assert target.evaluate("element => element === document.activeElement")
+                page.keyboard.press("Escape")
+                page.wait_for_function("""() => document.querySelector('#mobileNavToggle')
+                  === document.activeElement""")
+                assert toggle.get_attribute("aria-expanded") == "false"
+                assert abs(page.evaluate("scrollY") - before) <= 1
+                assert not page.locator(".topbar").evaluate("element => element.inert")
+                matrix.append({"width": width, "theme": theme, "motion": motion,
+                               "initial_focus": "current_page", "tab_cycle": True,
+                               "outside_focus_reentry": True, "close_focus": True,
+                               "scroll_preserved": True})
+                context.close()
+    return matrix
 
 
 def main():
@@ -50,7 +113,7 @@ def main():
         assert page.locator('.subtabs').is_visible()
         page.set_viewport_size({"width": 1440, "height": 900})
         assert page.locator('.subtabs').is_hidden()
-        assert page.locator('#workspaceRail [data-page]:visible').count() == 11
+        expect(page.locator('#workspaceRail [data-page]:visible')).to_have_count(11)
         page.set_viewport_size({"width": 390, "height": 844})
         checks.append("desktop-single-rail-mobile-group-tabs")
         page.locator("#themeToggle").click()
@@ -61,7 +124,10 @@ def main():
         assert page.evaluate("localStorage.length + sessionStorage.length") == 0
         checks.append("system-theme-and-memory-only-toggle")
 
+        page.locator("#integrationSubscriptionsTrigger").click()
         page.locator("#config-rss_url").fill("https://example.invalid/dirty")
+        page.keyboard.press("Escape")
+        page.locator("#integrationSubscriptionsDialog").wait_for(state="hidden")
         page.locator("#mobileNavToggle").click()
         assert page.locator('[data-group="settings"]').get_attribute("data-dirty") == "true"
         assert page.locator('[data-group="settings"]').get_attribute("aria-label").endswith("有未保存的更改")
@@ -78,12 +144,12 @@ def main():
         assert page.locator(".topbar").evaluate("e => e.inert")
         page.locator("#config-rss_url").evaluate("e => e.focus()")
         assert not page.locator("#config-rss_url").evaluate("e => e === document.activeElement")
-        rail_buttons = page.locator("#workspaceRail button")
-        rail_buttons.last.focus()
+        rail_controls = page.locator('#workspaceRail a[href], #workspaceRail button:not([disabled])')
+        rail_controls.last.focus()
         page.keyboard.press("Tab")
-        assert rail_buttons.first.evaluate("e => e === document.activeElement")
+        assert rail_controls.first.evaluate("e => e === document.activeElement")
         page.keyboard.press("Shift+Tab")
-        assert rail_buttons.last.evaluate("e => e === document.activeElement")
+        assert rail_controls.last.evaluate("e => e === document.activeElement")
         page.locator("#navigationBackdrop").click(position={"x": 370, "y": 500}, force=True)
         assert page.locator("#mobileNavToggle").get_attribute("aria-expanded") == "false"
         assert not page.locator(".topbar").evaluate("e => e.inert")
@@ -106,9 +172,12 @@ def main():
         assert not errors, errors
         assert not unexpected, unexpected
         context.close()
+        drawer_matrix = drawer_focus_matrix(browser, calls, unexpected, errors)
+        assert not errors, errors
+        assert not unexpected, unexpected
         browser.close()
     report = {"result": "passed", "checks": checks, "page_errors": errors,
-              "unexpected_endpoints": unexpected}
+              "unexpected_endpoints": unexpected, "drawer_focus_matrix": drawer_matrix}
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "shell-components.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2) + "\n")

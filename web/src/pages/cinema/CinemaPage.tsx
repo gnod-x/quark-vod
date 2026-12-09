@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { scrollToListStart } from '../../core/scroll';
 import { navigate } from '../../state/router';
 import { maintainWork } from '../../state/workspace';
 import { BusinessDialog } from '../../components/BusinessDialog';
@@ -65,6 +66,26 @@ export default function CinemaPage() {
   const hasLibraryEpisodes = catalogue?.episodes.some(episode => episodeSaved(episode) || episodePending(episode));
   const [showSearch, setShowSearch] = useState(false);
   const [filesTab, setFilesTab] = useState<'matches' | 'tree'>('matches');
+  const browseScroll = useRef(false);
+  const selectLibrary = (tab: typeof libraryTab | 'search') => {
+    const controls = document.getElementById('cinemaBrowseControls');
+    const shouldScroll = Boolean(controls && controls.getBoundingClientRect().top <=
+      (document.querySelector('.topbar')?.getBoundingClientRect().bottom || 0) + 1);
+    const nextShowSearch = tab === 'search';
+    const nextLibraryTab = nextShowSearch ? libraryTab : tab;
+    const changesView = nextShowSearch !== showSearch || nextLibraryTab !== libraryTab;
+    browseScroll.current = shouldScroll && changesView;
+    if (tab !== 'search') setLibraryTab(tab);
+    setShowSearch(nextShowSearch);
+    if (shouldScroll && !changesView) {
+      scrollToListStart(document.getElementById('cinemaGroups'), controls);
+    }
+  };
+  useLayoutEffect(() => {
+    if (!browseScroll.current) return;
+    browseScroll.current = false;
+    scrollToListStart(document.getElementById('cinemaGroups'), document.getElementById('cinemaBrowseControls'));
+  }, [libraryTab, showSearch]);
   useEffect(() => { setFilesTab('matches'); }, [activeInspectionToken, filesDialogOpen]);
   const candidateRows = sources.filter(row => !row.reuse_saved);
   const stateOf = (row: Source) => inspections[row.token]?.state || row.inspection_state;
@@ -209,7 +230,8 @@ export default function CinemaPage() {
   }
   >发现想看的故事，接着上次的精彩。</PageHeading></div>
   {
-    !work && <form id="cinemaSearch" class="toolbar cinema-search" onSubmit={
+    !work && <div id="cinemaBrowseControls" class="cinema-browse-controls list-filter-bar">
+    <form id="cinemaSearch" class="toolbar cinema-search" onSubmit={
       search
     }
     >
@@ -244,6 +266,15 @@ export default function CinemaPage() {
     }
     >直搜网盘</button>
     </form>
+    <div id="cinemaLibraryTabs" class="cinema-library-tabs" role="tablist" aria-label="片库分类">
+      {discoveryTabs.map(tab => <button key={tab.key} id={`cinemaTab-${tab.key}`} type="button" role="tab"
+        aria-selected={!showSearch && libraryTab === tab.key} onClick={() => selectLibrary(tab.key)}>
+        {tab.label}<span class="cinema-tab-count">{tab.items.length}</span>
+      </button>)}
+      <button id="cinemaTab-search" type="button" role="tab" aria-selected={showSearch}
+        onClick={() => selectLibrary('search')}>搜索结果<span class="cinema-tab-count">{rawPan?.items.length ?? searchResults?.length ?? 0}</span></button>
+    </div>
+    </div>
   }
   <LocalNotice id="cinemaMessage" value={
     work && notice.tone !== 'error' || notice.text === '选择作品，或输入片名开始查找。' ? { text: '' } : notice
@@ -295,14 +326,6 @@ export default function CinemaPage() {
       loading
     }
     >
-    <div id="cinemaLibraryTabs" class="cinema-library-tabs" role="tablist" aria-label="片库分类">
-      {discoveryTabs.map(tab => <button key={tab.key} id={`cinemaTab-${tab.key}`} type="button" role="tab"
-        aria-selected={!showSearch && libraryTab === tab.key} onClick={() => { setLibraryTab(tab.key); setShowSearch(false); }}>
-        {tab.label}<span class="cinema-tab-count">{tab.items.length}</span>
-      </button>)}
-      <button id="cinemaTab-search" type="button" role="tab" aria-selected={showSearch}
-        onClick={() => setShowSearch(true)}>搜索结果<span class="cinema-tab-count">{rawPan?.items.length ?? searchResults?.length ?? 0}</span></button>
-    </div>
     {loading && <div class="cinema-loading" role="status"><span class="loading-line" /><span class="loading-line" />
       <span class="loading-line" /><span class="muted">正在读取片目…</span></div>}{
       showSearch && rawPan !== null ? <section id="cinemaRawResults" class="section stack cinema-library-section">
@@ -398,6 +421,7 @@ export default function CinemaPage() {
           </button>
           <p class="muted">自动选择首个候选，核对目标文件并准备播放入口。完成后选择播放器。</p>
         </div>
+        </div>
         <div class="toolbar cinema-secondary-actions">
           <button id="cinemaSourcesButton" type="button" class="button-secondary" disabled={unavailable || blocked}
             aria-busy={activity?.kind === 'sources'} onClick={() => void findSources()}>
@@ -409,11 +433,10 @@ export default function CinemaPage() {
             onClick={() => void maintainWork(selectedItem?.title || '')}>增强维护</button>
         </div>
 
-        </div>
       </div>
     </div>
         <div class="section-head"><h2>选择季集</h2><span class="muted">{catalogueBusy ? '正在读取季集…' : '仅处理当前选定的文件'}</span></div>
-        <div class="toolbar cinema-scope">
+        <div class="toolbar cinema-scope list-filter-bar">
           <label id="cinemaSeasonLabel" class="field" hidden={scopeWork.media_type !== 'tv'}>选择季
             <select id="cinemaSeason" disabled={catalogueBusy} value={String(scopeWork.season ?? '')}
               onChange={event => void loadCatalogue({ ...scopeWork, season: Number(event.currentTarget.value) })}>
@@ -462,7 +485,7 @@ export default function CinemaPage() {
           <div class="section-head"><div><h2>候选分享 <span class="muted">{sources.length || ''}</span></h2>
             <p class="muted cinema-source-explainer">搜索只确认分享存在；包内检查才会显示是否找到当前作品和季集的文件。</p></div>
             {sourceLookup === 'partial' && <span class="chip partial">部分搜索源未完成</span>}</div>
-          {sources.length > 0 && (batchInspectAvailable || Object.keys(inspections).length > 0) && <div class="cinema-inspect-bar">
+          {sources.length > 0 && (batchInspectAvailable || Object.keys(inspections).length > 0) && <div class="cinema-inspect-bar list-filter-bar">
             <p class="muted" role="status">已预检 {inspectedRows.length}/{candidateRows.length} · 有匹配 {matchedCount}
               {' · '}4K 文件 {inventoryCount('4k')} · 1080P 文件 {inventoryCount('1080p')} · 失效/无匹配 {unavailableCount}</p>
             <div class="row-actions">
@@ -536,7 +559,7 @@ export default function CinemaPage() {
           </button>}
           {sourceInspection.summary && !['checking', 'error'].includes(sourceInspection.state) &&
             <ShareProfileSummary summary={sourceInspection.summary} television={work?.media_type === 'tv'} />}
-          {Boolean(sourceInspection.tree?.length) && <div class="cinema-files-tabs" role="tablist" aria-label="分享文件视图"
+          {Boolean(sourceInspection.tree?.length) && <div class="cinema-files-tabs dialog-filter-bar" role="tablist" aria-label="分享文件视图"
             onKeyDown={event => {
               if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
               event.preventDefault();

@@ -169,7 +169,7 @@
 
   @media (max-width: 960px) {
     :root {
-      --topbar-height: 56px;
+      --topbar-height: calc(56px + env(safe-area-inset-top, 0px));
     }
 
     .workspace {
