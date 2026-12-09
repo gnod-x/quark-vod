@@ -16,6 +16,7 @@ export function Shell({ children }: { children?: ComponentChildren }) {
   const toggle = useRef<HTMLButtonElement>(null);
   const content = useRef<HTMLElement>(null);
   const current = route.value.tab;
+  const previousTab = useRef(current);
   const drawer = drawerRoute === current;
   const setDrawer = (open: boolean) => setDrawerRoute(open ? route.value.tab : null);
   const activeGroup = groupFor(current);
@@ -23,6 +24,13 @@ export function Shell({ children }: { children?: ComponentChildren }) {
   const info = pageInfo[current] ?? pageInfo.cinema;
   const dirty = dirtyTabs.value;
   useEffect(() => { document.documentElement.dataset.theme = theme.value; }, [theme.value]);
+  useLayoutEffect(() => {
+    const previous = previousTab.current;
+    previousTab.current = current;
+    if (previous !== current && groupFor(previous) === 'storage' && activeGroup === 'storage') {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+  }, [activeGroup, current]);
   useLayoutEffect(() => {
     const media = matchMedia('(max-width: 960px)');
     const resize = () => {
@@ -130,7 +138,9 @@ export function Shell({ children }: { children?: ComponentChildren }) {
         {navigation}
       </aside>
       <main id="workspaceHeading" className="workspace-content" ref={content} tabIndex={-1} aria-label={info[0]}>
-        <nav className="tabs subtabs" role="tablist" aria-label="当前分组页面">{activeGroupEntry?.[2].map((tab) =>
+        <nav id={activeGroup === 'storage' ? 'storageGroupTabs' : undefined}
+          className={'tabs subtabs' + (activeGroup === 'storage' ? ' storage-subtabs' : '')}
+          role="tablist" aria-label="当前分组页面">{activeGroupEntry?.[2].map((tab) =>
           <button id={'tab-' + tab} key={tab} type="button" data-tab={tab} role="tab"
             aria-selected={current === tab} aria-controls={'panel-' + tab}
             aria-current={current === tab ? 'page' : undefined} data-dirty={String(dirty.includes(tab))}

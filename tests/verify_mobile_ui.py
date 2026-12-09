@@ -149,7 +149,9 @@ def main():
                 for tab in fixture.ROUTES[1:]:
                     fixture.navigate(page, tab)
                     if tab == 'automation':
-                        page.locator('#automationJobs article').first.wait_for()
+                        page.locator('#automationSettingsTab').click()
+                        page.locator('#automationJobs article').first.wait_for(state='visible')
+                        page.locator('#automationRunsTab').click()
                     elif tab == 'sources':
                         page.locator('#sourceList > .source').first.wait_for()
                     elif tab == 'enhance':

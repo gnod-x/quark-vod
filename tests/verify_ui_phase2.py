@@ -169,9 +169,14 @@ class Fixture:
                 'worker': {'status': 'idle'}, 'max_active': 2},
             '/api/admin/staging': {'items': [{'id': 1, 'title': '极昼之后', 'cat': '电影', 'year': 2026, 'status': 'pending', 'retry_count': 2, 'next_check_at': NOW + 7200}],
                                    'calendar': [{**ITEM, 'is_user_watching': True, 'typical_air_hour': 20}, {'id': 44, 'title': '雨夜调查', 'next_air_date': '2026-12-07', 'is_user_watching': True}]},
-            '/api/admin/lifecycle': {'queue': [{'id': 2, 'transfer_id': 2, 'title': '远山来信', 'cat': '电影', 'due_at': NOW + 86400}],
-                                     'pins': [{'cat': '剧集', 'title': '星际航线', 'reason': 'manual', 'pinned_at': NOW - 86400}],
-                                     'bans': [{'source_url': 'https://pan.quark.cn/s/synthetic-blocked', 'reason': '季集不符', 'expires_at': NOW + 604800}]},
+            '/api/admin/lifecycle': {
+                'queue': [{'id': i, 'transfer_id': i, 'title': f'到期作品 {i}', 'cat': '电影',
+                           'due_at': NOW + i * 86400} for i in range(1, 81)],
+                'pins': [{'cat': '剧集', 'title': f'保护作品 {i}', 'reason': 'manual',
+                          'pinned_at': NOW - i * 86400} for i in range(1, 81)],
+                'bans': [{'source_url': f'https://pan.quark.cn/s/synthetic-blocked-{i}',
+                          'reason': '季集不符', 'expires_at': NOW + i * 604800} for i in range(1, 81)],
+            },
             '/api/admin/workbench/features': {'version': 1, 'features': features()},
             '/api/admin/workbench/works': {'items': [{'key': 'registered-work', 'title': ITEM['title'], 'media_type': 'tv', 'year': 2026, 'cat': '剧集', 'season_count': 2, 'episode_count': 24}], 'total': 1},
             '/api/admin/workbench/works/registered-work': {'work': {'key': 'registered-work', 'title': ITEM['title'], 'media_type': 'tv', 'year': 2026},
@@ -312,11 +317,12 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     errors, console_errors, http_errors, failed_requests, matrix, screenshots = [], [], [], [], [], []
     quick = os.environ.get('VOD_UI_QUICK') == '1'
+    widths = tuple(map(int, os.environ['VOD_UI_WIDTHS'].split(','))) if os.environ.get('VOD_UI_WIDTHS') else WIDTHS
     with serve_fixture() as (url, fixture), sync_playwright() as playwright:
         browser = playwright.chromium.launch(
             executable_path=os.environ.get('VOD_BROWSER_EXECUTABLE', '/ms-playwright/chromium-1194/chrome-linux/chrome'),
             headless=True, args=['--no-sandbox'])
-        for width in ((1440, 390) if quick else WIDTHS):
+        for width in ((1440, 390) if quick else widths):
             for theme in (('light',) if quick else ('light', 'dark')):
                 context = browser.new_context(viewport={'width': width, 'height': 900 if width > 500 else 844},
                                               color_scheme=theme, reduced_motion='reduce')
@@ -394,6 +400,79 @@ def main():
                         page.locator('#quotaProgress svg').wait_for()
                         matrix.append({'width': width, 'theme': theme, **layout(page, tab, 'space-dialog')})
                         page.locator('#quotaDialogClose').click()
+                        if width <= 960:
+                            page.evaluate('window.scrollTo(0, document.documentElement.scrollHeight)')
+                            page.locator('#tab-lifecycle').click()
+                            page.locator('#panel-lifecycle').wait_for(state='visible')
+                            page.wait_for_timeout(80)
+                            assert page.evaluate('window.scrollY') <= 1
+                            page.locator('#tab-overview').click()
+                            page.locator('#panel-overview').wait_for(state='visible')
+                            page.wait_for_timeout(80)
+                    elif tab == 'lifecycle':
+                        assert page.locator('#expiryRows > tr').count() == 80
+                        assert page.locator('#pinRows > tr').count() == 80
+                        assert page.locator('#banRows > tr').count() == 80
+                        if width == 390:
+                            capture(page, 'mobile-390-' + theme + '-lifecycle-top.png', full_page=False)
+                        page.locator('#lifecycleAnchors').get_by_role('button', name='作品保护').click()
+                        section_top = page.locator('#lifecyclePins').evaluate('(e) => e.getBoundingClientRect().top')
+                        anchors_bottom = page.locator('#lifecycleAnchors').evaluate('(e) => e.getBoundingClientRect().bottom')
+                        assert abs(section_top - anchors_bottom - 12) <= 2, (section_top, anchors_bottom)
+                        page.evaluate('window.scrollTo(0, document.documentElement.scrollHeight)')
+                        page.wait_for_timeout(80)
+                        geometry = page.evaluate('''() => {
+                          const rect = element => {
+                            const box = element.getBoundingClientRect();
+                            return {top: box.top, bottom: box.bottom, left: box.left, right: box.right};
+                          };
+                          const topbar = document.querySelector('.topbar');
+                          const groupTabs = document.querySelector('#storageGroupTabs');
+                          const anchors = document.querySelector('#lifecycleAnchors');
+                          const rows = ['#expiryRows', '#pinRows', '#banRows'].map(selector => {
+                            const row = document.querySelector(selector + ' > tr:not(:has(.empty-cell))');
+                            if (!row) return null;
+                            return {
+                              title: rect(row.querySelector('td:first-child')),
+                              action: rect(row.querySelector('td[data-label="操作"]')),
+                            };
+                          });
+                          return {
+                            topbar: rect(topbar),
+                            groupTabs: groupTabs && getComputedStyle(groupTabs).display !== 'none' ? rect(groupTabs) : null,
+                            anchors: rect(anchors),
+                            rows,
+                          };
+                        }''')
+                        assert geometry['anchors']['top'] >= geometry['topbar']['bottom'] - 1, geometry
+                        if geometry['groupTabs']:
+                            assert abs(geometry['groupTabs']['top'] - geometry['topbar']['bottom']) <= 2, geometry
+                            assert abs(geometry['anchors']['top'] - geometry['groupTabs']['bottom']) <= 2, geometry
+                        else:
+                            assert abs(geometry['anchors']['top'] - geometry['topbar']['bottom']) <= 2, geometry
+                        if width <= 720:
+                            for row in geometry['rows']:
+                                assert row is not None and abs(row['title']['top'] - row['action']['top']) <= 2, geometry
+                        if width == 390:
+                            page.screenshot(path=str(OUT / ('mobile-390-' + theme + '-lifecycle-bottom.png')),
+                                            full_page=False, animations='disabled', caret='initial')
+                        before = len(fixture.calls)
+                        page.locator('#lifecycleAnchors').get_by_role('button', name='作品保护').click()
+                        section_top = page.locator('#lifecyclePins').evaluate('(e) => e.getBoundingClientRect().top')
+                        anchors_bottom = page.locator('#lifecycleAnchors').evaluate('(e) => e.getBoundingClientRect().bottom')
+                        assert section_top >= anchors_bottom + 8, {'section_top': section_top, 'anchors_bottom': anchors_bottom}
+                        assert len(fixture.calls) == before, fixture.calls[before:]
+                        page.locator('#pinRows > tr').first.get_by_role('button', name='取消标记').click()
+                        page.locator('#confirmDialog').wait_for(state='visible')
+                        page.locator('#confirmDialogCancel').click()
+                        page.locator('#confirmDialog').wait_for(state='hidden')
+                        assert len(fixture.calls) == before, fixture.calls[before:]
+                        page.locator('#lifecycleAnchors').get_by_role('button', name='坏源黑名单').click()
+                        page.locator('#banRows > tr').first.get_by_role('button', name='解除拉黑').click()
+                        page.locator('#confirmDialog').wait_for(state='visible')
+                        page.locator('#confirmDialogCancel').click()
+                        page.locator('#confirmDialog').wait_for(state='hidden')
+                        assert len(fixture.calls) == before, fixture.calls[before:]
                     elif tab == 'configuration':
                         page.wait_for_function("() => !document.querySelector('#configurationFields').disabled")
                     page.wait_for_timeout(90)
@@ -431,7 +510,8 @@ def main():
                             bounds = dialog.bounding_box()
                             assert bounds and bounds['x'] >= 0 and bounds['width'] <= width
                             if width <= 720:
-                                assert abs(bounds['y'] + bounds['height'] - 844) <= 2, bounds
+                                viewport_height = 900 if width > 500 else 844
+                                assert abs(bounds['y'] + bounds['height'] - viewport_height) <= 2, bounds
                             matrix.append({'width': width, 'theme': theme, **layout(page, tab, selector)})
                             if width in (1440, 390) and theme == 'light':
                                 name = f'{width}-{tab}-{selector.split()[0].replace("#", "").replace(".", "")}.png'

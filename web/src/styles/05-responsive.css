@@ -194,6 +194,33 @@
       display: flex;
     }
 
+    .storage-subtabs {
+      position: sticky;
+      top: var(--topbar-height);
+      z-index: 12;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin: 0 0 16px;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--line);
+      border-radius: 0;
+      background: var(--bg-canvas);
+    }
+
+    .storage-subtabs > button {
+      min-width: 0;
+      min-height: 44px;
+    }
+
+    .lifecycle-anchor-nav {
+      top: calc(var(--topbar-height) + 61px);
+    }
+
+    .lifecycle-page section[id] {
+      scroll-margin-top: calc(var(--topbar-height) + 133px);
+    }
+
     #featureList {
       columns: 3;
     }
@@ -425,6 +452,34 @@
 
     table.responsive td:first-child, table.responsive td[data-label="操作"], table.responsive td.empty-cell {
       grid-column: 1 / -1;
+    }
+
+    .lifecycle-page :is(#expiryRows, #pinRows, #banRows) > tr {
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 8px 12px;
+      align-items: center;
+    }
+
+    .lifecycle-page :is(#expiryRows, #pinRows, #banRows) td:first-child:not(.empty-cell) {
+      grid-column: 1;
+      grid-row: 1;
+      align-self: start;
+    }
+
+    .lifecycle-page :is(#expiryRows, #pinRows, #banRows) td[data-label="操作"] {
+      grid-column: 2;
+      grid-row: 1;
+      align-items: flex-end;
+      align-self: start;
+    }
+
+    .lifecycle-page :is(#expiryRows, #pinRows, #banRows) td:not(:first-child):not([data-label="操作"]) {
+      grid-column: 1 / -1;
+    }
+
+    .lifecycle-page :is(#expiryRows, #pinRows, #banRows) td:first-child::before,
+    .lifecycle-page :is(#expiryRows, #pinRows, #banRows) td[data-label="操作"]::before {
+      display: none;
     }
 
     table.responsive td.empty-cell {

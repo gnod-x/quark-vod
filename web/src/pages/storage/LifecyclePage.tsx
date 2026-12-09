@@ -170,6 +170,14 @@ export default function LifecyclePage() {
       },
       '该分享已从黑名单移除。');
   }
+  function jumpToSection(id: string) {
+    const target = document.getElementById(id);
+    const anchors = document.getElementById('lifecycleAnchors');
+    if (!target || !anchors) return;
+    const stickyTop = Number.parseFloat(getComputedStyle(anchors).top) || 0;
+    const top = window.scrollY + target.getBoundingClientRect().top - stickyTop - anchors.offsetHeight - 12;
+    window.scrollTo({ top: Math.max(0, top), behavior: 'instant' });
+  }
   useEffect(() => {
       void load();
     },
@@ -195,7 +203,12 @@ export default function LifecyclePage() {
     <div><dt>保护作品</dt><dd>{data.pins.length}</dd></div>
     <div><dt>黑名单</dt><dd>{data.bans.length}</dd></div>
   </dl>
-  <section class="section">
+  <nav id="lifecycleAnchors" class="lifecycle-anchor-nav" aria-label="到期与保护分区">
+    <button type="button" onClick={() => jumpToSection('lifecycleExpiry')}>到期队列</button>
+    <button type="button" onClick={() => jumpToSection('lifecyclePins')}>作品保护</button>
+    <button type="button" onClick={() => jumpToSection('lifecycleBans')}>坏源黑名单</button>
+  </nav>
+  <section id="lifecycleExpiry" class="section">
 <div class="section-head"><div><h2>到期队列</h2><p>到期后仍需核查观看、收藏与写入保护。</p></div></div>
   <ResponsiveTable<Expiry> id="expiryRows" rows={
     data.queue
@@ -254,7 +267,7 @@ export default function LifecyclePage() {
   }
   />
   </section>
-  <section class="section">
+  <section id="lifecyclePins" class="section">
 <div class="section-head"><div><h2>作品保护</h2><p>以分类和准确片名登记保护。</p></div><span class="chip watching">{data.pins.length} 部受保护</span></div>
   <DialogDisclosure id="pinEditor" title="新增作品保护" label="保护作品">
   <p class="muted">按分类和准确片名登记保护；关闭后保留本页输入。</p>
@@ -340,7 +353,7 @@ export default function LifecyclePage() {
   }
   />
   </section>
-  <section class="section">
+  <section id="lifecycleBans" class="section">
   <h2>坏源黑名单</h2>
   <p class="muted">拉黑影响后续候选选择，不会自动删除已存文件。</p>
   <DialogDisclosure id="banEditor" title="拉黑坏源分享" label="拉黑分享">
