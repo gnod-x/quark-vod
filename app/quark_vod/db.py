@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS transfers (
     episode INTEGER NOT NULL DEFAULT 0,-- 集（电影为 0）
     share_url TEXT,                    -- 来源分享链接
     share_pwd TEXT,                    -- 分享密码
-    pan_type TEXT,                     -- 网盘类型（quark）
+    pan_type TEXT,                     -- 网盘类型（由 drives 注册表校验）
     status TEXT NOT NULL DEFAULT 'pending',
         -- pending   待转存
         -- searching 搜索中
@@ -750,7 +750,7 @@ def upsert_transfer(cat, title, season, episode, *, _cleanup_due_at=None, _trans
         raise
 
 
-def create_transfer(cat, title, season, episode, *, variant="", share_url="", share_pwd="", status="pending"):
+def create_transfer(cat, title, season, episode, *, variant="", share_url="", share_pwd="", status="pending", pan_type="quark"):
     """Create a distinct transfer row for a staged operation such as source replacement."""
     from .search import strip_invisible
     cat = strip_invisible(cat) or cat
@@ -759,12 +759,14 @@ def create_transfer(cat, title, season, episode, *, variant="", share_url="", sh
     if status not in ("pending", "searching", "saving"):
         raise ValueError("invalid initial transfer status")
     timestamp = now()
+    from .drives import require_drive_id
+    require_drive_id(pan_type, "save")
     con = _conn()
     with con:
         cur = con.execute(
             "INSERT INTO transfers (cat,title,season,episode,variant,share_url,share_pwd,pan_type,status,created_at,updated_at) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (cat,title,season,episode,variant,share_url,share_pwd,"quark",status,timestamp,timestamp))
+            (cat,title,season,episode,variant,share_url,share_pwd,pan_type,status,timestamp,timestamp))
     return cur.lastrowid
 
 

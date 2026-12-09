@@ -86,13 +86,14 @@ def _revision(value):
 
 
 def share_scope(share_url):
-    from .share_profile import _key
+    from .drives import parse_share, share_scope as drive_share_scope
     # __uid survives cookie renewal. Unknown account formats fall back to the
     # credential digest rather than silently crossing account boundaries.
     cookie = config.get_quark_cookie()
     uid = re.search(r'(?:^|;)\s*__uid=([^;]+)', cookie or '')
     account = 'uid:'+uid.group(1) if uid else 'cookie:'+(cookie or '')
-    return fingerprint([_key(share_url), account])
+    ref = parse_share(share_url)
+    return fingerprint([ref.drive_id, drive_share_scope(ref), account])
 
 
 def work_key(context):

@@ -19,6 +19,7 @@ from contextlib import contextmanager
 
 from . import config
 from .quality import TIERS, _positive, quality_hint, video_quality_hint
+from .drives import DriveError, parse_share as parse_drive_share
 from .search import _extract_season_coverage, _extract_season_from_name
 from .transfer import (QuarkTransfer, _EXTRAS_RE, _request_context,
                        is_candidate_video)
@@ -32,12 +33,11 @@ _FILE_KEYS = ('fid', 'parent_fid', 'file_name', 'relative_path', 'size', 'video_
 
 
 def _key(share_url):
-    from .panshare_matrix import canonical_share
-    normalized = canonical_share(share_url)
-    if not normalized:
-        raise ValueError('invalid Quark share URL')
-    pwd_id, password = QuarkTransfer.parse_share(share_url)
-    return pwd_id, hashlib.sha256((normalized + '#' + password).encode()).hexdigest()
+    try:
+        ref = parse_drive_share(share_url)
+    except DriveError as exc:
+        raise ValueError('invalid supported drive share URL') from exc
+    return ref.share_id, ref.scope_key
 
 
 def _cache_path():

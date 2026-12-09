@@ -39,6 +39,7 @@ from . import db
 from . import strm_manager
 from . import name_parser
 from .backends import RemoteStore, openlist_store
+from .drives import DriveError, parse_share as parse_drive_share, require_drive
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
@@ -309,17 +310,14 @@ class QuarkTransfer:
     @staticmethod
     def parse_share(share_url):
         """从分享链接提取 pwd_id 与可选的提取码。"""
-        if not share_url:
-            raise TransferFailed("分享链接为空")
-        u = share_url.strip()
-        parsed = urllib.parse.urlparse(u)
-        values = urllib.parse.parse_qs(parsed.query)
-        values.update(urllib.parse.parse_qs(parsed.fragment.lstrip('?')))
-        pwd = (values.get('pwd') or values.get('passcode') or [''])[0]
-        m = re.search(r"/s/([A-Za-z0-9]+)", u)
-        if not m:
-            raise TransferFailed("无法解析分享链接")
-        return m.group(1), pwd
+        try:
+            ref = parse_drive_share(share_url)
+            require_drive(ref, "inspect")
+        except DriveError as exc:
+            raise TransferFailed(str(exc)) from None
+        if ref.drive_id != "quark":
+            raise TransferFailed("当前转存流程仅支持夸克网盘")
+        return ref.share_id, ref.password
 
     def resolve_share(self, share_url, *, account="scout"):
         """解析分享链接，返回 (stoken, pwd_id, items)。"""

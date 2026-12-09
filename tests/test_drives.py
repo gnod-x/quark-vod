@@ -1,0 +1,55 @@
+"""网盘身份注册表和夸克边界的离线回归。"""
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app"))
+
+from quark_vod.drives import (DRIVES, DriveCapabilities, DriveDescriptor, DriveError,
+                              DriveRegistry, UnsupportedDriveError, parse_share, share_scope)
+from quark_vod.transfer import QuarkTransfer, TransferFailed
+
+
+class DriveRegistryTests(unittest.TestCase):
+    def test_same_id_on_different_drives_has_different_identity(self):
+        quark = parse_share("https://pan.quark.cn/s/shared-id?pwd=1234")
+        alipan = parse_share("https://www.alipan.com/s/shared-id?pwd=1234")
+        self.assertNotEqual(quark.drive_id, alipan.drive_id)
+        self.assertNotEqual(share_scope(quark), share_scope(alipan))
+        self.assertNotEqual(quark.scope_key, alipan.scope_key)
+
+    def test_password_is_part_of_scope_but_not_canonical_url(self):
+        first = parse_share("https://pan.quark.cn/s/abc123?pwd=1111")
+        second = parse_share("https://pan.quark.cn/s/abc123?pwd=2222")
+        self.assertEqual(first.canonical_url, second.canonical_url)
+        self.assertNotEqual(first.scope_key, second.scope_key)
+
+    def test_known_but_unimplemented_drive_fails_closed(self):
+        ref = parse_share("https://www.aliyundrive.com/s/abc123")
+        self.assertEqual(ref.drive_id, "alipan")
+        with self.assertRaises(UnsupportedDriveError):
+            DRIVES.require(ref, "inspect")
+        with self.assertRaises(UnsupportedDriveError):
+            DRIVES.require_id("alipan", "save")
+        with self.assertRaises(TransferFailed):
+            QuarkTransfer.parse_share(ref.canonical_url)
+
+    def test_unknown_or_malformed_links_do_not_guess_a_drive(self):
+        with self.assertRaises(UnsupportedDriveError):
+            parse_share("https://example.com/s/abc123")
+        with self.assertRaises(DriveError):
+            parse_share("https://pan.quark.cn/share/abc123")
+
+    def test_registry_rejects_duplicate_drive_ids(self):
+        registry = DriveRegistry()
+        descriptor = DriveDescriptor("demo", "Demo", ("demo.example",), DriveCapabilities())
+        registry.register(descriptor)
+        with self.assertRaises(DriveError):
+            registry.register(descriptor)
+
+
+if __name__ == "__main__":
+    unittest.main()
