@@ -7,11 +7,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import re
-from typing import Iterable
+from typing import Callable, Iterable, Protocol, runtime_checkable
 from urllib.parse import parse_qs, urlparse
+
+from .drive_protocol import Drive, DrivePaths
 
 
 class DriveError(ValueError):
@@ -50,13 +52,40 @@ class ShareRef:
     drive_id: str
     share_id: str
     canonical_url: str
-    password: str = ""
+    password: str = field(default="", repr=False)
 
     @property
     def scope_key(self) -> str:
         """返回可持久化的隔离键，不持久化提取码本身。"""
         payload = "|".join((self.drive_id, self.share_id, self.password))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+@runtime_checkable
+class TransferDriver(Protocol):
+    """公共业务层可调用的驱动入口。
+
+    工厂返回共享 TransferService；底层网盘 API 的 Drive 协议见
+    drive_protocol.py。QuarkTransfer 兼容入口也使用同一公共状态机。
+    """
+
+    drive: Drive
+    drive_id: str
+    paths: DrivePaths
+
+    def is_ready(self) -> bool: ...
+
+    def inspect_share_video(self, share_url, title, season=0, episode=0, **kwargs): ...
+
+    def transfer(self, cat, title, season, episode, share_url, **kwargs): ...
+
+    def list_remote(self, path) -> list: ...
+
+    def remote_exists(self, path) -> bool: ...
+
+    def playback_url(self, path) -> str: ...
+
+    def delete_remote(self, path) -> bool: ...
 
 
 _SHARE_ID = re.compile(r"^/s/([A-Za-z0-9_-]{1,256})/?$")
@@ -77,6 +106,7 @@ class DriveRegistry:
 
     def __init__(self, descriptors: Iterable[DriveDescriptor] = ()):
         self._by_id: dict[str, DriveDescriptor] = {}
+        self._driver_factories: dict[str, Callable] = {}
         for descriptor in descriptors:
             self.register(descriptor)
 
@@ -100,6 +130,8 @@ class DriveRegistry:
         parsed = urlparse(raw)
         if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
             raise DriveError("分享链接必须是普通 HTTP(S) 地址")
+        if ":" in parsed.netloc:
+            raise DriveError("分享链接不能指定端口")
         host = _host(raw)
         descriptor = next((item for item in self._by_id.values() if _matches(host, item.hosts)), None)
         if descriptor is None:
@@ -111,6 +143,8 @@ class DriveRegistry:
         fragment = parse_qs(parsed.fragment.lstrip("?"))
         for key, values in fragment.items():
             query.setdefault(key, values)
+        if any(key not in _PASSWORD_KEYS for key in query):
+            raise DriveError("分享链接含不支持的参数")
         password = next((values[0].strip() for key in _PASSWORD_KEYS if (values := query.get(key)) and values[0].strip()), "")
         canonical_host = descriptor.hosts[0]
         canonical = f"https://{canonical_host}/s/{match.group(1)}"
@@ -128,6 +162,45 @@ class DriveRegistry:
 
     def ids(self) -> tuple[str, ...]:
         return tuple(self._by_id)
+
+    def bind_driver(self, drive_id: str, factory: Callable) -> None:
+        """Bind the executable adapter for a registered drive."""
+        self.descriptor(drive_id)
+        if not callable(factory):
+            raise DriveError("网盘驱动工厂无效")
+        self._driver_factories[drive_id] = factory
+
+    def driver(self, value: ShareRef | str, openlist_client=None, *,
+               capability: str = "inspect", preferred: TransferDriver | None = None):
+        ref = self.parse(value) if isinstance(value, str) else value
+        self.require(ref, capability)
+        preferred_id = getattr(preferred, "drive_id", None)
+        if not isinstance(preferred_id, str):
+            preferred_id = "quark"  # Legacy injected Quark mocks.
+        if preferred is not None and ref.drive_id == preferred_id:
+            return preferred
+        factory = self._driver_factories.get(ref.drive_id)
+        if factory is None:
+            raise UnsupportedDriveError("网盘驱动尚未实现")
+        return factory(openlist_client)
+
+    def driver_for_row(self, row, openlist_client=None, *, capability: str = "inspect",
+                       preferred: TransferDriver | None = None):
+        try:
+            value = row["pan_type"]
+        except (KeyError, IndexError, TypeError):
+            value = None
+        drive_id = str(value or "quark")
+        self.require_id(drive_id, capability)
+        preferred_id = getattr(preferred, "drive_id", None)
+        if not isinstance(preferred_id, str):
+            preferred_id = "quark"
+        if preferred is not None and drive_id == preferred_id:
+            return preferred
+        factory = self._driver_factories.get(drive_id)
+        if factory is None:
+            raise UnsupportedDriveError("网盘驱动尚未实现")
+        return factory(openlist_client)
 
 
 DRIVES = DriveRegistry(
@@ -161,32 +234,28 @@ def require_drive_id(drive_id: str, capability: str) -> DriveDescriptor:
     return DRIVES.require_id(drive_id, capability)
 
 
-def driver_for_share(value: ShareRef | str, openlist_client=None, capability: str = "inspect"):
+def driver_for_share(value: ShareRef | str, openlist_client=None, capability: str = "inspect", *,
+                     preferred: TransferDriver | None = None):
     """Return the executable driver for a share, or fail closed.
 
     The import stays lazy so the registry remains usable by search, cache and
     database code without importing the transfer implementation in reverse.
     """
-    ref = parse_share(value) if isinstance(value, str) else value
-    require_drive(ref, capability)
-    if ref.drive_id == "quark":
-        from .transfer import QuarkTransfer
-        return QuarkTransfer(openlist_client)
-    raise UnsupportedDriveError("网盘驱动尚未实现")
+    return DRIVES.driver(value, openlist_client, capability=capability, preferred=preferred)
 
 
-def driver_for_row(row, openlist_client=None, capability: str = "inspect"):
+def driver_for_row(row, openlist_client=None, capability: str = "inspect", *,
+                   preferred: TransferDriver | None = None):
     """Select a driver from the persisted row; never use current defaults."""
-    try:
-        value = row["pan_type"]
-    except (KeyError, IndexError, TypeError):
-        value = None
-    drive_id = str(value or "quark")
-    require_drive_id(drive_id, capability)
-    if drive_id == "quark":
-        from .transfer import QuarkTransfer
-        return QuarkTransfer(openlist_client)
-    raise UnsupportedDriveError("网盘驱动尚未实现")
+    return DRIVES.driver_for_row(row, openlist_client, capability=capability, preferred=preferred)
+
+
+def _quark_factory(openlist_client=None):
+    from .transfer import QuarkTransfer
+    return QuarkTransfer(openlist_client)
+
+
+DRIVES.bind_driver("quark", _quark_factory)
 
 
 def share_scope(value: ShareRef | str) -> str:

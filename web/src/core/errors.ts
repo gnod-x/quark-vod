@@ -1,5 +1,8 @@
 /** Public error messages are fixed copy; untrusted server text is never echoed. */
 export const catalog: Record<string, string> = {
+  "unsupported_drive": "该网盘当前不支持此操作，原任务和文件已保留。",
+  "cross_drive_replacement": "当前不支持跨网盘换源，请选择原网盘的片源。",
+  "transfer_missing": "找不到这条转存记录，请刷新列表后重试。",
   "source_identity_conflict": "目录或确认记忆已变化，请重新查包并预览映射。",
   "source_identity_scope_limit": "目录文件太多，请选择一个具体文件或更小的目录。",
   "source_identity_mixed": "这个目录含多种作品命名，请选择具体文件分别确认。",

@@ -57,8 +57,8 @@ class SourceReplacementTests(unittest.TestCase):
         self.tr.ensure_vod_dir=Mock()
         self.tr.resolve_share=Mock(side_effect=lambda url,**kwargs:('fixture-token',QuarkTransfer.parse_share(url)[0],self.files))
         self.tr.share_files=Mock(side_effect=lambda *args,**kwargs:self.files)
-        self.tr._get_quark_fid=Mock(return_value='candidate-folder')
-        self.tr._quark_list_fid=Mock(side_effect=lambda *args,**kwargs:list(self.saved))
+        self.tr._get_quark_fid=Mock(side_effect=lambda path: path)
+        self.tr._quark_list_fid=Mock(side_effect=self.cloud_listing)
         self.tr._check_capacity=Mock(return_value=(True,10**12))
         self.tr._wait_saved_task=Mock()
         self.submit_count=0
@@ -78,6 +78,16 @@ class SourceReplacementTests(unittest.TestCase):
     @staticmethod
     def url(remote):
         return config.OPENLIST_PUBLIC+'/d'+config.play_path(remote)
+
+    def cloud_listing(self, path, **kwargs):
+        # The replacement must read back the old leaf before deleting it.
+        # Candidate listings still model the asynchronous save result.
+        old = [dict(fid="old-"+str(row["id"]), name=row["remote_path"].rsplit("/",1)[1],
+                    is_dir=False, size=row["file_size"])
+               for row in db._conn().execute(
+                    "SELECT * FROM transfers WHERE status='done' AND share_url=?", (self.old_share,))
+               if row["remote_path"] and row["remote_path"].rsplit("/",1)[0] == path]
+        return old or list(self.saved)
 
     def request(self,url,**kwargs):
         self.assertEqual(url,QUARK_SHARE_SAVE)

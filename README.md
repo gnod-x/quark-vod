@@ -79,7 +79,7 @@ Quark-VOD 是可独立部署的夸克网盘点播与影视管理服务：自动�
 - [系统架构说明](docs/architecture.md)：搜索、转存、状态库、存储边界与同源工作台架构
 - [转存失败与人工恢复](docs/transfer-recovery.md)：明确拒绝重试、未知提交核验与保留旧任务的隔离恢复
 - [搜索插件与存储边界](docs/plugins.md)：搜索节点 JSON 规范、协议与 `RemoteStore` 契约
-- [多网盘适配路线](docs/multi-drive.md)：网盘身份、能力声明与分阶段接入边界
+- [多网盘公共流程](docs/multi-drive.md)：公共转存服务、夸克适配器、按盘分发与后续接入边界
 - [自动化与任务中心](docs/automation.md)：独立 Worker 调度、模型路由与任务队列
 - [安全边界](SECURITY.md)：认证范围、初始化锁定、`/clean` 代理边界与密钥保存规则
 - [通知设置](docs/notification-settings.md)：Telegram 私密设置与测试冷却机制

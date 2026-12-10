@@ -26,6 +26,8 @@
 
 ## 业务与数据保护
 
+网盘转存业务只保留 `TransferService` 一份；`Drive` 协议与 `DrivePaths` 描述底层操作，夸克实现位于 `quark_drive.py`，`QuarkTransfer` 为兼容入口。新任务按分享分发，恢复/播放/清理/自愈/强制重置按持久 `pan_type`；空类型兼容夸克，未知类型与未启用能力拒绝。真实能力仍仅夸克，阿里云盘只识别，跨盘换源拒绝。架构、后续账号持久绑定缺口与回归入口见 `docs/multi-drive.md`。
+
 资源身份以 `source_identity.py` 为唯一判断内核；查包、审计、保存、换源与恢复共用可信作品上下文。多语别名组合、准确状态、冻结确认/撤销及跨进程记忆见 `docs/source-identity.md`；未知尾注不作为技术规格忽略，明确改编冲突不能被确认或 AI 推翻。人工记忆位于独立 0600 文件，按账号/分享/目录/作品/元数据及精确文件隔离，不迁移 schema 3。实现、安装验收、dev CI 与本机部署分别记录在 `docs/source-identity-validation.md`。
 
 综艺分类与期数映射见 `docs/unified-cinema.md`、`docs/share-profile.md`：TV Reality/Talk 新作品进入 `综艺`，已有作品通过精确 TMDB ID 复用原存储分类，不自动搬库。期数/上下段使用已核验 TMDB 分集名或精确本地 NFO，带日期文件必须一致，不能按上下期倍数猜集数；有限拆字/繁体转换仍须完整作品身份。回归为 `tests/test_variety_episode_identity.py`。

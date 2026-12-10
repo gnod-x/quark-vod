@@ -41,7 +41,7 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 | --- | --- |
 | `main.tsx`、`index.html` | Preact 装配、认证生命周期、路由懒加载、静态版本降级锚点 |
 | `core/http.ts`、`sequence.ts`、`hooks.ts` | 唯一 HTTP 客户端、会话/请求序列、每 key 取消与页面卸载隔离、dirty hook |
-| `core/base.ts`、`model.ts`、`errors.ts`、`format.ts` | 同源前缀、安全路径、路由/状态/21 操作名、197 后端错误码、脱敏与 Cron 等格式化 |
+| `core/base.ts`、`model.ts`、`errors.ts`、`format.ts` | 同源前缀、安全路径、路由/状态/21 操作名、统一后端错误码、脱敏与 Cron 等格式化 |
 | `state/` | 内存会话、主题、路由/离开守卫、瞬态反馈、确认框、后台任务与跨页作品查询 |
 | `types/api.ts` 与页内接口 | 共享协议与各页精确 API 类型；不以 `any` 绕过边界 |
 | `components/` | Shell、连接、Toast、BusinessDialog、保留表单的 DialogDisclosure、MoreActions、ObiStrip、Gauge、ResponsiveTable、ReportViewer、InlineNotice |

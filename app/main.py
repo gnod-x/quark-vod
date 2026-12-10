@@ -23,6 +23,9 @@ from starlette.concurrency import run_in_threadpool
 
 from quark_vod import __version__, cleaner, cleanup, config, db, search as search_mod, selfheal, server as legacy_srv, strm_manager
 from quark_vod.transfer import QuarkTransfer
+from quark_vod.drives import (
+    DriveError, driver_for_row, driver_for_share, parse_share, require_drive_id,
+)
 from quark_vod import coordination
 from quark_vod import media_cache, admin_assets
 from quark_vod import search_plugins, search_status
@@ -450,7 +453,10 @@ def pending(
     if request.method == "HEAD":
         row = db.find_done_transfer(cat, t, s, e, **({"variant":variant} if variant else {}))
         if row and row["remote_path"]:
-            url = legacy_srv._direct_url(row["remote_path"])
+            try:
+                url = legacy_srv.saved_url(row)
+            except legacy_srv.PlaybackUnavailable as exc:
+                return JSONResponse(status_code=503, content={"error": str(exc), "code": exc.code})
             url = cleaner.clean_url_if_obfuscated(url)
             if row['remote_path'].lower().endswith(('.mp4','.m4v','.mov','.mp41')):
                 skip=int((urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get('skip') or ['0'])[0]) if '/clean?' in url else 0
@@ -486,12 +492,15 @@ def cached_media(request: Request,transfer_id: int,v: str='',skip: int=0):
         return Response(status_code=503,headers={'Retry-After':'2'})
     try:
         with coordination.playback_lease():
-            status,headers,chunks=media_cache.cache.open(v,legacy_srv._direct_url(row['remote_path']),skip,request.headers.get('range',''))
+            status,headers,chunks=media_cache.cache.open(v,legacy_srv.saved_url(row),skip,request.headers.get('range',''))
             if request.method!='HEAD':_record_access_throttled(transfer_id)
         if request.method=='HEAD':
             chunks.close();media_cache.stream_slots.release()
             return Response(status_code=status,headers=headers)
         return MediaResponse(chunks,status_code=status,headers=headers)
+    except legacy_srv.PlaybackUnavailable as exc:
+        media_cache.stream_slots.release()
+        return JSONResponse(status_code=503, content={'error': str(exc), 'code': exc.code})
     except cleaner.CleanStreamError as exc:
         media_cache.stream_slots.release()
         return JSONResponse(status_code=exc.status,content={'error':str(exc)},headers=exc.headers)
@@ -806,24 +815,30 @@ def _force_reset(transfer_id):
     # that a submitted save cannot create an object after this reset returns.
     if (row.get("save_started_at") or row["status"]=="saving") and not row.get("save_task_id"):
         return JSONResponse(status_code=409,content={"error":"保存提交结果未知且缺少可确认终态的任务标识；已保留原任务和播放入口","code":"save_intent_unconfirmed"})
-    transfer=legacy_srv.get_transfer()
-    if not transfer:
-        return JSONResponse(status_code=503,content={"error":"存储后端未就绪", "code": "storage_backend_not_ready"})
+    try:
+        drive_id = row.get("pan_type") or "quark"
+        require_drive_id(drive_id, "remove")
+        if row.get("save_task_id"):
+            require_drive_id(drive_id, "resume")
+        transfer = driver_for_row(row, legacy_srv.get_openlist(), "remove",
+            preferred=legacy_srv.get_transfer() if drive_id == "quark" else None)
+    except DriveError:
+        return JSONResponse(status_code=422, content={
+            "error": "原记录所属网盘当前不支持清理", "code": "unsupported_drive"})
     # A running remote task may create an object after deletion; prove terminal first.
     if row.get("save_task_id"):
-        try: transfer._wait_saved_task(row["save_task_id"])
+        try: transfer.drive.wait_task(row["save_task_id"])
         except Exception:
             return JSONResponse(status_code=409,content={"error":"远端保存任务尚不能确认终态","code":"save_intent_unconfirmed"})
     target=row.get("remote_path") or row.get("save_target")
     if not target and (row.get("save_started_at") or row["status"]=="saving"):
         return JSONResponse(status_code=409,content={"error":"保存意图没有可确认的精确目标","code":"save_intent_unconfirmed"})
     if target:
-        target=config.write_path(target)
-        root=config.write_path(config.QUARK_VOD_ROOT).rstrip("/")
-        if not target.startswith(root+"/vod_") or ".." in target.split("/"):
+        target=transfer.paths.write(target)
+        if len(transfer.paths.leaf_parts(target)) != 2:
             return JSONResponse(status_code=409,content={"error":"远端对象不属于点播专用槽位", "code": "transfer_target_rejected"})
         def overlap(path):
-            path=config.write_path(path or "").rstrip("/")
+            path=transfer.paths.write(path or "").rstrip("/")
             return path and (path==target or path.startswith(target+"/") or target.startswith(path+"/"))
         others=db._conn().execute("SELECT * FROM transfers WHERE id<>? AND status<>'cleaned'",(transfer_id,))
         if any(overlap(other["remote_path"]) or overlap(other["save_target"]) for other in others):
@@ -840,7 +855,9 @@ def _force_reset(transfer_id):
     elif config.VOD_JELLYFIN_ENABLED:
         return JSONResponse(status_code=409,content={"error":"无法确认媒体库入口，已停止远端删除", "code": "transfer_library_unconfirmed"})
     if target:
-        try: transfer.delete_remote(target)
+        try:
+            if transfer.delete_remote(target) is not True:
+                raise RuntimeError("remote deletion unconfirmed")
         except Exception:
             return JSONResponse(status_code=503,content={"error":"远端未确认删除；保存状态保留，可重试", "code": "transfer_delete_unconfirmed"})
     with db._conn() as con:
@@ -865,13 +882,15 @@ class ResolveRequest(BaseModel):
 
 def _resolve_selected(req):
     from quark_vod.identity import Work
-    from quark_vod.panshare_matrix import canonical_share
-    if not canonical_share(req.share_url):
-        return JSONResponse(status_code=422,content={"error":"只接受夸克分享", "code": "quark_share_required"})
     work=Work(req.cat,req.title,req.season,req.episode,req.variant)
-    transfer=legacy_srv.get_transfer()
-    if not transfer:
-        return JSONResponse(status_code=503,content={"error":"存储后端未就绪", "code": "storage_backend_not_ready"})
+    try:
+        ref = parse_share(req.share_url)
+        require_drive_id(ref.drive_id, "save")
+        transfer = driver_for_share(ref, legacy_srv.get_openlist(), "save",
+            preferred=legacy_srv.get_transfer() if ref.drive_id == "quark" else None)
+    except DriveError:
+        return JSONResponse(status_code=422, content={
+            "error": "分享所属网盘当前不支持转存", "code": "unsupported_drive"})
     options={"variant":req.variant} if req.variant else {}
     if req.selected_fid: options["selected_fid"]=req.selected_fid
     try:
@@ -892,8 +911,6 @@ def admin_resolve(req: ResolveRequest):
 def admin_replace(req: ResolveRequest):
     from quark_vod.replacement import replace, ReplacementUnavailable
     transfer=legacy_srv.get_transfer()
-    if transfer is None:
-        return JSONResponse(status_code=503,content={"error":"存储后端未就绪", "code": "storage_backend_not_ready"})
     try:
         return replace(req,transfer,legacy_srv._finish,legacy_srv.invalidate_transfer_cache)
     except ReplacementUnavailable as exc:
@@ -933,8 +950,6 @@ def _recovery_call(callback):
 def admin_recovery_preview(transfer_id: int):
     from quark_vod.transfer_recovery import preview
     transfer = legacy_srv.get_transfer()
-    if transfer is None:
-        return JSONResponse(status_code=503, content={'error': '存储未就绪', 'code': 'storage_backend_not_ready'})
     return _recovery_call(lambda: preview(transfer_id, transfer))
 
 
@@ -943,8 +958,6 @@ def admin_recovery_preview(transfer_id: int):
 def admin_recovery_execute(transfer_id: int, req: RecoveryRequest):
     from quark_vod.transfer_recovery import execute
     transfer = legacy_srv.get_transfer()
-    if transfer is None:
-        return JSONResponse(status_code=503, content={'error': '存储未就绪', 'code': 'storage_backend_not_ready'})
     return _recovery_call(lambda: execute(transfer_id, req, transfer, legacy_srv._finish, legacy_srv.invalidate_transfer_cache))
 
 

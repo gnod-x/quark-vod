@@ -21,7 +21,8 @@ from . import cleaner, cleanup, config, coordination, db, download_http, share_p
 from .auditor import is_4k_candidate
 from .identity import Work, same_title, split_title
 from .openlist_client import OpenListClient
-from .drives import DriveError, parse_share as parse_drive_share, require_drive, require_drive_id
+from .drives import (DriveError, driver_for_row, driver_for_share,
+                     parse_share as parse_drive_share, require_drive, require_drive_id)
 
 _ol = None
 _ol_err = ''
@@ -87,8 +88,7 @@ def get_transfer():
             ol = get_openlist()
             if ol is None:
                 return None
-            from .transfer import QuarkTransfer
-            _transfer = QuarkTransfer(ol)
+            _transfer = driver_for_row({'pan_type': 'quark'}, ol)
         return _transfer
 
 
@@ -104,7 +104,9 @@ def reset_clients():
         _ready_results.clear()
 
 
-def _direct_url(remote_path):
+def _direct_url(remote_path, transfer=None):
+    if transfer is not None:
+        return transfer.playback_url(remote_path)
     return config.OPENLIST_PUBLIC + '/d' + urllib.parse.quote(config.play_path(remote_path))
 
 
@@ -118,15 +120,26 @@ def _supported_candidate(candidate, capability='inspect'):
         return None
 
 
-def _wait_direct_url_ready(direct_url, remote_path=None, max_wait=13):
+def _share_drive_id(share_url, default=''):
+    try:
+        return parse_drive_share(share_url).drive_id
+    except (DriveError, TypeError, ValueError):
+        return default
+
+
+def _wait_direct_url_ready(direct_url, remote_path=None, max_wait=13, transfer=None):
     deadline=time.monotonic()+max_wait
     delays=iter((.5,1.,2.,3.5,5.))
     while time.monotonic()<deadline:
         if remote_path:
-            ol=get_openlist()
-            if ol:
-                try:ol.refresh_path_tree(config.play_path(remote_path))
+            if transfer is not None:
+                try:transfer.drive.refresh_playback(transfer.drive.paths.play(remote_path))
                 except Exception:pass
+            else:
+                ol=get_openlist()
+                if ol:
+                    try:ol.refresh_path_tree(config.play_path(remote_path))
+                    except Exception:pass
         try:
             req=urllib.request.Request(direct_url,headers={'Range':'bytes=0-63','User-Agent':'curl/8.5.0'})
             with download_http.urlopen(req,timeout=min(4,max(.1,deadline-time.monotonic()))) as response:
@@ -144,12 +157,15 @@ def _wait_direct_url_ready(direct_url, remote_path=None, max_wait=13):
     return False
 
 
-def _remote_still_exists(remote_path):
+def _remote_still_exists(row, transfer=None):
     # Read errors are not evidence of deletion. Readiness still gates playback.
     try:
-        from .selfheal import _remote_exists
-        from .transfer import QuarkTransfer
-        return _remote_exists(QuarkTransfer(None), remote_path)
+        remote_path = row['remote_path'] if row is not None else ''
+        driver = driver_for_row(row, get_openlist(), capability='playback', preferred=transfer)
+        result = driver.remote_exists(remote_path)
+        return result if isinstance(result, bool) else True
+    except DriveError:
+        raise
     except Exception:
         return True
 
@@ -168,9 +184,25 @@ def _resolve_strm_row(cat, title, season=0, episode=0):
     return cat or first['cat'], season or first['season'], episode or first['episode'], True
 
 
+def playback_driver(row):
+    """Resolve only the persisted owner of a saved object."""
+    if row is None:
+        raise PlaybackUnavailable("转存记录不存在", "transfer_missing")
+    try:
+        return driver_for_row(row, get_openlist(), capability="playback")
+    except DriveError as exc:
+        raise PlaybackUnavailable("该记录所属网盘当前不支持播放", "unsupported_drive") from exc
+
+
+def saved_url(row):
+    return _direct_url(row["remote_path"], playback_driver(row))
+
+
 def _finish(work, tid, remote):
-    url = _direct_url(remote)
-    if not _wait_direct_url_ready(url, remote_path=remote):
+    row = db.get_transfer_by_id(tid)
+    transfer = playback_driver(row)
+    url = _direct_url(remote, transfer)
+    if not _wait_direct_url_ready(url, remote_path=remote, transfer=transfer):
         raise PlaybackUnavailable('文件已转存，播放通道暂未就绪，请稍后重试', 'saved_not_ready')
     url = cleaner.clean_url_if_obfuscated(url)
     # Standalone installs have no pre-generated Jellyfin STRM library. Returning
@@ -213,7 +245,7 @@ def _resolve_once(work):
                 require_drive_id(row['pan_type'] or 'quark', 'playback')
             except DriveError as exc:
                 raise PlaybackUnavailable('该记录所属网盘当前不支持播放', 'unsupported_drive') from exc
-            if _remote_still_exists(row['remote_path']):
+            if _remote_still_exists(row):
                 return _finish(work,row['id'],row['remote_path'])
     # Serialize saves within a season. Episode requests remain separately
     # coalesced above, but concurrent files for one season share mount and
@@ -226,7 +258,7 @@ def _resolve_once(work):
                 require_drive_id(row['pan_type'] or 'quark', 'playback')
             except DriveError as exc:
                 raise PlaybackUnavailable('该记录所属网盘当前不支持播放', 'unsupported_drive') from exc
-        if row and not _remote_still_exists(row['remote_path']):
+        if row and not _remote_still_exists(row):
             if not cleanup._restore_all(row, verbose=False):
                 raise PlaybackUnavailable('远端文件已失效，但片库占位恢复失败', 'restore_failed')
             con = db._conn()
@@ -238,8 +270,6 @@ def _resolve_once(work):
             return _finish(work, row['id'], row['remote_path'])
 
         tr = get_transfer()
-        if tr is None or not tr.is_ready():
-            raise PlaybackUnavailable('网盘服务或 Cookie 尚未就绪', 'not_configured')
         tried = set()
         last_error = None
         pref = None
@@ -260,6 +290,24 @@ def _resolve_once(work):
             ref = _supported_candidate(candidate, 'save')
             if ref is None:
                 return None
+            try:
+                if candidate.source == 'resume':
+                    if ref.drive_id != (unfinished['pan_type'] or 'quark'):
+                        raise DriveError('分享所属网盘与持久任务不一致')
+                    candidate_transfer = driver_for_row(unfinished, get_openlist(),
+                                                        capability='resume', preferred=tr)
+                else:
+                    candidate_transfer = driver_for_share(candidate.share_url, get_openlist(),
+                                                          capability='save', preferred=tr)
+                if not candidate_transfer.is_ready():
+                    last_error = PlaybackUnavailable('该网盘尚未配置或授权', 'not_configured')
+                    if candidate.source == 'resume':
+                        raise last_error
+                    return None
+            except DriveError as exc:
+                if candidate.source == 'resume':
+                    raise PlaybackUnavailable('原转存所属网盘不可用，已保留原任务', 'unsupported_drive') from exc
+                return None
             share_key = ref.scope_key
             if share_key in tried or (candidate.source != 'resume' and db.is_dead_source(candidate.share_url)):
                 return None
@@ -270,7 +318,7 @@ def _resolve_once(work):
                 if preferred_dir or preferred_tier:
                     import inspect
                     try:
-                        transfer_callable = getattr(tr.transfer, 'side_effect', None) or tr.transfer
+                        transfer_callable = getattr(candidate_transfer.transfer, 'side_effect', None) or candidate_transfer.transfer
                         parameters = inspect.signature(transfer_callable).parameters.values()
                         if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters):
                             supports = True
@@ -286,7 +334,7 @@ def _resolve_once(work):
                     _request_context.last_selected_video = None
                 except Exception:
                     pass
-                tid, remote = tr.transfer(*work.args, candidate.share_url, **kwargs)
+                tid, remote = candidate_transfer.transfer(*work.args, candidate.share_url, **kwargs)
             except Exception as exc:
                 from .transfer import TransferNotReady, TransferNeedsReview
                 if isinstance(exc, TransferNeedsReview):
@@ -368,16 +416,18 @@ def _resolve_once(work):
         unfinished = db.get_transfer(*work.args, **work.options)
         if unfinished and unfinished['save_started_at'] and unfinished['share_url']:
             pending = search.SearchResult(engine='panshare',source='resume',name=work.title,year='',
-                                          poster='',episodes=[],share_url=unfinished['share_url'],pan_type='quark')
+                                          poster='',episodes=[],share_url=unfinished['share_url'],
+                                          pan_type=unfinished['pan_type'] or 'quark')
             result = attempt(pending)
             if result:
                 return result
+            raise PlaybackUnavailable('原转存结果尚未确认，已保留原任务', 'transfer_unconfirmed')
 
         # Locked shares remain useful even when public search nodes are down.
         locked, _, locked_title = db.get_locked_4k_share(*work.args, **work.options)
         if locked:
             candidate = search.SearchResult(engine='panshare', source='locked', name=locked_title or work.title,
-                                           year='', poster='', episodes=[], share_url=locked, pan_type='quark')
+                                           year='', poster='', episodes=[], share_url=locked, pan_type=_share_drive_id(locked))
             # This audit row is already keyed by the exact category/title/season/episode
             # and the auditor checked the target file. Re-scoring its display title can
             # discard valid sources with release labels such as "(德国版)".
@@ -393,12 +443,12 @@ def _resolve_once(work):
             if pref and pref.get('share_url') and not db.is_dead_source(pref['share_url']):
                 sticky.append(search.SearchResult(engine='panshare', source='season_lock',
                     name=pref.get('share_title') or work.title, year='', poster='', episodes=[],
-                    share_url=pref['share_url'], pan_type='quark'))
+                    share_url=pref['share_url'], pan_type=_share_drive_id(pref['share_url'])))
             try:
                 for row in db.get_season_sticky_shares(*work.args[:3], variant=work.variant, limit=2):
                     sticky.append(search.SearchResult(engine='panshare', source='season_audit',
                         name=row.get('share_title') or work.title, year='', poster='', episodes=[],
-                        share_url=row['share_url'], pan_type='quark'))
+                        share_url=row['share_url'], pan_type=_share_drive_id(row['share_url'])))
             except Exception:
                 pass
             unique = []
@@ -455,7 +505,7 @@ def _resolve_once(work):
                           if _supported_candidate(candidate, 'inspect')]
         except Exception as exc:
             raise PlaybackUnavailable('片源搜索暂不可用，请稍后重试', 'search_unavailable') from exc
-        if hasattr(tr,'inspect_share_video') and candidates:
+        if candidates:
             from .quality import video_rank
             ranked=[]
             previews={}
@@ -485,15 +535,17 @@ def _resolve_once(work):
             candidates=usable
             def preview(candidate):
                 try:
-                    if callable(getattr(type(tr), 'walk_share_tree', None)):
-                        profile=share_profile.inspect_share_profile(tr, candidate.share_url, title=title,
+                    candidate_transfer = driver_for_share(candidate.share_url, get_openlist(),
+                                                          capability='inspect', preferred=tr)
+                    if callable(getattr(type(candidate_transfer), 'walk_share_tree', None)):
+                        profile=share_profile.inspect_share_profile(candidate_transfer, candidate.share_url, title=title,
                             season=work.season, aliases=aliases, share_title=candidate.name, timeout=8)
-                        summary=share_profile.summarize_profile(profile, transfer=tr, title=title,
+                        summary=share_profile.summarize_profile(profile, transfer=candidate_transfer, title=title,
                             season=work.season, episode=work.episode, aliases=aliases,
                             variant=work.variant, share_title=candidate.name, work_context=source_context,
                             share_url=candidate.share_url, **episode_metadata)
                         return representative(summary['matched_files'], candidate) if summary['matched_files'] else None
-                    return tr.inspect_share_video(candidate.share_url,title,work.season,work.episode,
+                    return candidate_transfer.inspect_share_video(candidate.share_url,title,work.season,work.episode,
                                                   timeout=8,aliases=aliases,**work.options,**episode_metadata)
                 finally:db.close()
             for candidate in unchecked[:3]:
@@ -534,6 +586,8 @@ def _resolve_once(work):
             if result:
                 return result
         if last_error is not None:
+            if isinstance(last_error, PlaybackUnavailable) and last_error.code == 'not_configured':
+                raise last_error
             message = '找到片源候选，但未能确认或转存目标视频，可在门户检查或换源'
             if report['partial']:
                 message += '；本轮搜索未完成'

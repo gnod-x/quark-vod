@@ -1,6 +1,6 @@
 # 系统架构说明
 
-Quark-VOD 提供单工作进程（single ASGI worker）的 FastAPI 核心服务，负责网盘资源发现、片源转存与播放解析。当前完整执行驱动仍是夸克网盘；多网盘边界由 `drives.py` 的分享身份和能力注册表管理，识别链接不等于允许执行。可选的独立自动化 Worker 进程执行打包后的影院/片库与工作台维护任务，与 API 共享排队队列及最多两个并行执行槽；API 启动时不会自动拉起 Worker。搜索提供方可通过配置灵活替换与热重载；账号鉴权与转存任务协调位于对应驱动；OpenList 当前作为远端存储与直链解析适配器。
+Quark-VOD 提供单工作进程（single ASGI worker）的 FastAPI 核心服务，负责网盘资源发现、片源转存与播放解析。当前完整执行驱动仍是夸克网盘；多网盘边界由 `drives.py` 的分享身份和能力注册表管理，识别链接不等于允许执行。可选的独立自动化 Worker 进程执行打包后的影院/片库与工作台维护任务，与 API 共享排队队列及最多两个并行执行槽；API 启动时不会自动拉起 Worker。搜索提供方可通过配置灵活替换与热重载；转存状态机由公共服务协调，账号与网盘 API 位于对应驱动；OpenList 当前作为远端存储与直链解析适配器。
 
 ```mermaid
 flowchart LR
@@ -13,9 +13,11 @@ flowchart LR
     Search --> Trusted[白名单 Python 插件]
     API --> Resolve[播放协调器]
     Resolve --> State[SQLite 状态库]
-    Resolve --> Transfer[QuarkTransfer 转存]
-    Transfer --> Quark[夸克分享与转存接口]
-    Transfer --> Store[RemoteStore 抽象]
+    Resolve --> Registry[分享 / 持久网盘分发]
+    Registry --> Transfer[公共 TransferService]
+    Transfer --> Driver[Drive 协议]
+    Driver --> Quark[QuarkDrive 夸克 API]
+    Quark --> Store[RemoteStore 抽象]
     Store --> OpenList[OpenList 适配器]
     Resolve --> Ready[可读就绪校验]
     Ready --> OpenList
@@ -29,7 +31,7 @@ flowchart LR
 
 作品身份由共享 `source_identity` 结构化内核判断，不以搜索分数代替文件身份；多语别名组合、目录索引与明确状态供查包、后台审计、占位、保存、换源和恢复共用。私密 `source_bindings` 在主库之外保存经冻结确认的目录/精确文件映射，有界模型建议始终需要用户确认；接口、失效和持久协议见[资源身份解析](source-identity.md)。
 
-搜索仅返回分享候选。转存前内核严格核对作品身份并挑选匹配文件；体积更大或文件名携带 `4K` 字样不能覆盖片名、年份、季号或集号冲突。夸克分享解析、账号鉴权、官方转存请求与任务轮询均保留在 `QuarkTransfer`。写入后端支持旧 Cookie 接口和夸克官方 Skill 使用的 OAuth/Open API：`QUARK_SAVE_BACKEND=auto`（默认）仅在显式配置 `QUARK_OFFICIAL_ACCESS_TOKEN` 时选官方接口，否则保留旧链路；`official` 模式缺少 OAuth token 会 Fail-Closed。两套凭据相互独立，Cookie 仍用于当前分享读取和写入后的目录核验。
+搜索仅返回分享候选。转存前内核严格核对作品身份并挑选匹配文件；体积更大或文件名携带 `4K` 字样不能覆盖片名、年份、季号或集号冲突。作品锁、完整分享枚举策略、文件选择、持久保存意图与恢复位于共享 `TransferService`；底层 `Drive` 协议将账号、分享读取、提交/任务查询、目录和播放/删除交给适配器。夸克 API 实现已独立到 `QuarkDrive`；`QuarkTransfer` 保留兼容入口并使用同一公共状态机。普通点播、恢复、换源、播放、过期清理、自愈和强制重置按分享或持久 `pan_type` 分发；历史空类型按夸克，未知类型拒绝。当前真实执行驱动仍仅夸克，阿里云盘只识别，跨盘换源保持拒绝。分层、验证和未完成范围见[多网盘公共流程](multi-drive.md)。写入后端支持旧 Cookie 接口和夸克官方 Skill 使用的 OAuth/Open API：`QUARK_SAVE_BACKEND=auto`（默认）仅在显式配置 `QUARK_OFFICIAL_ACCESS_TOKEN` 时选官方接口，否则保留旧链路；`official` 模式缺少 OAuth token 会 Fail-Closed。两套凭据相互独立，Cookie 仍用于当前分享读取和写入后的目录核验。
 
 官方 OAuth 浏览器流程由 `/api/admin/quark-official/oauth/*` 提供，并沿用管理 Bearer 鉴权。`page_code`、临时会话和授权码只留在 API 进程内；浏览器仅获取夸克授权页 URL、短期会话 ID 与状态。Access/refresh token、过期时间及 device ID 通过 `runtime-settings.json` 的原子 `0600` 写入保存，响应只提供是否已配置及来源。服务端在 access token 临近过期时用 refresh token 轮换并持久化新凭据；对于官方明确的 HTTP 400、`status=-1`、`errno=11001` 且无任务数据的前置鉴权拒绝，也会在服务端 OAuth 配置下串行强制续期并最多重试原请求一次。未配置续期凭据或续期后仍被拒绝会作为确定未受理错误清除本次 intent；其它未明确分类的 HTTP、网络和响应异常继续保留 intent。OAuth 不替换 Cookie。
 
@@ -60,7 +62,7 @@ SQLite 保存转存状态、保存意图恢复字段、STRM 映射、访问计�
 
 ## 安全换源
 
-换源在独占维护租约及精确作品/版本锁下执行：先验证选中分享与文件身份、建立独立候选记录并持久化旧 STRM 快照与换源意图；在确认新源转存就绪、全部关联 STRM 激活成功并回读验证前，原有有效转存与审计继续作为权威版本；随后以单个 SQLite 事务提交切换、写入审计、封禁失效旧分享并记录唯一的 `replacement_commits` 凭证。提交前任何故障均回滚并恢复原 STRM 与保留旧文件；提交后仅当明确可确认旧文件不再被任何活跃映射引用时，才精确删除该旧叶子目录。详情见[转存与多版本说明](transfer-evolution.md)。
+换源在独占维护租约及精确作品/版本锁下执行：先验证选中分享与文件身份、建立独立候选记录并持久化旧 STRM 快照与换源意图；在确认新源转存就绪、全部关联 STRM 激活成功并回读验证前，原有有效转存与审计继续作为权威版本；随后以单个 SQLite 事务提交切换、写入审计、封禁失效旧分享并记录唯一的 `replacement_commits` 凭证。提交前任何故障均回滚并恢复原 STRM 与保留旧文件；提交后仅当明确可确认旧文件不再被任何活跃映射引用时，才精确删除该旧文件。详情见[转存与多版本说明](transfer-evolution.md)。
 
 ## 播放模式
 

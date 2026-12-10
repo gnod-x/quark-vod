@@ -22,7 +22,8 @@ FETCH_SLOTS = 5
 
 
 def version(row):
-    return hashlib.sha256((str(row['id'])+'\0'+row['remote_path']+'\0'+str(row['file_size'])).encode()).hexdigest()[:24]
+    drive_id = dict(row).get("pan_type") or "quark"
+    return hashlib.sha256((drive_id+'\0'+str(row['id'])+'\0'+row['remote_path']+'\0'+str(row['file_size'])).encode()).hexdigest()[:24]
 
 
 def playback_url(row, skip=0):

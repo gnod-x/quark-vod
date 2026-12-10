@@ -29,6 +29,7 @@ from . import config
 from . import db
 from . import strm_manager
 from .openlist_client import OpenListClient, OpenListError
+from .drives import driver_for_row
 
 JF_DB = config.JELLYFIN2_DB
 
@@ -56,7 +57,7 @@ PROTECTED_CATEGORIES = set()  # 港台经典不设免死保护，所有专区均
 
 
 def resolve_quotas(max_bytes=None, target_bytes=None):
-    """根据账号真实容量推导配额水位。返回 (触发上限, 目标水位, 账号总量, 已用)。
+    """仅查询夸克账号容量。返回 (触发上限, 目标水位, 账号总量, 已用)。
 
     账号容量查询失败时退化为旧常量，保证行为不劣化。
     """
@@ -235,14 +236,56 @@ def _unresolved_cloud_references(con):
     return rows
 
 
-def _has_unresolved_overlap(remote, references):
-    root = config.write_path(remote or "").rstrip("/")
-    def overlaps(value):
-        value = config.write_path(value or "").rstrip("/")
-        return bool(value and root) and (
-            value == root or value.startswith(root + "/") or root.startswith(value + "/"))
-    return any(overlaps(row["remote_path"]) or overlaps(row["save_target"])
-               for row in references)
+def _drive_id(row):
+    try:
+        value = row["pan_type"]
+    except (KeyError, IndexError, TypeError):
+        value = None
+    return str(value or "quark")
+
+
+def _overlap(left, right):
+    return bool(left and right) and (
+        left == right or left.startswith(right + "/") or right.startswith(left + "/"))
+
+
+def _reference_paths(row, service=None):
+    """Retain raw and canonical aliases when an object's scope is uncertain."""
+    values = []
+    for field in ("remote_path", "save_target"):
+        try:
+            value = row[field] or ""
+        except (KeyError, IndexError, TypeError):
+            continue
+        if not value:
+            continue
+        values.append(str(value).rstrip("/"))
+        if service is not None and _drive_id(row) == service.drive_id:
+            values.append(service.paths.write(value).rstrip("/"))
+        elif _drive_id(row) == "quark":
+            values.append(config.write_path(value).rstrip("/"))
+        else:
+            try:
+                owner = driver_for_row(row, capability="playback")
+                values.append(owner.paths.write(value).rstrip("/"))
+            except Exception:
+                pass
+    return values
+
+
+def _has_unresolved_overlap(remote, references, service=None):
+    root = (service.paths.write(remote) if service is not None
+            else config.write_path(remote or "")).rstrip("/")
+    return any(_overlap(root, value)
+               for row in references for value in _reference_paths(row, service))
+
+
+def _foreign_overlap(remote, rows, service):
+    """Same physical OpenList paths on different drives are ambiguous."""
+    root = service.paths.write(remote or "").rstrip("/")
+    return any(_drive_id(row) != service.drive_id and
+               any(_overlap(root, value) for value in _reference_paths(row, service))
+               for row in rows)
 
 
 @maintenance
@@ -318,6 +361,8 @@ def enforce_vod_quota(ol=None, max_bytes=None, target_bytes=None,
     cur = con.cursor()
     cur.execute("SELECT * FROM transfers WHERE status='done'")
     done_transfers = cur.fetchall()
+    all_transfers = con.execute("SELECT * FROM transfers WHERE status<>'cleaned'").fetchall()
+    quota_service = driver_for_row({"pan_type": "quark"}, ol, capability="remove")
     # A complete directory deletion must account for every nonterminal intent,
     # not only the done rows used to form eviction candidates.
     unresolved = _unresolved_cloud_references(con)
@@ -330,11 +375,14 @@ def enforce_vod_quota(ol=None, max_bytes=None, target_bytes=None,
     # 现按 (cat, title) 聚合该影片的【全部】done 记录，淘汰时统一还原 + 作废。
     by_title = {}
     for tr in done_transfers:
-        by_title.setdefault((tr["cat"], tr["title"]), []).append(tr)
+        if _drive_id(tr) == "quark":
+            by_title.setdefault((tr["cat"], tr["title"]), []).append(tr)
 
     # 建立目录/路径到 transfer 记录的映射
     candidates = []
     for item in items:
+        if _foreign_overlap(item["remote_path"], all_transfers, quota_service):
+            continue
         matched_group = []
         for (cat, title), trs in by_title.items():
             root = item["remote_path"].rstrip("/")
@@ -344,7 +392,7 @@ def enforce_vod_quota(ol=None, max_bytes=None, target_bytes=None,
 
         if not matched_group:
             continue
-        if _has_unresolved_overlap(item["remote_path"], unresolved):
+        if _has_unresolved_overlap(item["remote_path"], unresolved, quota_service):
             continue
         matched_tr = matched_group[0]
         cat = matched_tr["cat"] if matched_tr else ""
@@ -470,7 +518,7 @@ def enforce_vod_quota(ol=None, max_bytes=None, target_bytes=None,
 
 @maintenance
 def run_cleanup(dry_run=False, verbose=True):
-    """执行到期的定期清理（7天到期清理）。返回 (成功数, 失败数, 跳过数)。"""
+    """Expire exact objects using the drive recorded by their transfer."""
     ol = OpenListClient()
     protected_titles = get_protected_titles()
     rows = db.due_cleanups(limit=100)
@@ -480,96 +528,87 @@ def run_cleanup(dry_run=False, verbose=True):
     for row in rows:
         qid = row["id"]
         tid = row["transfer_id"]
-        remote = config.write_path(row["remote_path"] or "").rstrip("/")
         tr = db.get_transfer_by_id(tid)
         if not tr:
             skip += 1
             continue
+        try:
+            service = driver_for_row(tr, ol, capability="remove")
+            remote = service.paths.write(row["remote_path"] or "").rstrip("/")
+            if not service.paths.contains(remote):
+                fail += 1
+                continue
+        except Exception:
+            skip += 1
+            continue
+
         def within(path):
-            path = config.write_path(path or "")
+            path = service.paths.write(path or "").rstrip("/")
             return path == remote or path.startswith(remote + "/")
 
-        if (not remote.startswith(config.QUARK_VOD_ROOT.rstrip("/") + "/")
-                or ".." in remote.split("/")):
-            fail += 1
-            continue
         if not within(tr["remote_path"]) or tr["status"] != "done":
-            # A later transfer may reuse this identity. An old queue entry must
-            # never restore or invalidate the new live file.
             if not dry_run:
                 db._conn().execute("UPDATE cleanup_queue SET cleaned=1 WHERE id=?", (qid,))
                 db._conn().commit()
             skip += 1
             continue
-        if _has_unresolved_overlap(remote, unresolved):
+        all_transfers = db._conn().execute(
+            "SELECT * FROM transfers WHERE status<>'cleaned'").fetchall()
+        if (_foreign_overlap(remote, all_transfers, service)
+                or _has_unresolved_overlap(remote, unresolved, service)):
             skip += 1
             continue
-        # The queue stores the saved directory, while transfers store leaf
-        # files. Deleting that directory affects every episode beneath it.
-        affected = [item for item in db._conn().execute(
-            "SELECT * FROM transfers WHERE status='done'").fetchall()
-                    if within(item["remote_path"])]
-        # Another transfer may have renewed this directory's retention time.
+        affected = [item for item in all_transfers
+                    if item["status"] == "done" and _drive_id(item) == service.drive_id
+                    and within(item["remote_path"])]
         future = db._conn().execute(
-            "SELECT remote_path FROM cleanup_queue WHERE cleaned=0 AND due_at>?",
-            (db.now(),)).fetchall()
-        if any(within(item["remote_path"]) for item in future):
+            "SELECT q.remote_path AS queued_path,t.* FROM cleanup_queue q "
+            "LEFT JOIN transfers t ON t.id=q.transfer_id "
+            "WHERE q.cleaned=0 AND q.due_at>?", (db.now(),)).fetchall()
+        if any(item["id"] is None or
+               (_drive_id(item) == service.drive_id and within(item["queued_path"]))
+               for item in future):
             skip += 1
             continue
-        if any(db.recently_accessed(item['id']) for item in affected):
+        if any(db.recently_accessed(item["id"]) for item in affected):
             if not dry_run:
                 db.defer_cleanup(qid)
             skip += 1
             continue
-        # 用户已收藏的影片永久保护，跳过到期清理
         if any(protected_title(item["title"], protected_titles) for item in affected):
             if not dry_run:
                 db.defer_cleanup(qid)
-            if verbose:
-                print(f"  [收藏保护] {tr['title']} 用户已收藏，跳过到期清理", flush=True)
             skip += 1
             continue
-        # Access-session records do not prove unfinished viewing. Jellyfin
-        # progress is checked through protected_titles; recent access has its
-        # own grace period above.
         if dry_run:
-            print(f"  [预演] 将删除 {remote} ({tr['title']})", flush=True)
+            if verbose:
+                print(f"  [预演] 将删除 {remote} ({tr['title']})", flush=True)
             ok += 1
             continue
-
-        # Restore first. A failed filesystem write must not leave a deleted
-        # remote with a live STRM, and must remain retryable on the next run.
         if config.RESTORE_STRM_AFTER_CLEAN:
             restored = [_restore_all(item, verbose=verbose) for item in affected]
             if not all(restored):
                 fail += 1
                 continue
-
-        removed = True
         try:
-            if not ol.remove(remote):
+            if not service.delete_remote(remote):
                 raise OpenListError("存储后端未确认删除")
-        except OpenListError as e:
-            removed = False
-            if verbose:
-                print(f"  [删除失败] {remote}: {e}（仍将还原 strm）", flush=True)
-
-        if removed:
-            con = db._conn()
-            with con:
-                con.execute("UPDATE cleanup_queue SET cleaned=1 WHERE id=?", (qid,))
-                for item in affected:
-                    con.execute(
-                        "UPDATE transfers SET status='cleaned', remote_path=NULL, updated_at=? "
-                        "WHERE id=? AND status='done' AND remote_path=?",
-                        (db.now(), item["id"], item["remote_path"]))
-            ok += 1
-            if verbose:
-                print(f"  [已清理] {tr['title']} S{tr['season']}E{tr['episode']} -> {remote}",
-                      flush=True)
-        else:
+        except Exception as exc:
             fail += 1
-
+            if verbose:
+                print(f"  [删除失败] {type(exc).__name__}；保留保存状态", flush=True)
+            continue
+        con = db._conn()
+        with con:
+            con.execute("UPDATE cleanup_queue SET cleaned=1 WHERE id=?", (qid,))
+            for item in affected:
+                con.execute(
+                    "UPDATE transfers SET status='cleaned',remote_path=NULL,updated_at=? "
+                    "WHERE id=? AND status='done' AND remote_path=?",
+                    (db.now(), item["id"], item["remote_path"]))
+        ok += 1
+        if verbose:
+            print(f"  [已清理] {tr['title']} S{tr['season']}E{tr['episode']}", flush=True)
     return ok, fail, skip
 
 
@@ -580,6 +619,16 @@ def _restore_all(tr, verbose=True):
     variant=dict(tr).get("variant","")
     opts={"variant":variant} if variant else {}
     paths = set()
+    try:
+        service = driver_for_row(tr, capability="playback")
+        expected = service.paths.write(tr["remote_path"] or dict(tr).get("save_target") or "")
+        if not service.paths.contains(expected):
+            return False
+        if _foreign_overlap(expected, db._conn().execute(
+                "SELECT * FROM transfers WHERE status<>'cleaned'").fetchall(), service):
+            return False
+    except Exception:
+        return False
 
     # 1) strm_map 精确
     p = db.get_strm_path(cat, title, season, episode, **opts)
@@ -599,7 +648,10 @@ def _restore_all(tr, verbose=True):
         try:
             current = strm_manager.read_strm(q)
             current_remote = strm_manager.parse_live_remote_path(current)
-            if current_remote and config.write_path(current_remote) != config.write_path(tr["remote_path"] or ""):
+            if current_remote and service.paths.write(current_remote) != expected:
+                continue
+            if strm_manager.is_live(current) and not current_remote:
+                failed = True
                 continue
             parts = os.path.relpath(q, config.CINEMA2_DIR).split(os.sep)
             target_cat, target_title = (parts[0], parts[1]) if len(parts)>=3 else (cat, title)
@@ -623,13 +675,11 @@ def clean_mismatched_short_dramas(dry_run=False, verbose=True):
     或其实际目录下散落多个带集数的小视频文件，触发自动清理并作废记录，还原 strm 为 pending。
     """
     import re
-    from .transfer import QuarkTransfer
     ol = OpenListClient()
-    tr_engine = QuarkTransfer(ol)
     con = db._conn()
     cur = con.cursor()
 
-    cur.execute("SELECT id, cat, title, season, episode, variant, remote_path FROM transfers WHERE season=0 AND episode=0 AND status='done' AND remote_path IS NOT NULL")
+    cur.execute("SELECT * FROM transfers WHERE season=0 AND episode=0 AND status='done' AND remote_path IS NOT NULL")
     done_movies = cur.fetchall()
     unresolved = _unresolved_cloud_references(con)
     protected_titles = get_protected_titles()
@@ -640,15 +690,21 @@ def clean_mismatched_short_dramas(dry_run=False, verbose=True):
     for row in done_movies:
         if protected_title(row["title"], protected_titles) or db.recently_accessed(row['id']):
             continue
-        rpath = row["remote_path"] or ""
+        try:
+            tr_engine = driver_for_row(row, ol, capability="remove")
+            rpath = tr_engine.paths.write(row["remote_path"] or "")
+            if not tr_engine.paths.contains(rpath):
+                continue
+        except Exception:
+            continue
         # 1. 检查路径是否包含明显短剧特征
         is_bad = any(re.search(p, rpath) for p in series_pats)
 
         # 2. 如果路径存在，检查是否为目录且内部含有多集小视频
         target_dir = rpath.rsplit("/", 1)[0] if rpath.endswith((".mp4", ".mkv", ".ts")) else rpath
-        if not is_bad and target_dir and target_dir != config.QUARK_VOD_ROOT:
+        if not is_bad and target_dir and target_dir != tr_engine.paths.root:
             try:
-                sub_entries = tr_engine._quark_list(target_dir)
+                sub_entries = tr_engine.list_remote(target_dir)
                 videos = [it for it in sub_entries if not it["is_dir"] and any(it["name"].lower().endswith(ext) for ext in (".mp4", ".mkv", ".ts"))]
                 # Trailers/extras alongside a full movie are not a drama pack.
                 if len(videos) >= 5 and all(re.search(r"(?i)S\d+E\d+|第\d+集", it["name"]) for it in videos):
@@ -657,20 +713,18 @@ def clean_mismatched_short_dramas(dry_run=False, verbose=True):
                 pass
 
         if is_bad:
-            write_dir = config.write_path(target_dir)
-            if (not write_dir.startswith(config.QUARK_VOD_ROOT + "/")
-                    or ".." in write_dir.split("/")):
+            write_dir = tr_engine.paths.write(target_dir)
+            if not tr_engine.paths.contains(write_dir):
                 continue
-            if _has_unresolved_overlap(write_dir, unresolved):
+            if _has_unresolved_overlap(write_dir, unresolved, tr_engine):
                 continue
             # A directory also used by a valid series/movie is not disposable
             # merely because one movie identity was matched incorrectly.
             siblings = con.execute(
-                "SELECT id,remote_path FROM transfers WHERE status='done' AND id<>?",
+                "SELECT * FROM transfers WHERE status='done' AND id<>?",
                 (row["id"],)).fetchall()
-            if any(config.write_path(other["remote_path"] or "") == write_dir
-                   or config.write_path(other["remote_path"] or "").startswith(write_dir + "/")
-                   for other in siblings):
+            if any(_overlap(write_dir, value)
+                   for other in siblings for value in _reference_paths(other, tr_engine)):
                 continue
             print(f"  [发现错配短剧脏数据] {row['title']} -> {rpath}", flush=True)
             if dry_run:

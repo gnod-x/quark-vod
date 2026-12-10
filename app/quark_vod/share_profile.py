@@ -21,7 +21,7 @@ from . import config
 from .quality import TIERS, _positive, quality_hint, video_quality_hint
 from .drives import DriveError, parse_share as parse_drive_share
 from .search import _extract_season_coverage, _extract_season_from_name
-from .transfer import (QuarkTransfer, _EXTRAS_RE, _request_context,
+from .transfer import (TransferService, _EXTRAS_RE, _request_context,
                        is_candidate_video)
 
 _CACHE_LOCK = threading.RLock()
@@ -156,7 +156,7 @@ def _touch(share_url):
 def _hints(item):
     path = item.get('relative_path') or item.get('file_name', '')
     if _EXTRAS_RE.search(path):
-        return 0, QuarkTransfer.extract_episode_num(item.get('file_name', ''), 0)
+        return 0, TransferService.extract_episode_num(item.get('file_name', ''), 0)
     season = _extract_season_from_name(item.get('file_name', ''))
     if season is None:
         for parent in path.split('/')[:-1][::-1]:
@@ -164,7 +164,7 @@ def _hints(item):
             if covered is not None and len(covered) == 1:
                 season = next(iter(covered))
                 break
-    return season or 0, QuarkTransfer.extract_episode_num(item.get('file_name', ''), season or 1)
+    return season or 0, TransferService.extract_episode_num(item.get('file_name', ''), season or 1)
 
 
 def _clean_file(item):
@@ -229,11 +229,10 @@ def _inspect_share_profile(transfer, share_url, *, title, aliases, season, share
         stoken, pwd_id, roots = transfer.resolve_share(share_url)
         if force:
             from .transfer import _SHARE_TREE_CACHE, _SHARE_TREE_CACHE_LOCK
-            account = getattr(_request_context, 'read_cookie', '') or transfer.get_cookie() or ''
-            account_hash = hashlib.sha256(account.encode()).digest()
+            scope, account_hash = transfer.drive.inventory_scope(pwd_id)
             with _SHARE_TREE_CACHE_LOCK:
                 for cache_key in list(_SHARE_TREE_CACHE):
-                    if cache_key[:2] == (str(pwd_id), account_hash):
+                    if cache_key[:2] == (scope, account_hash):
                         _SHARE_TREE_CACHE.pop(cache_key)
         # Persist a work-agnostic FULL inventory; requested season only affects priority.
         priority = (title, *aliases, *((f'S{season:02d}',) if season is not None else ()))
@@ -304,7 +303,7 @@ def public_summary(summary):
 def summarize_profile(profile, *, transfer=None, title='', season=0, episode=0,
                       aliases=(), variant='', share_title='', include_tree=False,
                       aired='', episode_title='', work_context=None, share_url=''):
-    transfer = transfer or QuarkTransfer(None)
+    transfer = transfer or TransferService(None)
     raw_files = [_clean_file(item) for item in profile.get('files', [])]
     videos = []
     for item in raw_files:
