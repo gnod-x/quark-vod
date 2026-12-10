@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { DialogDisclosure } from '../../components/DialogDisclosure';
 import { useDirty, usePageScope } from '../../core/hooks';
 import { confirmDialog } from '../../state/dialog';
+import { dirtyTabs } from '../../state/dirty';
 import { notify } from '../../state/feedback';
 import { LocalNotice, PageHeading, errorMessage, isAbort, type NoticeState } from './pageSupport';
 import { RuntimeSetupSection } from './RuntimeSetupSection';
@@ -74,6 +75,7 @@ export default function ConfigurationPage() {
   const [baseline, setBaseline] = useState('');
   const [runtimeDirty, setRuntimeDirty] = useState(false);
   const [busy, setBusy] = useState(false);
+  const operation = useRef(false);
   const [activeDialog, setActiveDialog] = useState('');
   const [notice, setNotice] = useState<NoticeState>({
       text: '正在读取集成设置…'
@@ -90,8 +92,11 @@ export default function ConfigurationPage() {
         }));
   }
   async function load(force = false) {
-    if (busy) return;
-    if (force && dirty && !await confirmDialog({
+    if (operation.current) return;
+    operation.current = true;
+    setBusy(true);
+    try {
+      if (force && dirty && !await confirmDialog({
           title: '重新读取集成设置？',
           body: '服务器设置将替换这页尚未保存的订阅与入口输入。请先复制需要合并的内容。',
           details: [{
@@ -102,8 +107,6 @@ export default function ConfigurationPage() {
           confirmText: '放弃输入并重新读取',
           tone: 'normal'
         })) return;
-    setBusy(true);
-    try {
       const data = await request<ConfigurationResponse>('/api/admin/workbench/settings',
         {
           sequenceKey: 'configuration'
@@ -133,12 +136,14 @@ export default function ConfigurationPage() {
         });
     }
     finally {
+      operation.current = false;
       setBusy(false);
     }
   }
   async function save(event: Event) {
     event.preventDefault();
-    if (!config || busy) return;
+    if (!config || operation.current) return;
+    operation.current = true;
     setBusy(true);
     const body = {
       revision: config.revision,
@@ -180,30 +185,41 @@ export default function ConfigurationPage() {
       }
     }
     finally {
+      operation.current = false;
       setBusy(false);
     }
+  }
+  function jumpTo(id: string) {
+    const target = document.getElementById(id);
+    if (!target) return;
+    if (target instanceof HTMLDetailsElement) {
+      target.open = true;
+      target.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true });
+    } else target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'start', behavior: 'instant' });
   }
   useEffect(() => {
       void load();
     },
     []);
   return <div class="stack settings-page configuration-page">
-  <PageHeading title="配置与集成" actions={
-    <button id="configurationReload" disabled={
-      busy
-    }
-    onClick={
-      () => void load(true)
-    }
-    >重新读取订阅设置</button>
-  }
-  >在网页中完成基础连接、账号凭据与可选影院集成配置。</PageHeading>
-  {(dirty || runtimeDirty) && <div class="dirty-banner" role="status">有未保存的配置修改，请在对应分节保存后离开。</div>}
-  <RuntimeSetupSection onDirtyChange={setRuntimeDirty} activeDialog={activeDialog}
-    onActiveDialogChange={setActiveDialog} />
+  <PageHeading title="配置与集成">完成基础连接，再接入需要的网盘。各分节独立保存。</PageHeading>
+  <nav class="configuration-jumps" aria-label="配置分节">
+    <button type="button" onClick={() => jumpTo('configurationRuntime')}>基础连接</button>
+    <button type="button" onClick={() => jumpTo('driveAccounts')}>网盘接入</button>
+    <button type="button" onClick={() => jumpTo('configurationIntegrations')}>订阅与入口</button>
+    <button type="button" onClick={() => jumpTo('drivePluginMaintenance')}>驱动维护 · 高级</button>
+  </nav>
+  {dirtyTabs.value.includes('configuration') && <div class="dirty-banner" role="status">本页有未保存的输入或待核对的操作。请在对应分节处理后离开。</div>}
+  <section id="configurationRuntime" class="configuration-section" tabIndex={-1} aria-label="基础连接">
+    <RuntimeSetupSection onDirtyChange={setRuntimeDirty} activeDialog={activeDialog}
+      onActiveDialogChange={setActiveDialog} />
+  </section>
   <DriveSettingsSection />
-  <div class="stack integration-settings">
-  <div class="section-head"><div><h2>订阅与服务入口</h2><p>订阅偏好和播放入口独立于基础连接保存。</p></div></div>
+  <section id="configurationIntegrations" class="stack integration-settings configuration-section" tabIndex={-1} aria-label="订阅与服务入口">
+  <div class="section-head"><div><h2>订阅与服务入口</h2><p>订阅偏好和播放入口独立于基础连接保存。</p></div>
+    <button id="configurationReload" type="button" disabled={busy} onClick={() => void load(true)}>重新读取订阅设置</button>
+  </div>
   <LocalNotice id="configurationMessage" value={
     notice
   }
@@ -325,6 +341,6 @@ export default function ConfigurationPage() {
   </div>
   </fieldset>
   </form>
-  </div>
+  </section>
   </div>;
 }

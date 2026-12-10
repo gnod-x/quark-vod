@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { DialogDisclosure } from '../../components/DialogDisclosure';
 import { ReportViewer } from '../../components/ReportViewer';
 import { useDirty, usePageScope } from '../../core/hooks';
@@ -8,7 +8,7 @@ import { LocalNotice, errorMessage, isAbort, type NoticeState } from './pageSupp
 type PluginState = 'active' | 'draining' | 'unloaded';
 type PluginAction = 'load' | 'drain' | 'unload' | 'resume';
 
-interface DrivePlugin {
+export interface DrivePlugin {
   id: string;
   name: string;
   version: string;
@@ -22,7 +22,7 @@ interface DriveCandidate {
   digest: string;
   manifest: { id: string; name: string; version: string };
 }
-interface PluginDocument {
+export interface PluginDocument {
   revision: number;
   plugins: DrivePlugin[];
   candidates: DriveCandidate[];
@@ -39,10 +39,15 @@ interface ReviewedAction {
 }
 interface Props {
   onChanged?: () => void;
+  onDocumentChange?: (document: PluginDocument) => void;
+  openTarget?: string;
+  onOpenTargetChange?: (target: string) => void;
+  configurableIds?: string[];
+  onConfigure?: (id: string) => void;
 }
 
 const stateLabels: Record<PluginState, string> = {
-  active: '接单中', draining: '已停止接单', unloaded: '已卸载',
+  active: '驱动可接收新操作', draining: '已停止接单', unloaded: '已卸载',
 };
 const capabilityLabels: Record<string, string> = {
   inspect: '分享检查', save: '保存', resume: '任务恢复', playback: '播放入口', remove: '文件移除',
@@ -66,18 +71,31 @@ function actionResult(action: PluginAction, current: DrivePlugin | undefined) {
     : '已停止接单，当前没有网盘操作，可卸载驱动。';
 }
 
-export function DrivePluginSection({ onChanged }: Props) {
+export function DrivePluginSection({
+  onChanged, onDocumentChange, openTarget, onOpenTargetChange, configurableIds = [], onConfigure,
+}: Props) {
   const { request } = usePageScope();
   const mounted = useRef(false);
   const operation = useRef(false);
   const refreshButton = useRef<HTMLButtonElement>(null);
+  const maintenance = useRef<HTMLDetailsElement>(null);
   const [doc, setDoc] = useState<PluginDocument | null>(null);
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState<ReviewedAction | null>(null);
-  const [open, setOpen] = useState('');
+  const [localOpen, setLocalOpen] = useState('');
+  const open = openTarget ?? localOpen;
   const [notice, setNotice] = useState<NoticeState>({ text: '' });
   const [results, setResults] = useState<Record<string, NoticeState>>({});
-  useDirty('drive-plugins', review !== null);
+  useDirty('drive-plugins', busy || review !== null, 'configuration');
+
+  useLayoutEffect(() => {
+    if (open && maintenance.current) maintenance.current.open = true;
+  }, [open]);
+  function changeOpen(target: string) {
+    if (target && maintenance.current) maintenance.current.open = true;
+    setLocalOpen(target);
+    onOpenTargetChange?.(target);
+  }
 
   async function discover(manual = true) {
     if (operation.current) return;
@@ -96,6 +114,7 @@ export function DrivePluginSection({ onChanged }: Props) {
         sequenceKey: 'drive-plugins',
       }));
       setDoc(next);
+      onDocumentChange?.(next);
       setReview(null);
       setResults({});
       setNotice({ text: manual ? '驱动清单已更新。' : '', tone: 'success' });
@@ -133,6 +152,7 @@ export function DrivePluginSection({ onChanged }: Props) {
         method: 'PUT', body: JSON.stringify({ revision, action, bundle, digest }), sequenceKey: 'drive-plugins',
       }));
       setDoc(next);
+      onDocumentChange?.(next);
       setReview(null);
       setResults(current => ({
         ...current,
@@ -166,7 +186,7 @@ export function DrivePluginSection({ onChanged }: Props) {
   const blocked = busy || review !== null;
   const disclosure = (key: string) => ({
     open: open === key,
-    onOpenChange: (value: boolean) => setOpen(value ? key : ''),
+    onOpenChange: (value: boolean) => changeOpen(value ? key : ''),
     fallbackFocus: () => refreshButton.current,
   });
   function action(plugin: DrivePlugin, target: string, value: PluginAction) {
@@ -174,9 +194,14 @@ export function DrivePluginSection({ onChanged }: Props) {
     void change({ target, id: plugin.id, name: plugin.name, revision: doc.revision, action: value });
   }
 
-  return <section id="drivePlugins" class="stack" aria-label="网盘驱动" aria-busy={busy}>
+  const summary = doc
+    ? `${doc.plugins.length} 个已登记 · ${doc.candidates.length} 个候选版本${review ? ' · 操作待核对' : busy ? ' · 正在处理' : ''}`
+    : notice.tone === 'error' ? '驱动清单读取失败，展开后重试' : '正在读取驱动清单…';
+  return <details id="drivePluginMaintenance" ref={maintenance} class="drive-plugin-maintenance">
+    <summary><span class="setting-entry"><strong>高级：网盘驱动维护</strong><small role="status">{summary}</small></span></summary>
+    <section id="drivePlugins" class="stack" aria-label="网盘驱动" aria-busy={busy}>
     <div class="section-head">
-      <div><h2>网盘驱动</h2><p>发现并加载驱动，停用前等待正在执行的网盘操作完成。</p></div>
+      <div><h2>网盘驱动</h2><p>驱动加载与账号启用分别控制。驱动可接单后，仍需配置并启用对应账号；停用前须等待在途网盘操作完成。</p></div>
       <button id="drivePluginsRefresh" ref={refreshButton} type="button" disabled={busy}
         onClick={() => void discover()}>重新发现驱动</button>
     </div>
@@ -195,6 +220,7 @@ export function DrivePluginSection({ onChanged }: Props) {
             '状态': stateLabels[plugin.state], '网盘操作': plugin.busy ? '有在途操作' : '已空闲',
             '能力': plugin.capabilities.map(value => capabilityLabels[value] || value).join('、') || '未声明',
           }} />
+          <p class="muted">此处仅控制驱动接收新操作，不会启用网盘账号，也不表示账号或播放已经验证。</p>
           {plugin.state === 'draining' && <p class="muted">{plugin.busy
             ? '正在等待网盘操作完成，请手动刷新状态后再操作。'
             : '当前已停止接单，可恢复接单或卸载驱动。'}</p>}
@@ -202,6 +228,8 @@ export function DrivePluginSection({ onChanged }: Props) {
             && <p class="muted">从下方已发现驱动中选择要加载的版本。</p>}
           <LocalNotice id={target + '-message'} value={results[target] || { text: '' }} />
           <div class="toolbar">
+            {onConfigure && configurableIds.includes(plugin.id) && <button type="button" class="button-secondary"
+              onClick={() => onConfigure(plugin.id)}>配置{plugin.name}账号</button>}
             {review?.target === target && <button type="button" disabled={busy}
               onClick={() => void discover()}>重新发现并核对</button>}
             {plugin.state === 'active' && <button type="button" disabled={blocked}
@@ -255,5 +283,6 @@ export function DrivePluginSection({ onChanged }: Props) {
         <strong>{item.bundle}</strong><p class="muted">此安装包未通过发现检查，未加载。请核对安装内容后重新发现。</p>
       </div>)}
     </DialogDisclosure>}
-  </section>;
+    </section>
+  </details>;
 }

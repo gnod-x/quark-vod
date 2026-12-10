@@ -200,8 +200,12 @@ mocks.request.mockImplementation(async (path: string) => path === '/api/admin/au
     const records = view.container.querySelector<HTMLButtonElement>('#automationRunsTab')!;
     const settings = view.container.querySelector<HTMLButtonElement>('#automationSettingsTab')!;
     expect(records.getAttribute('aria-selected')).toBe('true');
+    expect(view.container.querySelector('#automationReload')).toBeNull();
+    expect(view.container.querySelector('#automationMessage')?.textContent).toBe('');
     fireEvent.click(settings);
     expect(settings.getAttribute('aria-selected')).toBe('true');
+    expect(view.container.querySelector('#automationReload')).toBeTruthy();
+    expect(view.container.querySelector('#automationMessage')?.textContent).toContain('已读取配置');
     expect(view.container.querySelector('#automationSettingsPanel')?.hasAttribute('hidden')).toBe(false);
     expect(view.container.querySelector('#automationRunsPanel')?.hasAttribute('hidden')).toBe(true);
     expect(view.container.querySelectorAll('#automationJobs article[data-job]')).toHaveLength(2);
@@ -227,6 +231,7 @@ mocks.request.mockImplementation(async (path: string) => path === '/api/admin/au
     taskFixture();
     const view = render(<AutomationPage />);
     await screen.findByText('每日简报');
+    fireEvent.click(view.container.querySelector('#automationSettingsTab')!);
     const cron = view.container.querySelector('[data-job="digest"] [data-field="schedules"]') as HTMLTextAreaElement;
     fireEvent.input(cron, { target: { value: '99 99 * * *' } });
     expect(cron.validationMessage).not.toBe('');

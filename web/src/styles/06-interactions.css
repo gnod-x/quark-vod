@@ -441,3 +441,178 @@
     }
   }
 }
+
+@layer pages {
+  .configuration-jumps {
+    position: sticky;
+    top: var(--topbar-height);
+    z-index: 16;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    padding-block: 10px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-canvas);
+  }
+
+  .configuration-jumps > button {
+    min-width: 0;
+    min-height: 44px;
+    padding-inline: 10px;
+    font-size: 13px;
+    white-space: normal;
+  }
+
+  .configuration-section,
+  #driveAccounts,
+  #drivePluginMaintenance {
+    min-width: 0;
+    scroll-margin-top: calc(var(--topbar-height) + 84px);
+  }
+
+  .configuration-section:focus-visible,
+  #driveAccounts:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 5px;
+  }
+
+  .drive-accounts {
+    gap: 0;
+  }
+
+  .drive-accounts > .section-head {
+    padding-block: 24px 12px;
+  }
+
+  .drive-accounts .settings-section {
+    margin: 0;
+    padding-block: 16px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .drive-accounts .settings-section:last-of-type {
+    border-bottom: 0;
+  }
+
+  .drive-plugin-maintenance {
+    min-width: 0;
+    margin-block: 20px;
+    padding-block: 16px;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .drive-plugin-maintenance > summary {
+    min-height: 44px;
+  }
+
+  .drive-plugin-maintenance > .stack,
+  .drive-plugin-maintenance > section {
+    padding-top: 24px;
+  }
+
+  .drive-entry-summary {
+    min-width: 0;
+  }
+
+  .drive-entry-state,
+  .drive-entry-feedback {
+    overflow-wrap: anywhere;
+  }
+
+  .drive-field-group {
+    display: grid;
+    min-width: 0;
+    gap: 16px;
+    margin: 0;
+    padding: 20px 0 0;
+    border: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .drive-field-group-heading {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  .drive-field-help {
+    color: var(--ink-muted);
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.65;
+    overflow-wrap: anywhere;
+  }
+
+  #confirmDialog .dialog-content {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    max-height: inherit;
+    overflow: hidden;
+  }
+
+  #confirmDialog .dialog-content > h2,
+  #confirmDialog .dialog-actions {
+    flex: 0 0 auto;
+    margin: 0;
+  }
+
+  .confirm-dialog-body {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+
+  .confirm-dialog-body > p:first-child {
+    margin-top: 0;
+  }
+
+  .confirm-dialog-body > :last-child {
+    margin-bottom: 0;
+  }
+}
+
+@layer responsive {
+  @media (max-width: 720px) {
+    .configuration-jumps {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .configuration-section,
+    #driveAccounts,
+    #drivePluginMaintenance {
+      scroll-margin-top: calc(var(--topbar-height) + 136px);
+    }
+  }
+
+  @media (max-height: 500px) {
+    .configuration-jumps {
+      position: static;
+    }
+
+    .configuration-section,
+    #driveAccounts,
+    #drivePluginMaintenance {
+      scroll-margin-top: calc(var(--topbar-height) + 16px);
+    }
+  }
+
+  @media (max-height: 420px) {
+    #confirmDialog .dialog-content {
+      gap: 10px;
+      padding: 16px 20px;
+    }
+
+    #confirmDialog .dialog-actions {
+      flex-direction: row;
+    }
+
+    #confirmDialog .dialog-actions button {
+      flex: 1 1 0;
+      min-width: 0;
+      width: auto;
+    }
+  }
+}

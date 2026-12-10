@@ -15,6 +15,7 @@ export function Shell({ children }: { children?: ComponentChildren }) {
   const rail = useRef<HTMLElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const content = useRef<HTMLElement>(null);
+  const tabSelection = useRef(0);
   const current = route.value.tab;
   const previousTab = useRef(current);
   const drawer = drawerRoute === current;
@@ -96,6 +97,15 @@ export function Shell({ children }: { children?: ComponentChildren }) {
     if (await navigate('#' + tab)) {
       if (tab === previous) setDrawer(false);
       clearNotifications();
+      return true;
+    }
+    return false;
+  };
+  const moveGroupTab = async (tab: string) => {
+    const selection = ++tabSelection.current;
+    await move(tab);
+    if (selection === tabSelection.current) {
+      document.getElementById('tab-' + route.value.tab)?.focus({ preventScroll: true });
     }
   };
   const logout = () => {
@@ -116,7 +126,12 @@ export function Shell({ children }: { children?: ComponentChildren }) {
     </div>;
   })}</nav>;
   return <>
-    <a className="skip-link" href="#workspaceHeading">跳转到主要内容</a>
+    <a className="skip-link" href="#workspaceHeading" onClick={event => {
+      event.preventDefault();
+      const target = content.current || document.getElementById('token');
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: 'start', behavior: 'instant' });
+    }}>跳转到主要内容</a>
     <header className={'topbar' + (authenticated.value ? ' has-workbench' : '')}>
       <div className="brand-area">
         {authenticated.value && <button id="mobileNavToggle" ref={toggle} className="mobile-nav-toggle icon-button"
@@ -158,14 +173,24 @@ export function Shell({ children }: { children?: ComponentChildren }) {
       <main id="workspaceHeading" className="workspace-content" ref={content} tabIndex={-1} aria-label={info[0]}>
         <nav id={activeGroup === 'storage' ? 'storageGroupTabs' : undefined}
           className={'tabs subtabs' + (activeGroup === 'storage' ? ' storage-subtabs' : '')}
-          role="tablist" aria-label="当前分组页面">{activeGroupEntry?.[2].map((tab) =>
+          role="tablist" aria-label="当前分组页面" onKeyDown={event => {
+            if (event.altKey || event.ctrlKey || event.metaKey
+              || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+            event.preventDefault();
+            const tabs = activeGroupEntry?.[2] || [];
+            const index = tabs.indexOf(route.value.tab);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+              : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+            if (tabs[next]) void moveGroupTab(tabs[next]);
+          }}>{activeGroupEntry?.[2].map((tab) =>
           <button id={'tab-' + tab} key={tab} type="button" data-tab={tab} role="tab"
             aria-selected={current === tab} aria-controls={'panel-' + tab}
+            tabIndex={current === tab ? 0 : -1}
             aria-current={current === tab ? 'page' : undefined} data-dirty={String(dirty.includes(tab))}
-            className={dirty.includes(tab) ? 'is-dirty' : undefined} onClick={() => void move(tab)}>
+            className={dirty.includes(tab) ? 'is-dirty' : undefined} onClick={() => void moveGroupTab(tab)}>
             {pageInfo[tab]?.[0]}{dirty.includes(tab) && <span className="dirty-dot" aria-hidden="true" />}
           </button>)}</nav>
-        <section id={'panel-' + current} className="panel" aria-labelledby={'tab-' + current}>{children}</section>
+        <section id={'panel-' + current} className="panel" role="tabpanel" aria-labelledby={'tab-' + current}>{children}</section>
       </main>
     </div>}
   </>;

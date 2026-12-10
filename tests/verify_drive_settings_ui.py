@@ -75,6 +75,20 @@ def main():
                         errors.append("console: " + message.text)
                 page.on("console", console)
                 state, pending, writes, checks = document(), [], [], []
+                plugin_state = {
+                    "revision": 1,
+                    "plugins": [{"id": item["id"], "name": item["name"], "version": "3.7.0",
+                                 "origin": "builtin", "state": "active", "busy": False,
+                                 "capabilities": ["inspect", "save", "playback"]}
+                                for item in state["drives"]],
+                    "candidates": [], "errors": [],
+                }
+                plugin_writes = []
+                def route_plugins(route):
+                    if route.request.method != "GET":
+                        plugin_writes.append(route.request.method)
+                    route.fulfill(json=plugin_state)
+                page.route(re.compile(r"/api/admin/drive-plugins(?:/.*)?$"), route_plugins)
                 def route_drives(route):
                     path = urlsplit(route.request.url).path
                     if route.request.method == "PUT":
@@ -90,10 +104,20 @@ def main():
                 page.locator("#token").fill(fixture.TOKEN)
                 page.locator("#connect button").click()
                 page.locator("#drive-alipanTrigger").wait_for()
+                expect(page.locator("#drivePluginMaintenance")).not_to_have_attribute("open", "")
+                assert page.evaluate("""() => Boolean(document.querySelector('#driveAccounts')
+                    .compareDocumentPosition(document.querySelector('#drivePluginMaintenance')) & Node.DOCUMENT_POSITION_FOLLOWING)""")
                 for ident in ("alipan", "p115", "cloud189", "baidu"):
+                    expect(page.locator("#drive-" + ident + "Trigger")).to_contain_text("账号未启用")
+                    expect(page.locator("#drive-" + ident + "Trigger")).to_contain_text("驱动可接单")
                     page.locator("#drive-" + ident + "Trigger").click()
                     dialog = page.locator("#drive-" + ident + "Dialog")
                     expect(dialog).to_be_visible()
+                    expect(dialog.get_by_role("button", name="只读检测", exact=True)).to_be_disabled()
+                    expect(dialog).to_contain_text("请先启用并保存此网盘")
+                    for field in dialog.locator('input[type="text"], input[type="password"]').all():
+                        help_id = field.get_attribute("aria-describedby").split()[0]
+                        assert page.locator("#" + help_id).count() == 1
                     geometry(page, dialog, width)
                     for secret in dialog.locator('input[type="password"]').all():
                         expect(secret).to_have_value("")
@@ -115,10 +139,12 @@ def main():
                 expect(secret).to_have_value("")
                 expect(secret).to_be_disabled()
                 expect(page.locator("#drive-baiduClose")).to_be_enabled()
+                expect(page.locator("#drive-baiduTrigger")).to_contain_text("正在保存")
                 page.locator("#drive-baiduClose").click()
                 assert writes[-1]["revision"] == 2
                 assert writes[-1]["values"]["cookie"] == "synthetic-new-cookie"
                 pending.pop().fulfill(status=409, json={"error": "revision_conflict", "detail": "合成冲突"})
+                expect(page.locator("#drive-baiduTrigger")).to_contain_text("版本冲突")
                 page.locator("#drive-baiduTrigger").click()
                 expect(owner).to_have_value("synthetic-draft")
                 expect(secret).to_have_value("")
@@ -150,14 +176,41 @@ def main():
                 baidu["values"]["root_id"] = "/人工合并点播"
                 pending.pop().fulfill(json=deepcopy(state))
                 expect(page.locator("#drive-baidu-message")).to_contain_text("配置已保存")
+                expect(page.locator("#drive-baiduTrigger")).to_contain_text("尚未检测")
                 dialog.get_by_role("button", name="只读检测", exact=True).click()
                 expect(page.locator("#drive-baidu-message")).to_contain_text("合成账号与目录核验通过")
+                expect(page.locator("#drive-baiduTrigger")).to_contain_text("最近只读检测通过")
+                owner.fill("synthetic-later-draft")
+                expect(page.locator("#drive-baiduTrigger")).to_contain_text("草稿待保存")
+                expect(dialog).not_to_contain_text("合成账号与目录核验通过")
+                expect(dialog.get_by_role("button", name="只读检测", exact=True)).to_be_disabled()
+                owner.fill("synthetic-draft")
+                expect(page.locator("#drive-baiduTrigger")).to_contain_text("尚未检测")
+                dialog.get_by_role("button", name="查看百度网盘驱动状态", exact=True).click()
+                plugin_dialog = page.locator("#drive-plugin-baiduDialog")
+                expect(plugin_dialog).to_be_visible()
+                expect(page.locator("dialog[open]")).to_have_count(1)
+                expect(page.locator("#drivePluginMaintenance")).to_have_attribute("open", "")
+                plugin_dialog.get_by_role("button", name="配置百度网盘账号", exact=True).click()
+                expect(dialog).to_be_visible()
+                expect(page.locator("dialog[open]")).to_have_count(1)
+                expect(owner).to_have_value("synthetic-draft")
+                page.locator("#drive-baiduClose").click()
+                plugin_state["plugins"][-1]["state"] = "unloaded"
+                page.locator("#drivePluginsRefresh").click()
+                expect(page.locator("#drive-baiduTrigger")).to_contain_text("驱动已卸载")
+                page.locator("#drive-baiduTrigger").click()
+                expect(dialog.get_by_role("button", name="只读检测", exact=True)).to_be_disabled()
+                expect(dialog).to_contain_text("驱动尚未接收新操作")
                 assert len(writes) == 2 and len(checks) == 1
+                assert not plugin_writes
                 assert page.evaluate("localStorage.length + sessionStorage.length") == 0
                 assert not context.cookies()
                 geometry(page, dialog, width)
                 matrix.append({"width": width, "theme": theme,
                                "scenario": "secret-clear-conflict-draft-reload-cancel-explicit-rebase-save-readonly"})
+                matrix.append({"width": width, "theme": theme,
+                               "scenario": "account-summary-two-gates-handoff-stale-test-cleared"})
                 context.close()
         browser.close()
     assert not errors, errors

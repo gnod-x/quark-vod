@@ -3,6 +3,7 @@ import { DialogDisclosure } from '../../components/DialogDisclosure';
 import { BusinessDialog } from '../../components/BusinessDialog';
 import { usePageScope } from '../../core/hooks';
 import { navigate } from '../../state/router';
+import { confirmDialog } from '../../state/dialog';
 import { notify } from '../../state/feedback';
 import { ObiStrip } from '../../components/ObiStrip';
 import { LocalNotice, errorMessage, isAbort, type NoticeState } from './pageSupport';
@@ -88,6 +89,13 @@ interface OfficialOAuthStatus {
   source: string;
   active?: number;
 }
+
+const sectionFields: Record<'openlist' | 'mounts' | 'cinema' | 'ai', (keyof RuntimeDraft)[]> = {
+  openlist: ['openlist_api', 'openlist_public', 'openlist_admin_user', 'openlist_admin_pass', 'clear_openlist_pass'],
+  mounts: ['quark_mount', 'quark_play_mount', 'quark_vod_root', 'quark_play_root', 'pending_base_url'],
+  cinema: ['tmdb_api_key', 'clear_tmdb_api_key', 'jellyfin_enabled', 'jellyfin_api_base', 'jellyfin_public_url', 'jellyfin_api_key', 'clear_jellyfin_api_key'],
+  ai: ['ai_enabled', 'ai_base_url', 'ai_model', 'ai_api_key', 'clear_ai_api_key'],
+};
 
 const emptyDraft: RuntimeDraft = {
   openlist_api: '',
@@ -180,12 +188,16 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
   const [draft, setDraft] = useState<RuntimeDraft>(emptyDraft);
   const [baseline, setBaseline] = useState('');
   const [busy, setBusy] = useState('');
+  const operation = useRef(false);
   const [cookie, setCookie] = useState('');
   const [testResult, setTestResult] = useState<TestResult | null>(null);
   const [testOpen, setTestOpen] = useState(false);
   const [localActiveDialog, setLocalActiveDialog] = useState('');
   const testOrigin = useRef<HTMLElement | null>(null);
   const [testNotice, setTestNotice] = useState<NoticeState>({ text: '' });
+  const [testConfig, setTestConfig] = useState<{ revision: number; snapshot: string } | null>(null);
+  const [testInvalidated, setTestInvalidated] = useState(false);
+  const [noticeIsTest, setNoticeIsTest] = useState(false);
   const [saveNotice, setSaveNotice] = useState<NoticeState>({ text: '' });
   const [cookieNotice, setCookieNotice] = useState<NoticeState>({ text: '' });
   const [oauthNotice, setOauthNotice] = useState<NoticeState>({ text: '' });
@@ -198,6 +210,13 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
   const oauthSessionIdRef = useRef('');
 
   const dirty = Boolean(data) && JSON.stringify(serialize(draft)) !== baseline;
+  const cookieDirty = Boolean(cookie.trim());
+  const staleTest = Boolean(testConfig && (dirty || testInvalidated
+    || data?.revision !== testConfig.revision || baseline !== testConfig.snapshot));
+  const currentTestNotice: NoticeState = testConfig && staleTest ? {
+    text: `上次检测基于基础配置版本 ${testConfig.revision}；${dirty ? '当前有未保存修改，请先保存再重新检测' : '当前配置需重新检测'}。`,
+    tone: 'warning',
+  } : testConfig ? { ...testNotice, text: `基础配置版本 ${testConfig.revision} · ${testNotice.text}` } : testNotice;
   const activeDialog = controlledActiveDialog ?? localActiveDialog;
   function setActiveDialog(id: string) {
     if (onActiveDialogChange) onActiveDialogChange(id);
@@ -205,6 +224,7 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
   }
 
   function feedback(kind: 'save' | 'cookie' | 'oauth', value: NoticeState) {
+    setNoticeIsTest(false);
     setNotice(value);
     ({ save: setSaveNotice, cookie: setCookieNotice, oauth: setOauthNotice })[kind](value);
   }
@@ -215,11 +235,32 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
   });
 
   useEffect(() => {
-    onDirtyChange?.(dirty);
-  }, [dirty, onDirtyChange]);
+    onDirtyChange?.(dirty || cookieDirty);
+  }, [dirty, cookieDirty, onDirtyChange]);
 
   function update<K extends keyof RuntimeDraft>(key: K, value: RuntimeDraft[K]) {
     setDraft((current) => ({ ...current, [key]: value }));
+  }
+
+  function begin(kind: string) {
+    if (operation.current) return false;
+    operation.current = true;
+    setBusy(kind);
+    return true;
+  }
+
+  function end() {
+    operation.current = false;
+    setBusy('');
+  }
+
+  function sectionStatus(section: keyof typeof sectionFields) {
+    if (busy === 'save') return '保存中';
+    if (!data) return '待读取';
+    const current = serialize(draft);
+    const saved = serialize(toDraft(data));
+    if (sectionFields[section].some(key => current[key] !== saved[key])) return '未保存';
+    return data.source === 'server' ? '已保存' : '环境默认';
   }
 
   function applyResponse(nextData: RuntimeSettingsResponse) {
@@ -229,9 +270,17 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
     setBaseline(JSON.stringify(serialize(nextDraft)));
   }
 
-  async function load() {
-    setBusy('load');
+  async function load(explicit = false) {
+    if (!begin('load')) return;
     try {
+      if (explicit && dirty && !await confirmDialog({
+        title: '重新读取基础连接配置？',
+        body: '服务器配置将替换未保存的基础连接、挂载和可选服务输入，包括新填写的密钥。取消会保留全部草稿。',
+        details: [{ label: '当前版本', value: String(data?.revision ?? '尚未读取') }],
+        confirmText: '放弃基础配置草稿并重新读取', tone: 'normal',
+      })) return;
+      setNoticeIsTest(false);
+      setNotice({ text: '正在读取基础连接配置…' });
       const resp = await request<RuntimeSettingsResponse | undefined>('/api/admin/runtime-settings', {
         sequenceKey: 'runtime-settings',
       });
@@ -239,6 +288,7 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
         setNotice({ text: '基础连接配置接口当前不可用。', tone: 'warning' });
         return;
       }
+      if (explicit && testConfig) setTestInvalidated(true);
       applyResponse(resp);
       try {
         setOauth(await request<OfficialOAuthStatus>('/api/admin/quark-official/oauth', { sequenceKey: 'official-oauth-status' }));
@@ -256,14 +306,13 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
         });
       }
     } finally {
-      setBusy('');
+      end();
     }
   }
 
   async function save(event: Event) {
     event.preventDefault();
-    if (!data || busy) return;
-    setBusy('save');
+    if (!data || !begin('save')) return;
     try {
       const payload = { revision: data.revision, ...serialize(draft) };
       const next = await request<RuntimeSettingsResponse>('/api/admin/runtime-settings', {
@@ -272,7 +321,6 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
         sequenceKey: 'runtime-settings-save',
       });
       applyResponse(next);
-      setTestResult(null);
       feedback('save', {
         text: `基础连接配置已保存 · 版本 ${next.revision}（新输入密钥已清空并热生效）。`,
         tone: 'success',
@@ -281,27 +329,30 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
     } catch (error) {
       if (!isAbort(error)) {
         feedback('save', {
-          text: `${errorMessage(error)}${dirty ? ' 当前输入已保留。' : ''}`,
+          text: `${errorMessage(error)} 当前输入已保留，新填写密钥未清空。若版本冲突，请先复制需保留内容，再重新读取并合并。`,
           tone: 'error',
         });
       }
     } finally {
-      setBusy('');
+      end();
     }
   }
 
   async function runTest(origin: HTMLElement) {
-    if (!data || busy) return;
+    if (!data || operation.current) return;
     if (dirty) {
+      setNoticeIsTest(false);
       setNotice({ text: '当前有未保存修改，请先点击“保存基础配置”再测试连接。', tone: 'warning' });
       return;
     }
+    if (!begin('test')) return;
     testOrigin.current = origin;
     setActiveDialog('test');
     setTestOpen(true);
     setTestResult(null);
-    setBusy('test');
-    setNotice({ text: '正在只读检测 OpenList、夸克 Cookie、搜索源与 Jellyfin 连通性…' });
+    setTestConfig({ revision: data.revision, snapshot: baseline });
+    setTestInvalidated(false);
+    setNoticeIsTest(true);
     setTestNotice({ text: '正在只读检测 OpenList、夸克 Cookie、搜索源与 Jellyfin 连通性…' });
     try {
       const res = await request<TestResult>('/api/admin/runtime-settings/test', {
@@ -310,29 +361,24 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
       });
       setTestResult(res);
       setTestNotice({
-        text: res.ok ? '核心点播链路连接检测全部通过。' : '部分依赖尚未就绪，请查看检测明细。',
-        tone: res.ok ? 'success' : 'warning',
-      });
-      setNotice({
-        text: res.ok ? '核心点播链路连接检测全部通过。' : '部分依赖尚未就绪，请查看下方检测明细。',
+        text: res.ok ? '夸克基础通道连接检测通过。其他网盘需分别检测。' : '夸克基础通道部分依赖尚未就绪，请查看检测明细。',
         tone: res.ok ? 'success' : 'warning',
       });
     } catch (error) {
       if (!isAbort(error)) {
         setTestNotice({ text: errorMessage(error), tone: 'error' });
-        setNotice({ text: errorMessage(error), tone: 'error' });
       }
     } finally {
-      setBusy('');
+      end();
     }
   }
 
   async function saveCookie(event: Event) {
     event.preventDefault();
-    if (busy) return;
+    if (!begin('cookie')) return;
     const raw = cookie.trim();
     setCookie('');
-    setBusy('cookie');
+    setTestInvalidated(true);
     try {
       const res = await request<{ cookie_alive?: boolean; cookie_status?: string }>('/api/admin/cookie', {
         method: 'POST',
@@ -358,7 +404,7 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
         feedback('cookie', { text: errorMessage(error), tone: 'error' });
       }
     } finally {
-      setBusy('');
+      end();
     }
   }
 
@@ -440,36 +486,41 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
   return <div id="runtimeSetupSection" class="stack runtime-setup">
     <header class="section-head">
       <div>
-        <h2>基础连接与开箱设置</h2>
-        <p class="muted">填写 OpenList、夸克挂载、夸克 Cookie 与可选 Jellyfin/TMDB。保存后写入私密 0600 文件并立即生效。</p>
+        <h2>基础连接</h2>
+        <p class="muted">填写 OpenList、夸克挂载、夸克 Cookie 与可选 Jellyfin/TMDB。保存后立即生效，已有凭据不会回显。</p>
       </div>
       <div class="toolbar">
-        <button id="runtimeReload" type="button" disabled={Boolean(busy)} onClick={() => void load()}>重新读取</button>
+        <button id="runtimeReload" type="button" disabled={Boolean(busy)} onClick={() => void load(true)}>重新读取</button>
         <button id="runtimeGotoSources" type="button" onClick={() => void navigate('#sources')}>前往搜索源配置</button>
       </div>
     </header>
 
     {r && <div id="runtimeReadiness">
       <ObiStrip items={[
-        { label: '核心点播就绪', value: r.core_ready ? '已就绪' : '待完善', tone: r.core_ready ? 'good' : 'warn' },
+        { label: '夸克基础通道', value: r.core_ready ? '基础配置就绪' : '基础配置待完善', tone: r.core_ready ? 'good' : 'warn' },
         { label: 'OpenList', value: r.openlist_configured ? '已配置' : '待填写密码/地址', tone: r.openlist_configured ? 'good' : 'warn' },
         { label: '夸克 Cookie', value: r.quark_cookie_configured ? '已配置' : '待填写', tone: r.quark_cookie_configured ? 'good' : 'warn' },
         { label: '搜索源', value: r.search_sources_configured ? `已启用 ${r.search_enabled_count} 节点` : '待启用', tone: r.search_sources_configured ? 'good' : 'warn' },
         { label: 'TMDB / Jellyfin', value: `${r.tmdb_configured ? 'TMDB ✓' : 'TMDB 选填'} · ${r.jellyfin_configured ? 'Jellyfin ✓' : '独立播放'}`, tone: 'normal' },
         { label: 'AI 智能搜片', value: r.ai_configured ? '已启用' : '拼音与规则模式', tone: r.ai_configured ? 'good' : 'normal' },
       ]} />
+      <p id="runtimeReadinessHelp" class="muted">这里显示当前生效的夸克基础配置，连接是否可用需另行检测；其他网盘在各自接入项配置并检测。
+        {!r.openlist_configured && ' 请先在“OpenList 连接”填写服务地址与管理员凭据。'}
+        {!r.quark_cookie_configured && ' 请在“夸克账号 Cookie”中保存并验证 Cookie。'}
+        {!r.search_sources_configured && ' 搜索源尚未启用，请前往搜索源配置。'}
+      </p>
     </div>}
 
-    <LocalNotice id="runtimeMessage" value={notice} />
+    <LocalNotice id="runtimeMessage" value={noticeIsTest ? currentTestNotice : notice} />
 
     {testNotice.text && <button id="runtimeTestLastResult" type="button" class="button-secondary"
-      onClick={event => { testOrigin.current = event.currentTarget; setActiveDialog('test'); setTestOpen(true); }}>查看最近连接检测</button>}
+      onClick={event => { testOrigin.current = event.currentTarget; setActiveDialog('test'); setTestOpen(true); }}>查看最近连接检测{staleTest ? '（当前待检测）' : ''}</button>}
     {testOpen && activeDialog === 'test' && <BusinessDialog id="runtimeTestDialog" titleId="runtimeTestTitle" title="基础连接检测"
       closeId="runtimeTestClose" returnFocus={testOrigin.current}
       fallbackFocus={() => document.getElementById('runtimeTestLastResult')} onClose={() => { setTestOpen(false); setActiveDialog(''); }}>
-    <LocalNotice id="runtimeTestMessage" value={testNotice} />
+    <LocalNotice id="runtimeTestMessage" value={currentTestNotice} />
     {testResult && <div id="runtimeTestResult" class="notice">
-      <strong>最近连接检测结果：</strong>
+      <strong>{staleTest ? '历史连接检测结果' : '最近连接检测结果'}（基础配置版本 {testConfig?.revision}）：</strong>
       <span>OpenList：{testResult.openlist.ok ? '通过' : '失败'}（{testResult.openlist.detail}） · </span>
       <span>夸克：{testResult.quark.ok ? '有效' : '未就绪'}（{testResult.quark.detail}） · </span>
       <span>搜索源：{testResult.search.detail} · </span>
@@ -483,7 +534,7 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
       <fieldset id="runtimeFields" disabled={!data} class="stack">
         <DialogDisclosure id="runtimeOpenList" className="section settings-section" title="OpenList 连接" disabled={Boolean(busy)}
           {...dialogState('openlist')}
-          label={<span class="setting-entry"><strong>OpenList 连接</strong><small>{draft.openlist_api || '填写服务地址与管理员账号'}</small></span>}>
+          label={<span class="setting-entry"><strong>OpenList 连接</strong><small>{draft.openlist_api || '填写服务地址与管理员账号'} · {sectionStatus('openlist')}</small></span>}>
         <p class="muted">连接服务地址、播放器地址和管理员账号。</p>
         <div class="form-grid">
           <label class="field">OpenList 服务地址（OPENLIST_API）
@@ -517,7 +568,7 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
         </DialogDisclosure>
         <DialogDisclosure id="runtimeMounts" className="section settings-section" title="网盘挂载与播放" disabled={Boolean(busy)}
           {...dialogState('mounts')}
-          label={<span class="setting-entry"><strong>网盘挂载与播放</strong><small>{draft.quark_mount || '填写写入与播放路径'}</small></span>}>
+          label={<span class="setting-entry"><strong>夸克挂载与播放</strong><small>{draft.quark_mount || '填写写入与播放路径'} · {sectionStatus('mounts')}</small></span>}>
         <p class="muted">区分写入路径与播放路径，供不同终端访问。</p>
         <div class="form-grid">
           <label class="field">夸克写入挂载路径（QUARK_MOUNT）
@@ -548,7 +599,7 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
         </DialogDisclosure>
         <DialogDisclosure id="runtimeCinema" className="section runtime-optional" title="可选影院与刮削 · TMDB / Jellyfin" disabled={Boolean(busy)}
           {...dialogState('cinema')} label={<span class="setting-entry"><strong>可选影院与刮削 · TMDB / Jellyfin</strong>
-            <small>TMDB {s?.tmdb_key_configured ? '已配置' : '未配置'} · Jellyfin {draft.jellyfin_enabled ? '已启用' : '未启用'}</small>
+            <small>TMDB {s?.tmdb_key_configured ? '已配置' : '未配置'} · Jellyfin {draft.jellyfin_enabled ? '已启用' : '未启用'} · {sectionStatus('cinema')}</small>
           </span>}>
         <p class="muted">配置元数据来源与媒体库接入，未启用时可保持留空。</p>
         <div class="form-grid">
@@ -598,7 +649,7 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
         </DialogDisclosure>
         <DialogDisclosure id="runtimeAi" className="section runtime-optional" title="AI 智能搜片与文件名识别" disabled={Boolean(busy)}
           {...dialogState('ai')} label={<span class="setting-entry"><strong>AI 智能搜片与文件名识别</strong>
-            <small>{draft.ai_enabled ? `已启用 · ${draft.ai_model || '待填写模型'}` : '未启用 · 使用拼音与规则模式'}</small>
+            <small>{draft.ai_enabled ? `已启用 · ${draft.ai_model || '待填写模型'}` : '未启用 · 使用拼音与规则模式'} · {sectionStatus('ai')}</small>
           </span>}>
         <p class="muted">选填模型接口与凭据；任务中心的 AI 计划独立控制。</p>
         <div class="form-grid">
@@ -638,7 +689,8 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
         <div class="toolbar save-bar">
           <button id="runtimeSave" type="submit" class="button button-primary" disabled={!dirty || Boolean(busy)}>保存基础配置</button>
           <button id="runtimeTest" type="button" disabled={Boolean(busy) || !data} onClick={event => void runTest(event.currentTarget)}>测试连接</button>
-          <span class={dirty ? 'dirty-indicator' : 'muted'} role="status">{dirty ? '基础配置有未保存修改。' : '基础配置已同步。'}</span>
+          <span class={dirty ? 'dirty-indicator' : 'muted'} role="status">{busy === 'save' ? '正在保存基础配置…'
+            : dirty ? '基础配置有未保存修改。' : data ? `基础配置已同步（版本 ${data.revision}）。` : '基础配置尚未读取。'}</span>
         </div>
       </fieldset>
     </form>

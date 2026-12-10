@@ -123,20 +123,22 @@ with sync_playwright() as playwright:
             state['hold_next_automation'] = True
             page.evaluate("location.hash = '#tasks/stale-run'")
             wait_pending(page, pending)
-            page.locator('#disconnect').click()
+            # End the session while its modal is still open; closing it first
+            # would navigate away and weaken the stale-run regression.
+            page.locator('#disconnect').evaluate('button => button.click()')
             page.locator('#connection').wait_for(state='visible')
             initial_run_reads = len(state['run_reads'])
             page.evaluate("location.hash = '#automation'")
             page.locator('#token').fill(TOKEN)
             page.locator('#connect button').click()
-            page.locator('#automationMessage').filter(has_text='已读取配置').wait_for()
+            page.wait_for_function('document.querySelector("#automationFields")?.disabled === false')
             pending.pop().fulfill(json={'revision': 2, 'enabled': False, 'source': 'server', 'timezone': 'UTC', 'ai': {'enabled': False, 'reasoning': {}}, 'tasks': {}})
             page.wait_for_timeout(100)
             assert page.evaluate('location.hash') == '#automation'
             assert len(state['run_reads']) == initial_run_reads, state['run_reads']
         elif case.startswith('memory-'):
             page.locator('.feature').first.wait_for()
-            page.locator('#memoryDisclosure summary').click()
+            page.locator('#memoryDisclosureTrigger').click()
             page.locator('#memoryList button').wait_for()
             if case == 'memory-edit-revision':
                 page.locator('#memoryList button').click()
@@ -166,6 +168,7 @@ with sync_playwright() as playwright:
                 page.locator('#memorySearch').evaluate("form => form.requestSubmit()")
                 wait_pending(page, pending)
                 if case == 'memory-disconnect':
+                    page.locator('#memoryDisclosureClose').click()
                     page.locator('#disconnect').click()
                     pending.pop().fulfill(json={'revision': 'b'*64, 'items': [memory('late')], 'total': 1})
                     page.wait_for_timeout(60)

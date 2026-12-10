@@ -23,9 +23,12 @@ function dialog(id: string) {
   return within(document.getElementById(id + 'Dialog')!);
 }
 async function openBuiltin() {
+  fireEvent.click(screen.getByText('高级：网盘驱动维护'));
   fireEvent.click(await screen.findByRole('button', { name: /夸克网盘/ }));
 }
 async function openCandidate() {
+  const maintenance = document.getElementById('drivePluginMaintenance') as HTMLDetailsElement;
+  if (!maintenance.open) fireEvent.click(screen.getByText('高级：网盘驱动维护'));
   fireEvent.click(await screen.findByRole('button', { name: /测试网盘/ }));
 }
 beforeEach(() => {
