@@ -43,7 +43,7 @@ Quark-VOD 使用一套 `TransferService`，由各网盘适配器提供底层授�
 
 `GET /api/admin/drive-plugins` 重新发现目录并返回清单、revision 与 busy；`PUT /api/admin/drive-plugins/{id}` 以 revision CAS 提交 load/drain/unload/resume，外部 load 还携带候选 bundle/digest。这些接口使用统一 Bearer，WebUI 的发现与查看不提交写请求，冲突保留可审清单。
 
-API 与 Worker 共享 `DATA_DIR/drive-runtime/plugins.json`（schema 1、`0600`）和每盘 `flock` 租约，drain 后旧操作继续，新操作停止；busy 只反映正在执行的网盘调用，不统计播放器连接。load 创建新 generation，旧实例不能接管新 generation。插件根由 `VOD_DRIVE_PLUGIN_DIR` 或 `_FILE` 指定，默认 `BASE_DIR/drive-plugins`，两进程须看到相同文件和共享运行状态。
+API 与 Worker 共享 `DATA_DIR/drive-runtime/plugins.json`（schema 2、`0600`）和每盘 `flock` 租约，drain 后旧操作继续，新操作停止；busy 只反映正在执行的网盘调用，不统计播放器连接。load 创建新 generation，旧实例不能接管新 generation。插件根由 `VOD_DRIVE_PLUGIN_DIR` 或 `_FILE` 指定，默认 `BASE_DIR/drive-plugins`，两进程须看到相同文件和共享运行状态。
 
 `/media` 的新 HEAD/Range 与携带 `transfer_id/v` 的 VOD `/clean` 请求重核验驱动代次和 owner。没有任务关联的旧/独立 `/clean` 仍保留原主机白名单能力，已打开的主机字节流与外部 OpenList 直链不会被卸载撤回；不能把驱动卸载当作全盘媒体授权撤销。详见[播放边界](drive-plugins.md#播放请求与已有链接)。
 
@@ -105,3 +105,7 @@ WebUI「配置与集成」中的「其他网盘」分别编辑四个新增网盘
 协议说明分别见[阿里云盘](providers/alipan.md)、[115](providers/p115.md)、[天翼](providers/cloud189.md)、[百度](providers/baidu.md)。搜索只接收能够通过相应启用/能力门禁的候选；某节点自身仍可能仅提供夸克结果。真实账号授权、只读目录、单文件保存、未知结果恢复、精确删除、OpenList 映射和物理播放器播放须逐盘另行验收。源码与 fixture 完成不能写作生产已切换。
 
 驱动运行状态的恢复还须保留 `DATA_DIR/.drive-runtime-initialized` 私密初始化标记。已初始化后若 `drive-runtime/plugins.json` 或运行目录缺失，服务停止接单；不要删除标记来恢复默认状态。参见 `docs/drive-plugins.md`。
+
+运行锁身份保护使用独立的 drive-runtime schema 2（SQLite 仍为 3）。普通复制恢复或旧 schema 2 状态须在全部 API/Worker/旧写者停止后，先用 `quark-vod drives rebind-locks` 只读预检，再以冻结摘要、`--apply --writers-stopped` 显式重绑锁并轮换全部运行代次；保留驱动状态、账号和 owner。不得删标记或在线重建锁。完整步骤见[驱动离线恢复](drive-plugins.md#离线重建锁绑定)。
+
+配置冲突时可显式读取最新版本并保留本行草稿，对照服务器当前值后人工合并保存。各行草稿保留自身读取版本，其他行的读取或保存不会自动升级旧草稿的 CAS；保存、检测、重读在本页串行，插件变更不会中断正在提交的账号设置。

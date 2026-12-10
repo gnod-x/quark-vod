@@ -449,15 +449,22 @@ def capability(request: Request):
 
 
 def _probe_capability():
-    ol = legacy_srv.get_openlist()
-    write_ok, write_reason = (False, legacy_srv._ol_err or "未初始化")
-    if ol:
-        try:
-            write_ok, write_reason = ol.check_write_capable()
-        except Exception as e:
-            write_reason = str(e)
-    tr_probe = legacy_srv.get_transfer() or QuarkTransfer(None)
-    cookie_alive, cookie_status = tr_probe.check_cookie_alive()
+    from quark_vod.drive_plugins import operation
+    write_ok, write_reason = False, "夸克驱动未接单"
+    cookie_alive, cookie_status = False, "夸克驱动未接单"
+    try:
+        transfer = driver_for_row({"pan_type": "quark"})
+        with operation(transfer):
+            ol = legacy_srv.get_openlist()
+            write_reason = legacy_srv._ol_err or "未初始化"
+            if ol:
+                try:
+                    write_ok, write_reason = ol.check_write_capable()
+                except Exception as exc:
+                    write_reason = type(exc).__name__
+            cookie_alive, cookie_status = transfer.check_cookie_alive()
+    except (DriveError, DrivePluginError):
+        pass
     cur_cookie = config.get_quark_cookie()
     registry = search_plugins.get_registry().status()
     result = {
@@ -801,8 +808,7 @@ def admin_update_cookie(req: CookieUpdateReq):
         return JSONResponse(status_code=503, content={"error": "cookie_persistence_failed"})
     # 重置转存器缓存以应用新 Cookie
     legacy_srv._transfer = None
-    tr = QuarkTransfer(None)
-    alive, status_msg = tr.check_cookie_alive()
+    alive, status_msg = runtime_settings.check_quark_cookie()
     return {
         "ok": alive,
         "cookie_hint": config.redact_cookie(config.get_quark_cookie()),

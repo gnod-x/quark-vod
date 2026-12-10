@@ -62,7 +62,7 @@ Quark-VOD 是可独立部署的多网盘点播与影视管理服务：多源搜�
 
 四个新增网盘默认禁用，每盘当前支持一个账号。配置页及 `/api/admin/drives` 采用 revision/CAS，凭据只写不回显；也可用 `VOD_DRIVE_<ID>_<FIELD>` 与字符串字段对应的 `_FILE` 配置。阿里只从环境/外部文件提供的 refresh token 不会自动写回，需由运维更新来源。授权、字段、账号绑定和恢复限制见[多网盘文档](docs/multi-drive.md)。
 
-备份必须同时保留主库的 WAL-aware 快照、`DATA_DIR/drive-settings.json`、整个 `DATA_DIR/drive-owners/` 与 `DATA_DIR/drive-runtime/`、已登记插件的原安装包，以及原有配置、凭据来源和 STRM/NFO。新原生任务的 owner sidecar 持久绑定账号、根目录及挂载；丢失绑定或更换账号时旧任务停止自动读取/清理，不能删绑定解锁。数据库绝对路径参与绑定目录摘要，恢复时保留原路径关系。外部任务还绑定 adapter 实现摘要，新版本不能自动接管旧任务；可按插件文档重新加载原安装包恢复。
+备份必须同时保留主库的 WAL-aware 快照、`DATA_DIR/drive-settings.json`、整个 `DATA_DIR/drive-owners/` 与 `DATA_DIR/drive-runtime/`、`DATA_DIR/.drive-runtime-initialized`、已登记插件的原安装包，以及原有配置、凭据来源和 STRM/NFO。新原生任务的 owner sidecar 持久绑定账号、根目录及挂载；丢失绑定或更换账号时旧任务停止自动读取/清理，不能删绑定解锁。数据库绝对路径参与绑定目录摘要，恢复时保留原路径关系。外部任务还绑定 adapter 实现摘要，新版本不能自动接管旧任务；可按插件文档重新加载原安装包恢复。运行锁 schema 2 的复制恢复及旧 schema 1 迁移须在停止全部写者后使用[离线锁重绑命令](docs/drive-plugins.md#离线重建锁绑定)。
 
 ## 轻量部署与原生安装
 

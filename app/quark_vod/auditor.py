@@ -98,10 +98,18 @@ class VodAuditor:
         if not force and targets and all(row and row['check_status'] == 'no_source'
                 and db.now() - row['checked_at'] < 86400 for row in cached.values()):
             return False, False, '', 'cached scoped no_source'
+        def hint_available(row):
+            from .drives import DriveError, require_drive
+            try:
+                require_drive(row["best_share_url"], "inspect")
+            except DriveError:
+                return False
+            return True
+
         if not force and all(row and row['has_quark_source'] and row['best_share_url']
                 and str(row['check_status'] or '').lower() not in invalid_status
                 and db.now()-row['checked_at'] < 86400 and not db.is_dead_source(row['best_share_url'])
-                for row in cached.values()):
+                and hint_available(row) for row in cached.values()):
             return True, all(bool(row['is_4k']) for row in cached.values()), '', 'cached hints'
         search_title, aliases = strm_manager.library_search_identity(cat, title, season)
         try:
@@ -116,9 +124,8 @@ class VodAuditor:
         inspection_errors = []
         episode_contexts = {}
 
-        from .drive_plugins import protect_share
+        from .drive_plugins import operation
 
-        @protect_share
         def inspect_source(url, label):
             if url in attempted or db.is_dead_source(url):
                 return
@@ -126,50 +133,51 @@ class VodAuditor:
             try:
                 from .drives import driver_for_share
                 transfer = driver_for_share(url, self.ol, preferred=self.tr)
-                token, pwd_id, roots = transfer.resolve_share(url)
-                files = transfer.share_files(token, pwd_id, roots)
-                options = {}
-                if preference and preference.get('share_url') == url:
-                    options = {'preferred_dir': preference.get('dir_prefix', ''),
-                               'preferred_tier': preference.get('preferred_tier', '')}
-                for ep in targets:
-                    try:
-                        import inspect
-                        params = inspect.signature(transfer.select_share_video).parameters.values()
-                        supports = (any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
-                                    or {'preferred_dir', 'preferred_tier'} <=
-                                    set(inspect.signature(transfer.select_share_video).parameters))
-                    except (TypeError, ValueError):
-                        supports = False
-                    if ep not in episode_contexts:
-                        episode_contexts[ep] = strm_manager.episode_metadata(cat, title, season, ep) if ep else {}
-                    episode_options = dict(episode_contexts[ep], share_url=url,
-                        work_context=strm_manager.library_work_context(cat, title, season, ep))
-                    try:
-                        parameters = inspect.signature(transfer.select_share_video).parameters
-                        if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
-                            episode_options = {key: value for key, value in episode_options.items() if key in parameters}
-                    except (TypeError, ValueError):
-                        episode_options = {}
-                    from .transfer import _request_context
-                    _request_context.last_match_resolution = None
-                    video = transfer.select_share_video(files, search_title, season, ep, aliases=aliases,
-                                                       **(options if supports else {}), **episode_options)
-                    if not video:
+                with operation(transfer):
+                    token, pwd_id, roots = transfer.resolve_share(url)
+                    files = transfer.share_files(token, pwd_id, roots)
+                    options = {}
+                    if preference and preference.get('share_url') == url:
+                        options = {'preferred_dir': preference.get('dir_prefix', ''),
+                                   'preferred_tier': preference.get('preferred_tier', '')}
+                    for ep in targets:
+                        try:
+                            import inspect
+                            params = inspect.signature(transfer.select_share_video).parameters.values()
+                            supports = (any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+                                        or {'preferred_dir', 'preferred_tier'} <=
+                                        set(inspect.signature(transfer.select_share_video).parameters))
+                        except (TypeError, ValueError):
+                            supports = False
+                        if ep not in episode_contexts:
+                            episode_contexts[ep] = strm_manager.episode_metadata(cat, title, season, ep) if ep else {}
+                        episode_options = dict(episode_contexts[ep], share_url=url,
+                            work_context=strm_manager.library_work_context(cat, title, season, ep))
+                        try:
+                            parameters = inspect.signature(transfer.select_share_video).parameters
+                            if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+                                episode_options = {key: value for key, value in episode_options.items() if key in parameters}
+                        except (TypeError, ValueError):
+                            episode_options = {}
                         from .transfer import _request_context
-                        resolution = getattr(_request_context, 'last_match_resolution', None)
-                        if resolution is not None and resolution.state == 'needs_resolution':
-                            inspection_errors.append('source_identity_unresolved')
+                        _request_context.last_match_resolution = None
+                        video = transfer.select_share_video(files, search_title, season, ep, aliases=aliases,
+                                                           **(options if supports else {}), **episode_options)
+                        if not video:
+                            from .transfer import _request_context
+                            resolution = getattr(_request_context, 'last_match_resolution', None)
+                            if resolution is not None and resolution.state == 'needs_resolution':
+                                inspection_errors.append('source_identity_unresolved')
+                                continue
+                            row = cached[ep]
+                            if row and row['best_share_url'] == url:
+                                missing.add(ep)
                             continue
-                        row = cached[ep]
-                        if row and row['best_share_url'] == url:
-                            missing.add(ep)
-                        continue
-                    hint = video_quality_hint(video.get('share') or video['name'],
-                                              relative_path=video.get('path', ''), share_title=label)
-                    is4k = hint['level'] == '4k'
-                    if ep not in best or (is4k and not best[ep][0]):
-                        best[ep] = (is4k, url, label)
+                        hint = video_quality_hint(video.get('share') or video['name'],
+                                                  relative_path=video.get('path', ''), share_title=label)
+                        is4k = hint['level'] == '4k'
+                        if ep not in best or (is4k and not best[ep][0]):
+                            best[ep] = (is4k, url, label)
             except Exception:
                 # A timeout or incomplete traversal does not prove a dead source.
                 inspection_errors.append(True)

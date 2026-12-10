@@ -17,6 +17,8 @@ import threading
 from . import config, runtime_settings as private
 
 FILE = "plugins.json"
+SCHEMA = 2
+_CONTROL = "__control__"
 MARKER = ".drive-runtime-initialized"
 MAX_BYTES = 256 * 1024
 BUILTINS = {
@@ -40,7 +42,7 @@ def _path():
 
 
 def _empty():
-    return {"schema": 1, "revision": 0, "plugins": {}}
+    return {"schema": SCHEMA, "revision": 0, "plugins": {}, "gates": {}}
 
 
 def _initialized():
@@ -59,10 +61,16 @@ def _initialized():
 
 
 def _initialize(directory, doc):
-    # This marker lives outside drive-runtime: removing that tree must not
+    # Bind the stable control inode before persisting any per-drive identities.
+    control = _ensure_gate(directory, _CONTROL, doc)
+    os.close(control)
+    raw = json.dumps(doc, ensure_ascii=False).encode()
+    if len(raw) > MAX_BYTES:
+        raise DrivePluginError("驱动登记数量或大小超过上限")
+    if private._read_regular_bytes(directory, FILE, MAX_BYTES) != raw:
+        private._write_atomic(directory, FILE, raw)
+    # This marker lives outside drive-runtime: losing that tree must not
     # silently re-enable a previously detached drive or revive a stale token.
-    if private._read_regular_bytes(directory, FILE, MAX_BYTES) is private._MISSING:
-        private._write_atomic(directory, FILE, json.dumps(doc).encode())
     if not _initialized():
         parent = private._open_dir_readonly(config.DATA_DIR)
         if parent is None:
@@ -81,11 +89,22 @@ def _load(directory):
         return _empty()
     _initialized()
     doc = private.parse_json_bytes(raw, max_bytes=MAX_BYTES)
-    if (type(doc) is not dict or set(doc) != {"schema", "revision", "plugins"}
-            or type(doc["schema"]) is not int or doc["schema"] != 1
+    if (type(doc) is not dict or set(doc) != {"schema", "revision", "plugins", "gates"}
+            or type(doc["schema"]) is not int or doc["schema"] != SCHEMA
             or not private._revision_valid(doc["revision"]) or type(doc["plugins"]) is not dict
-            or len(doc["plugins"]) > 69):
+            or len(doc["plugins"]) > 69 or type(doc["gates"]) is not dict
+            or len(doc["gates"]) > 69 + len(BUILTINS) + 1
+            or _CONTROL not in doc["gates"]
+            or not set(doc["plugins"]) <= doc["gates"].keys()):
         raise DrivePluginError(status=503)
+    for ident, identity in doc["gates"].items():
+        if (ident != _CONTROL and ident not in BUILTINS and ident not in doc["plugins"]
+                or type(identity) is not list or len(identity) != 2
+                or any(type(part) is not int or part < 0 for part in identity)
+                or identity[1] == 0):
+            raise DrivePluginError(status=503)
+    control = _gate(directory, _CONTROL, doc)
+    os.close(control)
     for ident, item in doc["plugins"].items():
         if (not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", ident) or type(item) is not dict
                 or item.get("state") not in ("active", "draining", "unloaded")
@@ -151,15 +170,77 @@ def _held():
     return _local.held
 
 
-def _gate(directory, ident):
-    fd = os.open(ident + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
-                 0o600, dir_fd=directory)
+def _lock_name(ident):
+    return private._LOCK_FILE if ident == _CONTROL else ident + ".lock"
+
+
+def _lock_identity(info):
+    return [info.st_dev, info.st_ino]
+
+
+def _gate(directory, ident, doc):
+    """Open a known stable inode; an absent identity is an unused drive."""
+    expected = doc["gates"].get(ident)
+    name = _lock_name(ident)
+    descriptor = None
     try:
-        private._private_file(fd)
-    except BaseException:
-        os.close(fd)
-        raise
-    return fd
+        if expected is None:
+            try:
+                os.stat(name, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                return None
+            raise DrivePluginError("未登记的驱动锁已存在，停止接单", 503)
+        descriptor = os.open(
+            name, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+            dir_fd=directory)
+        private._private_file(descriptor)
+        opened = os.fstat(descriptor)
+        named = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        if (_lock_identity(opened) != expected
+                or _lock_identity(named) != expected):
+            raise DrivePluginError("驱动锁身份已变化，停止接单", 503)
+        result, descriptor = descriptor, None
+        return result
+    except (OSError, private.RuntimeSettingsError):
+        raise DrivePluginError("驱动锁无法安全读取，停止接单", 503) from None
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def _ensure_gate(directory, ident, doc):
+    """Initialize once while holding the control lock, then never recreate."""
+    if ident in doc["gates"]:
+        return _gate(directory, ident, doc)
+    # Check the final shape before creating a new inode, including a first
+    # control identity. Failure must not leave an orphan from an oversized load.
+    prospective = {**doc, "gates": dict(doc["gates"])}
+    for key in (ident, _CONTROL):
+        prospective["gates"].setdefault(key, [2**128 - 1, 2**128 - 1])
+    if len(json.dumps(prospective, ensure_ascii=False).encode()) > MAX_BYTES:
+        raise DrivePluginError("驱动登记数量或大小超过上限")
+    descriptor = None
+    try:
+        flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+        # private._locked already owns this control inode. All other gates
+        # must be newly created; orphan files are never silently adopted.
+        if ident != _CONTROL:
+            flags |= os.O_CREAT | os.O_EXCL
+        descriptor = os.open(_lock_name(ident), flags, 0o600, dir_fd=directory)
+        private._private_file(descriptor)
+        opened = os.fstat(descriptor)
+        named = os.stat(_lock_name(ident), dir_fd=directory, follow_symlinks=False)
+        identity = _lock_identity(opened)
+        if _lock_identity(named) != identity:
+            raise DrivePluginError("驱动锁身份已变化，停止接单", 503)
+        doc["gates"][ident] = identity
+        result, descriptor = descriptor, None
+        return result
+    except (OSError, private.RuntimeSettingsError):
+        raise DrivePluginError("驱动锁无法安全初始化，停止接单", 503) from None
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
 
 
 @contextmanager
@@ -183,9 +264,9 @@ def lease(handle):
             entry = _entry(doc, ident)
             if entry["state"] != "active" or entry["generation"] != generation:
                 raise DrivePluginError("驱动已停止接单或版本已变化", 409)
-            _initialize(directory, doc)
-            fd = _gate(directory, ident)
+            fd = _ensure_gate(directory, ident, doc)
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            _initialize(directory, doc)
         held[key] = generation
         yield
     except private.RuntimeSettingsError:
@@ -277,8 +358,10 @@ def configured_providers():
     } for ident, manifest in manifests().items()}
 
 
-def _busy(directory, ident):
-    fd = _gate(directory, ident)
+def _busy(directory, ident, doc):
+    fd = _gate(directory, ident, doc)
+    if fd is None:
+        return False
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -297,19 +380,14 @@ def public_view():
     # Read-only status does not create a data directory or operation lock.
     directory = private._open_dir_readonly(_path())
     try:
-        for ident in (*BUILTINS, *manifests()):
+        for ident in (*BUILTINS, *(key for key in doc["plugins"] if key not in BUILTINS)):
             item = _entry(doc, ident)
             manifest = item.get("manifest", {})
             busy = False
             if directory is not None:
-                try:
-                    fd = os.open(ident + ".lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
-                                 dir_fd=directory)
-                except FileNotFoundError:
-                    fd = None
+                fd = _gate(directory, ident, doc)
                 if fd is not None:
                     try:
-                        private._private_file(fd)
                         try:
                             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         except BlockingIOError:
@@ -370,8 +448,7 @@ def update(ident, payload):
             if action == "load":
                 if old and old["state"] != "unloaded":
                     raise DrivePluginError("请先停止接单并卸载当前版本", 409)
-                _initialize(directory, doc)
-                if _busy(directory, ident):
+                if _busy(directory, ident, doc):
                     raise DrivePluginError("仍有网盘操作执行中", 409)
                 item = {"state": "active", "generation": secrets.token_hex(16)}
                 if ident not in BUILTINS:
@@ -399,7 +476,7 @@ def update(ident, payload):
                         raise DrivePluginError("驱动已经卸载", 409)
                     item["state"] = "draining"
                 elif action == "unload":
-                    if old["state"] == "active" or _busy(directory, ident):
+                    if old["state"] == "active" or _busy(directory, ident, doc):
                         raise DrivePluginError("请先停止接单并等待操作完成", 409)
                     item["state"] = "unloaded"
                 elif action == "resume":
@@ -412,7 +489,8 @@ def update(ident, payload):
             if (not private._revision_valid(doc["revision"]) or len(raw) > MAX_BYTES
                     or len(doc["plugins"]) > 69):
                 raise DrivePluginError("驱动登记数量或大小超过上限")
-            private._write_atomic(directory, FILE, raw)
+            gate = _ensure_gate(directory, ident, doc)
+            os.close(gate)
             _initialize(directory, doc)
         if action == "unload" and ident not in BUILTINS:
             from .drive_plugin_bundle import forget

@@ -356,8 +356,12 @@ class AlipanDrive(MountedDrive):
         return session, ref.share_id, self.list_share_children(session, ref.share_id, "root")
 
     def inventory_scope(self, share_id):
-        return ((self.drive_id, getattr(self._local, "share_scope", None) or str(share_id)),
-                self.account_scope().encode())
+        from .drive_plugins import fingerprint
+        scope = getattr(self._local, "share_scope", None) or str(share_id)
+        epoch = fingerprint(self.drive_id)
+        # Preserve the original namespace until the built-in is managed.
+        key = (self.drive_id, scope, epoch) if epoch else (self.drive_id, scope)
+        return key, self.account_scope().encode()
 
     @staticmethod
     def _entry(raw):

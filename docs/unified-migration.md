@@ -52,7 +52,7 @@ owner 路径为 `drive-owners/<指纹>/<transfer-id>.json`，指纹由 `sha256(o
 
 ### 插件安装包与运行登记
 
-本机网盘安装包仅含可信的 `manifest.json` 与 `adapter.py`，由管理员放文件；扫描不执行、加载需显式授权，不提供 Web 上传或远程安装。详见[驱动插件迁移与恢复](drive-plugins.md)。API 与 Worker 使用同一安装版本、插件目录、`drive-runtime/plugins.json`（schema 1、`0600`）和每盘 flock；这不新增主库 migration。
+本机网盘安装包仅含可信的 `manifest.json` 与 `adapter.py`，由管理员放文件；扫描不执行、加载需显式授权，不提供 Web 上传或远程安装。详见[驱动插件迁移与恢复](drive-plugins.md)。API 与 Worker 使用同一安装版本、插件目录、`drive-runtime/plugins.json`（schema 2、`0600`）和每盘 flock；这不新增主库 migration。
 
 内建五盘与外部驱动的接单状态为 active/draining/unloaded，账号 enabled 独立控制。切换插件版本先 drain、等待在途网盘调用结束，再 unload/load；busy 不统计播放器连接。每次 load 的 generation 作废旧实例，drain 后可 resume，不能强杀操作或删除运行状态“解锁”。
 
@@ -90,3 +90,5 @@ SQLite schema 仍为 3，不进行因前端重构而追加的迁移。保留私�
 发行前分别完成源码、前端确定性、wheel/sdist 仓库外非 editable 安装、真实 API/独立 worker、受限容器和代理核验。One 合成预览不是生产切换；真实云保存、通知接收、自然计划执行和用户设备播放仍分别验收。完成状态见[验收](web-ui-acceptance.md)，功能保护见[能力覆盖](workbench-coverage.md)与[偏好](workbench-preferences.md)。
 
 驱动运行状态的恢复还须保留 `DATA_DIR/.drive-runtime-initialized` 私密初始化标记。已初始化后若 `drive-runtime/plugins.json` 或运行目录缺失，服务停止接单；不要删除标记来恢复默认状态。参见 `docs/drive-plugins.md`。
+
+运行锁身份保护使用独立的 drive-runtime schema 2（SQLite 仍为 3）。普通复制恢复或旧 schema 2 状态须在全部 API/Worker/旧写者停止后，先用 `quark-vod drives rebind-locks` 只读预检，再以冻结摘要、`--apply --writers-stopped` 显式重绑锁并轮换全部运行代次；保留驱动状态、账号和 owner。不得删标记或在线重建锁。完整步骤见[驱动离线恢复](drive-plugins.md#离线重建锁绑定)。

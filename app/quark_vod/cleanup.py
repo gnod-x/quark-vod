@@ -63,10 +63,12 @@ def resolve_quotas(max_bytes=None, target_bytes=None):
 
     账号容量查询失败时退化为旧常量，保证行为不劣化。
     """
-    from .transfer import QuarkTransfer
     try:
-        d = QuarkTransfer(None)._request(
-            "https://drive.quark.cn/1/clouddrive/member?pr=ucpro&fr=pc", method="GET").get("data", {})
+        from .drive_plugins import operation
+        service = driver_for_row({"pan_type": "quark"}, capability="inspect")
+        with operation(service):
+            d = service._request(
+                "https://drive.quark.cn/1/clouddrive/member?pr=ucpro&fr=pc", method="GET").get("data", {})
         total = int(d.get("total_capacity") or 0)
         used = int(d.get("use_capacity") or 0)
     except Exception as e:
@@ -565,6 +567,15 @@ def run_cleanup(dry_run=False, verbose=True):
             affected = [item for item in all_transfers
                         if item["status"] == "done" and _drive_id(item) == service.drive_id
                         and within(item["remote_path"])]
+            # A service cached for one row cannot authorize another row's
+            # immutable account binding, even when both claim the same leaf.
+            from .drive_owners import require as require_owner
+            try:
+                for item in affected:
+                    require_owner(item, service)
+            except Exception:
+                skip += 1
+                continue
             future = db._conn().execute(
                 "SELECT q.remote_path AS queued_path,t.* FROM cleanup_queue q "
                 "LEFT JOIN transfers t ON t.id=q.transfer_id "

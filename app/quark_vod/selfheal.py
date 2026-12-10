@@ -184,18 +184,21 @@ def _restore_missing_batch(tr, groups, *, rows_by_remote=None):
             current_groups, blocked = _drive_path_index(current_rows, current_services)
         else:
             current_groups, blocked = {}, set()
-        exists = _remote_exists_batch(tr, list(groups))
-        for remote, paths in groups.items():
-            if rows_by_remote and ((drive_id, remote) in blocked
-                    or (drive_id, remote) not in current_groups):
-                failed += max(1, len(paths))
-                continue
-            if rows_by_remote:
+        eligible = set(groups)
+        if rows_by_remote:
+            for remote in groups:
                 planned_ids = {row["id"] for row in rows_by_remote.get(remote, [])}
                 current_ids = {row["id"] for row in current_groups.get((drive_id, remote), [])}
-                if planned_ids != current_ids:
-                    failed += max(1, len(paths))
-                    continue
+                if ((drive_id, remote) in blocked or not current_ids
+                        or planned_ids != current_ids):
+                    eligible.discard(remote)
+        # Reconcile only after every persisted owner has been checked. Invalid
+        # ownership is not permission to enumerate the current account's cloud.
+        exists = _remote_exists_batch(tr, list(eligible)) if eligible else {}
+        for remote, paths in groups.items():
+            if remote not in eligible:
+                failed += max(1, len(paths))
+                continue
             if exists.get(remote, True):
                 continue
             local_failed = 0
@@ -245,24 +248,41 @@ def _row_path(service, row):
     identity = _service_identity(service)
     if not remote or identity is None:
         return ""
+    from .drive_common import MountedDrive
+    from .drive_owners import require as require_owner
+    if isinstance(getattr(service, "drive", None), MountedDrive):
+        try:
+            require_owner(row, service)
+        except Exception:
+            return ""
     normalized = identity[1].write(remote)
     return normalized if identity[1].contains(normalized) else ""
+
+
+def _unverified_aliases(row, service):
+    """Unknown bindings retain all path claims; they cannot authorize a repair."""
+    raw = str(row["remote_path"] or "").rstrip("/")
+    aliases = {raw} if raw else set()
+    if service is not None and raw:
+        aliases.update((service.paths.write(raw).rstrip("/"),
+                        service.paths.play(raw).rstrip("/")))
+    return aliases
 
 
 def _drive_path_index(rows, services):
     """Return path ownership; duplicate paths across drives are ambiguous."""
     owners = {}
     grouped_rows = {}
+    unverified = set()
     for row in rows:
         drive_id = _row_drive(row)
         service = services.get(drive_id)
         if service is None:
-            raw = str(row["remote_path"] or "").rstrip("/")
-            if raw:
-                owners.setdefault(raw, set()).add(drive_id)
+            unverified.update(_unverified_aliases(row, None))
             continue
         remote = _row_path(service, row)
         if not remote:
+            unverified.update(_unverified_aliases(row, service))
             continue
         key = (drive_id, remote)
         grouped_rows.setdefault(key, []).append(row)
@@ -276,7 +296,7 @@ def _drive_path_index(rows, services):
     for (drive_id, remote), grouped in grouped_rows.items():
         aliases = {str(row["remote_path"]).rstrip("/") for row in grouped}
         aliases.update((remote, services[drive_id].paths.play(remote).rstrip("/")))
-        if aliases & ambiguous:
+        if aliases & (ambiguous | unverified):
             blocked.add((drive_id, remote))
     return grouped_rows, blocked
 
@@ -284,9 +304,15 @@ def _drive_path_index(rows, services):
 def _unique_row_scope(remote, rows, services):
     """Find the single persisted drive owner for a URL/path or reject ambiguity."""
     raw = str(remote or "").rstrip("/")
-    unknown = {str(row["remote_path"] or "").rstrip("/")
-               for row in rows if _row_drive(row) not in services}
-    if raw in unknown:
+    unknown = set()
+    for row in rows:
+        service = services.get(_row_drive(row))
+        if service is None or not _row_path(service, row):
+            unknown.update(_unverified_aliases(row, service))
+    candidate_aliases = {raw}
+    for service in services.values():
+        candidate_aliases.add(_service_write(service, raw).rstrip("/"))
+    if candidate_aliases & unknown:
         return None
     matches = []
     for row in rows:

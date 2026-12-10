@@ -129,13 +129,25 @@ def main():
                 page.locator("#confirmDialogCancel").click()
                 page.locator("#drive-baiduTrigger").click()
                 expect(owner).to_have_value("synthetic-draft")
+                expect(dialog.get_by_role("button", name="保存百度网盘配置", exact=True)).to_be_disabled()
+                state["revision"] = 3
+                state["drives"][-1]["values"]["root_id"] = "/服务器新点播"
+                dialog.get_by_role("button", name="读取最新配置并保留草稿", exact=True).click()
+                expect(page.locator("#drive-baidu-message")).to_contain_text("已读取最新版本 3")
+                expect(owner).to_have_value("synthetic-draft")
+                expect(page.locator("#drive-baidu-root_id")).to_have_value("/点播")
+                expect(dialog).to_contain_text("/服务器新点播")
+                page.locator("#drive-baidu-root_id").fill("/人工合并点播")
                 secret.fill("synthetic-retry-cookie")
                 dialog.get_by_role("button", name="保存百度网盘配置", exact=True).click()
+                assert writes[-1]["revision"] == 3
+                assert writes[-1]["values"]["root_id"] == "/人工合并点播"
                 expect(secret).to_have_value("")
-                state["revision"] = 3
+                state["revision"] = 4
                 baidu = state["drives"][-1]
                 baidu["enabled"] = True
                 baidu["values"]["account_id"] = "synthetic-draft"
+                baidu["values"]["root_id"] = "/人工合并点播"
                 pending.pop().fulfill(json=deepcopy(state))
                 expect(page.locator("#drive-baidu-message")).to_contain_text("配置已保存")
                 dialog.get_by_role("button", name="只读检测", exact=True).click()
@@ -145,7 +157,7 @@ def main():
                 assert not context.cookies()
                 geometry(page, dialog, width)
                 matrix.append({"width": width, "theme": theme,
-                               "scenario": "secret-clear-conflict-draft-reload-cancel-save-readonly"})
+                               "scenario": "secret-clear-conflict-draft-reload-cancel-explicit-rebase-save-readonly"})
                 context.close()
         browser.close()
     assert not errors, errors

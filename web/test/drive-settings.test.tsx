@@ -5,6 +5,9 @@ import { DriveSettingsSection } from '../src/pages/settings/DriveSettingsSection
 const { request, confirm } = vi.hoisted(() => ({ request: vi.fn(), confirm: vi.fn() }));
 vi.mock('../src/core/http', () => ({ api: request }));
 vi.mock('../src/state/dialog', () => ({ confirmDialog: confirm, cancelDialogs: vi.fn() }));
+vi.mock('../src/pages/settings/DrivePluginSection', () => ({
+  DrivePluginSection: ({ onChanged }: { onChanged: () => void }) => <button onClick={onChanged}>合成驱动已变更</button>,
+}));
 const fixture = (revision = 2) => ({
   revision,
   drives: [{
@@ -76,4 +79,145 @@ describe('独立网盘配置', () => {
     expect(owner.value).toBe('draft-fixture-owner');
     expect(request.mock.calls.filter(([path, options]) => path === '/api/admin/drives' && !options?.method)).toHaveLength(1);
   });
+
+  it('冲突后显式读取新版本保留草稿，人工合并后用新 revision 保存', async () => {
+    let reads = 0;
+    let writes = 0;
+    const remote = fixture(5);
+    remote.drives[0].values.account_id = 'server-owner';
+    remote.drives[0].values.root_id = '/服务器目录';
+    request.mockImplementation(async (_path: string, options?: RequestInit) => {
+      if (options?.method === 'PUT') {
+        writes++;
+        if (writes === 1) throw Object.assign(new Error('版本冲突'), { status: 409 });
+        const next = fixture(6);
+        next.drives[0].values = JSON.parse(String(options.body)).values;
+        return next;
+      }
+      return ++reads === 1 ? fixture() : remote;
+    });
+    render(<DriveSettingsSection />);
+    fireEvent.click(await screen.findByText('百度网盘'));
+    const owner = document.querySelector<HTMLInputElement>('#drive-baidu-account_id')!;
+    fireEvent.input(owner, { target: { value: 'my-draft-owner' } });
+    fireEvent.submit(document.querySelector('#drive-baidu-form')!);
+    const latest = await screen.findByText('读取最新配置并保留草稿');
+    expect(screen.getByText('保存百度网盘配置').hasAttribute('disabled')).toBe(true);
+    fireEvent.click(latest);
+    await screen.findByText(/已读取最新版本 5/);
+    expect(owner.value).toBe('my-draft-owner');
+    expect(screen.getByText('服务器当前值：server-owner')).toBeTruthy();
+    expect(screen.getByText('服务器当前值：/服务器目录')).toBeTruthy();
+    expect(writes).toBe(1);
+    fireEvent.input(owner, { target: { value: 'manually-merged-owner' } });
+    fireEvent.submit(document.querySelector('#drive-baidu-form')!);
+    await screen.findByText('配置已保存。可执行只读检测；本次保存没有转存或删除文件。');
+    const bodies = request.mock.calls.filter(([, options]) => options?.method === 'PUT')
+      .map(([, options]) => JSON.parse(String(options.body)));
+    expect(bodies.map(body => body.revision)).toEqual([2, 5]);
+    expect(bodies[1].values.account_id).toBe('manually-merged-owner');
+  });
+
+  it('保存和父级驱动刷新共用同步门禁，不中止在途保存或重复提交', async () => {
+    let release!: (value: unknown) => void;
+    request.mockImplementation(async (_path: string, options?: RequestInit) => {
+      if (options?.method === 'PUT') return new Promise(resolve => { release = resolve; });
+      return fixture();
+    });
+    render(<DriveSettingsSection />);
+    fireEvent.click(await screen.findByText('百度网盘'));
+    const owner = document.querySelector<HTMLInputElement>('#drive-baidu-account_id')!;
+    fireEvent.input(owner, { target: { value: 'pending-owner' } });
+    const form = document.querySelector('#drive-baidu-form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    fireEvent.click(screen.getByText('合成驱动已变更'));
+    await screen.findByText('网盘配置操作仍在进行，请等待结果后重新读取。');
+    expect(request.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(1);
+    expect(request.mock.calls.filter(([path, options]) => path === '/api/admin/drives' && !options?.method)).toHaveLength(1);
+    expect(document.querySelector('#drive-baidu-account_id')).toBe(owner);
+    const next = fixture(3);
+    next.drives[0].values.account_id = 'pending-owner';
+    release(next);
+    await screen.findByText('配置已保存。可执行只读检测；本次保存没有转存或删除文件。');
+    expect(owner.value).toBe('pending-owner');
+  });
+
+  it('等待重读确认时再次点击只显示一个确认框，取消保留草稿', async () => {
+    let decide!: (value: boolean) => void;
+    request.mockResolvedValue(fixture());
+    confirm.mockImplementation(() => new Promise(resolve => { decide = resolve; }));
+    render(<DriveSettingsSection />);
+    fireEvent.click(await screen.findByText('百度网盘'));
+    const owner = document.querySelector<HTMLInputElement>('#drive-baidu-account_id')!;
+    fireEvent.input(owner, { target: { value: 'kept-owner' } });
+    await screen.findByText('有未保存的修改');
+    const reload = screen.getByText('重新读取网盘配置');
+    fireEvent.click(reload);
+    fireEvent.click(reload);
+    expect(confirm).toHaveBeenCalledOnce();
+    decide(false);
+    await waitFor(() => expect(reload.hasAttribute('disabled')).toBe(false));
+    expect(owner.value).toBe('kept-owner');
+    expect(request.mock.calls.filter(([path, options]) => path === '/api/admin/drives' && !options?.method)).toHaveLength(1);
+  });
+
+
+  it('另一行重读不升级旧草稿的 revision，先冲突再显式核对远程变更', async () => {
+    const makeRows = (revision: number, root = '/original-root') => {
+      const doc = fixture(revision);
+      const other = structuredClone(doc.drives[0]);
+      other.id = 'cloud189';
+      other.name = '天翼网盘';
+      other.values = { account_id: 'original-owner', root_id: root };
+      doc.drives.push(other);
+      return doc;
+    };
+    const initial = makeRows(2);
+    const remote = makeRows(3, '/remote-changed-root');
+    let reads = 0;
+    const sent: Array<{ path: string; body: { revision: number; values: Record<string, string> } }> = [];
+    request.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (options?.method === 'PUT') {
+        const body = JSON.parse(String(options.body));
+        sent.push({ path, body });
+        if (path.endsWith('/baidu') || body.revision !== 3) {
+          throw Object.assign(new Error('版本冲突'), { status: 409 });
+        }
+        const saved = makeRows(4, body.values.root_id);
+        saved.drives[1].values = body.values;
+        return saved;
+      }
+      return ++reads === 1 ? initial : remote;
+    });
+    render(<DriveSettingsSection />);
+    fireEvent.click(await screen.findByText('天翼网盘'));
+    const owner = document.querySelector<HTMLInputElement>('#drive-cloud189-account_id')!;
+    fireEvent.input(owner, { target: { value: 'local-owner-draft' } });
+    fireEvent.click(document.querySelector('#drive-cloud189Close')!);
+    fireEvent.click(document.querySelector('#drive-baiduTrigger')!);
+    fireEvent.input(document.querySelector('#drive-baidu-account_id')!, { target: { value: 'local-baidu' } });
+    fireEvent.submit(document.querySelector('#drive-baidu-form')!);
+    fireEvent.click(await screen.findByText('读取最新配置并保留草稿'));
+    await screen.findByText(/已读取最新版本 3/);
+    fireEvent.click(document.querySelector('#drive-baiduClose')!);
+    fireEvent.click(document.querySelector('#drive-cloud189Trigger')!);
+    expect(owner.value).toBe('local-owner-draft');
+    const root = document.querySelector<HTMLInputElement>('#drive-cloud189-root_id')!;
+    expect(root.value).toBe('/original-root');
+    fireEvent.submit(document.querySelector('#drive-cloud189-form')!);
+    fireEvent.click(await screen.findByText('读取最新配置并保留草稿'));
+    await waitFor(() => expect(document.querySelector('#drive-cloud189-message')?.textContent).toContain('已读取最新版本 3'));
+    expect(owner.value).toBe('local-owner-draft');
+    expect(screen.getByText('服务器当前值：/remote-changed-root')).toBeTruthy();
+    expect(sent.map(item => item.body.revision)).toEqual([2, 2]);
+    fireEvent.input(root, { target: { value: '/remote-changed-root' } });
+    fireEvent.submit(document.querySelector('#drive-cloud189-form')!);
+    await screen.findByText('配置已保存。可执行只读检测；本次保存没有转存或删除文件。');
+    expect(sent.map(item => item.body.revision)).toEqual([2, 2, 3]);
+    expect(sent[2].body.values).toEqual({
+      account_id: 'local-owner-draft', root_id: '/remote-changed-root',
+    });
+  });
+
 });

@@ -119,13 +119,13 @@ drive-plugins/
 
 ## 跨进程租约、版本与旧任务
 
-首次接单或状态变更同时保存私密初始化标记 `DATA_DIR/.drive-runtime-initialized`；已初始化后若状态文件或运行目录缺失，停止接单并返回 503，不回到默认 active。运行登记保存在 `DATA_DIR/drive-runtime/plugins.json`，文件 schema 为 1，使用 `0600`、防符号链接读写、稳定控制锁及原子替换。API、Worker 和后台恢复通过同一共享状态与每盘 `flock` 门禁协调，不能各保留独立运行状态副本。
+首次接单或状态变更同时保存私密初始化标记 `DATA_DIR/.drive-runtime-initialized`。运行登记位于 `DATA_DIR/drive-runtime/plugins.json`，运行文件 schema 为 2，与 SQLite schema 3 独立。文件使用 0600、原子替换及稳定控制锁；`gates` 记录控制锁与每盘操作锁的设备号和 inode。已初始化后状态文件或目录缺失、已登记锁丢失或被替换，都停止接单并返回 503；不会创建另一个锁来把仍持有旧文件描述符的操作误判为空闲。首次只读发现不会创建运行目录或标记。
 
-接单检查与 drain 在同一控制锁下串行；被接受的操作持有共享租约直至当前调用结束。卸载要求不再 active 且没有在途租约。每次 load 生成新的不可变 generation，旧服务实例即使仍有 Python 引用，也不能获得新 generation 的调用资格。卸载释放本进程的导入缓存，不承诺强制销毁其他进程中仍存活的对象引用。
+API、Worker 和后台恢复共享同一运行状态及每盘 flock。接单检查与停止接单在同一控制锁内串行，接受后的完整业务操作持有共享租约。卸载要求驱动已停止接单且所有在途租约结束；每次 load 生成新的 generation，旧实例和提前取得的方法不能绕过门禁。卸载释放本进程的导入缓存，其他进程中的旧引用仍由持久代次阻断。
 
-外部驱动的持久 owner 除账号、原生根和挂载映射外，还绑定 adapter 实现摘要。generation 用于运行时接单，不写入任务 owner；同一安装包摘要重新加载可在账号与路径仍匹配时恢复原任务。新摘要不能自动接管旧任务，即使驱动 ID 与版本号相同。
+外部驱动 owner 绑定账号、原生盘、根目录、挂载映射和 adapter 实现摘要；generation 仅用于运行时接单，不写入 owner。同摘要重新加载可在绑定仍一致时接续原任务，新摘要不能自动接管旧记录。升级前保留原驱动包，需要恢复旧任务时先停单、排空、卸载，再加载原摘要。不能修改或删除 owner 来解锁；跨盘换源和同盘多账号池仍不支持。
 
-升级前保留旧安装包。确需恢复旧任务时，先停止新版本接单并等待空闲、卸载，再从原安装包及原摘要加载，并恢复一致账号和路径配置。当前没有自动 owner 升级或任意新旧摘要接管功能；不能改 owner、删除绑定或重新创建空状态来“解锁”。跨盘换源和同盘多账号池仍不支持。
+主程序启动不读取网盘运行状态来注册内建驱动，因此坏状态仍允许启动管理 API 并返回受鉴权保护的 503 诊断；驱动执行继续停止，不回退默认账号。
 
 ## 备份、回滚与验证
 
@@ -135,6 +135,27 @@ drive-plugins/
 - 完整 `drive-owners/`、`drive-runtime/` 树及 `.drive-runtime-initialized` 标记，保持属主和权限；不要删除运行状态使已停用驱动恢复默认接单。
 - 已登记的各版本 `manifest.json` 和 `adapter.py`，插件目录、实际状态库绝对路径、账号与挂载对应清单。安装包是独有源码，必须归正式维护位置后才能清理临时副本。
 
-恢复或回滚前核对运行状态、安装包摘要及 owner。主库 schema 同为 3 仍不证明旧程序能识别外部驱动；只能使用支持这些记录或明确拒绝未知盘的版本。状态库绝对路径改变时，还需按[多盘恢复边界](multi-drive.md#分发隔离与-owner-sidecar)显式迁移核验，不能只恢复 SQLite。
+恢复或回滚前核对完整状态、安装包摘要和 owner。运行目录普通复制、tar 解包或跨卷恢复会改变锁的设备号/inode，不能直接作为可接单状态启动。旧 schema 1 也不在线猜测迁移；两种情况通过下述离线命令处理。SQLite schema 同为 3 不代表旧程序理解外部驱动；状态库绝对路径改变还需按[多盘恢复边界](multi-drive.md#分发隔离与-owner-sidecar)核验 owner 存放位置，不能只恢复 SQLite。
 
-加载器专项见 `tests/test_drive_plugin_bundle.py`；生命周期、跨进程排空、旧实例与账号绑定、管理 API 鉴权及 CAS 见 `tests/test_drive_hotplug.py`。播放发布、缓存和 Range 门禁见 `tests/test_drive_hotplug_playback.py`，后台查包与只读抽样见 `tests/test_drive_hotplug_automation.py`、`tests/test_drive_hotplug_canary.py`。前端与真实浏览器交互分别见 `web/test/drive-plugins.test.tsx`、`tests/verify_drive_plugins_ui.py`。测试使用临时目录、合成代码与凭据，整批验收需分别记录实际执行结果。真实账号的只读目录、单文件保存、未知结果恢复、精确删除、OpenList 字节读取和设备播放须逐驱动另行验收。
+### 离线重建锁绑定
+
+先停止全部 API、Worker、cron 和其他旧写者，再复制完整恢复集。只有管理员实际停止这些进程后才可使用 `--writers-stopped`；检查 flock 不能证明持有已删除 inode 的旧进程已经退出。
+
+默认预检不创建目录、标记或锁，也不修改状态：
+
+```sh
+quark-vod drives --data-dir /path/to/base rebind-locks
+```
+
+核对输出的 `source_sha256`、源 schema/revision、目标 schema、缺锁数和将更换的代次数，然后使用刚读取的摘要显式应用：
+
+```sh
+quark-vod drives --data-dir /path/to/base rebind-locks \
+  --apply --writers-stopped --expected-sha256 <source_sha256>
+```
+
+`--data-dir` 与服务 CLI 相同，指定 BASE_DIR；通过 `--env` 或环境覆盖 DATA_DIR 时须与服务启动配置一致。应用前再次核对源摘要、目录身份、现存锁是否空闲和普通私密文件权限；缺锁仅在显式应用时创建。坏 JSON、缺状态、缺失或损坏标记以及异常锁均拒绝修复，须恢复完整备份后再预检。
+
+命令将 schema 1/2 转为当前 schema 2，重新绑定控制锁和各盘锁，提高 revision，并为所有已登记驱动和原隐式内建驱动发新 generation。active/draining/unloaded、manifest、实现摘要、账号设置与 owner 均保留；不会加载代码、转存、删除或将卸载驱动自动启用。完成后再启动同版本 API/Worker，重新读取状态和配置。修复中的源 CAS 冲突必须重新预检，不自动重提。
+
+加载器专项见 `tests/test_drive_plugin_bundle.py`；生命周期、跨进程排空、旧实例与账号绑定、管理 API 鉴权及 CAS 见 `tests/test_drive_hotplug.py`。播放发布、缓存和 Range 门禁见 `tests/test_drive_hotplug_playback.py`；本轮状态/入口/跨会话缓存回归见 `tests/test_drive_review_state.py`、`tests/test_drive_review_entries.py`、`tests/test_drive_review_cache.py`，离线恢复见 `tests/test_drive_runtime_maintenance.py`。后台查包与只读抽样见 `tests/test_drive_hotplug_automation.py`、`tests/test_drive_hotplug_canary.py`。前端与真实浏览器交互分别见 `web/test/drive-plugins.test.tsx`、`tests/verify_drive_plugins_ui.py`。测试使用临时目录、合成代码与凭据，整批验收需分别记录实际执行结果。真实账号的只读目录、单文件保存、未知结果恢复、精确删除、OpenList 字节读取和设备播放须逐驱动另行验收。

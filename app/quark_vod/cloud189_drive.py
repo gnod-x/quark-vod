@@ -148,11 +148,38 @@ class Cloud189Drive(MountedDrive):
         token["parents"].update({item["fid"]: str(parent) for item in items})
         return items
 
+    def _restore_selected_context(self, token, share_id, selected):
+        """Rebuild source locators after a shared inventory cache hit.
+
+        Cached metadata never authorizes a save. Descend again from the current
+        share root by exact directory names; every ID comes from this session's
+        fresh listings and the final file still passes the normal recheck.
+        """
+        relative = selected.get("relative_path")
+        if not isinstance(relative, str):
+            raise TransferNotReady("天翼缓存文件缺少可重新核验的相对路径")
+        parts = relative.split("/")
+        if (not 1 <= len(parts) <= 9 or any(not safe_name(part) for part in parts)
+                or parts[-1] != selected.get("file_name")):
+            raise TransferNotReady("天翼缓存文件的目录定位无法确认")
+        items = self.list_share_children(token, share_id, token["root_id"])
+        for name in parts[:-1]:
+            matches = [item for item in items if item["file_name"] == name]
+            if len(matches) != 1 or not matches[0]["dir"]:
+                raise TransferNotReady("天翼缓存文件的原目录已变化或不唯一")
+            items = self.list_share_children(token, share_id, matches[0]["fid"])
+        matches = [item for item in items if item["file_name"] == parts[-1]]
+        if len(matches) != 1 or str(matches[0]["fid"]) != str(selected.get("fid")):
+            raise TransferNotReady("天翼缓存文件的精确身份已变化")
+
     def _recheck_selected(self, token, share_id, selected):
         if token is not self._sessions.get(share_id):
             raise TransferNotReady("天翼分享会话已失效")
         fid = str(selected.get("fid") or "")
         source = token["files"].get(fid)
+        if source is None:
+            self._restore_selected_context(token, share_id, selected)
+            source = token["files"].get(fid)
         if not source or source.get("dir") or fid not in token["parents"]:
             raise TransferNotReady("天翼精确源文件身份尚未确认")
         if any(selected.get(key) != source.get(key)

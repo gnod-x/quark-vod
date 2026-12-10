@@ -215,14 +215,44 @@ class BaiduDrive(MountedDrive):
             token["parents"][item["fid"]] = str(parent)
         return items
 
+    def _restore_selected_context(self, token, share_id, selected):
+        """Rebuild this session's locators using fresh shared-directory reads."""
+        relative = selected.get("relative_path")
+        if not isinstance(relative, str):
+            raise TransferNotReady("百度缓存文件缺少可重新核验的相对路径")
+        parts = relative.split("/")
+        if (not 1 <= len(parts) <= 9 or any(not safe_name(part) for part in parts)
+                or parts[-1] != selected.get("file_name")):
+            raise TransferNotReady("百度缓存文件的目录定位无法确认")
+        items = self._pages("/share/list", {
+            "uk": token["owner"], "shareid": token["share_id"], "root": "1",
+            "order": "name", "desc": "0", "showempty": "0",
+        }, share=True, session=token)
+        for item in items:
+            token["paths"][item["fid"]] = item["native_path"]
+            token["files"][item["fid"]] = dict(item)
+            token["parents"][item["fid"]] = None
+        for name in parts[:-1]:
+            matches = [item for item in items if item["file_name"] == name]
+            if len(matches) != 1 or not matches[0]["dir"]:
+                raise TransferNotReady("百度缓存文件的原目录已变化或不唯一")
+            items = self.list_share_children(token, share_id, matches[0]["fid"])
+        matches = [item for item in items if item["file_name"] == parts[-1]]
+        if len(matches) != 1 or str(matches[0]["fid"]) != str(selected.get("fid")):
+            raise TransferNotReady("百度缓存文件的精确身份已变化")
+
     def _recheck_selected(self, token, share_id, selected):
         if token is not self._sessions.get(share_id):
             raise TransferNotReady("百度分享会话已失效")
         fid = str(selected.get("fid") or "")
         source = token["files"].get(fid)
+        if source is None:
+            self._restore_selected_context(token, share_id, selected)
+            source = token["files"].get(fid)
         if not source or source.get("dir") or fid not in token["parents"]:
             raise TransferNotReady("百度精确源文件身份尚未确认")
-        if any(selected.get(key) != source.get(key) for key in ("file_name", "size", "dir")):
+        if any(selected.get(key) != source.get(key)
+               for key in ("file_name", "size", "dir", "native_path")):
             raise TransferNotReady("百度所选文件与已核验身份不一致")
         parent = token["parents"][fid]
         if parent is None:

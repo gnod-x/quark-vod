@@ -30,7 +30,7 @@
 
 网盘驱动插件契约见 `docs/drive-plugins.md`：`drive_plugin_bundle.py` 只从管理员本机目录发现 `manifest.json` + `adapter.py`，扫描不执行，显式 load 使用摘要校验的可信 Python、api_version 1 和 MountedDrive。无 Web 上传、远程 pip、自动依赖安装或沙箱承诺。插件继续复用唯一 TransferService；搜索插件不能承担网盘协议。
 
-`drive_plugins.py` 在共享 `DATA_DIR/drive-runtime/plugins.json`（schema 1、0600）保存 active/draining/unloaded、revision 与不可变 generation，通过同一控制锁和每盘 flock 实现停止新接单、等待在途、空闲卸载与 resume。内建五盘也受门禁，初始 active；四个新增账号 enabled 默认 false 是独立设置。busy 只表示在途网盘调用，不统计物理播放器。API/Worker 使用同一插件目录和共享运行状态，`VOD_DRIVE_PLUGIN_DIR[_FILE]` 默认回退 BASE_DIR/drive-plugins；GET发现不执行，PUT统一Bearer/CAS，旧实例不可接管新generation。
+`drive_plugins.py` 在共享 `DATA_DIR/drive-runtime/plugins.json`（schema 2、0600）保存 active/draining/unloaded、revision 与不可变 generation，通过同一控制锁和每盘 flock 实现停止新接单、等待在途、空闲卸载与 resume。内建五盘也受门禁，初始 active；四个新增账号 enabled 默认 false 是独立设置。busy 只表示在途网盘调用，不统计物理播放器。API/Worker 使用同一插件目录和共享运行状态，`VOD_DRIVE_PLUGIN_DIR[_FILE]` 默认回退 BASE_DIR/drive-plugins；GET发现不执行，PUT统一Bearer/CAS，旧实例不可接管新generation。
 
 播放门禁不能描述成全盘媒体授权撤销：/media每次新HEAD/Range重核验当前代次与owner；服务端VOD clean链接带transfer_id+v时按版本/owner/代次gate。legacy/独立cleanURL继续原host白名单，已打开纯host字节流允许继续，外部OpenList直链不能撤回，不承诺卸载杀当前视频。
 
@@ -73,3 +73,5 @@ Spider 配置只引用源码审核的 production 规则名称/版本及精确 HT
 包变更需新建非 editable wheel/sdist 安装验证，以及非 root/只读根/资源受限容器检查。只带项目 wrappers，不捆绑第三方 FFmpeg/jq。未通过的门禁不得记为完成；健康、页面可见、fixture 成功不代表实际云写或播放器验收。
 
 临时工作使用独立任务目录；独有成果归正式仓库并核对后回收临时副本，保留现役依赖、配置和数据。清理遵守部署环境的保留规则。提交、推送、公开发行、生产切换或替换生产 cron 均按当次明确授权与部署文档执行。
+
+运行锁身份保护使用独立的 drive-runtime schema 2（SQLite 仍为 3）。普通复制恢复或旧 schema 2 状态须在全部 API/Worker/旧写者停止后，先用 `quark-vod drives rebind-locks` 只读预检，再以冻结摘要、`--apply --writers-stopped` 显式重绑锁并轮换全部运行代次；保留驱动状态、账号和 owner。不得删标记或在线重建锁。完整步骤见[驱动离线恢复](docs/drive-plugins.md#离线重建锁绑定)。

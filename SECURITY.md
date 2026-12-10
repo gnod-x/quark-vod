@@ -92,3 +92,5 @@ owner 的状态库路径指纹为 `sha256(os.path.abspath(STATE_DB).encode()).he
 如发现疑似安全漏洞，请通过仓库维护者私密联系方式或 GitHub Private Vulnerability Reporting 渠道私下反馈。切勿在公开 Issue 中披露漏洞复现详情、Cookie、密码、私有分享链接、签名媒体地址或数据库副本。
 
 驱动运行状态的恢复还须保留 `DATA_DIR/.drive-runtime-initialized` 私密初始化标记。已初始化后若 `drive-runtime/plugins.json` 或运行目录缺失，服务停止接单；不要删除标记来恢复默认状态。参见 `docs/drive-plugins.md`。
+
+运行锁身份保护使用独立的 drive-runtime schema 2（SQLite 仍为 3）。普通复制恢复或旧 schema 1 状态须在全部 API/Worker/旧写者停止后，先用 `quark-vod drives rebind-locks` 只读预检，再以冻结摘要、`--apply --writers-stopped` 显式重绑锁并轮换全部运行代次；保留驱动状态、账号和 owner。不得删标记或在线重建锁。完整步骤见[驱动离线恢复](docs/drive-plugins.md#离线重建锁绑定)。

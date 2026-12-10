@@ -156,8 +156,17 @@ class PluginBundleTests(unittest.TestCase):
             with self.subTest(value=repr(value)):
                 self.assert_invalid(plugins.read_bundle, value)
 
+    def test_empty_directory_setting_uses_the_default_without_creating_it(self):
+        base = self.base / "empty-setting-default"
+        with patch.dict(os.environ, {"VOD_DRIVE_PLUGIN_DIR": ""}), \
+             patch.object(config, "BASE_DIR", str(base)):
+            self.assertEqual(plugins._root_path(), str(base / "drive-plugins"))
+            self.assertEqual(plugins.scan(), {"candidates": [], "errors": []})
+            self.assertFalse(base.exists())
+            self.assert_invalid(plugins.read_bundle, "fixture")
+
     def test_root_requires_absolute_canonical_path_and_never_creates_it(self):
-        for value in ("", "relative/plugins", "/", str(self.root) + "/../plugins",
+        for value in ("relative/plugins", "/", str(self.root) + "/../plugins",
                       str(self.root) + "//child", str(self.root) + "\\child"):
             with self.subTest(value=value), patch.dict(os.environ, {"VOD_DRIVE_PLUGIN_DIR": value}):
                 result = plugins.scan()
@@ -330,6 +339,22 @@ class PluginBundleTests(unittest.TestCase):
             with self.subTest(raw=raw[:40]):
                 (directory / "adapter.py").write_bytes(raw)
                 self.assert_invalid(plugins.read_bundle, "fixture")
+
+
+    def test_constructor_contract_is_checked_without_instantiating(self):
+        original = "def __init__(self, *args, **kwargs):"
+        for index, signature in enumerate((
+                "def __init__(self):",
+                "def __init__(self, required, *, openlist_client=None):",
+                "def __init__(self, openlist_client, /):")):
+            with self.subTest(signature=signature):
+                name = "constructor-" + str(index)
+                self.bundle(name, source=SOURCE.replace(original, signature))
+                self.assert_invalid(plugins.load_class, plugins.read_bundle(name))
+        self.bundle("constructor-valid", source=SOURCE.replace(
+            original, "def __init__(self, *, openlist_client=None):"))
+        self.assertTrue(issubclass(
+            plugins.load_class(plugins.read_bundle("constructor-valid")), MountedDrive))
 
     def test_class_load_is_namespaced_cached_and_never_instantiated_or_bytecompiled(self):
         directory = self.bundle()

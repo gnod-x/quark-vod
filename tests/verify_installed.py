@@ -43,7 +43,8 @@ def main():
     executable = Path(sys.prefix) / "bin/quark-vod"
     token = "installed-distribution-fixture"
     for module in ("alipan_drive", "p115_drive", "cloud189_drive", "baidu_drive",
-                   "drive_settings", "drive_owners", "drive_plugins", "drive_plugin_bundle"):
+                   "drive_settings", "drive_owners", "drive_plugins", "drive_plugin_bundle",
+                   "drive_runtime_maintenance"):
         importlib.import_module("quark_vod." + module)
     from cryptography.hazmat.primitives.asymmetric import ec
     assert ec.generate_private_key(ec.SECP256K1()).key_size == 256
@@ -71,6 +72,7 @@ def main():
 
         assert cli("--version").strip() == "Quark VOD " + expected
         assert "jobs" in cli("--help")
+        assert "rebind-locks" in cli("drives", *common, "--help")
         jobs = json.loads(cli("jobs", *common, "list"))
         assert len(jobs["jobs"]) == 9
         settings = jobs["settings"]
@@ -180,6 +182,17 @@ def main():
                 except subprocess.TimeoutExpired:
                     server.kill()
                     server.wait(timeout=5)
+
+        # The API process has stopped. Exercise the explicit offline CLI using
+        # only this fixture's runtime; account settings and owners are untouched.
+        plan = json.loads(cli("drives", *common, "rebind-locks"))
+        assert plan["mode"] == "dry-run" and plan["target_schema"] == 2
+        rebound = json.loads(cli("drives", *common, "rebind-locks", "--apply",
+                                "--writers-stopped", "--expected-sha256",
+                                plan["source_sha256"]))
+        assert rebound["result"] == "rebound"
+        assert rebound["revision"] == plan["next_revision"]
+        checks.append("installed_offline_runtime_rebind")
 
         # Import the shipped integration from site-packages without external I/O.
         os.environ.clear()

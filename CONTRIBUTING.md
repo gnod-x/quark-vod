@@ -117,3 +117,5 @@ CI 分别运行前端锁定安装/类型/单测/确定性检查、三版 Python 
 5. 核对 release 的源码 revision、wheel、sdist 与 `SHA256SUMS`；下载后复核校验和。
 
 不要自动 commit/push、公开发行、切换生产或更换 cron。公开 release 成功不代表宿主已升级。独有成果核对归仓后清理本任务临时副本和缓存；保留现役依赖、业务数据和固定份数回滚材料。部署与实际验证状态另见 `docs/web-ui-acceptance.md`。
+
+多网盘修复回归包括 `test_drive_review_state.py`、`test_drive_review_entries.py`、`test_drive_review_cache.py`、`test_drive_runtime_maintenance.py`。运行这些模块时使用独立临时 BASE_DIR/DATA_DIR，避免导入阶段继承其他进程的旧运行状态；每模块仍单独串行执行。插件 fixture 目录及祖先须满足正式加载器权限约束。运行状态 schema 2 的复制恢复验收同时覆盖 dry-run 零写、显式应用、冻结摘要、旧 token 失效、busy 和损坏状态拒绝。

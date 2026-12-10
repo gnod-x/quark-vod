@@ -348,6 +348,9 @@ def _validate_class(module, manifest):
             or adapter.__module__ != module.__name__
             or inspect.getattr_static(adapter, "drive_id", None) != manifest["id"]):
         _invalid()
+    # Construction is deferred, but factories always use this keyword. Reject
+    # an incompatible constructor during load instead of reporting false active.
+    inspect.signature(adapter).bind(openlist_client=None)
     hosts = inspect.getattr_static(adapter, "hosts", None)
     credentials = inspect.getattr_static(adapter, "credential_fields", None)
     if (type(hosts) not in (tuple, list) or list(hosts) != manifest["api_hosts"]

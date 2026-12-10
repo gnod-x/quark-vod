@@ -341,6 +341,9 @@ class DriveHotplugTests(unittest.TestCase):
                 "bundle": "fixture", "digest": "a" * 64,
             }
         with drive_plugins.private._locked(drive_plugins._path()) as directory:
+            for ident in document["plugins"]:
+                gate = drive_plugins._ensure_gate(directory, ident, document)
+                os.close(gate)
             drive_plugins.private._write_atomic(directory, drive_plugins.FILE,
                                                 json.dumps(document).encode())
         self.assertEqual(len(drive_plugins._read()["plugins"]), 69)
@@ -689,6 +692,145 @@ asyncio.run(call())
                 release.set()
             future.result(timeout=5)
         self.change("unload")
+
+    def assert_gate_failure(self, ident, handle, path):
+        before = (self.data / "drive-runtime/plugins.json").read_bytes()
+        original_inode = path.stat().st_ino if path.exists() else None
+        with self.assertRaises(DrivePluginError) as caught:
+            with drive_plugins.lease(handle):
+                self.fail("damaged gate admitted a new operation")
+        self.assertEqual(caught.exception.status, 503)
+        self.assert_status(503, drive_plugins.public_view)
+        self.assertEqual(self.request("GET", "/api/admin/drive-plugins", headers={
+            "Authorization": "Bearer synthetic-admin-token"}).status_code, 503)
+        for action in ("drain", "unload", "load", "resume"):
+            payload = {"revision": drive_plugins._read()["revision"], "action": action}
+            if ident == IDENT and action == "load":
+                candidate = drive_plugin_bundle.read_bundle("fixture")
+                payload.update(bundle=candidate["bundle"], digest=candidate["digest"])
+            response = self.api_update(ident, payload)
+            # Actions rejected by the prior state still cannot change it.
+            self.assertIn(response.status_code, (409, 503))
+            self.assertNotIn("synthetic-private-cookie", response.text)
+        self.assertEqual((self.data / "drive-runtime/plugins.json").read_bytes(), before)
+        self.assertEqual(path.stat().st_ino if path.exists() else None, original_inode)
+
+    def test_runtime_schema_rejects_legacy_state_without_gate_identities(self):
+        self.load()
+        path = self.data / "drive-runtime/plugins.json"
+        original = path.read_bytes()
+        doc = json.loads(original)
+        self.assertEqual(doc["schema"], 2)
+        self.assertIn(drive_plugins._CONTROL, doc["gates"])
+        for variant in (
+            {key: value for key, value in doc.items() if key != "gates"},
+            {**doc, "schema": 1},
+            {**doc, "gates": {}},
+            {**doc, "gates": {**doc["gates"], IDENT: [True, 7]}},
+            {**doc, "gates": {**doc["gates"], "unregistered": [1, 7]}},
+        ):
+            with self.subTest(variant=variant.get("schema")):
+                raw = json.dumps(variant).encode()
+                path.write_bytes(raw)
+                self.assert_status(503, drive_plugins.public_view)
+                self.assertEqual(path.read_bytes(), raw)
+        path.write_bytes(original)
+
+    def test_oversized_runtime_load_does_not_create_an_orphan_gate(self):
+        candidate = drive_plugin_bundle.read_bundle("fixture")
+        baseline = drive_plugins._empty()
+        baseline["plugins"][IDENT] = {
+            "state": "active", "generation": "a" * 32, **candidate}
+        before_gate_bytes = len(json.dumps(baseline, ensure_ascii=False).encode())
+        with patch.object(drive_plugins, "MAX_BYTES", before_gate_bytes + 1):
+            self.assert_status(400, drive_plugins.update, IDENT, {
+                "revision": 0, "action": "load",
+                "bundle": candidate["bundle"], "digest": candidate["digest"]})
+        self.assertFalse((self.data / "drive-runtime" / (IDENT + ".lock")).exists())
+        self.assertFalse((self.data / "drive-runtime/plugins.json").exists())
+        self.assertFalse((self.data / drive_plugins.MARKER).exists())
+        # A normal subsequent load still succeeds without manual cleanup.
+        self.load(candidate)
+
+    def test_builtin_first_lease_records_gate_once_without_changing_generation_or_revision(self):
+        handle = drive_plugins.token("quark")
+        self.assertFalse(self.data.exists())
+        with drive_plugins.lease(handle):
+            pass
+        path = self.data / "drive-runtime/plugins.json"
+        original = path.read_bytes()
+        doc = json.loads(original)
+        self.assertEqual(doc["schema"], 2)
+        self.assertEqual(set(doc["gates"]), {"quark", drive_plugins._CONTROL})
+        self.assertEqual(doc["revision"], 0)
+        self.assertEqual(drive_plugins.token("quark"), handle)
+        with drive_plugins.lease(handle):
+            self.assertTrue(next(row for row in drive_plugins.public_view()["plugins"]
+                                 if row["id"] == "quark")["busy"])
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_active_cross_process_gate_loss_or_replacement_never_proves_idle(self):
+        self.ready()
+        for ident in (IDENT, "quark"):
+            for replacement in (False, True):
+                with self.subTest(ident=ident, replacement=replacement):
+                    # A fresh gate is required after each intentionally destructive
+                    # scenario; never repair an actual persisted binding.
+                    process = self.process("""import sys
+from quark_vod.drive_plugins import token, lease
+with lease(token(sys.argv[1])):
+    print("held", flush=True)
+    sys.stdin.readline()
+    print("completed", flush=True)
+""", ident)
+                    self.assertEqual(self.line(process), "held")
+                    handle = drive_plugins.token(ident)
+                    path = self.data / "drive-runtime" / (ident + ".lock")
+                    held_path = path.with_suffix(".held")
+                    path.rename(held_path)
+                    if replacement:
+                        path.write_text("synthetic replacement gate")
+                        path.chmod(0o600)
+                    try:
+                        self.assert_gate_failure(ident, handle, path)
+                        self.release(process)
+                        self.assertEqual(self.line(process), "completed")
+                        self.assertEqual(process.wait(timeout=5), 0)
+                    finally:
+                        if path.exists():
+                            path.unlink()
+                        held_path.rename(path)
+
+    def test_control_gate_replacement_cannot_admit_another_manager(self):
+        self.ready()
+        process = self.process("""import sys
+from quark_vod import drive_plugins
+with drive_plugins.private._locked(drive_plugins._path()):
+    print("held", flush=True)
+    sys.stdin.readline()
+    print("completed", flush=True)
+""")
+        self.assertEqual(self.line(process), "held")
+        path = self.data / "drive-runtime" / drive_plugins.private._LOCK_FILE
+        before = (self.data / "drive-runtime/plugins.json").read_bytes()
+        revision = drive_plugins._read()["revision"]
+        held_path = path.with_suffix(".held")
+        path.rename(held_path)
+        try:
+            # The generic lock helper may create the new path, but its inode
+            # must fail verification before any state or cloud operation runs.
+            with self.assertRaises(DrivePluginError) as caught:
+                drive_plugins.update(IDENT, {"revision": revision, "action": "drain"})
+            self.assertEqual(caught.exception.status, 503)
+            self.assert_status(503, drive_plugins.public_view)
+            self.assertEqual((self.data / "drive-runtime/plugins.json").read_bytes(), before)
+            self.release(process)
+            self.assertEqual(self.line(process), "completed")
+            self.assertEqual(process.wait(timeout=5), 0)
+        finally:
+            if path.exists():
+                path.unlink()
+            held_path.rename(path)
 
     def test_concurrent_updates_with_one_revision_commit_exactly_once(self):
         self.load()

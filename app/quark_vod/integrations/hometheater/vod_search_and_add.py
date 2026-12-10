@@ -1815,17 +1815,56 @@ def discovery():
     return {"code":0,**groups}
 
 
+def _wishlist_query(text, links):
+    """Remove only recognized, enabled share spans and their extraction codes."""
+    import html
+    from quark_vod.drives import DriveError, parse_share
+    from quark_vod.panshare_matrix import canonical_share
+    normalized = html.unescape(text).replace("\\/", "/")
+    accepted = {canonical_share(link) for link in links}
+    codes = {canonical_share(link): parse_share(link).password for link in links}
+    matches = list(re.finditer(r"""https?://[^\s"'<>，；】》」』]+""", normalized, re.I))
+    spans = []
+    for anchor in re.finditer(r"""<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>.*?</a\s*>""",
+                              normalized, re.I | re.S):
+        href = next(value for value in anchor.groups() if value is not None)
+        if canonical_share(href) in accepted:
+            spans.append(anchor.span())
+    delimiters = ".,。;；,，:：)）]}\\" + chr(34) + "'" + chr(96) + "】》」』"
+    for index, match in enumerate(matches):
+        raw = match.group().rstrip(delimiters)
+        try:
+            ref = parse_share(raw)
+        except (DriveError, ValueError):
+            continue
+        if ref.canonical_url not in accepted:
+            continue
+        spans.append((match.start(), match.start() + len(raw)))
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(normalized)
+        tail = normalized[match.end():min(end, match.end() + 120)]
+        code = re.search(r"(?:提取码|访问码|密码)\s*[:：=]?\s*([A-Za-z0-9]{4,8})(?![A-Za-z0-9])",
+                         re.sub(r"<[^>]*>", lambda match: " " * len(match[0]), tail))
+        if code and code[1] == codes.get(ref.canonical_url):
+            spans.append((match.end() + code.start(), match.end() + code.end()))
+    merged = []
+    for begin, end in sorted(spans):
+        if merged and begin <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((begin, end))
+    for begin, end in reversed(merged):
+        normalized = normalized[:begin] + " " + normalized[end:]
+    return " ".join(re.sub(r"<[^>]*>", " ", normalized).split()).strip(" :：,，")
+
+
 def submit_wishlist(text,source="bot"):
     text=str(text).strip()
     if not text or len(text)>500: raise ValueError("请发送片名或已启用网盘的分享链接")
     from quark_vod.panshare_matrix import extract_drive_links_and_pwd
     links=extract_drive_links_and_pwd(text)
-    query=text
-    if links:
-        for link in links: query=query.replace(link,"")
-        query=query.strip(" :：,，")
-        if not query:
-            return {"status":"needs_title","message":"请在分享链接旁附上片名和年份，用于确认作品身份"}
+    query=_wishlist_query(text, links) if links else text
+    if links and not query:
+        return {"status":"needs_title","message":"请在分享链接旁附上片名和年份，用于确认作品身份"}
     results=search_all(query[:100])
     exact=[item for item in results if search.sanitize_title(item["title"]).casefold()==search.sanitize_title(query).casefold()
            or f"{item['title']} ({item['year']})".casefold()==query.casefold()]

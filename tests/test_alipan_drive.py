@@ -113,6 +113,31 @@ class AlipanDriveTests(unittest.TestCase):
         selected = dict(roots[0], parent_fid="0")
         return self.drive.prepare_save(URL, session, share_id, selected)
 
+    def test_inventory_scope_retains_legacy_and_invalidates_managed_generations(self):
+        from quark_vod import config, drive_plugins
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="vod-alipan-generation-") as root, \
+                patch.object(config, "DATA_DIR", root):
+            old_scope = self.drive.inventory_scope("share")
+            self.assertEqual(old_scope[0], ("alipan", "share"))
+            document = drive_plugins.update("alipan", {"revision": 0, "action": "drain"})
+            draining_scope = self.drive.inventory_scope("share")
+            self.assertNotEqual(draining_scope, old_scope)
+            document = drive_plugins.update("alipan", {
+                "revision": document["revision"], "action": "resume"})
+            resumed_scope = self.drive.inventory_scope("share")
+            self.assertNotEqual(resumed_scope, draining_scope)
+            document = drive_plugins.update("alipan", {
+                "revision": document["revision"], "action": "drain"})
+            document = drive_plugins.update("alipan", {
+                "revision": document["revision"], "action": "unload"})
+            unloaded_scope = self.drive.inventory_scope("share")
+            document = drive_plugins.update("alipan", {
+                "revision": document["revision"], "action": "load"})
+            self.assertNotEqual(self.drive.inventory_scope("share"), unloaded_scope)
+            self.assertNotEqual(self.drive.inventory_scope("share"), resumed_scope)
+            self.assertEqual(self.drive.inventory_scope("share")[1], old_scope[1])
+
     def test_real_account_identity_precedes_device_and_file_writes(self):
         self.drive.check_write_ready()
         self.assertEqual(self.drive._auth.verified_user, SETTINGS["account_id"])

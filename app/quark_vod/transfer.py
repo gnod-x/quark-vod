@@ -585,7 +585,19 @@ class TransferService:
             raise ValueError("transfer id does not match the requested work")
         previous = dict(previous) if previous else {}
         if previous and str(previous.get("pan_type") or "quark") != self.drive.drive_id:
-            raise TransferFailed("持久任务属于其他网盘，不能覆盖或接续")
+            durable = any(previous.get(key) for key in (
+                "remote_path", "save_target", "save_started_at", "save_task_id", "save_file_fid",
+            ))
+            if (_transfer_id is not None or durable
+                    or previous.get("status") not in ("pending", "searching", "failed")):
+                raise TransferFailed("持久任务属于其他网盘，不能覆盖或接续")
+            # An inspection failure has no cloud save to recover. Keep its
+            # history and owner unchanged, and pin this attempt to a new row.
+            next_id = db.create_transfer(*work.args, **work.options,
+                share_url=share_url, share_pwd=share_pwd,
+                status="searching", pan_type=self.drive.drive_id)
+            state_options["_transfer_id"] = next_id
+            previous = {}
         if previous:
             from .drive_owners import require as require_owner
             require_owner(previous, self)

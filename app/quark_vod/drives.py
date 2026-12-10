@@ -317,7 +317,9 @@ def _quark_factory(openlist_client=None):
     return QuarkTransfer(openlist_client)
 
 
-DRIVES.bind_driver("quark", _quark_factory)
+# Bootstrap builtins without touching runtime files. A damaged runtime must
+# still allow the application and authenticated diagnostic API to start.
+DRIVES._driver_factories["quark"] = _quark_factory
 
 
 def _native_factory(drive_id, openlist_client=None):
@@ -340,7 +342,7 @@ def _native_factory(drive_id, openlist_client=None):
 
 
 for _drive_id in ("alipan", "p115", "cloud189", "baidu"):
-    DRIVES.bind_driver(_drive_id, lambda client=None, drive_id=_drive_id: _native_factory(drive_id, client))
+    DRIVES._driver_factories[_drive_id] = lambda client=None, drive_id=_drive_id: _native_factory(drive_id, client)
 
 
 

@@ -756,11 +756,21 @@ def clear_official_oauth():
     return _project_public({**saved, "source": "server"})
 
 
-def test_connections():
-    """Explicit read-only connectivity check for OpenList, Quark Cookie, search and Jellyfin."""
-    from . import config, search_plugins
+def check_quark_cookie():
+    """Explicit checks still obey the managed drive's admission and lease."""
+    from .drives import DriveError, driver_for_row
+    from .drive_plugins import DrivePluginError, operation
+    try:
+        transfer = driver_for_row({"pan_type": "quark"})
+        with operation(transfer):
+            return transfer.check_cookie_alive()
+    except (DriveError, DrivePluginError):
+        return False, "夸克驱动未接单，请先恢复接单再检测"
+
+
+def _test_quark_connections(transfer):
+    from . import config
     from .openlist_client import OpenListClient, OpenListError
-    from .transfer import QuarkTransfer
 
     if not config.OPENLIST_API or not config.OPENLIST_ADMIN_PASS:
         openlist_result = {"ok": False, "detail": "请先配置 OpenList 地址与管理员密码"}
@@ -791,10 +801,29 @@ def test_connections():
         quark_result = {"ok": False, "detail": "尚未配置夸克 Cookie"}
     else:
         try:
-            alive, status_msg = QuarkTransfer(None).check_cookie_alive()
+            alive, status_msg = transfer.check_cookie_alive()
             quark_result = {"ok": bool(alive), "detail": "有效" if alive else (str(status_msg)[:60] or "Cookie 已失效")}
         except Exception as exc:
             quark_result = {"ok": False, "detail": f"夸克校验异常（{type(exc).__name__}）"}
+
+    return openlist_result, quark_result
+
+
+def test_connections():
+    """Explicit read-only connectivity check for OpenList, Quark Cookie, search and Jellyfin."""
+    from . import config, search_plugins
+    from .openlist_client import OpenListClient, OpenListError
+    from .drives import DriveError, driver_for_row
+    from .drive_plugins import DrivePluginError, operation
+
+    openlist_result = {"ok": False, "detail": "夸克驱动未接单，未检测挂载"}
+    quark_result = {"ok": False, "detail": "夸克驱动未接单，请先恢复接单再检测"}
+    try:
+        transfer = driver_for_row({"pan_type": "quark"})
+        with operation(transfer):
+            openlist_result, quark_result = _test_quark_connections(transfer)
+    except (DriveError, DrivePluginError):
+        pass
 
     if not config.VOD_JELLYFIN_ENABLED:
         jellyfin_result = {"enabled": False, "ok": True, "detail": "未启用（独立点播模式）"}
