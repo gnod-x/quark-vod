@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
@@ -48,6 +49,16 @@ class DriveRegistryTests(unittest.TestCase):
     def test_driver_factory_uses_persisted_type_without_default_fallback(self):
         with self.assertRaises(UnsupportedDriveError):
             driver_for_row({"pan_type": "future-drive"})
+
+    def test_quark_transfer_rejects_unsupported_share_before_creating_intent(self):
+        transfer = QuarkTransfer(storage=Mock())
+        with patch.object(transfer, "ensure_ready") as ready, \
+                patch("quark_vod.db.upsert_transfer") as upsert:
+            with self.assertRaises(TransferFailed):
+                transfer._do_transfer("电影", "阿里测试 (2026)", 0, 0,
+                                      "https://www.alipan.com/s/abc123")
+        ready.assert_not_called()
+        upsert.assert_not_called()
 
     def test_unknown_or_malformed_links_do_not_guess_a_drive(self):
         with self.assertRaises(UnsupportedDriveError):

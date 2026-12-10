@@ -21,6 +21,7 @@ from . import cleaner, cleanup, config, coordination, db, download_http, share_p
 from .auditor import is_4k_candidate
 from .identity import Work, same_title, split_title
 from .openlist_client import OpenListClient
+from .drives import DriveError, parse_share as parse_drive_share, require_drive, require_drive_id
 
 _ol = None
 _ol_err = ''
@@ -105,6 +106,16 @@ def reset_clients():
 
 def _direct_url(remote_path):
     return config.OPENLIST_PUBLIC + '/d' + urllib.parse.quote(config.play_path(remote_path))
+
+
+def _supported_candidate(candidate, capability='inspect'):
+    """Validate a candidate's drive before it reaches profile or cloud code."""
+    try:
+        ref = parse_drive_share(candidate.share_url)
+        require_drive(ref, capability)
+        return ref
+    except (DriveError, AttributeError, TypeError):
+        return None
 
 
 def _wait_direct_url_ready(direct_url, remote_path=None, max_wait=13):
@@ -197,14 +208,24 @@ def _resolve_once(work):
     # Saved playback never waits behind a slow save of another episode.
     with coordination.playback_lease():
         row=db.find_done_transfer(*work.args, **work.options)
-        if row and _remote_still_exists(row['remote_path']):
-            return _finish(work,row['id'],row['remote_path'])
+        if row:
+            try:
+                require_drive_id(row['pan_type'] or 'quark', 'playback')
+            except DriveError as exc:
+                raise PlaybackUnavailable('该记录所属网盘当前不支持播放', 'unsupported_drive') from exc
+            if _remote_still_exists(row['remote_path']):
+                return _finish(work,row['id'],row['remote_path'])
     # Serialize saves within a season. Episode requests remain separately
     # coalesced above, but concurrent files for one season share mount and
     # registration work that must not overlap.
     lock_name = 'work:' + repr((work.cat, work.title.casefold(), work.season, work.variant))
     with coordination.playback_lease(), coordination.file_lock(lock_name, timeout=config.TRANSFER_TIMEOUT):
         row = db.find_done_transfer(*work.args, **work.options)
+        if row:
+            try:
+                require_drive_id(row['pan_type'] or 'quark', 'playback')
+            except DriveError as exc:
+                raise PlaybackUnavailable('该记录所属网盘当前不支持播放', 'unsupported_drive') from exc
         if row and not _remote_still_exists(row['remote_path']):
             if not cleanup._restore_all(row, verbose=False):
                 raise PlaybackUnavailable('远端文件已失效，但片库占位恢复失败', 'restore_failed')
@@ -236,7 +257,10 @@ def _resolve_once(work):
 
         def attempt(candidate, *, preferred_dir='', preferred_tier=''):
             nonlocal last_error
-            share_key = canonical_share(candidate.share_url) or candidate.share_url
+            ref = _supported_candidate(candidate, 'save')
+            if ref is None:
+                return None
+            share_key = ref.scope_key
             if share_key in tried or (candidate.source != 'resume' and db.is_dead_source(candidate.share_url)):
                 return None
             tried.add(share_key)
@@ -427,6 +451,8 @@ def _resolve_once(work):
             report = search.search_report(title, aliases=aliases, season=work.season, episode=work.episode)
             candidates = search.rank_candidates(report['results'], title, work.season, work.episode,
                                                 work.cat, aliases=aliases)
+            candidates = [candidate for candidate in candidates
+                          if _supported_candidate(candidate, 'inspect')]
         except Exception as exc:
             raise PlaybackUnavailable('片源搜索暂不可用，请稍后重试', 'search_unavailable') from exc
         if hasattr(tr,'inspect_share_video') and candidates:

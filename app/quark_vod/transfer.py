@@ -1068,6 +1068,13 @@ class QuarkTransfer:
         import hashlib
         from .identity import Work
         work = Work(cat, title, season, episode, variant)
+        try:
+            share_ref = parse_drive_share(share_url)
+            require_drive(share_ref, "save")
+        except DriveError as exc:
+            raise TransferFailed(str(exc)) from None
+        if share_ref.drive_id != "quark":
+            raise TransferFailed("当前转存流程仅支持夸克网盘")
         if season > 0 and not selected_fid and not (preferred_dir or preferred_tier):
             try:
                 from . import season_preferences
@@ -1091,7 +1098,7 @@ class QuarkTransfer:
         if previous.get('save_started_at'):
             return self._resume_save(work, previous, _transfer_id=_transfer_id)
         tid = db.upsert_transfer(*work.args, **state_options, status='searching', share_url=share_url, share_pwd=share_pwd,
-                                 pan_type='quark', error=None)
+                                 pan_type=share_ref.drive_id, error=None)
         phase = 'inspect_source'
         try:
             from .transfer_recovery import recovery_selection

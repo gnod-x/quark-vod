@@ -59,7 +59,7 @@ class ShareRef:
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-_SHARE_ID = re.compile(r"^/s/([A-Za-z0-9_-]{3,256})/?$")
+_SHARE_ID = re.compile(r"^/s/([A-Za-z0-9_-]{1,256})/?$")
 _PASSWORD_KEYS = ("pwd", "passcode", "password")
 
 
