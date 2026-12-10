@@ -494,6 +494,9 @@ class QuarkDrive:
         account = getattr(_request_context, "read_cookie", "") or self.get_cookie() or ""
         current = getattr(_request_context, "share_scope", None)
         scope = current[1] if current and current[0] == str(share_id) else str(share_id)
+        from .drive_plugins import fingerprint
+        epoch = fingerprint(self.drive_id)
+        scope = (scope, epoch) if epoch else scope
         return (self.drive_id, scope), hashlib.sha256(account.encode()).digest()
 
     def list_share_children(self, token, share_id, parent):

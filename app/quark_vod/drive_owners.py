@@ -19,7 +19,8 @@ def _location(transfer_id):
 
 def _scope(service):
     drive = service.drive
-    return {
+    from .drive_plugins import implementation
+    scope = {
         "drive_id": drive.drive_id,
         "account": drive.account_scope(),
         "native_drive": str(drive.settings.get("drive_id") or ""),
@@ -29,6 +30,10 @@ def _scope(service):
         "play_mount": drive.paths.play_mount,
         "play_root": drive.paths.play_root,
     }
+    digest = implementation(drive.drive_id)
+    if digest:
+        scope["implementation"] = digest
+    return scope
 
 
 def _read(directory, name):

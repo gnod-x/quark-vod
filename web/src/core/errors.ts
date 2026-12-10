@@ -1,6 +1,7 @@
 /** Public error messages are fixed copy; untrusted server text is never echoed. */
 export const catalog: Record<string, string> = {
   "drive_settings_invalid": "网盘配置无法读取或保存，请核对字段；版本冲突时先重新读取并合并。",
+  "drive_plugin_invalid": "驱动操作未完成，请重新发现并核对状态。",
   "drive_not_ready": "该网盘账号、授权或点播目录未通过只读核验。",
 
   "unsupported_drive": "该网盘当前不支持此操作，原任务和文件已保留。",

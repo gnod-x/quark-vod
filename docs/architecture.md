@@ -11,11 +11,14 @@ flowchart LR
     API --> Resolve[播放 / 换源 / 恢复协调]
     Resolve --> State[SQLite schema 3]
     Resolve --> Registry[分享或持久 pan_type 分发]
-    Registry --> Transfer[唯一 TransferService]
+    Registry --> Admission[共享接单状态 / 每盘租约]
+    Admission --> Transfer[唯一 TransferService]
+    Plugins[管理员本机驱动安装包] --> Admission
     Transfer --> Owners[私密 owner sidecar / 账号与路径保护]
     Transfer --> Driver[Drive / DrivePaths]
     Driver --> Quark[QuarkDrive]
     Driver --> Native[Alipan / P115 / Cloud189 / Baidu]
+    Driver --> External[受信任外部 MountedDrive]
     Native --> HTTP[共享受限 HTTP 与原生目录操作]
     Quark --> Legacy[RemoteStore 兼容桥接]
     Legacy --> OpenList[OpenList 同账号读写挂载]
@@ -45,15 +48,27 @@ flowchart LR
 
 `DrivePaths` 统一每盘的写挂载、播放挂载与点播根目录。原生授权和 OpenList 必须是同一真实账号，原生根目录 ID 与读写完整路径须指向同一目录；百度根标识使用网盘内规范绝对路径。启用网盘的点播根路径不可相同或互相包含；百度保存目标还须是经 `folder_id` 回映射核实的直接 `vod_…` 子槽位。只读账号/原生目录检测不证明 OpenList 挂载正确。
 
-`MountedDrive` 共享受限 HTTP、路径映射和精确目录操作；各新增驱动原生创建、枚举、重命名/删除自己的文件，再由 OpenList 提供播放直链与建议性刷新。夸克兼容 `RemoteStore` 仍保持 `mkdir/direct_url/refresh_path_tree/remove` 最小接口。任何建目录/删文件失败都阻断生命周期；刷新不是存在性证明。驱动 HTTP 仅访问编译白名单 HTTPS 主机，禁止重定向和自动重发云写。
+`MountedDrive` 共享受限 HTTP、路径映射和精确目录操作；各新增驱动原生创建、枚举、重命名/删除自己的文件，再由 OpenList 提供播放直链与建议性刷新。夸克兼容 `RemoteStore` 仍保持 `mkdir/direct_url/refresh_path_tree/remove` 最小接口。任何建目录/删文件失败都阻断生命周期；刷新不是存在性证明。内建驱动 HTTP 使用源码限定的 HTTPS 主机，外部驱动的主机声明须与审阅后的 manifest 一致；公共 HTTP 禁止重定向和自动重发云写，可信插件本身仍不是沙箱。
 
 播放解析按精确的「作品/季/集/版本（variant）」键合并并发请求。当需要触发新转存时，先按规范分类、标题、季号与版本获取共享工作锁，避免同一季内多个分集的目录写入或激活互相覆盖；对已保存且就绪片源的读取在获取写锁前即直接完成，不会被另一集的慢速转存阻塞。
 
+## 网盘驱动的发现与接单门禁
+
+`drive_plugin_bundle.py` 从管理员维护的本机目录发现单文件驱动安装包（`manifest.json` + `adapter.py`），扫描只校验格式、语法、文件身份和摘要。显式加载后，可信 Python 类继承 `MountedDrive`、使用 `api_version=1` 并交给同一 `TransferService`；无 Web 上传、远程 pip 或依赖下载入口，代码以服务进程权限执行。搜索提供方继续只返回候选，不能充当网盘协议。
+
+`drive_plugins.py` 在 `DATA_DIR/drive-runtime/plugins.json` 持久保存接单状态与不可变 generation（文件 schema 1、0600），通过跨进程控制锁与每盘 `flock` 保护 `active/draining/unloaded`。drain 停止新操作，已持有租约的调用继续；卸载前须空闲，resume 可取消 draining。load 创建新 generation，旧实例不能取得新资格。busy 是持锁网盘调用的即时状态，不代表物理播放连接数或全部云端任务。
+
+内建五盘也使用这套门禁，初始 active；四个新增原生账号的默认 disabled 和外部账号的显式 enabled 与驱动接单状态分别管理。`GET /api/admin/drive-plugins` 只读发现；带 revision 的 PUT 负责 load/drain/unload/resume，外部加载同时核对候选 bundle/digest，冲突不自动重提。接口统一 Bearer，UI 复用 Dialog、scope、dirty 与 CAS 保护。
+
+API/Worker 共享插件目录、运行状态、账号配置与 owner 树；`VOD_DRIVE_PLUGIN_DIR[_FILE]` 指定插件目录，默认 `BASE_DIR/drive-plugins`。每个进程按已登记摘要导入代码，扫描不执行；卸载通过门禁阻止旧引用继续调用，不强杀在途操作。详细格式、更新与恢复流程见[网盘驱动插件](drive-plugins.md)。
+
+播放层区分后续驱动调用与既有主机字节流：`/media` 每次新 HEAD/Range 核对当前代次与 owner；服务端生成的 VOD `/clean` 链接携带 `transfer_id/v`，关联请求按版本、owner 与代次执行门禁。旧/独立 `/clean` 继续原同源 OpenList 主机能力，已打开的纯主机字节流和服务外 OpenList 直链不被卸载撤回。排空与卸载不承诺终止当前视频。
+
 ## 原生任务的持久账号归属
 
-四个新增原生驱动在创建任务时，用 `drive_owners.py` 写入 `DATA_DIR/drive-owners/<STATE_DB绝对路径摘要>/<transfer-id>.json`。私密 sidecar 固定网盘、稳定账号摘要、原生内部盘、原生根目录及读写路径；播放、恢复和清理按持久 `pan_type` 选服务后还核对该绑定。有远端对象或未决 intent 的记录缺绑定，或当前账号/路径不符时停止，不能根据新配置补认领或删除 sidecar 解锁。
+四个新增原生驱动在创建任务时，用 `drive_owners.py` 写入 `DATA_DIR/drive-owners/<STATE_DB绝对路径摘要>/<transfer-id>.json`。私密 sidecar 固定网盘、稳定账号摘要、原生内部盘、原生根目录及读写路径；外部 MountedDrive 还绑定实现摘要，播放、恢复和清理按持久 `pan_type` 选服务后还核对该绑定。新实现摘要不能自动接管旧任务，相同原安装包摘要重新加载则继续核对原账号和路径。有远端对象或未决 intent 的记录缺绑定，或当前账号/路径不符时停止，不能根据新配置补认领或删除 sidecar 解锁。
 
-账号轮换、挂载调整和原生目录变化不是自动数据迁移。备份/恢复应同时保留 WAL-aware 主库快照、完整 `drive-owners/`、`drive-settings.json`、凭据来源、原有私密设置与 STRM/NFO，并保留状态库绝对路径关系。owner 在主库之外，不迁移 schema 3；丢失绑定即使文件仍可见也不得自动读取或删除。夸克历史兼容继续使用原约束，不凭新增 sidecar 暗示已有多账号迁移能力。
+账号轮换、挂载调整和原生目录变化不是自动数据迁移。备份/恢复应同时保留 WAL-aware 主库快照、完整 `drive-owners/` 与 `drive-runtime/`、`drive-settings.json`、原插件安装包、凭据来源、原有私密设置与 STRM/NFO，并保留状态库绝对路径关系。owner 在主库之外，不迁移 schema 3；丢失绑定即使文件仍可见也不得自动读取或删除。夸克历史兼容继续使用原约束，不凭新增 sidecar 暗示已有多账号迁移能力。
 
 ## 状态协调与数据库边界
 

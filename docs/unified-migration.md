@@ -20,6 +20,7 @@ API 与独立 Worker 均支持 `--env /绝对路径/private.env` 与 `--data-dir
 | `VOD_DATA_DIR`、`VOD_LOG_DIR`、`VOD_CINEMA2_DIR` | 既有状态、日志与 STRM 媒体库根目录 |
 | `VOD_STATE_DB` | API 与 Worker 所见的同一状态库绝对路径；改路径会改变新盘 owner 命名空间 |
 | `VOD_DRIVE_<盘ID>_*`、字符串字段对应 `_FILE` | 四个新盘的启用、原生凭据与目录映射；`ENABLED` 默认 `0` 且不支持 `_FILE` |
+| `VOD_DRIVE_PLUGIN_DIR[_FILE]` | 可选本机插件目录，API/Worker 使用相同目录内容及路径，文件来源的内容为目录绝对路径 |
 | `VOD_JELLYFIN_ENABLED`、`JELLYFIN2_API_BASE`、`JELLYFIN2_KEY_FILE`、`JELLYFIN2_DB` | 可选即时保护与片库映射集成 |
 | `VOD_JELLYFIN_PUBLIC_URL` | 浏览器访问 Jellyfin 的跳转基址 |
 | `TMDB_API_KEY` 或 `TMDB_API_KEY_FILE` | TMDB 元数据刮削凭据 |
@@ -41,13 +42,23 @@ API 与独立 Worker 均支持 `--env /绝对路径/private.env` 与 `--data-dir
 
 多盘适配不新增 SQLite migration。历史空或 NULL `pan_type` 仅兼容旧夸克；新任务按分享所属盘创建，已有任务按记录的 `pan_type` 和不可变 owner 恢复、播放及删除。未知、禁用或不匹配的驱动不回退夸克，跨盘换源明确拒绝。
 
-切换前在停止所有写者的窗口同步保留 SQLite 一致快照、`DATA_DIR/drive-settings.json`（`0600`）、其他私密配置与外部 `*_FILE` 来源，以及 `DATA_DIR/drive-owners/` **整棵目录树**、原属主和权限。每份 owner 文件为 `0600`，是任务归属的业务权威，不能当缓存清理。记录 API 与 Worker 实际解析的 `DATA_DIR`、`VOD_STATE_DB` 绝对路径，以及账号、原生目录与挂载对应关系；这些记录也应私密保存。
+切换前在停止所有写者的窗口同步保留 SQLite 一致快照、`DATA_DIR/drive-settings.json`（`0600`）、其他私密配置与外部 `*_FILE` 来源，以及 `DATA_DIR/drive-owners/` 与 `DATA_DIR/drive-runtime/` **完整目录树**、原插件安装包、原属主和权限。每份 owner 文件为 `0600`，是任务归属的业务权威，不能当缓存清理。记录 API 与 Worker 实际解析的 `DATA_DIR`、`VOD_STATE_DB` 绝对路径，以及账号、原生目录与挂载对应关系；这些记录也应私密保存。
 
 owner 路径为 `drive-owners/<指纹>/<transfer-id>.json`，指纹由 `sha256(os.path.abspath(STATE_DB).encode()).hexdigest()[:24]` 计算。API 与 Worker 必须看到同一状态库绝对路径并共享完整 owner 树。同路径恢复应保持原映射；跨机或容器改路径会改变指纹，即使数据库原样复制也不会自动发现旧 owner。
 
 确需改路径时，先停 API、Worker 与其他共享写者，核对数据库 transfer ID、真实账号、原生根目录、读写映射与旧 owner，再显式迁移路径对应关系并逐项核验；当前没有自动迁移命令。已有保存意图或远端状态的新盘任务在 owner 缺失或不一致时停止继续操作，不能删除 owner、重建空 owner 或换账号“解锁”。保留完整旧恢复集，核验通过后才恢复任务。
 
 切换后先用 `GET /api/admin/drives` 核对配置；准备启用某盘时显式启用，再执行 `POST /api/admin/drives/{drive_id}/test`。检测只读账号与已有目录，不保存或删除媒体；鉴权仍可能续期、注册设备会话或轮换私密令牌。随后分别验收一次受控保存、字节读取、播放与 seek，不能用只读检测或 fixture 代替。新盘设置不改变调度开关。
+
+### 插件安装包与运行登记
+
+本机网盘安装包仅含可信的 `manifest.json` 与 `adapter.py`，由管理员放文件；扫描不执行、加载需显式授权，不提供 Web 上传或远程安装。详见[驱动插件迁移与恢复](drive-plugins.md)。API 与 Worker 使用同一安装版本、插件目录、`drive-runtime/plugins.json`（schema 1、`0600`）和每盘 flock；这不新增主库 migration。
+
+内建五盘与外部驱动的接单状态为 active/draining/unloaded，账号 enabled 独立控制。切换插件版本先 drain、等待在途网盘调用结束，再 unload/load；busy 不统计播放器连接。每次 load 的 generation 作废旧实例，drain 后可 resume，不能强杀操作或删除运行状态“解锁”。
+
+外部任务 owner 额外绑定实现摘要，新摘要不能自动接管旧任务。保留旧安装包以便在原摘要、账号和根目录仍一致时重新加载恢复；回滚/迁移必须同时恢复匹配的运行登记、完整 owner 树和插件源码，不能只恢复数据库。
+
+播放器边界也须单独验收：新 `/media` HEAD/Range 与带 `transfer_id/v` 的 VOD `/clean` 重核验代次和owner，但旧/独立 clean URL 继续原同源主机白名单，已打开纯主机字节流和外部OpenList直链不被卸载撤回。不能把排空/卸载写为强制终止当前视频或全盘授权撤销。
 
 ## 切换运行
 
@@ -58,7 +69,7 @@ owner 路径为 `drive-owners/<指纹>/<transfer-id>.json`，指纹由 `sha256(o
 
 ## 回滚方案
 
-切回旧脚本或旧调度前先停止新 Worker，只还原受影响的代码、镜像、wrapper 与调度配置；**保留现有状态数据库、私密网盘设置、owner 整树与切换后的用户活动记录**，绝不能用升级前旧完整备份直接覆盖新近产生的转存记录、观看进度或通知配置。
+切回旧脚本或旧调度前先停止新 Worker，只还原受影响的代码、镜像、wrapper 与调度配置；**保留现有状态数据库、私密网盘设置、owner 与 drive-runtime 整树、原插件安装包和切换后的用户活动记录**，绝不能用升级前旧完整备份直接覆盖新近产生的转存记录、观看进度或通知配置。
 
 恢复前同时核对 SQLite schema 与驱动行为兼容性：旧版本即使支持 schema 3，也未必能处理新盘任务；回滚版本必须支持这些任务，或明确拒绝它们，不能把新盘记录解释为夸克。保留账号与路径映射，禁止靠删除 owner 绕过保护。
 
@@ -77,3 +88,5 @@ SQLite schema 仍为 3，不进行因前端重构而追加的迁移。保留私�
 通知 Bot token 仍只写，保存成功清空新输入；旧已保存 token 不回显。429 按 Retry-After 提示等待，不自动重发。其他 AI/Jellyfin/账号文件来源、禁用默认值和独立心愿单配置保持原约定。所有新写 opt-in 均不因升级、打开页面或人工单次执行自动启用。
 
 发行前分别完成源码、前端确定性、wheel/sdist 仓库外非 editable 安装、真实 API/独立 worker、受限容器和代理核验。One 合成预览不是生产切换；真实云保存、通知接收、自然计划执行和用户设备播放仍分别验收。完成状态见[验收](web-ui-acceptance.md)，功能保护见[能力覆盖](workbench-coverage.md)与[偏好](workbench-preferences.md)。
+
+驱动运行状态的恢复还须保留 `DATA_DIR/.drive-runtime-initialized` 私密初始化标记。已初始化后若 `drive-runtime/plugins.json` 或运行目录缺失，服务停止接单；不要删除标记来恢复默认状态。参见 `docs/drive-plugins.md`。

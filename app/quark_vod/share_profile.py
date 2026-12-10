@@ -38,7 +38,8 @@ def _key(share_url):
     except DriveError as exc:
         raise ValueError('invalid supported drive share URL') from exc
     from .drive_settings import account_key
-    return ref.share_id, hashlib.sha256((ref.scope_key+account_key(ref.drive_id)).encode()).hexdigest()
+    from .drive_plugins import fingerprint
+    return ref.share_id, hashlib.sha256((ref.scope_key+account_key(ref.drive_id)+fingerprint(ref.drive_id)).encode()).hexdigest()
 
 
 def _cache_path():
@@ -196,6 +197,10 @@ def _confirmed_dead(exc):
     return bool(re.search(r'(?<!\d)(?:41011|41012|41031|41010)(?!\d)|分享链接内没有文件|已取消|已失效|已过期', str(exc)))
 
 
+from .drive_plugins import protect_service
+
+
+@protect_service
 def inspect_share_profile(transfer, share_url, *, title='', aliases=(), season=None,
                           share_title='', force=False, timeout=12, allow_truncated=True):
     previous = getattr(_request_context, 'deadline', None)

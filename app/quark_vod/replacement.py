@@ -198,6 +198,14 @@ def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=No
             preferred=transfer)
     except DriveError as exc:
         raise ReplacementUnavailable(str(exc), status=422) from None
+    from .drive_plugins import operation
+    with operation(new_service):
+        return _replace_with_service(work, req, transfer, finish, invalidate,
+                                     new_service, new_ref, recovery_from=recovery_from)
+
+
+def _replace_with_service(work, req, transfer, finish, invalidate,
+                          new_service, new_ref, *, recovery_from=None):
     path = _journal_path(work)
     state = json.loads(path.read_text()) if path.exists() else None
     checked = None

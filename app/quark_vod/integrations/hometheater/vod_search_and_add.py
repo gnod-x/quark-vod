@@ -88,6 +88,16 @@ _metadata_slots = threading.BoundedSemaphore(2)
 
 
 def _remember(cache, key, value, ttl=900, limit=128):
+    if isinstance(value, dict) and value.get("candidate") is not None:
+        from quark_vod.drive_plugins import fingerprint
+        from quark_vod.drives import parse_share, DriveError
+        url = getattr(value["candidate"], "share_url", "")
+        if url:
+            try:
+                ident = parse_share(url).drive_id
+                value["_drive_epoch"] = (ident, fingerprint(ident))
+            except DriveError:
+                pass
     with _lock:
         cache[key] = (time.monotonic()+ttl, value)
         cache.move_to_end(key)
@@ -99,6 +109,13 @@ def _recall(cache, key):
     with _lock:
         hit = cache.get(key)
         if hit and hit[0] > time.monotonic():
+            epoch = hit[1].get("_drive_epoch") if isinstance(hit[1], dict) else None
+            if epoch:
+                from quark_vod.drive_plugins import fingerprint, require_active
+                require_active(epoch[0])
+                if fingerprint(epoch[0]) != epoch[1]:
+                    cache.pop(key, None)
+                    return None
             return hit[1]
         cache.pop(key, None)
     return None
@@ -712,11 +729,17 @@ def _candidate_ready(url):
 def _share_service(url):
     from quark_vod.drives import driver_for_share, parse_share
     if parse_share(url).drive_id == "quark":
-        return QuarkTransfer(None)
+        from quark_vod.drives import driver_for_share
+        return driver_for_share(url, preferred=QuarkTransfer(None))
     return driver_for_share(url)
 
 
 def _inspect(selected):
+    candidate = selected.get("candidate")
+    if candidate is not None:
+        from quark_vod.drive_plugins import require_active
+        from quark_vod.drives import parse_share
+        require_active(parse_share(candidate.share_url).drive_id)
     checked=selected.get('inspection')
     if checked and checked.get('checked_at',0)>time.time()-600:
         return checked

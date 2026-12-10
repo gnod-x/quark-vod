@@ -134,6 +134,7 @@ Compose 的 `.env` 同时用于 Compose 插值和 `env_file` 注入容器；它�
 | `OPENLIST_API`、`OPENLIST_PUBLIC`、`OPENLIST_ADMIN_USER`、`OPENLIST_ADMIN_PASS` | OpenList 服务地址、播放器地址及访问凭据 |
 | `QUARK_COOKIE`、`QUARK_MOUNT`、`QUARK_PLAY_MOUNT` | 夸克 Cookie 授权及写入、播放挂载路径 |
 | `VOD_DRIVE_<盘ID>_*` | 四个新盘的启用、原生凭据及独立目录映射；详见多网盘接入 |
+| `VOD_DRIVE_PLUGIN_DIR`、`VOD_DRIVE_PLUGIN_DIR_FILE` | 可选管理员本机驱动目录，文件来源的内容为目录绝对路径；默认 `BASE_DIR/drive-plugins` |
 | `QUARK_SAVE_BACKEND`、`QUARK_OFFICIAL_ACCESS_TOKEN` | 可选官方 Skill/Open API 写入后端（`auto`、`legacy` 或 `official`）；OAuth token 与 Cookie 独立 |
 | `PENDING_BASE_URL` | 播放器访问 Quark-VOD 的基础 URL |
 | `VOD_JELLYFIN_ENABLED`、`JELLYFIN2_API_BASE`、`JELLYFIN2_KEY`、`JELLYFIN2_DB` | 可选 Jellyfin 集成；默认关闭 |
@@ -241,6 +242,14 @@ PUT 请求结构如下；凭据字段同样放入 `values`，不应写入公开�
 PanSou 请求只携带当前启用且支持检查的网盘类型。全家桶侧车默认接受 `quark,aliyun,115,tianyi,baidu`，可通过 `PANSOU_CLOUD_TYPES` 覆盖；外部侧车或上游的过滤范围仍需单独核对，应用不会自动更改外部配置。阿里、115、天翼的上游类型名分别为 `aliyun`、`115`、`tianyi`。搜索只返回候选，实际保存统一进入公共 `TransferService`。
 
 各盘的授权、接口和限制见[阿里](providers/alipan.md)、[115](providers/p115.md)、[天翼](providers/cloud189.md)、[百度](providers/baidu.md)。跨盘换源目前明确拒绝；已有任务的恢复、播放和删除按记录的 `pan_type` 与不可变 owner 选择账号和目录，不会改用当前默认盘。
+
+### 可选驱动插件热插拔
+
+管理员可在本机插件目录放置审阅后的 `manifest.json` 与 `adapter.py`，再到「配置与集成 → 网盘驱动」重新发现并显式加载。发现不执行代码，无 Web 上传或远程安装入口；插件是服务权限下的可信 Python，须按[驱动插件契约](drive-plugins.md)核对权限、接口版本与依赖。API/Worker 使用相同插件内容和共享运行状态。
+
+内建五盘和外部驱动都受接单门禁保护：停止接单后等待在途网盘操作，空闲才可卸载；恢复接单可取消停用。busy 不统计物理播放器连接，不强杀在途操作。驱动 active 与账号 enabled 分别管理，加载不会自动启用四个默认关闭的账号。外部版本更新前先排空、卸载，旧任务绑定原实现摘要；恢复原任务需原安装包摘要、账号和目录仍一致。
+
+卸载后的新 `/media` HEAD/Range 与带 `transfer_id/v` 的 VOD `/clean` 会重核验 owner 和代次；旧/独立 clean URL 仍使用原主机白名单。已打开的纯主机字节流可继续，外部 OpenList 直链不能撤回，因此停止接单或卸载不保证终止当前视频。
 
 ## 原生 Python 安装
 
@@ -399,13 +408,15 @@ docker image load -i "$backup_dir/image.tar" &&
 
 - `DATA_DIR/drive-settings.json`（`0600`）、已有私密运行配置与所有外部 `*_FILE` 来源。
 - `DATA_DIR/drive-owners/` **整个目录树**及原属主、权限；其中每个任务 owner 文件为 `0600`，属于恢复和删除的业务权威，不能按缓存清理。
+- `DATA_DIR/drive-runtime/` **完整树**，其中 `plugins.json` 为 `0600`，保存驱动接单状态和 generation；不要删除状态使已停止的驱动恢复默认接单。
+- 已登记插件的原 `manifest.json` 与 `adapter.py`，以及插件目录配置；外部 owner 绑定实现摘要，安装新版本不能自动接管旧任务。
 - API 和 Worker 实际解析后的 `DATA_DIR`、`VOD_STATE_DB` 绝对路径，以及原生账号、目录和 OpenList 读写挂载的对应清单；清单也应限制访问。
 
 owner 存放于 `drive-owners/<状态库路径指纹>/<transfer-id>.json`，路径指纹为 `sha256(os.path.abspath(STATE_DB).encode()).hexdigest()[:24]`。它取决于进程所见的状态库绝对路径：即使 SQLite 字节未变，跨机器或容器后改了 `VOD_STATE_DB` 路径，也会切换 owner 命名空间。API 与 Worker 必须共享同一份配置、owner 树与相同的状态库绝对路径。
 
 跨路径恢复须停掉所有写者，先核对数据库任务 ID、真实账号、原生目录及 OpenList 映射，再显式迁移并核验 owner 路径对应关系；当前没有自动迁移命令。缺失或不匹配的 owner 会阻止已有新盘任务继续读取、恢复或清理，不能删除 owner 或重建空 owner 来“解锁”。详细流程见[迁移指南](unified-migration.md)。
 
-回滚代码必须保留当前数据库、私密配置与 owner 树；schema 都是 3 也不表示旧程序能够安全处理新盘任务。回滚版本应支持这些驱动，或能明确拒绝新盘记录，不能将其解释为夸克。
+回滚代码必须保留当前数据库、私密配置、owner 与 drive-runtime 整树及原插件安装包；schema 都是 3 也不表示旧程序能够安全处理新盘任务。回滚版本应支持这些驱动，或能明确拒绝新盘记录，不能将其解释为夸克。
 
 ## 网页通知配置
 
@@ -443,3 +454,5 @@ owner 存放于 `drive-owners/<状态库路径指纹>/<transfer-id>.json`，路�
 - 定时计划、各项任务及 AI 解析默认全部关闭；模型 ID 与调度表由页面管理保存（修订版 CAS），API 密钥保留在环境或只读凭据文件中。
 - 原生安装可另行启动使用同一安装版本、数据目录与环境文件的独立进程：`quark-vod jobs --env /path/to/private.env worker --execute`。
 - Docker 用户可通过 `--profile automation` 启用 `quark-vod-worker` 服务（例如 `docker compose --profile automation up -d` 或 `docker compose -f compose.all-in-one.yml --profile automation up -d`）。切勿对同一媒体库同时保留旧 cron 重复调度。迁移现有宿主时请先阅读[自动化说明](automation.md)与[迁移指南](unified-migration.md)。
+
+驱动运行状态的恢复还须保留 `DATA_DIR/.drive-runtime-initialized` 私密初始化标记。已初始化后若 `drive-runtime/plugins.json` 或运行目录缺失，服务停止接单；不要删除标记来恢复默认状态。参见 `docs/drive-plugins.md`。

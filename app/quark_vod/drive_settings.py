@@ -38,6 +38,15 @@ PROVIDERS = {
 COMMON_KEYS = frozenset(COMMON) | {"enabled"}
 
 
+def providers():
+    from .drive_plugins import configured_providers, DrivePluginError
+    try:
+        return {**PROVIDERS, **configured_providers()}
+    except DrivePluginError:
+        raise DriveSettingsError("网盘驱动状态无法安全读取", status=503) from None
+
+
+
 class DriveSettingsError(RuntimeError):
     code = "drive_settings_invalid"
     status = 400
@@ -48,16 +57,16 @@ class DriveSettingsError(RuntimeError):
 
 
 def _fields(drive_id):
-    if drive_id not in PROVIDERS:
+    if drive_id not in providers():
         raise DriveSettingsError("网盘类型未注册")
-    result = {**COMMON, **PROVIDERS[drive_id]["fields"]}
+    result = {**COMMON, **providers()[drive_id]["fields"]}
     if drive_id == "baidu":
         result["root_id"] = ("网盘内点播路径", False, "填写百度网盘内已存在的绝对目录，例如 /点播。")
     return result
 
 
 def _defaults(drive_id):
-    provider = PROVIDERS[drive_id]
+    provider = providers()[drive_id]
     mount = provider["mount"]
     result = {key: "" for key in _fields(drive_id)}
     result.update(enabled=False, write_mount=mount, write_root=mount + "/点播",
@@ -116,7 +125,7 @@ def _load(directory):
                 or type(doc["schema"]) is not int or doc["schema"] != 1
                 or not private._revision_valid(doc["revision"])
                 or type(doc["drives"]) is not dict
-                or set(doc["drives"]) - PROVIDERS.keys()):
+                or set(doc["drives"]) - providers().keys()):
             raise DriveSettingsError()
         for drive_id, item in doc["drives"].items():
             _validate_item(drive_id, item)
@@ -148,7 +157,7 @@ def _effective_all(doc):
     values = {
         drive_id: _validate_item(drive_id, {
             **_defaults(drive_id), **doc["drives"].get(drive_id, {})})
-        for drive_id in PROVIDERS
+        for drive_id in providers()
     }
     roots = [(config.QUARK_VOD_ROOT, "quark"), (config.QUARK_PLAY_ROOT, "quark")]
     for ident, item in values.items():
@@ -171,7 +180,7 @@ def public_view():
     doc = _read()
     result=[]
     effective_values = _effective_all(doc)
-    for drive_id, provider in PROVIDERS.items():
+    for drive_id, provider in providers().items():
         item = effective_values[drive_id]
         fields=_fields(drive_id)
         result.append({
@@ -250,5 +259,6 @@ def account_key(drive_id):
     if drive_id=="quark":
         from .quark_drive import QuarkDrive
         return QuarkDrive().account_scope()
-    account = effective(drive_id).get("account_id","") if drive_id in PROVIDERS else ""
-    return hashlib.sha256(repr((drive_id,account)).encode()).hexdigest()
+    account = effective(drive_id).get("account_id","") if drive_id in providers() else ""
+    from .drive_plugins import fingerprint
+    return hashlib.sha256(repr((drive_id, account, fingerprint(drive_id))).encode()).hexdigest()

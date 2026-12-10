@@ -180,6 +180,9 @@ def fetch_pansou(node, keyword, limit, max_pages):
     from .drives import DRIVES, DriveError
     types = []
     names = {"quark":"quark","alipan":"aliyun","p115":"115","cloud189":"tianyi","baidu":"baidu"}
+    from .drive_plugins import manifests
+    names.update({ident: manifest["pansou_type"] for ident, manifest in manifests().items()
+                  if manifest.get("pansou_type")})
     for ident, name in names.items():
         try:
             DRIVES.require_id(ident,"inspect")

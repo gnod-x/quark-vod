@@ -30,6 +30,18 @@ make package
 - Python 提供方是可信代码，安装/白名单与 JSON 重载分开；对无效/部分结果、请求预算、限流、快照和缓存隔离补回归。
 - 新维护操作需固定 ID、服务端范围/schema、只读 prepare、冻结 validation 和受保护 execute，不接收任意路径、URL、命令。
 
+## 网盘驱动插件开发与核验
+
+网盘驱动使用[独立插件契约](docs/drive-plugins.md)：管理员本机目录下每包仅含 `manifest.json` 与 `adapter.py`，`api_version=1`、继承 `MountedDrive`，复用唯一 `TransferService`。它是服务权限下的可信 Python 代码，不能把文件/摘要校验当沙箱；不增加 Web 上传、远程 URL、pip 安装或自动下载依赖入口。搜索 entry point 仍只产候选。
+
+修改加载器需验证只读发现不执行代码、文件归属/权限/符号链接/硬链接/变化拒绝、manifest 与同步方法签名、摘要 CAS、失败不留下可用模块。修改运行状态需验证内建与外部驱动共同受 `active/draining/unloaded` 门禁保护，API/Worker 共享 `flock`，排空不强杀旧调用、旧 generation 不接管新版本、失败保留状态；`busy` 不冒充播放器连接数。
+
+播放回归必须同时证明新 `/media` HEAD/Range 和带 `transfer_id/v` 的 VOD `/clean` 受代次/owner门禁，旧/独立 `/clean` 保留原host白名单。已打开的纯主机字节流可继续，外部OpenList直链不被驱动卸载撤回，不写“强制终止当前视频”的断言。
+
+外部任务 owner 绑定实现摘要；新版本不能自动接管旧任务，恢复旧安装包必须保持原摘要、账号和根路径。完整备份增加 `drive-runtime/` 树和正式维护的插件源码，不删 owner 或运行登记来解除保护，不新增 SQLite migration、同盘多账号池或跨盘换源。
+
+专项入口为 `tests/test_drive_plugin_bundle.py` 与 `web/test/drive-plugins.test.tsx`，另需覆盖接单门禁的跨进程回归及真实 API 的统一 Bearer/CAS。前端用例覆盖只读发现、危险确认取消、busy 禁卸载、冲突保留、成功回调与离页迟到隔离；整批类型、单测、构建和确定性检查继续执行。只用合成插件、临时状态和凭据，不把尚未运行的用例写为通过，不用合成成功代替真实云写和播放。
+
 ## 前端实现门禁
 
 业务页面使用 Preact TSX 与 strict 类型；唯一 HTTP 客户端、页面 request scope、会话 epoch 与 sequence key 共同阻止迟到响应。不得恢复旧命令式初始化器、HTML 字符串页面或持久 DOM 状态，也不以 `any` 绕过 API 类型。

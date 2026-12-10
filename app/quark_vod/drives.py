@@ -43,6 +43,7 @@ class DriveDescriptor:
     name: str
     hosts: tuple[str, ...]
     capabilities: DriveCapabilities
+    share_prefix: str = "/s/"
 
 
 @dataclass(frozen=True)
@@ -123,13 +124,23 @@ class DriveRegistry:
             raise DriveError("网盘域名无效")
         self._by_id[descriptor.drive_id] = descriptor
 
+    def _sync(self):
+        if globals().get("DRIVES") is self:
+            from .drive_plugins import sync_registry, DrivePluginError
+            try:
+                sync_registry(self)
+            except DrivePluginError:
+                raise UnsupportedDriveError("网盘驱动状态无法安全读取") from None
+
     def descriptor(self, drive_id: str) -> DriveDescriptor:
+        self._sync()
         try:
             return self._by_id[drive_id]
         except KeyError:
             raise UnsupportedDriveError("网盘驱动未注册") from None
 
     def parse(self, value: str) -> ShareRef:
+        self._sync()
         raw = str(value or "").strip()
         parsed = urlparse(raw)
         if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
@@ -140,7 +151,10 @@ class DriveRegistry:
         descriptor = next((item for item in self._by_id.values() if _matches(host, item.hosts)), None)
         if descriptor is None:
             raise UnsupportedDriveError("未识别的网盘分享链接")
-        match = _SHARE_PATHS.get(descriptor.drive_id, _SHARE_ID).fullmatch(parsed.path)
+        pattern = _SHARE_PATHS.get(descriptor.drive_id)
+        if pattern is None:
+            pattern = re.compile("^" + re.escape(descriptor.share_prefix) + r"([A-Za-z0-9_-]{1,256})/?$")
+        match = pattern.fullmatch(parsed.path)
         if not match:
             raise DriveError("无法解析网盘分享 ID")
         query = parse_qs(parsed.query, keep_blank_values=True)
@@ -158,7 +172,7 @@ class DriveRegistry:
         if password and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", password):
             raise DriveError("分享提取码格式无效")
         canonical_host = descriptor.hosts[0]
-        prefix = "t" if descriptor.drive_id == "cloud189" else "s"
+        prefix = "t" if descriptor.drive_id == "cloud189" else descriptor.share_prefix.strip("/")
         canonical = f"https://{canonical_host}/{prefix}/{match.group(1)}"
         return ShareRef(descriptor.drive_id, match.group(1), canonical, password)
 
@@ -168,7 +182,11 @@ class DriveRegistry:
 
     def require_id(self, drive_id: str, capability: str) -> DriveDescriptor:
         descriptor = self.descriptor(drive_id)
-        if drive_id in ("alipan", "p115", "cloud189", "baidu"):
+        if globals().get("DRIVES") is self:
+            from .drive_plugins import require_active
+            require_active(drive_id)
+        from .drive_settings import providers
+        if drive_id in providers():
             from .drive_settings import DriveSettingsError, effective
             from .runtime_settings import RuntimeSettingsError
             try:
@@ -182,6 +200,7 @@ class DriveRegistry:
         return descriptor
 
     def ids(self) -> tuple[str, ...]:
+        self._sync()
         return tuple(self._by_id)
 
     def bind_driver(self, drive_id: str, factory: Callable) -> None:
@@ -198,12 +217,18 @@ class DriveRegistry:
         preferred_id = getattr(preferred, "drive_id", None)
         if not isinstance(preferred_id, str):
             preferred_id = "quark"  # Legacy injected Quark mocks.
-        if preferred is not None and ref.drive_id == preferred_id:
-            return preferred
+        chosen = preferred if preferred is not None and ref.drive_id == preferred_id else None
         factory = self._driver_factories.get(ref.drive_id)
         if factory is None:
             raise UnsupportedDriveError("网盘驱动尚未实现")
-        return factory(openlist_client)
+        if globals().get("DRIVES") is self:
+            from .drive_plugins import build_service
+            from .drive_plugins import DrivePluginError
+            try:
+                return build_service(ref.drive_id, factory, openlist_client, chosen)
+            except DrivePluginError:
+                raise UnsupportedDriveError("网盘驱动暂不可用") from None
+        return chosen if chosen is not None else factory(openlist_client)
 
     def driver_for_row(self, row, openlist_client=None, *, capability: str = "inspect",
                        preferred: TransferDriver | None = None):
@@ -216,13 +241,19 @@ class DriveRegistry:
         preferred_id = getattr(preferred, "drive_id", None)
         if not isinstance(preferred_id, str):
             preferred_id = "quark"
-        if preferred is not None and drive_id == preferred_id:
-            service = preferred
+        chosen = preferred if preferred is not None and drive_id == preferred_id else None
+        factory = self._driver_factories.get(drive_id)
+        if factory is None:
+            raise UnsupportedDriveError("网盘驱动尚未实现")
+        if globals().get("DRIVES") is self:
+            from .drive_plugins import build_service
+            from .drive_plugins import DrivePluginError
+            try:
+                service = build_service(drive_id, factory, openlist_client, chosen)
+            except DrivePluginError:
+                raise UnsupportedDriveError("网盘驱动暂不可用") from None
         else:
-            factory = self._driver_factories.get(drive_id)
-            if factory is None:
-                raise UnsupportedDriveError("网盘驱动尚未实现")
-            service = factory(openlist_client)
+            service = chosen if chosen is not None else factory(openlist_client)
         from .drive_owners import require as require_owner
         require_owner(row, service)
         return service
@@ -315,4 +346,6 @@ for _drive_id in ("alipan", "p115", "cloud189", "baidu"):
 
 def share_scope(value: ShareRef | str) -> str:
     ref = parse_share(value) if isinstance(value, str) else value
-    return ref.scope_key
+    from .drive_plugins import fingerprint
+    epoch = fingerprint(ref.drive_id)
+    return hashlib.sha256((ref.scope_key + epoch).encode()).hexdigest() if epoch else ref.scope_key

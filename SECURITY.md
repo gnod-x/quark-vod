@@ -42,6 +42,8 @@ Quark-VOD 3.7.0 是单进程点播服务，可按需接入夸克、阿里、115�
 - 仅转发必要的 `User-Agent` 与 `Accept` 请求头，绝不向外部跳转或上游转发调用方的 `Cookie` 或 `Authorization`。
 - 逐次仅处理单个字节区间（Range），以不超过 128 KiB 的流式分块读取，不将整部影片缓存在内存中。请结合网络与带宽限制保护播放端口。
 
+服务端生成的 VOD `/clean` 链接附带 `transfer_id` 与 `v` 时，先核对记录版本、owner和驱动代次；`/media` 每次新的 HEAD/Range 也重新核验。没有任务关联的 legacy/独立 clean URL 继续按上述同源主机白名单工作，不因某个驱动卸载而撤销。已打开且只读主机URL的字节流可继续，外部OpenList直链不可由此撤回；卸载不构成全网盘媒体授权撤销或终止当前视频的保证。
+
 ## 搜索提供方、原生驱动与可选集成
 
 JSON 搜索配置指定已安装提供方及其 HTTP 端点。允许可信管理员配置本地或内网盘搜服务地址（如 Compose 内的 PanSou 容器）；仅应允许可信管理员修改搜索配置并定期审阅节点地址。搜索插件只返回启用网盘的候选，不能通过 JSON 安装驱动、开启账号权限或替代公共 `TransferService` 的身份与文件核验。
@@ -49,6 +51,10 @@ JSON 搜索配置指定已安装提供方及其 HTTP 端点。允许可信管理
 通过 `VOD_SEARCH_PLUGINS` 显式允许的 `quark_vod.search` Python entry point 会在服务进程内执行，不属于沙箱隔离代码（可访问进程文件系统、网络与凭据），请只安装来源可信的扩展包。修改 JSON 节点支持热重载，安装或更新 Python 插件代码需要重启进程。搜索 Spider 和公共搜索 HTTP 入口拒绝源码注册的网盘分享域，不在搜索提供方中登录分享、交换令牌或解析媒体直链。
 
 原生驱动的授权与分享请求使用各自源码限定的上游主机，拒绝将凭据自动重放到第三方重定向。账号 ID、原生点播目录和 OpenList 读写映射必须真实对应；新盘根目录不得与其他盘的根目录重叠。未知驱动、禁用驱动、凭据不匹配或 owner 不一致均停止操作，不回退到夸克。跨盘换源当前明确拒绝。
+
+本机网盘插件目录通过 `VOD_DRIVE_PLUGIN_DIR[_FILE]` 指定，目录每包仅含审阅后的 `manifest.json` 与 `adapter.py`。发现只读文件、语法和摘要，不执行代码；显式加载或已登记驱动在各进程首次使用时会执行可信 Python，拥有服务进程权限，格式校验不是沙箱。路径拒绝符号链接、非普通/多硬链接文件及不安全写权限，无 Web 上传、远程安装或自动依赖下载接口。详见[驱动插件边界](docs/drive-plugins.md)。
+
+内建和外部驱动使用相同的接单状态：drain 停新接单，等待在途网盘操作后才能卸载，resume 可恢复；busy 仅反映应用网盘调用，不统计物理播放器连接。共享 `DATA_DIR/drive-runtime/plugins.json`（`0600`）与每盘 flock、不可变 generation 阻止旧实例接管新加载。该状态与账号 enabled 分别管理，外部任务 owner 另绑定实现摘要，新摘要不自动接管旧记录。
 
 默认独立安装模式不启用 Jellyfin 集成、AI 名称辅助、启动写探测、后台自愈与破坏性清理维护。
 
@@ -75,12 +81,14 @@ JSON 搜索配置指定已安装提供方及其 HTTP 端点。允许可信管理
 
 ## 备份与跨路径恢复
 
-完整恢复集包括 SQLite 一致快照、`drive-settings.json` 及其他私密配置、所有外部凭据来源、`drive-owners/` **整棵目录树**，以及 API/Worker 实际 `DATA_DIR`、`VOD_STATE_DB` 路径和原生目录/挂载映射清单。备份需保持权限并限制访问，不能只拷 SQLite 就宣称可恢复。
+完整恢复集包括 SQLite 一致快照、`drive-settings.json` 及其他私密配置、所有外部凭据来源、`drive-owners/` 与 `drive-runtime/` **完整目录树**、原插件安装包，以及 API/Worker 实际 `DATA_DIR`、`VOD_STATE_DB` 路径和原生目录/挂载映射清单。备份需保持权限并限制访问，不能只拷 SQLite 就宣称可恢复。
 
 owner 的状态库路径指纹为 `sha256(os.path.abspath(STATE_DB).encode()).hexdigest()[:24]`。API 与 Worker 必须共享同一数据目录、配置、owner 树和相同的状态库绝对路径。跨机器或容器改了进程所见的状态库路径，即使数据库未变也会使用不同 owner 子目录。
 
-跨路径迁移应停止全部写者，核对任务 ID、真实账号、原生根目录和读写映射，再显式迁移并核验 owner 对应关系；没有自动迁移命令，不能删除 owner、重建空记录或回退其他账号来解除保护。回滚代码继续保留当前数据库与 owner；相同 schema 不代表旧程序支持新盘记录。具体操作见[安装与备份](docs/quickstart.md)和[迁移指南](docs/unified-migration.md)。
+跨路径迁移应停止全部写者，核对任务 ID、真实账号、原生根目录和读写映射，再显式迁移并核验 owner 对应关系；没有自动迁移命令，不能删除 owner、重建空记录或回退其他账号来解除保护。回滚代码继续保留当前数据库、owner、运行登记与原插件安装包；相同 schema 不代表旧程序支持新盘记录。恢复外部旧任务还须保持原实现摘要、账号与根目录，不能修改 owner 摘要或清空运行状态解除保护。具体操作见[安装与备份](docs/quickstart.md)和[迁移指南](docs/unified-migration.md)。
 
 ## 漏洞报告
 
 如发现疑似安全漏洞，请通过仓库维护者私密联系方式或 GitHub Private Vulnerability Reporting 渠道私下反馈。切勿在公开 Issue 中披露漏洞复现详情、Cookie、密码、私有分享链接、签名媒体地址或数据库副本。
+
+驱动运行状态的恢复还须保留 `DATA_DIR/.drive-runtime-initialized` 私密初始化标记。已初始化后若 `drive-runtime/plugins.json` 或运行目录缺失，服务停止接单；不要删除标记来恢复默认状态。参见 `docs/drive-plugins.md`。

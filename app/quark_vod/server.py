@@ -61,6 +61,8 @@ class PlaybackResult:
     url: str
     transfer_id: int
     remote_path: str
+    drive_id: str = "quark"
+    drive_fingerprint: str = ""
 
 
 def get_openlist():
@@ -88,7 +90,12 @@ def get_transfer():
             ol = get_openlist()
             if ol is None:
                 return None
-            _transfer = driver_for_row({'pan_type': 'quark'}, ol)
+            try:
+                _transfer = driver_for_row({'pan_type': 'quark'}, ol)
+            except DriveError:
+                # Quark is only the optional preferred service. Other drives
+                # must remain selectable when its admission has been closed.
+                return None
         return _transfer
 
 
@@ -184,27 +191,64 @@ def _resolve_strm_row(cat, title, season=0, episode=0):
     return cat or first['cat'], season or first['season'], episode or first['episode'], True
 
 
-def playback_driver(row):
-    """Resolve only the persisted owner of a saved object."""
+def playback_driver(row, *, local_only=False):
+    """Resolve the persisted owner; cache checks must not log in to OpenList."""
+    from .drive_plugins import DrivePluginError
+    from .transfer_runtime import TransferNotReady
     if row is None:
         raise PlaybackUnavailable("转存记录不存在", "transfer_missing")
     try:
-        return driver_for_row(row, get_openlist(), capability="playback")
-    except DriveError as exc:
+        client = None if local_only else get_openlist()
+        return driver_for_row(row, client, capability="playback")
+    except (DriveError, DrivePluginError) as exc:
         raise PlaybackUnavailable("该记录所属网盘当前不支持播放", "unsupported_drive") from exc
+    except TransferNotReady as exc:
+        raise PlaybackUnavailable("原任务账号或目录绑定无法确认，已保留原记录",
+                                  "transfer_owner_unavailable") from exc
 
 
 def saved_url(row):
-    return _direct_url(row["remote_path"], playback_driver(row))
+    from .drive_plugins import DrivePluginError, operation
+    from .transfer_runtime import TransferNotReady
+    transfer = playback_driver(row)
+    try:
+        with operation(transfer):
+            return _direct_url(row["remote_path"], transfer)
+    except (DriveError, DrivePluginError) as exc:
+        raise PlaybackUnavailable("该记录所属网盘当前不支持播放", "unsupported_drive") from exc
+    except TransferNotReady as exc:
+        raise PlaybackUnavailable("播放账号或通道尚未通过核验，原任务已保留",
+                                  "saved_not_ready") from exc
 
 
 def _finish(work, tid, remote):
+    from .drive_plugins import DrivePluginError, operation
+    from .transfer_runtime import TransferNotReady
     row = db.get_transfer_by_id(tid)
+    if row is None:
+        raise PlaybackUnavailable("转存记录不存在", "transfer_missing")
+    saved_work = Work(row["cat"], row["title"], row["season"], row["episode"],
+                      row["variant"] or "")
+    if saved_work != work or row["remote_path"] != remote:
+        raise PlaybackUnavailable("转存结果与当前任务不一致，已保留原记录",
+                                  "transfer_result_changed")
     transfer = playback_driver(row)
+    try:
+        with operation(transfer):
+            return _finish_owned(work, tid, remote, row, transfer)
+    except (DriveError, DrivePluginError) as exc:
+        raise PlaybackUnavailable("该记录所属网盘当前不支持播放", "unsupported_drive") from exc
+    except TransferNotReady as exc:
+        raise PlaybackUnavailable("播放账号或通道尚未通过核验，原任务已保留",
+                                  "saved_not_ready") from exc
+
+
+def _finish_owned(work, tid, remote, row, transfer):
+    from . import media_cache
     url = _direct_url(remote, transfer)
     if not _wait_direct_url_ready(url, remote_path=remote, transfer=transfer):
         raise PlaybackUnavailable('文件已转存，播放通道暂未就绪，请稍后重试', 'saved_not_ready')
-    url = cleaner.clean_url_if_obfuscated(url)
+    url = media_cache.bind_clean_url(row, cleaner.clean_url_if_obfuscated(url))
     # Standalone installs have no pre-generated Jellyfin STRM library. Returning
     # the verified media URL needs no filesystem mutation. Keep the strict
     # activation gate for integrated deployments (including mapping failures).
@@ -221,7 +265,6 @@ def _finish(work, tid, remote):
         schedule_pending()
     except Exception:pass
     if remote.lower().endswith(('.mp4','.m4v','.mov','.mp41')):
-        from . import media_cache
         skip=int((urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get('skip') or ['0'])[0]) if '/clean?' in url else 0
         url=media_cache.playback_url(db.get_transfer_by_id(tid),skip)
     if os.environ.get('VOD_PREFETCH_ENABLED','0').lower() in ('1','true','yes'):
@@ -229,7 +272,9 @@ def _finish(work, tid, remote):
             from .prefetch import prefetcher
             prefetcher.schedule(work)
         except Exception:pass
-    return PlaybackResult(url, tid, remote)
+    from .drive_plugins import fingerprint
+    drive_id = str(dict(row).get("pan_type") or "quark")
+    return PlaybackResult(url, tid, remote, drive_id, fingerprint(drive_id))
 
 
 def _resolve_once(work):
@@ -287,118 +332,122 @@ def _resolve_once(work):
 
         def attempt(candidate, *, preferred_dir='', preferred_tier=''):
             nonlocal last_error
-            ref = _supported_candidate(candidate, 'save')
-            if ref is None:
-                return None
-            try:
-                if candidate.source == 'resume':
-                    if ref.drive_id != (unfinished['pan_type'] or 'quark'):
-                        raise DriveError('分享所属网盘与持久任务不一致')
-                    candidate_transfer = driver_for_row(unfinished, get_openlist(),
-                                                        capability='resume', preferred=tr)
-                else:
-                    candidate_transfer = driver_for_share(candidate.share_url, get_openlist(),
-                                                          capability='save', preferred=tr)
-                if not candidate_transfer.is_ready():
-                    last_error = PlaybackUnavailable('该网盘尚未配置或授权', 'not_configured')
-                    if candidate.source == 'resume':
-                        raise last_error
+            from contextlib import ExitStack
+            from .drive_plugins import operation, DrivePluginError
+            with ExitStack() as runtime:
+                ref = _supported_candidate(candidate, 'save')
+                if ref is None:
                     return None
-            except DriveError as exc:
-                if candidate.source == 'resume':
-                    raise PlaybackUnavailable('原转存所属网盘不可用，已保留原任务', 'unsupported_drive') from exc
-                return None
-            share_key = ref.scope_key
-            if share_key in tried or (candidate.source != 'resume' and db.is_dead_source(candidate.share_url)):
-                return None
-            tried.add(share_key)
-            try:
-                # transfer validates the target file before saving it.
-                kwargs = dict(work.options)
-                if preferred_dir or preferred_tier:
-                    import inspect
-                    try:
-                        transfer_callable = getattr(candidate_transfer.transfer, 'side_effect', None) or candidate_transfer.transfer
-                        parameters = inspect.signature(transfer_callable).parameters.values()
-                        if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters):
-                            supports = True
-                        else:
-                            names = {p.name for p in parameters}
-                            supports = {'preferred_dir', 'preferred_tier'} <= names
-                    except (TypeError, ValueError):
-                        supports = False
-                    if supports:
-                        kwargs.update(preferred_dir=preferred_dir, preferred_tier=preferred_tier)
                 try:
-                    from .transfer import _request_context
-                    _request_context.last_selected_video = None
-                except Exception:
-                    pass
-                tid, remote = candidate_transfer.transfer(*work.args, candidate.share_url, **kwargs)
-            except Exception as exc:
-                from .transfer import TransferNotReady, TransferNeedsReview
-                if isinstance(exc, TransferNeedsReview):
-                    raise PlaybackUnavailable(str(exc), 'transfer_manual_review') from exc
-                if isinstance(exc, TransferNotReady):
-                    raise PlaybackUnavailable(str(exc), 'transfer_unconfirmed') from exc
-                state = db.get_transfer(*work.args, **work.options)
-                if state and state['save_started_at']:
-                    raise PlaybackUnavailable('上次转存结果尚未确认，请稍后重试', 'transfer_unconfirmed') from exc
-                last_error = exc
-                _mark_dead_source_if_unavailable(candidate.share_url, exc)
-                # Persist only structured, credential-free metadata. The
-                # source URL and upstream body never enter logs.
-                print(f'[{config.SERVICE_NAME}] 候选转存失败 {work.title}: {type(exc).__name__}', flush=True)
-                return None
-            if not remote:
-                last_error = PlaybackUnavailable('转存未返回文件')
-                return None
-            # Once saved, failure of the reading side must NOT save another copy.
-            result = _finish(work, tid, remote)
-            from .transfer import _request_context
-            selected_video = getattr(_request_context, 'last_selected_video', None)
-            source_path = (selected_video or {}).get('path') or ''
-            actual_hint = video_quality_hint((selected_video or {}).get('share') or selected_video
-                    or os.path.basename(remote), relative_path=source_path or remote,
-                    share_title=candidate.name)
-            actual = actual_hint.get('tier', 'unknown')
-            if pref and pref.get('preferred_tier') not in ('', 'unknown'):
-                preferred = pref['preferred_tier']
-                tier_order = ('4k', '2k', '1080p', '720p', 'sd', 'unknown')
-                if actual in tier_order and preferred in tier_order and tier_order.index(actual) > tier_order.index(preferred):
-                    print(f'[{config.SERVICE_NAME}] 同季画质降级 S{work.season:02d}E{work.episode:02d}: preferred={preferred} actual={actual}', flush=True)
-            if work.season > 0 and candidate.source != 'resume':
-                # A durable hint from the exact saved path prevents arbitrary
-                # metadata from being treated as verified playback quality.
-                tier = actual
-                directory = season_preferences.extract_dir_prefix(source_path) if source_path else ''
-                if not source_path:
+                    if candidate.source == 'resume':
+                        if ref.drive_id != (unfinished['pan_type'] or 'quark'):
+                            raise DriveError('分享所属网盘与持久任务不一致')
+                        candidate_transfer = driver_for_row(unfinished, get_openlist(),
+                                                            capability='resume', preferred=tr)
+                    else:
+                        candidate_transfer = driver_for_share(candidate.share_url, get_openlist(),
+                                                              capability='save', preferred=tr)
+                    runtime.enter_context(operation(candidate_transfer))
+                    if not candidate_transfer.is_ready():
+                        last_error = PlaybackUnavailable('该网盘尚未配置或授权', 'not_configured')
+                        if candidate.source == 'resume':
+                            raise last_error
+                        return None
+                except (DriveError, DrivePluginError) as exc:
+                    if candidate.source == 'resume':
+                        raise PlaybackUnavailable('原转存所属网盘不可用，已保留原任务', 'unsupported_drive') from exc
+                    return None
+                share_key = ref.scope_key
+                if share_key in tried or (candidate.source != 'resume' and db.is_dead_source(candidate.share_url)):
+                    return None
+                tried.add(share_key)
+                try:
+                    # transfer validates the target file before saving it.
+                    kwargs = dict(work.options)
+                    if preferred_dir or preferred_tier:
+                        import inspect
+                        try:
+                            transfer_callable = getattr(candidate_transfer.transfer, 'side_effect', None) or candidate_transfer.transfer
+                            parameters = inspect.signature(transfer_callable).parameters.values()
+                            if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters):
+                                supports = True
+                            else:
+                                names = {p.name for p in parameters}
+                                supports = {'preferred_dir', 'preferred_tier'} <= names
+                        except (TypeError, ValueError):
+                            supports = False
+                        if supports:
+                            kwargs.update(preferred_dir=preferred_dir, preferred_tier=preferred_tier)
                     try:
-                        profile = share_profile.get_cached_profile(candidate.share_url)
-                        summary = share_profile.summarize_profile(profile, title=title, season=work.season,
-                            episode=work.episode, aliases=aliases, variant=work.variant,
-                            share_title=candidate.name, work_context=source_context,
-                            share_url=candidate.share_url, **episode_metadata) if profile else None
-                        matched = (summary or {}).get('matched_files') or []
-                        if matched:
-                            source_file = representative(matched, candidate)
-                            hint = video_quality_hint(source_file.get('share') or source_file,
-                                relative_path=source_file.get('path') or source_file.get('relative_path', ''),
-                                share_title=candidate.name)
-                            tier = hint.get('tier') or tier
-                            directory = season_preferences.extract_dir_prefix(
-                                source_file.get('path') or source_file.get('relative_path', ''))
+                        from .transfer import _request_context
+                        _request_context.last_selected_video = None
                     except Exception:
                         pass
-                try:
-                    season_preferences.save_season_preference(cat=work.cat, title=work.title,
-                        season=work.season, variant=work.variant, share_url=candidate.share_url,
-                        share_title=candidate.name, dir_prefix=directory,
-                        preferred_tier=tier, quality_label=actual_hint.get('label', ''),
-                        source='auto', locked_episodes=[work.episode])
-                except Exception:
-                    pass
-            return result
+                    tid, remote = candidate_transfer.transfer(*work.args, candidate.share_url, **kwargs)
+                except Exception as exc:
+                    from .transfer import TransferNotReady, TransferNeedsReview
+                    if isinstance(exc, TransferNeedsReview):
+                        raise PlaybackUnavailable(str(exc), 'transfer_manual_review') from exc
+                    if isinstance(exc, TransferNotReady):
+                        raise PlaybackUnavailable(str(exc), 'transfer_unconfirmed') from exc
+                    state = db.get_transfer(*work.args, **work.options)
+                    if state and state['save_started_at']:
+                        raise PlaybackUnavailable('上次转存结果尚未确认，请稍后重试', 'transfer_unconfirmed') from exc
+                    last_error = exc
+                    _mark_dead_source_if_unavailable(candidate.share_url, exc)
+                    # Persist only structured, credential-free metadata. The
+                    # source URL and upstream body never enter logs.
+                    print(f'[{config.SERVICE_NAME}] 候选转存失败 {work.title}: {type(exc).__name__}', flush=True)
+                    return None
+                if not remote:
+                    last_error = PlaybackUnavailable('转存未返回文件')
+                    return None
+                # Once saved, failure of the reading side must NOT save another copy.
+                result = _finish(work, tid, remote)
+                from .transfer import _request_context
+                selected_video = getattr(_request_context, 'last_selected_video', None)
+                source_path = (selected_video or {}).get('path') or ''
+                actual_hint = video_quality_hint((selected_video or {}).get('share') or selected_video
+                        or os.path.basename(remote), relative_path=source_path or remote,
+                        share_title=candidate.name)
+                actual = actual_hint.get('tier', 'unknown')
+                if pref and pref.get('preferred_tier') not in ('', 'unknown'):
+                    preferred = pref['preferred_tier']
+                    tier_order = ('4k', '2k', '1080p', '720p', 'sd', 'unknown')
+                    if actual in tier_order and preferred in tier_order and tier_order.index(actual) > tier_order.index(preferred):
+                        print(f'[{config.SERVICE_NAME}] 同季画质降级 S{work.season:02d}E{work.episode:02d}: preferred={preferred} actual={actual}', flush=True)
+                if work.season > 0 and candidate.source != 'resume':
+                    # A durable hint from the exact saved path prevents arbitrary
+                    # metadata from being treated as verified playback quality.
+                    tier = actual
+                    directory = season_preferences.extract_dir_prefix(source_path) if source_path else ''
+                    if not source_path:
+                        try:
+                            profile = share_profile.get_cached_profile(candidate.share_url)
+                            summary = share_profile.summarize_profile(profile, title=title, season=work.season,
+                                episode=work.episode, aliases=aliases, variant=work.variant,
+                                share_title=candidate.name, work_context=source_context,
+                                share_url=candidate.share_url, **episode_metadata) if profile else None
+                            matched = (summary or {}).get('matched_files') or []
+                            if matched:
+                                source_file = representative(matched, candidate)
+                                hint = video_quality_hint(source_file.get('share') or source_file,
+                                    relative_path=source_file.get('path') or source_file.get('relative_path', ''),
+                                    share_title=candidate.name)
+                                tier = hint.get('tier') or tier
+                                directory = season_preferences.extract_dir_prefix(
+                                    source_file.get('path') or source_file.get('relative_path', ''))
+                        except Exception:
+                            pass
+                    try:
+                        season_preferences.save_season_preference(cat=work.cat, title=work.title,
+                            season=work.season, variant=work.variant, share_url=candidate.share_url,
+                            share_title=candidate.name, dir_prefix=directory,
+                            preferred_tier=tier, quality_label=actual_hint.get('label', ''),
+                            source='auto', locked_episodes=[work.episode])
+                    except Exception:
+                        pass
+                return result
 
         def representative(matched, candidate):
             if not pref or pref.get('preferred_tier') in ('', 'unknown', None):
@@ -652,7 +701,27 @@ def resolve_playback(work):
         with coordination.playback_lease():
             row=db.find_done_transfer(*work.args, **work.options)
             if row and row['id']==cached[1].transfer_id and row['remote_path']==cached[1].remote_path:
-                return cached[1]
+                from .drive_plugins import DrivePluginError, fingerprint, operation
+                try:
+                    # Rebuild only the local settings/owner view. Range reopens
+                    # must not repeat cloud checks or OpenList authentication.
+                    transfer = playback_driver(row, local_only=True)
+                    with operation(transfer):
+                        drive_id = str(dict(row).get("pan_type") or "quark")
+                        if (cached[1].drive_id == drive_id
+                                and cached[1].drive_fingerprint == fingerprint(drive_id)):
+                            return cached[1]
+                except (DriveError, DrivePluginError, PlaybackUnavailable) as exc:
+                    with _ready_lock:
+                        if _ready_results.get(work.key) is cached:
+                            _ready_results.pop(work.key, None)
+                    if isinstance(exc, PlaybackUnavailable):
+                        raise
+                    raise PlaybackUnavailable("该记录所属网盘当前不支持播放",
+                                              "unsupported_drive") from exc
+                with _ready_lock:
+                    if _ready_results.get(work.key) is cached:
+                        _ready_results.pop(work.key, None)
     future, _ = _submit(work)
     try:
         result=future.result(timeout=config.TRANSFER_TIMEOUT)

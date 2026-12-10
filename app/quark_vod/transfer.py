@@ -24,6 +24,13 @@ from .transfer_runtime import (
 class TransferService:
     """Provider-neutral inspection, selection, durable save and recovery."""
 
+    def __getattribute__(self, name):
+        value = object.__getattribute__(self, name)
+        if not name.startswith("_") and callable(value):
+            from .drive_plugins import guard_callable
+            return guard_callable(self, name, value)
+        return value
+
     def __init__(self, drive):
         self.drive = drive
 
@@ -38,6 +45,8 @@ class TransferService:
         identity = repr((*work.args, work.variant, share_ref.share_id, selected_fid)).encode()
         if self.drive.drive_id != "quark":
             identity += repr((self.drive.drive_id, self.drive.account_scope())).encode()
+            from .drive_plugins import implementation
+            identity += implementation(self.drive.drive_id).encode()
         from .transfer_recovery import isolated_identity
         identity = isolated_identity(work, transfer_id, identity)
         return self.drive.paths.root.rstrip("/") + "/vod_" + hashlib.sha256(identity).hexdigest()[:24]

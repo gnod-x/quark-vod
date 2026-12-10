@@ -22,8 +22,14 @@ FETCH_SLOTS = 5
 
 
 def version(row):
+    from .drive_plugins import fingerprint
     drive_id = dict(row).get("pan_type") or "quark"
-    return hashlib.sha256((drive_id+'\0'+str(row['id'])+'\0'+row['remote_path']+'\0'+str(row['file_size'])).encode()).hexdigest()[:24]
+    identity = (drive_id + "\0" + str(row["id"]) + "\0"
+                + row["remote_path"] + "\0" + str(row["file_size"]))
+    generation = fingerprint(drive_id)
+    if generation:
+        identity += "\0" + generation
+    return hashlib.sha256(identity.encode()).hexdigest()[:24]
 
 
 def playback_url(row, skip=0):
@@ -188,3 +194,15 @@ cache=RangeCache()
 # a bounded number briefly instead of rejecting those bursts with an immediate
 # 503; the cache and upstream fetch semaphore still cap memory and requests.
 stream_slots=threading.BoundedSemaphore(32)
+
+
+def bind_clean_url(row, url):
+    """Bind newly issued VOD cleaning routes to the saved owner and generation."""
+    from urllib.parse import urlsplit, urlunsplit, urlencode
+    parsed = urlsplit(url)
+    if parsed.path.rstrip("/").endswith("/clean"):
+        query = parsed.query + ("&" if parsed.query else "") + urlencode({
+            "transfer_id": row["id"], "v": version(row),
+        })
+        return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, parsed.fragment))
+    return url

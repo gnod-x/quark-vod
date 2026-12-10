@@ -116,6 +116,9 @@ class VodAuditor:
         inspection_errors = []
         episode_contexts = {}
 
+        from .drive_plugins import protect_share
+
+        @protect_share
         def inspect_source(url, label):
             if url in attempted or db.is_dead_source(url):
                 return

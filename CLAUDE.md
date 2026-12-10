@@ -28,11 +28,17 @@
 
 网盘业务只保留 `TransferService` 一份；作品身份、选集、季锁、持久 intent、恢复、换源 journal/receipt 不得复制到适配器。`Drive`/`DrivePaths` 描述底层操作，`QuarkTransfer` 为组合夸克驱动的兼容入口。当前源码包含夸克及阿里云盘、115、天翼、百度四个新增原生协议适配器；四者默认 disabled，每盘仅一个账号，配置齐全且显式启用后才能执行。新任务按分享，恢复/播放/清理/自愈/强制重置按持久 `pan_type`；空类型仅兼容夸克，未知类型/关闭能力拒绝，跨盘换源仍拒绝。合成 fixture 通过不代表真实账号云写、删除、OpenList 映射或设备播放验收。
 
-原生公共 HTTP/路径实现位于 `drive_common.py`，只访问编译白名单 HTTPS 主机、不随重定向、不自动重发云写。保存前复核原父目录中的精确文件身份；未知提交只查原任务/目标。115 分享接收没有任务查询协议，不得虚构 ID 或在未知时重收。天翼完成状态缺少明确合法失败计数仍为 unknown。百度 `root_id` 是原生绝对目录路径，不能填数字 fs_id 或 OpenList 路径；保存仅允许经 `folder_id` 回映射确认的直接 `vod_…` 子槽位。OpenList 原生授权必须同账号、同根目录，启用的各盘读写根目录不得重叠；完整协议与限制见 `docs/multi-drive.md` 和 `docs/providers/`。
+网盘驱动插件契约见 `docs/drive-plugins.md`：`drive_plugin_bundle.py` 只从管理员本机目录发现 `manifest.json` + `adapter.py`，扫描不执行，显式 load 使用摘要校验的可信 Python、api_version 1 和 MountedDrive。无 Web 上传、远程 pip、自动依赖安装或沙箱承诺。插件继续复用唯一 TransferService；搜索插件不能承担网盘协议。
+
+`drive_plugins.py` 在共享 `DATA_DIR/drive-runtime/plugins.json`（schema 1、0600）保存 active/draining/unloaded、revision 与不可变 generation，通过同一控制锁和每盘 flock 实现停止新接单、等待在途、空闲卸载与 resume。内建五盘也受门禁，初始 active；四个新增账号 enabled 默认 false 是独立设置。busy 只表示在途网盘调用，不统计物理播放器。API/Worker 使用同一插件目录和共享运行状态，`VOD_DRIVE_PLUGIN_DIR[_FILE]` 默认回退 BASE_DIR/drive-plugins；GET发现不执行，PUT统一Bearer/CAS，旧实例不可接管新generation。
+
+播放门禁不能描述成全盘媒体授权撤销：/media每次新HEAD/Range重核验当前代次与owner；服务端VOD clean链接带transfer_id+v时按版本/owner/代次gate。legacy/独立cleanURL继续原host白名单，已打开纯host字节流允许继续，外部OpenList直链不能撤回，不承诺卸载杀当前视频。
+
+原生公共 HTTP/路径实现位于 `drive_common.py`，内建盘只访问源码限定 HTTPS 主机，外部盘使用经审阅且与类声明一致的 manifest api_hosts；公共 HTTP 不随重定向、不自动重发云写，可信 Python 不具有沙箱隔离。保存前复核原父目录中的精确文件身份；未知提交只查原任务/目标。115 分享接收没有任务查询协议，不得虚构 ID 或在未知时重收。天翼完成状态缺少明确合法失败计数仍为 unknown。百度 `root_id` 是原生绝对目录路径，不能填数字 fs_id 或 OpenList 路径；保存仅允许经 `folder_id` 回映射确认的直接 `vod_…` 子槽位。OpenList 原生授权必须同账号、同根目录，启用的各盘读写根目录不得重叠；完整协议与限制见 `docs/multi-drive.md` 和 `docs/providers/`。
 
 `drive_settings.py` 管理 `DATA_DIR/drive-settings.json`（schema 1、0600、锁与原子 CAS），WebUI「其他网盘」和 `/api/admin/drives` 共用 revision；凭据只写、留空保留、清除需显式声明，冲突保留非秘密草稿。环境回退为 `VOD_DRIVE_<ID>_<FIELD>`，字符串字段支持 `_FILE`；已保存私密值覆盖环境。阿里原生 refresh token 仅在真实账号核验后对仍匹配旧值的私密配置 CAS 轮换，不覆盖更新凭据、不增加公开 revision；环境/外部 secret file 是只读来源，须运维更新，不能承诺重启后自动续期。
 
-新原生任务由 `drive_owners.py` 在 `DATA_DIR/drive-owners/<STATE_DB绝对路径摘要>/<transfer-id>.json` 持久绑定网盘、稳定账号摘要、原生根目录与读写路径。读取、恢复与清理都核对 owner；已有远端对象/未决 intent 缺绑定时停止，不能按当前账号补认领或删 sidecar 解锁。备份/恢复必须同时保留 WAL-aware 主库快照、完整 owner 树、drive-settings、凭据来源及原有私密数据，并保持状态库路径关系；本轮不迁移 SQLite schema 3。
+新原生任务由 `drive_owners.py` 在 `DATA_DIR/drive-owners/<STATE_DB绝对路径摘要>/<transfer-id>.json` 持久绑定网盘、稳定账号摘要、原生根目录与读写路径。读取、恢复与清理都核对 owner；已有远端对象/未决 intent 缺绑定时停止，不能按当前账号补认领或删 sidecar 解锁。备份/恢复必须同时保留 WAL-aware 主库快照、完整 owner 树、drive-runtime、drive-settings、原插件安装包、凭据来源及原有私密数据，并保持状态库路径关系；外部任务 owner 另绑定实现摘要，新摘要不能自动接管旧任务，同原摘要加载才继续核对原账号/路径，不删除绑定或运行状态解锁。本轮不迁移 SQLite schema 3。
 
 资源身份以 `source_identity.py` 为唯一判断内核；查包、审计、保存、换源与恢复共用可信作品上下文。多语别名组合、准确状态、冻结确认/撤销及跨进程记忆见 `docs/source-identity.md`；未知尾注不作为技术规格忽略，明确改编冲突不能被确认或 AI 推翻。人工记忆位于独立 0600 文件，按账号/分享/目录/作品/元数据及精确文件隔离，不迁移 schema 3。实现、安装验收、dev CI 与本机部署分别记录在 `docs/source-identity-validation.md`。
 
@@ -57,6 +63,8 @@ Spider 配置只引用源码审核的 production 规则名称/版本及精确 HT
 ## 验证与交付
 
 多网盘变更须覆盖共享状态机/owner、自愈、配置 CAS/只写、各原生协议与前端设置；入口为 `tests/test_multi_drive_service.py`、`test_multidrive_selfheal.py`、`test_drive_settings.py`、`test_alipan_drive.py`、`test_p115_drive.py`、`test_cloud189_baidu_drives.py` 和 `web/test/drive-settings.test.tsx`，原夸克/恢复/换源/播放保护回归继续执行。测试只用合成凭据，不为离线测试引入真实账号授权。
+
+驱动插件变更另覆盖 `tests/test_drive_plugin_bundle.py`、接单状态跨进程专项和 `web/test/drive-plugins.test.tsx`；验证只读发现、受信任加载、摘要CAS、排空/卸载、旧generation及外部owner拒绝、统一Bearer，以及前端取消、busy、冲突保留和迟到响应。只写了用例不得标记通过。
 
 修改后运行相关单元/业务回归；前端至少运行 `make web-typecheck web-test web-build web-check` 与 `cd web && npm run lint-format`。浏览器与真实 API/worker 检查见 `CONTRIBUTING.md`。fixture 使用合成凭据、临时状态与合成媒体，不访问真实账号。
 

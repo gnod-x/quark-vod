@@ -30,6 +30,8 @@ from . import db
 from . import strm_manager
 from .openlist_client import OpenListClient, OpenListError
 from .drives import driver_for_row
+from contextlib import ExitStack
+from .drive_plugins import operation
 
 JF_DB = config.JELLYFIN2_DB
 
@@ -532,83 +534,85 @@ def run_cleanup(dry_run=False, verbose=True):
         if not tr:
             skip += 1
             continue
-        try:
-            service = driver_for_row(tr, ol, capability="remove")
-            remote = service.paths.write(row["remote_path"] or "").rstrip("/")
-            if not service.paths.contains(remote):
-                fail += 1
+        with ExitStack() as runtime:
+            try:
+                service = driver_for_row(tr, ol, capability="remove")
+                runtime.enter_context(operation(service))
+                remote = service.paths.write(row["remote_path"] or "").rstrip("/")
+                if not service.paths.contains(remote):
+                    fail += 1
+                    continue
+            except Exception:
+                skip += 1
                 continue
-        except Exception:
-            skip += 1
-            continue
 
-        def within(path):
-            path = service.paths.write(path or "").rstrip("/")
-            return path == remote or path.startswith(remote + "/")
+            def within(path):
+                path = service.paths.write(path or "").rstrip("/")
+                return path == remote or path.startswith(remote + "/")
 
-        if not within(tr["remote_path"]) or tr["status"] != "done":
-            if not dry_run:
-                db._conn().execute("UPDATE cleanup_queue SET cleaned=1 WHERE id=?", (qid,))
-                db._conn().commit()
-            skip += 1
-            continue
-        all_transfers = db._conn().execute(
-            "SELECT * FROM transfers WHERE status<>'cleaned'").fetchall()
-        if (_foreign_overlap(remote, all_transfers, service)
-                or _has_unresolved_overlap(remote, unresolved, service)):
-            skip += 1
-            continue
-        affected = [item for item in all_transfers
-                    if item["status"] == "done" and _drive_id(item) == service.drive_id
-                    and within(item["remote_path"])]
-        future = db._conn().execute(
-            "SELECT q.remote_path AS queued_path,t.* FROM cleanup_queue q "
-            "LEFT JOIN transfers t ON t.id=q.transfer_id "
-            "WHERE q.cleaned=0 AND q.due_at>?", (db.now(),)).fetchall()
-        if any(item["id"] is None or
-               (_drive_id(item) == service.drive_id and within(item["queued_path"]))
-               for item in future):
-            skip += 1
-            continue
-        if any(db.recently_accessed(item["id"]) for item in affected):
-            if not dry_run:
-                db.defer_cleanup(qid)
-            skip += 1
-            continue
-        if any(protected_title(item["title"], protected_titles) for item in affected):
-            if not dry_run:
-                db.defer_cleanup(qid)
-            skip += 1
-            continue
-        if dry_run:
-            if verbose:
-                print(f"  [预演] 将删除 {remote} ({tr['title']})", flush=True)
+            if not within(tr["remote_path"]) or tr["status"] != "done":
+                if not dry_run:
+                    db._conn().execute("UPDATE cleanup_queue SET cleaned=1 WHERE id=?", (qid,))
+                    db._conn().commit()
+                skip += 1
+                continue
+            all_transfers = db._conn().execute(
+                "SELECT * FROM transfers WHERE status<>'cleaned'").fetchall()
+            if (_foreign_overlap(remote, all_transfers, service)
+                    or _has_unresolved_overlap(remote, unresolved, service)):
+                skip += 1
+                continue
+            affected = [item for item in all_transfers
+                        if item["status"] == "done" and _drive_id(item) == service.drive_id
+                        and within(item["remote_path"])]
+            future = db._conn().execute(
+                "SELECT q.remote_path AS queued_path,t.* FROM cleanup_queue q "
+                "LEFT JOIN transfers t ON t.id=q.transfer_id "
+                "WHERE q.cleaned=0 AND q.due_at>?", (db.now(),)).fetchall()
+            if any(item["id"] is None or
+                   (_drive_id(item) == service.drive_id and within(item["queued_path"]))
+                   for item in future):
+                skip += 1
+                continue
+            if any(db.recently_accessed(item["id"]) for item in affected):
+                if not dry_run:
+                    db.defer_cleanup(qid)
+                skip += 1
+                continue
+            if any(protected_title(item["title"], protected_titles) for item in affected):
+                if not dry_run:
+                    db.defer_cleanup(qid)
+                skip += 1
+                continue
+            if dry_run:
+                if verbose:
+                    print(f"  [预演] 将删除 {remote} ({tr['title']})", flush=True)
+                ok += 1
+                continue
+            if config.RESTORE_STRM_AFTER_CLEAN:
+                restored = [_restore_all(item, verbose=verbose) for item in affected]
+                if not all(restored):
+                    fail += 1
+                    continue
+            try:
+                if not service.delete_remote(remote):
+                    raise OpenListError("存储后端未确认删除")
+            except Exception as exc:
+                fail += 1
+                if verbose:
+                    print(f"  [删除失败] {type(exc).__name__}；保留保存状态", flush=True)
+                continue
+            con = db._conn()
+            with con:
+                con.execute("UPDATE cleanup_queue SET cleaned=1 WHERE id=?", (qid,))
+                for item in affected:
+                    con.execute(
+                        "UPDATE transfers SET status='cleaned',remote_path=NULL,updated_at=? "
+                        "WHERE id=? AND status='done' AND remote_path=?",
+                        (db.now(), item["id"], item["remote_path"]))
             ok += 1
-            continue
-        if config.RESTORE_STRM_AFTER_CLEAN:
-            restored = [_restore_all(item, verbose=verbose) for item in affected]
-            if not all(restored):
-                fail += 1
-                continue
-        try:
-            if not service.delete_remote(remote):
-                raise OpenListError("存储后端未确认删除")
-        except Exception as exc:
-            fail += 1
             if verbose:
-                print(f"  [删除失败] {type(exc).__name__}；保留保存状态", flush=True)
-            continue
-        con = db._conn()
-        with con:
-            con.execute("UPDATE cleanup_queue SET cleaned=1 WHERE id=?", (qid,))
-            for item in affected:
-                con.execute(
-                    "UPDATE transfers SET status='cleaned',remote_path=NULL,updated_at=? "
-                    "WHERE id=? AND status='done' AND remote_path=?",
-                    (db.now(), item["id"], item["remote_path"]))
-        ok += 1
-        if verbose:
-            print(f"  [已清理] {tr['title']} S{tr['season']}E{tr['episode']}", flush=True)
+                print(f"  [已清理] {tr['title']} S{tr['season']}E{tr['episode']}", flush=True)
     return ok, fail, skip
 
 
@@ -690,65 +694,67 @@ def clean_mismatched_short_dramas(dry_run=False, verbose=True):
     for row in done_movies:
         if protected_title(row["title"], protected_titles) or db.recently_accessed(row['id']):
             continue
-        try:
-            tr_engine = driver_for_row(row, ol, capability="remove")
-            rpath = tr_engine.paths.write(row["remote_path"] or "")
-            if not tr_engine.paths.contains(rpath):
-                continue
-        except Exception:
-            continue
-        # 1. 检查路径是否包含明显短剧特征
-        is_bad = any(re.search(p, rpath) for p in series_pats)
-
-        # 2. 如果路径存在，检查是否为目录且内部含有多集小视频
-        target_dir = rpath.rsplit("/", 1)[0] if rpath.endswith((".mp4", ".mkv", ".ts")) else rpath
-        if not is_bad and target_dir and target_dir != tr_engine.paths.root:
+        with ExitStack() as runtime:
             try:
-                sub_entries = tr_engine.list_remote(target_dir)
-                videos = [it for it in sub_entries if not it["is_dir"] and any(it["name"].lower().endswith(ext) for ext in (".mp4", ".mkv", ".ts"))]
-                # Trailers/extras alongside a full movie are not a drama pack.
-                if len(videos) >= 5 and all(re.search(r"(?i)S\d+E\d+|第\d+集", it["name"]) for it in videos):
-                    is_bad = True
+                tr_engine = driver_for_row(row, ol, capability="remove")
+                runtime.enter_context(operation(tr_engine))
+                rpath = tr_engine.paths.write(row["remote_path"] or "")
+                if not tr_engine.paths.contains(rpath):
+                    continue
             except Exception:
-                pass
+                continue
+            # 1. 检查路径是否包含明显短剧特征
+            is_bad = any(re.search(p, rpath) for p in series_pats)
 
-        if is_bad:
-            write_dir = tr_engine.paths.write(target_dir)
-            if not tr_engine.paths.contains(write_dir):
-                continue
-            if _has_unresolved_overlap(write_dir, unresolved, tr_engine):
-                continue
-            # A directory also used by a valid series/movie is not disposable
-            # merely because one movie identity was matched incorrectly.
-            siblings = con.execute(
-                "SELECT * FROM transfers WHERE status='done' AND id<>?",
-                (row["id"],)).fetchall()
-            if any(_overlap(write_dir, value)
-                   for other in siblings for value in _reference_paths(other, tr_engine)):
-                continue
-            print(f"  [发现错配短剧脏数据] {row['title']} -> {rpath}", flush=True)
-            if dry_run:
+            # 2. 如果路径存在，检查是否为目录且内部含有多集小视频
+            target_dir = rpath.rsplit("/", 1)[0] if rpath.endswith((".mp4", ".mkv", ".ts")) else rpath
+            if not is_bad and target_dir and target_dir != tr_engine.paths.root:
+                try:
+                    sub_entries = tr_engine.list_remote(target_dir)
+                    videos = [it for it in sub_entries if not it["is_dir"] and any(it["name"].lower().endswith(ext) for ext in (".mp4", ".mkv", ".ts"))]
+                    # Trailers/extras alongside a full movie are not a drama pack.
+                    if len(videos) >= 5 and all(re.search(r"(?i)S\d+E\d+|第\d+集", it["name"]) for it in videos):
+                        is_bad = True
+                except Exception:
+                    pass
+
+            if is_bad:
+                write_dir = tr_engine.paths.write(target_dir)
+                if not tr_engine.paths.contains(write_dir):
+                    continue
+                if _has_unresolved_overlap(write_dir, unresolved, tr_engine):
+                    continue
+                # A directory also used by a valid series/movie is not disposable
+                # merely because one movie identity was matched incorrectly.
+                siblings = con.execute(
+                    "SELECT * FROM transfers WHERE status='done' AND id<>?",
+                    (row["id"],)).fetchall()
+                if any(_overlap(write_dir, value)
+                       for other in siblings for value in _reference_paths(other, tr_engine)):
+                    continue
+                print(f"  [发现错配短剧脏数据] {row['title']} -> {rpath}", flush=True)
+                if dry_run:
+                    cleaned_count += 1
+                    continue
+                # 执行删除与清理
+                restored = _restore_all(dict(row), verbose=verbose)
+                if not restored:
+                    continue
+                removed = True
+                try:
+                    if not tr_engine.delete_remote(write_dir):
+                        raise OpenListError("存储后端未确认删除")
+                    print(f"  [已删除短剧大包] {write_dir}", flush=True)
+                except Exception as e:
+                    removed = False
+                    print(f"  [删除短剧失败] {e}", flush=True)
+
+                if not removed or not restored:
+                    continue
+                cur.execute("UPDATE transfers SET status='cleaned', remote_path=NULL, error='[自动巡检] 清除错配短剧大包', updated_at=? WHERE id=?",
+                            (db.now(), row["id"]))
+                con.commit()
                 cleaned_count += 1
-                continue
-            # 执行删除与清理
-            restored = _restore_all(dict(row), verbose=verbose)
-            if not restored:
-                continue
-            removed = True
-            try:
-                if not tr_engine.delete_remote(write_dir):
-                    raise OpenListError("存储后端未确认删除")
-                print(f"  [已删除短剧大包] {write_dir}", flush=True)
-            except Exception as e:
-                removed = False
-                print(f"  [删除短剧失败] {e}", flush=True)
-
-            if not removed or not restored:
-                continue
-            cur.execute("UPDATE transfers SET status='cleaned', remote_path=NULL, error='[自动巡检] 清除错配短剧大包', updated_at=? WHERE id=?",
-                        (db.now(), row["id"]))
-            con.commit()
-            cleaned_count += 1
 
     if cleaned_count > 0:
         print(f"[cleanup] 错配短剧与异常大包治理完成，共清理 {cleaned_count} 个错配短剧目录", flush=True)

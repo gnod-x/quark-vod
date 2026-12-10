@@ -403,10 +403,10 @@ def source_snapshot():
 
 def _drive_cache_scope():
     """Only hashed nonsecret account/configuration identity enters cache keys."""
-    from .drive_settings import DriveSettingsError, PROVIDERS, effective
+    from .drive_settings import DriveSettingsError, providers, effective
     from .runtime_settings import RuntimeSettingsError
     scopes = []
-    for ident in PROVIDERS:
+    for ident in providers():
         try:
             item = effective(ident)
         except (DriveSettingsError, RuntimeSettingsError):
@@ -422,7 +422,8 @@ def _drive_cache_scope():
 def _cache_key(keyword, pages=3, limit=24, fingerprint=None):
     if fingerprint is None:
         fingerprint = source_snapshot()[0].fingerprint
-    raw=f'{keyword.strip()}|{pages}|{limit}|{fingerprint}|{_drive_cache_scope()}'
+    from .drive_plugins import fingerprint_value
+    raw=f'{keyword.strip()}|{pages}|{limit}|{fingerprint}|{_drive_cache_scope()}|{fingerprint_value()}'
     return 'ps4_'+hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 

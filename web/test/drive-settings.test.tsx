@@ -74,6 +74,6 @@ describe('独立网盘配置', () => {
     fireEvent.click(screen.getByText('重新读取网盘配置'));
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     expect(owner.value).toBe('draft-fixture-owner');
-    expect(request.mock.calls.filter(([, options]) => !options?.method)).toHaveLength(1);
+    expect(request.mock.calls.filter(([path, options]) => path === '/api/admin/drives' && !options?.method)).toHaveLength(1);
   });
 });

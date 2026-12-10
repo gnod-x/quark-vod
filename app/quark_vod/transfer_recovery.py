@@ -91,6 +91,10 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+from .drive_plugins import protect_row
+
+
+@protect_row
 def _inspect(row, transfer):
     try:
         try:
@@ -192,6 +196,13 @@ def execute(transfer_id, request, transfer, finish, invalidate):
             row, getattr(transfer, "ol", None), "resume", preferred=transfer)
     except DriveError as exc:
         raise RecoveryUnavailable(str(exc), "unsupported_drive", 422) from None
+    from .drive_plugins import operation
+    with operation(row_transfer):
+        return _execute_with_service(transfer_id, request, transfer, finish, invalidate,
+                                     row, row_transfer)
+
+
+def _execute_with_service(transfer_id, request, transfer, finish, invalidate, row, row_transfer):
     work = _work(row)
     with coordination.file_lock('work:' + repr(work.key), timeout=2):
         # The durable journal wins after execution starts, even if the HTTP reply

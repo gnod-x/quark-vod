@@ -15,7 +15,6 @@ import xml.etree.ElementTree as ET
 
 from quark_vod import config, db, search, strm_manager
 from quark_vod.coordination import maintenance_window, playback_lease, file_lock, Busy
-from quark_vod.transfer import QuarkTransfer
 from quark_vod.openlist_client import OpenListClient
 from quark_vod.identity import Work
 
@@ -42,6 +41,8 @@ def aliases_from_detail(detail):
 
 def source_evidence(cat, title, season, episodes, aliases=(), *, require_matrix=False, transfer=None):
     """Verify exact files. No-source is a scoped result, never a global assertion."""
+    from quark_vod.drives import driver_for_share
+    from quark_vod.drive_plugins import operation
     report = search.search_report(title, aliases=aliases, season=season,
                                   episode=episodes[0] if episodes else 0, use_cache=False)
     matrix = False
@@ -55,39 +56,41 @@ def source_evidence(cat, title, season, episodes, aliases=(), *, require_matrix=
         complete = False
     candidates = search.rank_candidates(report.get('results', []), title, season,
                                         episodes[0] if episodes else 0, cat, aliases=aliases)
-    transfer = transfer or QuarkTransfer(OpenListClient())
     found = {}
     errors = 0
     for candidate in candidates[:12]:
         if db.is_dead_source(candidate.share_url):
             continue
         try:
-            token, pwd, roots = transfer.resolve_share(candidate.share_url)
-            files = transfer.share_files(token, pwd, roots)
-            for ep in episodes:
-                from quark_vod.transfer import _request_context
-                _request_context.last_match_resolution = None
-                selected = transfer.select_share_video(files, title, season, ep, aliases=aliases,
-                    work_context=strm_manager.library_work_context(cat, title, season, ep),
-                    share_url=candidate.share_url)
-                if not selected:
+            service = driver_for_share(candidate.share_url, OpenListClient(),
+                                       capability='inspect', preferred=transfer)
+            with operation(service):
+                token, pwd, roots = service.resolve_share(candidate.share_url)
+                files = service.share_files(token, pwd, roots)
+                for ep in episodes:
                     from quark_vod.transfer import _request_context
-                    resolution = getattr(_request_context, 'last_match_resolution', None)
-                    if resolution is not None and resolution.state in ('needs_resolution', 'incomplete'):
-                        complete = False
-                    continue
-                from quark_vod.quality import video_quality_hint
-                quality = video_quality_hint(selected.get('share') or selected,
-                    relative_path=selected.get('path') or selected.get('relative_path', ''),
-                    share_title=candidate.name)
-                is4k = quality.get('level') == '4k'
-                old = found.get(ep)
-                if old and (old['is_4k'] or not is4k):
-                    continue
-                found[ep] = {'is_4k': is4k, 'share_url': candidate.share_url,
-                             'share_title': candidate.name, 'file': selected}
-            if all(ep in found and found[ep]['is_4k'] for ep in episodes):
-                break
+                    _request_context.last_match_resolution = None
+                    selected = service.select_share_video(files, title, season, ep, aliases=aliases,
+                        work_context=strm_manager.library_work_context(cat, title, season, ep),
+                        share_url=candidate.share_url)
+                    if not selected:
+                        from quark_vod.transfer import _request_context
+                        resolution = getattr(_request_context, 'last_match_resolution', None)
+                        if resolution is not None and resolution.state in ('needs_resolution', 'incomplete'):
+                            complete = False
+                        continue
+                    from quark_vod.quality import video_quality_hint
+                    quality = video_quality_hint(selected.get('share') or selected,
+                        relative_path=selected.get('path') or selected.get('relative_path', ''),
+                        share_title=candidate.name)
+                    is4k = quality.get('level') == '4k'
+                    old = found.get(ep)
+                    if old and (old['is_4k'] or not is4k):
+                        continue
+                    found[ep] = {'is_4k': is4k, 'share_url': candidate.share_url,
+                                 'share_title': candidate.name, 'file': selected}
+                if all(ep in found and found[ep]['is_4k'] for ep in episodes):
+                    break
         except Exception:
             errors += 1
     complete = complete and not errors and len(candidates) <= 12
@@ -448,6 +451,8 @@ def _old_upgrade_quality(row):
 
 def quality_upgrade(limit=10):
     """Replace protected, proven HD only with a higher-scored compatible 4K file."""
+    from quark_vod.drives import driver_for_share
+    from quark_vod.drive_plugins import operation
     from quark_vod.integrations.hometheater import daily_update_and_prune as daily
     from quark_vod.integrations.hometheater.vod_search_and_add import replace_source
     from quark_vod.quality import matches_variant
@@ -479,33 +484,35 @@ def quality_upgrade(limit=10):
                 stats['deferred'] += 1
                 continue
             candidates = search.rank_candidates(report['results'], row['title'], row['season'], row['episode'], row['cat'])
-            transfer = QuarkTransfer(OpenListClient())
             variant = dict(row).get('variant', '')
             best = None
             for proposed in candidates[:8]:
                 if proposed.share_url == row['best_share_url']:
                     continue
                 try:
-                    token, pwd, roots = transfer.resolve_share(proposed.share_url)
-                    files = transfer.share_files(token, pwd, roots, season=row['season'] if row['episode'] else None)
-                    selected = transfer.select_share_video(files, row['title'], row['season'], row['episode'], variant=variant,
-                        work_context=strm_manager.library_work_context(row['cat'], row['title'], row['season'],
-                                                                     row['episode'], variant=variant),
-                        share_url=proposed.share_url)
-                    if not selected:
-                        continue
-                    exact = selected.get('share') or {}
-                    name = exact.get('file_name') or selected.get('name', '')
-                    size = exact.get('size') or selected.get('size') or 0
-                    fid = str(exact.get('fid') or '')
-                    quality = _upgrade_file_quality(name, size, 'tv' if row['episode'] else 'movie')
-                    if (not fid or not quality or quality['level'] != '4k'
-                            or not matches_variant(quality, variant)
-                            or quality['dv_requires_support'] and variant in ('', 'sdr')
-                            or quality['score'] <= old_quality['score']):
-                        continue
-                    if best is None or quality['score'] > best[0]:
-                        best = (quality['score'], proposed, fid)
+                    service = driver_for_share(proposed.share_url, OpenListClient(),
+                                               capability='inspect')
+                    with operation(service):
+                        token, pwd, roots = service.resolve_share(proposed.share_url)
+                        files = service.share_files(token, pwd, roots, season=row['season'] if row['episode'] else None)
+                        selected = service.select_share_video(files, row['title'], row['season'], row['episode'], variant=variant,
+                            work_context=strm_manager.library_work_context(row['cat'], row['title'], row['season'],
+                                                                         row['episode'], variant=variant),
+                            share_url=proposed.share_url)
+                        if not selected:
+                            continue
+                        exact = selected.get('share') or {}
+                        name = exact.get('file_name') or selected.get('name', '')
+                        size = exact.get('size') or selected.get('size') or 0
+                        fid = str(exact.get('fid') or '')
+                        quality = _upgrade_file_quality(name, size, 'tv' if row['episode'] else 'movie')
+                        if (not fid or not quality or quality['level'] != '4k'
+                                or not matches_variant(quality, variant)
+                                or quality['dv_requires_support'] and variant in ('', 'sdr')
+                                or quality['score'] <= old_quality['score']):
+                            continue
+                        if best is None or quality['score'] > best[0]:
+                            best = (quality['score'], proposed, fid)
                 except Exception:
                     continue
             if best:

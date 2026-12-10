@@ -4,6 +4,8 @@ Quark-VOD 使用一套 `TransferService`，由各网盘适配器提供底层授�
 
 本轮新增适配器使用合成凭据、注入 HTTP transport 和临时状态完成协议及公共流程验证，尚无真实账号云写、删除或设备播放验收。测试和部署结果以整批验收记录为准。
 
+外部网盘可通过管理员本机安装包扩展，并与内建五盘使用相同接单门禁；驱动加载和账号启用分别管理。详见[网盘驱动插件与热插拔](drive-plugins.md)。
+
 ## 当前适配范围
 
 | 网盘 | 标识 | 适配方式与授权 | 恢复方式 |
@@ -27,10 +29,23 @@ Quark-VOD 使用一套 `TransferService`，由各网盘适配器提供底层授�
 | 原生公共实现 | `drive_common.py:MountedDrive/DriveHttp` | 固定 HTTPS 主机、禁止重定向/云写重试、受限 HTTP、OpenList 路径映射及精确目录操作 |
 | 网盘适配 | `quark_drive.py`、`alipan_drive.py`、`p115_drive.py`、`cloud189_drive.py`、`baidu_drive.py` | 各网盘的真实授权、账号核验、分页和原生文件/任务协议 |
 | 注册与门禁 | `drives.py` | 严格分享解析、`ShareRef`、能力声明、工厂、启用检查与按持久类型分发 |
+| 插件与接单 | `drive_plugin_bundle.py`、`drive_plugins.py` | 本机可信安装包、只读发现、摘要加载、共享运行状态与排空租约 |
 | 私密配置与绑定 | `drive_settings.py`、`drive_owners.py` | CAS 配置、只写凭据、原生任务的持久账号/根目录绑定 |
 | 旧存储桥接 | `backends.py:RemoteStore/OpenListStore` | 夸克兼容存储接口，不代替网盘分享协议 |
 
 `QuarkTransfer(openlist_client=None, *, storage=None)` 仍是兼容入口，内部组合公共 `TransferService` 与 `QuarkDrive`；新增适配器通过 `TransferService(drive)` 调用同一实现。作品身份、选集、季锁、保存意图、人工恢复与换源业务不在各适配器中复制。
+
+## 驱动加载与账号启用
+
+网盘驱动可从管理员维护的本机目录发现并显式加载。安装包仅含 `manifest.json` 与 `adapter.py`，使用版本化 `api_version=1` 的可信 Python 接口；发现只读文件、校验语法和摘要，不执行代码。加载复用公共 `MountedDrive` / `TransferService`，不引入第二套保存、恢复或换源状态机。安装、权限、manifest 和限制见[网盘驱动插件](drive-plugins.md)。
+
+「配置与集成 → 网盘驱动」管理 `active → draining → unloaded`，空闲后才能卸载；`resume` 可恢复接单。内建五盘初始 active 也受同一门禁，四个新增账号的 `enabled=false` 是独立配置，加载驱动不会自动启用账号。外部驱动初始仅为候选，显式 load 后才登记，仍需配置账号、点播根和 OpenList 映射。
+
+`GET /api/admin/drive-plugins` 重新发现目录并返回清单、revision 与 busy；`PUT /api/admin/drive-plugins/{id}` 以 revision CAS 提交 load/drain/unload/resume，外部 load 还携带候选 bundle/digest。这些接口使用统一 Bearer，WebUI 的发现与查看不提交写请求，冲突保留可审清单。
+
+API 与 Worker 共享 `DATA_DIR/drive-runtime/plugins.json`（schema 1、`0600`）和每盘 `flock` 租约，drain 后旧操作继续，新操作停止；busy 只反映正在执行的网盘调用，不统计播放器连接。load 创建新 generation，旧实例不能接管新 generation。插件根由 `VOD_DRIVE_PLUGIN_DIR` 或 `_FILE` 指定，默认 `BASE_DIR/drive-plugins`，两进程须看到相同文件和共享运行状态。
+
+`/media` 的新 HEAD/Range 与携带 `transfer_id/v` 的 VOD `/clean` 请求重核验驱动代次和 owner。没有任务关联的旧/独立 `/clean` 仍保留原主机白名单能力，已打开的主机字节流与外部 OpenList 直链不会被卸载撤回；不能把驱动卸载当作全盘媒体授权撤销。详见[播放边界](drive-plugins.md#播放请求与已有链接)。
 
 ## 配置、API 与凭据
 
@@ -69,9 +84,9 @@ WebUI「配置与集成」中的「其他网盘」分别编辑四个新增网盘
 
 分享隔离键包含网盘、分享 ID 与提取码摘要；目录缓存和确认记忆再按账号范围隔离。提取码不进入规范 URL，也不出现在 `ShareRef` 的 repr 中。新增网盘保存槽位包含网盘和稳定账号范围，夸克保留原槽位算法以兼容历史文件；同名 ID/FID 不跨网盘复用。
 
-四个新增原生驱动的任务绑定保存在 `DATA_DIR/drive-owners/<数据库路径摘要>/<transfer-id>.json`。内容为网盘标识、稳定账号摘要、原生内部盘、原生根目录及读写挂载/根目录，使用私密原子 sidecar，不改变主库。后续读取、恢复和清理必须匹配原绑定；有远端对象或未决 intent 的记录缺失绑定时停止，不根据当前账号补认领。账号/根目录改变后，旧任务保留原绑定，不能自动接管或删除。
+四个新增原生驱动的任务绑定保存在 `DATA_DIR/drive-owners/<数据库路径摘要>/<transfer-id>.json`。内容为网盘标识、稳定账号摘要、原生内部盘、原生根目录及读写挂载/根目录；外部驱动另绑定实现摘要，使用私密原子 sidecar，不改变主库。后续读取、恢复和清理必须匹配原绑定；有远端对象或未决 intent 的记录缺失绑定时停止，不根据当前账号补认领。账号/根目录改变后，旧任务保留原绑定，不能自动接管或删除。外部驱动更新为新摘要后也不能自动接管旧任务；重新加载原安装包和摘要、保持原账号与路径时可恢复原绑定，运行 generation 不代替持久 owner。
 
-升级与备份必须同时保留状态库的 WAL-aware 快照、`drive-settings.json` 和整个 `drive-owners/`，以及原有私密设置、凭据来源和 STRM/NFO。绑定目录使用 `STATE_DB` 绝对路径的摘要，恢复时须保留该路径与数据目录关系；只复制主库、遗漏 sidecar 或改数据库路径会阻断旧任务。不得删除绑定来解除保护，不得用旧整库覆盖新用户活动；停机迁移先核对原始账号、目录与全部绑定。
+升级与备份必须同时保留状态库的 WAL-aware 快照、`drive-settings.json`、整个 `drive-owners/` 与 `drive-runtime/`，正式维护的原插件安装包，以及原有私密设置、凭据来源和 STRM/NFO。绑定目录使用 `STATE_DB` 绝对路径的摘要，恢复时须保留该路径与数据目录关系；只复制主库、遗漏 sidecar 或改数据库路径会阻断旧任务。不得删除绑定来解除保护，不得用旧整库覆盖新用户活动；停机迁移先核对原始账号、目录与全部绑定。
 
 ## 未知提交、删除与换源
 
@@ -85,4 +100,8 @@ WebUI「配置与集成」中的「其他网盘」分别编辑四个新增网盘
 
 共享流程回归入口为 `tests/test_multi_drive_service.py`、`tests/test_multidrive_selfheal.py`、`tests/test_drive_settings.py`、`tests/test_drive_admin_api.py`；原生协议见 `tests/test_alipan_drive.py`、`tests/test_p115_drive.py`、`tests/test_cloud189_baidu_drives.py`，原生驱动与真实私密配置、临时 SQLite 的端到端离线生命周期见 `tests/test_native_drive_lifecycle.py`，覆盖保存、跨 worker 恢复、按盘播放、精确删除和 owner 变化/缺失拒绝；前端见 `web/test/drive-settings.test.tsx` 和真实 Chromium 的 `tests/verify_drive_settings_ui.py`。原夸克、恢复、换源、播放与保护回归继续执行。共享环境模块按独立进程运行，fixture 不访问真实账号。
 
+插件格式与接单协议见[网盘驱动插件](drive-plugins.md)，相应加载、排空、跨进程租约和外部 owner 摘要回归须对应当前源码执行，不能沿用历史通过数。
+
 协议说明分别见[阿里云盘](providers/alipan.md)、[115](providers/p115.md)、[天翼](providers/cloud189.md)、[百度](providers/baidu.md)。搜索只接收能够通过相应启用/能力门禁的候选；某节点自身仍可能仅提供夸克结果。真实账号授权、只读目录、单文件保存、未知结果恢复、精确删除、OpenList 映射和物理播放器播放须逐盘另行验收。源码与 fixture 完成不能写作生产已切换。
+
+驱动运行状态的恢复还须保留 `DATA_DIR/.drive-runtime-initialized` 私密初始化标记。已初始化后若 `drive-runtime/plugins.json` 或运行目录缺失，服务停止接单；不要删除标记来恢复默认状态。参见 `docs/drive-plugins.md`。

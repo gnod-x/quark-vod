@@ -97,6 +97,13 @@ class MountedDrive:
     credential_fields = ()
     default_mount = ""
 
+    def __getattribute__(self, name):
+        value = object.__getattribute__(self, name)
+        if not name.startswith("_") and callable(value):
+            from .drive_plugins import guard_callable
+            return guard_callable(self, name, value)
+        return value
+
     def __init__(self, settings=None, openlist_client=None, *, transport=None):
         self._config_bound = settings is None
         if settings is None:
@@ -153,7 +160,8 @@ class MountedDrive:
 
     def inventory_scope(self, share_id):
         scope = self._share_scope or str(share_id)
-        return (self.drive_id, scope), self.account_scope().encode()
+        from .drive_plugins import fingerprint
+        return (self.drive_id, scope, fingerprint(self.drive_id)), self.account_scope().encode()
 
     def prepare_save(self, share_url, token, share_id, selected):
         self.ensure_ready()

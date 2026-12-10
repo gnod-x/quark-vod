@@ -11,6 +11,7 @@ from . import config, db, strm_manager
 from .coordination import maintenance_window, Busy
 from .openlist_client import OpenListClient
 from .drives import driver_for_row
+from .drive_plugins import protect_service, DrivePluginError
 
 
 def _iter_live_strms():
@@ -162,6 +163,7 @@ def _restore_missing(tr, remote, paths, *, rows_by_remote=None):
     return _restore_missing_batch(tr, {remote: paths}, rows_by_remote=rows_by_remote)
 
 
+@protect_service
 def _restore_missing_batch(tr, groups, *, rows_by_remote=None):
     """Recheck a bounded group under the mutation lease, then reconcile locally."""
     restored = failed = 0
@@ -381,7 +383,7 @@ def scan_and_heal(dry_run=False, verbose=True):
                     service, batch, rows_by_remote=batch_rows)
                 restored += success
                 skipped += failures
-            except Busy:
+            except (Busy, DrivePluginError):
                 skipped += sum(max(1, len(paths)) for paths in batch.values())
 
     if verbose:
@@ -416,7 +418,7 @@ def heal_remote(remote):
     try:
         return _restore_missing(service, normalized, paths,
                                 rows_by_remote={normalized: matched})[0]
-    except Busy:
+    except (Busy, DrivePluginError):
         return 0
 
 

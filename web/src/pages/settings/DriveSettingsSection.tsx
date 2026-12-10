@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { DrivePluginSection } from './DrivePluginSection';
 import { DialogDisclosure } from '../../components/DialogDisclosure';
 import { useDirty, usePageScope } from '../../core/hooks';
 import { confirmDialog } from '../../state/dialog';
@@ -151,6 +152,7 @@ export function DriveSettingsSection() {
   }
   useEffect(() => { void load(); }, []);
   return <section class="stack" aria-label="多网盘接入">
+    <DrivePluginSection onChanged={() => { void load(true); }} />
     <div class="section-head"><div><h2>其他网盘</h2><p>各网盘独立授权、挂载与启用，凭据不会回显。</p></div>
       <button type="button" disabled={busy} onClick={() => void load(true)}>重新读取网盘配置</button></div>
     <LocalNotice id="driveSettingsMessage" value={notice} />

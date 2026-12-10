@@ -24,7 +24,7 @@ class PortalFileSelectionTests(unittest.TestCase):
             inspect_share_video=Mock(return_value=self.video))
         self.selected = {'work': {'folder': 'Sample (2024)', 'season': 0, 'episode': 0,
                                   'item': {'original_title': 'Sample'}},
-                         'candidate': SimpleNamespace(name='Sample', share_url='https://example.invalid/share')}
+                         'candidate': SimpleNamespace(name='Sample', share_url='https://pan.quark.cn/s/synthetic-fixture')}
         self.remember = Mock()
         self.slots = SimpleNamespace(acquire=Mock(return_value=True), release=Mock())
         self.ns = {'_selected': lambda _: self.selected, '_share_service': lambda _: self.transfer,
