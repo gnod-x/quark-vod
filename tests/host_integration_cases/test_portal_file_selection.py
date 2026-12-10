@@ -27,7 +27,7 @@ class PortalFileSelectionTests(unittest.TestCase):
                          'candidate': SimpleNamespace(name='Sample', share_url='https://example.invalid/share')}
         self.remember = Mock()
         self.slots = SimpleNamespace(acquire=Mock(return_value=True), release=Mock())
-        self.ns = {'_selected': lambda _: self.selected, 'QuarkTransfer': lambda _: self.transfer,
+        self.ns = {'_selected': lambda _: self.selected, '_share_service': lambda _: self.transfer,
             '_aliases': lambda _: (), '_options': lambda _: {},
             '_source_context': lambda _: WorkContext('Sample (2024)'),
             '_source_identity_options': lambda *args: [],

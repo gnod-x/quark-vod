@@ -302,8 +302,9 @@ def search_report(title, *, aliases=(), season=0, episode=0, use_cache=True, cat
             if query not in recorded:
                 failure(query, "SearchDeadline")
     items = merge_items([row for report in reports for row in report["items"]])
+    from .drives import parse_share
     results = [SearchResult(engine="panshare", source=row["source"], name=row["name"], year="", poster="", episodes=[],
-               share_url=row["share_url"], pan_type="quark", names=row["names"], sources=row["sources"]) for row in items]
+               share_url=row["share_url"], pan_type=parse_share(row["share_url"]).drive_id, names=row["names"], sources=row["sources"]) for row in items]
     return {"results": results, "queries": executed, "planned_queries": queries,
             "unexecuted_queries": unexecuted, "query_reports": query_reports,
             "incomplete_queries": [row["query"] for row in query_reports if row["partial"]],

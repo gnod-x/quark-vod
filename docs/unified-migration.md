@@ -1,23 +1,25 @@
 # 迁移现有家庭影院（hometheater）部署
 
-本版本提供 3.7.0 WebUI V4 工作台，不会自动改动现有宿主机、cron 表、Docker Compose 项目、媒体库目录或账号凭据。正式切换生产前，应先在隔离环境中完成验证。
+本版本为 3.7.0 WebUI V4 工作台，SQLite schema 保持 3；新增阿里、115、天翼、百度原生适配器，四盘默认关闭。升级不会自动改动现有宿主机、cron 表、Docker Compose 项目、媒体库目录、账号凭据或已暂停计划。正式切换生产前，应先在隔离环境中完成验证；one 上的合成 fixture 尚未证明真实云端保存、删除和终端播放可用。
 
 ## 迁移准备
 
 1. 盘点当前实际运行的 API 安装包/镜像、宿主运维脚本、运行时环境文件、定时任务、Jellyfin wrapper 挂载路径及所有可写目录。
-2. 任何涉及状态数据库 schema 升级的操作前，必须先停止全部旧写入方；生成并校验一份 SQLite 在线备份，完整保留 WAL 相关文件。3.3/3.4/3.5 工作台保持 schema 3；从 schema 2 升级需执行 migration 3。
-3. API 与独立 Worker 必须安装同一候选版本，显式传入环境文件或环境变量；严禁把真实凭据复制到源码、公开示例或构建上下文中。
+2. 任何涉及状态数据库 schema 升级的操作前，必须先停止全部旧写入方；生成并校验一份 SQLite 在线备份，完整保留 WAL 相关文件。3.7.0 多盘适配保持 schema 3；从 schema 2 升级仍需执行既有 migration 3。
+3. API 与独立 Worker 必须安装同一候选版本，显式传入环境文件或环境变量，共享同一数据目录、私密配置、owner 树及相同的状态库绝对路径；严禁把真实凭据复制到源码、公开示例或构建上下文中。
 4. 显式映射现有数据、媒体库与 Jellyfin 目录，保留文件属主、ACL、容器资源限额、播放地址与播放器可见路径。
 
 ## 配置说明
 
-API 与独立 Worker 均支持 `--env /绝对路径/private.env` 与 `--data-dir /绝对路径/runtime`。基础路径及接入凭据可由部署环境提供，或通过 WebUI「配置与集成」保存在 `DATA_DIR/runtime-settings.json`；任务计划与 AI 路由由「任务中心」持久化管理。恢复与状态核验命令必须在原 Worker 的 PID 命名空间内执行——宿主 CLI 不能因为看不见容器内 PID 就误判容器内任务已停止。
+API 与独立 Worker 均支持 `--env /绝对路径/private.env` 与 `--data-dir /绝对路径/runtime`。基础路径及接入凭据可由部署环境提供，或通过 WebUI「配置与集成」保存在 `DATA_DIR/runtime-settings.json`；四个新盘的独立设置保存在 `DATA_DIR/drive-settings.json`（`0600`），已保存字段覆盖环境默认值。任务计划与 AI 路由由「任务中心」持久化管理。恢复与状态核验命令必须在原 Worker 的 PID 命名空间内执行——宿主 CLI 不能因为看不见容器内 PID 就误判容器内任务已停止。
 
 常用集成环境变量如下（基础连接与 TMDB/Jellyfin 设置也可直接在 WebUI 中维护）：
 
 | 变量 | 用途 |
 | --- | --- |
 | `VOD_DATA_DIR`、`VOD_LOG_DIR`、`VOD_CINEMA2_DIR` | 既有状态、日志与 STRM 媒体库根目录 |
+| `VOD_STATE_DB` | API 与 Worker 所见的同一状态库绝对路径；改路径会改变新盘 owner 命名空间 |
+| `VOD_DRIVE_<盘ID>_*`、字符串字段对应 `_FILE` | 四个新盘的启用、原生凭据与目录映射；`ENABLED` 默认 `0` 且不支持 `_FILE` |
 | `VOD_JELLYFIN_ENABLED`、`JELLYFIN2_API_BASE`、`JELLYFIN2_KEY_FILE`、`JELLYFIN2_DB` | 可选即时保护与片库映射集成 |
 | `VOD_JELLYFIN_PUBLIC_URL` | 浏览器访问 Jellyfin 的跳转基址 |
 | `TMDB_API_KEY` 或 `TMDB_API_KEY_FILE` | TMDB 元数据刮削凭据 |
@@ -33,6 +35,20 @@ API 与独立 Worker 均支持 `--env /绝对路径/private.env` 与 `--data-dir
 
 可选宿主路径权威定义见 `integrations/hometheater/paths.py`。宿主机目录不会自动对容器可见：需挂载至对应容器路径；`*_FILE` 指向的凭据文件须在 API 与 Worker 中均只读挂载并可读。公共 Compose 提供的 `worker` profile 不替用户猜测媒体库与宿主工具挂载；切勿仅为了方便运行工具就把 Docker socket 挂进通用容器，必要时在宿主机受控运行对应集成即可。
 
+## 多网盘状态与 owner 迁移
+
+四个新盘需要各自的原生授权、真实账号 ID、已有点播目录及对应 OpenList 读写挂载；挂载 OpenList 不替代原生分享保存授权。驱动 ID 为 `alipan`、`p115`、`cloud189`、`baidu`，默认全部关闭，配置与 API 见[多网盘接入](quickstart.md#多网盘接入默认关闭)。百度的 `root_id` 是盘内已有绝对路径，其余三盘使用原生目录 ID。
+
+多盘适配不新增 SQLite migration。历史空或 NULL `pan_type` 仅兼容旧夸克；新任务按分享所属盘创建，已有任务按记录的 `pan_type` 和不可变 owner 恢复、播放及删除。未知、禁用或不匹配的驱动不回退夸克，跨盘换源明确拒绝。
+
+切换前在停止所有写者的窗口同步保留 SQLite 一致快照、`DATA_DIR/drive-settings.json`（`0600`）、其他私密配置与外部 `*_FILE` 来源，以及 `DATA_DIR/drive-owners/` **整棵目录树**、原属主和权限。每份 owner 文件为 `0600`，是任务归属的业务权威，不能当缓存清理。记录 API 与 Worker 实际解析的 `DATA_DIR`、`VOD_STATE_DB` 绝对路径，以及账号、原生目录与挂载对应关系；这些记录也应私密保存。
+
+owner 路径为 `drive-owners/<指纹>/<transfer-id>.json`，指纹由 `sha256(os.path.abspath(STATE_DB).encode()).hexdigest()[:24]` 计算。API 与 Worker 必须看到同一状态库绝对路径并共享完整 owner 树。同路径恢复应保持原映射；跨机或容器改路径会改变指纹，即使数据库原样复制也不会自动发现旧 owner。
+
+确需改路径时，先停 API、Worker 与其他共享写者，核对数据库 transfer ID、真实账号、原生根目录、读写映射与旧 owner，再显式迁移路径对应关系并逐项核验；当前没有自动迁移命令。已有保存意图或远端状态的新盘任务在 owner 缺失或不一致时停止继续操作，不能删除 owner、重建空 owner 或换账号“解锁”。保留完整旧恢复集，核验通过后才恢复任务。
+
+切换后先用 `GET /api/admin/drives` 核对配置；准备启用某盘时显式启用，再执行 `POST /api/admin/drives/{drive_id}/test`。检测只读账号与已有目录，不保存或删除媒体；鉴权仍可能续期、注册设备会话或轮换私密令牌。随后分别验收一次受控保存、字节读取、播放与 seek，不能用只读检测或 fixture 代替。新盘设置不改变调度开关。
+
 ## 切换运行
 
 1. 验证网页与基础配置期间，先保持全部新调度任务关闭；保留原本暂停的任务（尤其是 `ai_night_worker`），不要恢复已退役的 `auto_sync`。明确提交 `manual_run` 只单次执行而不启用计划。
@@ -42,7 +58,9 @@ API 与独立 Worker 均支持 `--env /绝对路径/private.env` 与 `--data-dir
 
 ## 回滚方案
 
-切回旧脚本或旧调度前先停止新 Worker，只还原受影响的代码、镜像、wrapper 与调度配置；**保留现有状态数据库与切换后的用户活动记录**，绝不能用升级前旧完整备份直接覆盖新近产生的转存记录、观看进度或通知配置；恢复前先核对版本与 SQLite schema 兼容性。
+切回旧脚本或旧调度前先停止新 Worker，只还原受影响的代码、镜像、wrapper 与调度配置；**保留现有状态数据库、私密网盘设置、owner 整树与切换后的用户活动记录**，绝不能用升级前旧完整备份直接覆盖新近产生的转存记录、观看进度或通知配置。
+
+恢复前同时核对 SQLite schema 与驱动行为兼容性：旧版本即使支持 schema 3，也未必能处理新盘任务；回滚版本必须支持这些任务，或明确拒绝它们，不能把新盘记录解释为夸克。保留账号与路径映射，禁止靠删除 owner 绕过保护。
 
 ## WebUI V4 资源与设置迁移
 

@@ -1,4 +1,4 @@
-"""Bounded multi-node Quark search with pagination and observable failures."""
+"""Bounded multi-node drive search with pagination and observable failures."""
 import atexit
 from collections import OrderedDict, deque
 from contextlib import closing
@@ -228,6 +228,17 @@ atexit.register(_close_clients)
 
 
 def canonical_share(url):
+    from .drives import DriveError, parse_share
+    try:
+        ref = parse_share(html.unescape(url or "").strip())
+    except (DriveError, ValueError):
+        return ""
+    if ref.drive_id != "quark":
+        return ref.canonical_url
+    return _canonical_quark_share(url)
+
+
+def _canonical_quark_share(url):
     raw = html.unescape(url or '').strip()
     try:
         parsed = urllib.parse.urlsplit(raw)
@@ -314,6 +325,36 @@ def extract_quark_links_and_pwd(text):
     return list(found.values())
 
 
+def extract_drive_links_and_pwd(text):
+    from .drives import DriveError, parse_share
+    text = html.unescape(text or "").replace("\\/", "/")
+    found = list(extract_quark_links_and_pwd(text))
+    matches = list(re.finditer(r"""https?://[^\s"'<>，；】》」』]+""", text, re.I))
+    for index, match in enumerate(matches):
+        raw = match.group().rstrip(".,。;；,，:：)）]}\\\"'\\\\】》」』"+chr(96))
+        try:
+            ref = parse_share(raw)
+        except (DriveError, ValueError):
+            continue
+        if ref.drive_id == "quark":
+            continue
+        from .drives import require_drive
+        try:
+            require_drive(ref,"inspect")
+        except DriveError:
+            continue
+        password = ref.password
+        if not password:
+            end = matches[index+1].start() if index+1 < len(matches) else len(text)
+            tail = re.sub("<[^>]+>", " ", text[match.end():min(end,match.end()+120)])
+            code = re.search(r"(?:提取码|访问码|密码)\s*[:：=]?\s*([A-Za-z0-9]{4,8})(?![A-Za-z0-9])", tail)
+            password = code[1] if code else ""
+        url = ref.canonical_url+("#pwd="+password if password else "")
+        if url not in found:
+            found.append(url)
+    return found
+
+
 def parse_download_rows(text):
     rows=[]
     chunks=re.split(r'<div\b[^>]*class=["\'][^"\']*\bmodule-row-title\b[^"\']*["\'][^>]*>', text or '', flags=re.I)
@@ -322,7 +363,7 @@ def parse_download_rows(text):
         if not title:continue
         name=html.unescape(re.sub('<[^>]+>', '', title.group(1))).strip()
         # Preserve version/season suffixes; never truncate at the first hyphen.
-        for link in extract_quark_links_and_pwd(chunk):
+        for link in extract_drive_links_and_pwd(chunk):
             rows.append({'title':name,'url':link})
     return rows
 
@@ -360,10 +401,28 @@ def source_snapshot():
     return snapshot, error
 
 
+def _drive_cache_scope():
+    """Only hashed nonsecret account/configuration identity enters cache keys."""
+    from .drive_settings import DriveSettingsError, PROVIDERS, effective
+    from .runtime_settings import RuntimeSettingsError
+    scopes = []
+    for ident in PROVIDERS:
+        try:
+            item = effective(ident)
+        except (DriveSettingsError, RuntimeSettingsError):
+            scopes.append((ident, "unavailable"))
+            continue
+        scopes.append((ident, bool(item.get("enabled")),
+                       *(str(item.get(key) or "") for key in (
+                           "account_id", "drive_id", "root_id", "write_mount",
+                           "write_root", "play_mount", "play_root"))))
+    return hashlib.sha256(repr(scopes).encode()).hexdigest()
+
+
 def _cache_key(keyword, pages=3, limit=24, fingerprint=None):
     if fingerprint is None:
         fingerprint = source_snapshot()[0].fingerprint
-    raw=f'{keyword.strip()}|{pages}|{limit}|{fingerprint}'
+    raw=f'{keyword.strip()}|{pages}|{limit}|{fingerprint}|{_drive_cache_scope()}'
     return 'ps4_'+hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
@@ -449,7 +508,7 @@ def _http_request(url, timeout, *, method="GET", json_body=None, headers=None,
                   public=False):
     """Bounded persistent pool; public requests strip session credentials."""
     origin = urllib.parse.urlsplit(url)
-    if search_plugins._is_quark_share_host(origin.hostname):
+    if search_plugins._is_drive_share_host(origin.hostname):
         raise ValueError("Quark share origin is forbidden")
     client_key = (origin.scheme, origin.netloc)
     with _clients_lock:
@@ -567,12 +626,12 @@ def _fetch_node(node,keyword,limit,max_pages):
     def detail(path):
         if time.monotonic()>=deadline:raise TimeoutError('node deadline')
         text=_fetch_html(base+path,min(node.get('timeout', 7),max(.1,deadline-time.monotonic())))
-        if _soft_block(text) and not extract_quark_links_and_pwd(text):raise ProviderRateLimited('challenge')
+        if _soft_block(text) and not extract_drive_links_and_pwd(text):raise ProviderRateLimited('challenge')
         rows=parse_download_rows(text)
         if not rows:
             tm=re.search(r'<title[^>]*>(.*?)</title>',text,re.S|re.I)
             name=html.unescape(re.sub('<[^>]+>','',tm.group(1))).strip() if tm else keyword
-            rows=[{'title':name,'url':url} for url in extract_quark_links_and_pwd(text)]
+            rows=[{'title':name,'url':url} for url in extract_drive_links_and_pwd(text)]
         return [{'source':node['key'],'name':r['title'],'share_url':r['url']} for r in rows]
     todo = iter(paths[:limit])
     pending = set()
@@ -741,6 +800,14 @@ def _fetch_provider(node, keyword, limit, max_pages):
         return [], report
 
 
+def share_drive_id(url):
+    from .drives import DriveError, parse_share
+    try:
+        return parse_share(url).drive_id
+    except (DriveError, ValueError):
+        return ""
+
+
 def merge_items(items):
     from .quality import quality_hint
     merged={}
@@ -748,7 +815,7 @@ def merge_items(items):
     for item in sorted(items,key=lambda i:(i.get('source',''),i.get('name',''))):
         base=canonical_share(item.get('share_url'))
         if not base:continue
-        links=extract_quark_links_and_pwd(item['share_url'])
+        links=extract_drive_links_and_pwd(item['share_url'])
         if not links:continue
         name=item.get('name','').strip()
         if base not in merged:
@@ -960,4 +1027,4 @@ class PanshareMatrix:
         from .search import SearchResult
         report=cls.search_report(keyword,limit_per_node,max_workers,use_cache)
         return [SearchResult(engine='panshare',source=r['source'],name=r['name'],year='',poster='',episodes=[],
-                share_url=r['share_url'],pan_type='quark',names=r.get('names'),sources=r.get('sources')) for r in report['items']]
+                share_url=r['share_url'],pan_type=share_drive_id(r['share_url']),names=r.get('names'),sources=r.get('sources')) for r in report['items']]

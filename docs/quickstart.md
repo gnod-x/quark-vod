@@ -1,6 +1,6 @@
 # 安装、配置与运维
 
-本文按 Quark-VOD **3.4.0** 源码、编排文件与当前接口行为编写。默认 Compose 从本地源码构建镜像（`quark-vod:3.4.0`），不依赖预发布的远端镜像仓库。
+本文按 Quark-VOD **3.7.0** 源码、编排文件与当前接口行为编写，SQLite schema 保持 **3**。默认 Compose 从本地源码构建镜像（`quark-vod:3.7.0`），不依赖预发布的远端镜像仓库。新增四盘适配默认关闭，当前尚未完成真实账号保存与播放验收。
 
 ## 全家桶一键启动 + WebUI 初始化（推荐）
 
@@ -14,13 +14,13 @@ docker compose -f compose.all-in-one.yml --profile automation --profile jellyfin
 
 启动完成后按以下步骤操作即可使用：
 
-1. 查看 OpenList 初始管理员密码并访问 `http://127.0.0.1:5244` 挂载夸克网盘（挂载路径默认 `/夸克网盘`）：
+1. 查看 OpenList 初始管理员密码并访问 `http://127.0.0.1:5244` 挂载所选网盘；夸克默认挂载路径为 `/夸克网盘`，其他盘见下方多网盘接入：
    ```sh
    docker compose -f compose.all-in-one.yml logs openlist | grep -i password
    ```
 2. 浏览器打开 `http://127.0.0.1:8099/admin`：
    - **未设置管理员令牌时**：页面自动进入「首次部署初始化」，可点击「生成 32 位随机强令牌」并复制保存，提交后写入持久卷并自动锁定初始化入口；
-   - **进入「配置与集成（`#configuration`）」**：填写 OpenList 管理员密码、`OPENLIST_PUBLIC`（播放器可达地址）、`PENDING_BASE_URL`（播放器访问本服务的地址）、夸克 Cookie（可点「保存并验证 Cookie」），按需填写 TMDB API Key 与 Jellyfin 配置，最后点「保存基础配置」并点「测试连接」验证；
+   - **进入「配置与集成（`#configuration`）」**：填写 OpenList 管理员密码、`OPENLIST_PUBLIC`（播放器可达地址）、`PENDING_BASE_URL`（播放器访问本服务的地址），按需填写 TMDB API Key 与 Jellyfin 配置，最后点「保存基础配置」并点「测试连接」验证；使用夸克时填写 Cookie，使用其他盘时进入独立的网盘设置完成授权、目录映射与显式启用；
    - **进入「搜索源（`#sources`）」**：All-in-One 首次启动已通过 `VOD_DEFAULT_PANSOU_URL` 自动生成 `/data/data/search.json` 并启用 `pansou_local`，可直接测速、查看插件活性或继续补充其他节点。
 
 > 注意：若后续需要直接用命令行从宿主机挂载的 `.env` 预设令牌，`VOD_ADMIN_TOKEN` 环境变量仍具有最高优先级。
@@ -29,7 +29,7 @@ docker compose -f compose.all-in-one.yml --profile automation --profile jellyfin
 
 - Docker Engine 与 Docker Compose v2；或者 Linux、Python 3.11+，用于原生安装。
 - 从项目发布渠道取得源码包并进入包含 `docker-compose.yml`、`Dockerfile` 和 `pyproject.toml` 的根目录。
-- 搜索只需至少一个已启用且网络可达的搜索节点；新转存还需有效的夸克 Cookie 及 OpenList；已有转存记录的播放仅需状态库与双方均可达的 OpenList 地址。空配置可正常启动 `/health`，但不代表依赖已就绪。
+- 搜索需至少一个已启用且网络可达的搜索节点；新转存还需所选网盘的有效原生授权、独立点播目录及对应 OpenList 挂载。播放还需状态库、该盘的可用配置与匹配 owner（新盘），以及服务进程和播放器均可访问的 OpenList。空配置可正常启动 `/health`，但不代表依赖已就绪。
 - `docker-compose.yml` 已默认将搜索配置路径 `VOD_SEARCH_CONFIG` 设为 `/data/data/search.json`（位于可写持久卷内），可在 WebUI `#sources` 中直接编辑保存。如需预置参考示例，也可参照 [search.example.json](../examples/search.example.json)（占位节点默认为禁用状态）。
 
 ## Docker Compose 安装
@@ -71,7 +71,7 @@ PY
 )
 ```
 
-编辑 `.env`，至少按你的环境设置 `OPENLIST_API`、`OPENLIST_PUBLIC`、`PENDING_BASE_URL`、`OPENLIST_ADMIN_PASS` 和 `QUARK_COOKIE`。不要把 Cookie、密码或管理员令牌提交到版本库。`.env` 已被 Git 忽略；仍应保留 `chmod 600`。
+编辑 `.env`，至少按你的环境设置 `OPENLIST_API`、`OPENLIST_PUBLIC`、`PENDING_BASE_URL` 和 `OPENLIST_ADMIN_PASS`；使用夸克时再设置 `QUARK_COOKIE`，其他盘按下方接入章节配置。不要把 Cookie、密码或管理员令牌提交到版本库。`.env` 已被 Git 忽略；仍应保留 `chmod 600`。
 
 三个地址的用途不同：
 
@@ -119,7 +119,7 @@ OPENLIST_PUBLIC=http://192.168.1.10:5244
 
 ## 配置文件与凭据
 
-Compose 的 `.env` 同时用于 Compose 插值和 `env_file` 注入容器；它不是应用自动发现的配置文件。Compose 固定容器内 `VOD_PORT=8099`、`VOD_BASE_DIR=/data` 和搜索配置 `/config/search.json`；`.env` 中的 `VOD_PORT` 只控制宿主机发布端口。
+Compose 的 `.env` 同时用于 Compose 插值和 `env_file` 注入容器；它不是应用自动发现的配置文件。Compose 固定容器内 `VOD_PORT=8099`、`VOD_BASE_DIR=/data` 和搜索配置 `/data/data/search.json`；`.env` 中的 `VOD_PORT` 只控制宿主机发布端口。
 
 原生 Python 进程只有显式设置 `VOD_ENV_FILE=/绝对路径/文件` 才会读取环境文件。它不会自动搜索当前目录或 HOME 下的 `.env`。不要原样沿用 `.env.example` 的 Docker 地址：例如原生 Linux 通常不能解析 Compose 提供的 `host.docker.internal`，应改为 OpenList 的真实可达地址。进程环境中的普通配置值优先于指定环境文件中的值；显式设置为空字符串也会覆盖文件值。
 
@@ -133,6 +133,7 @@ Compose 的 `.env` 同时用于 Compose 插值和 `env_file` 注入容器；它�
 | `VOD_SEARCH_CONFIG`、`VOD_SEARCH_PLUGINS` | 搜索 JSON 文件及显式允许的 Python provider entry point |
 | `OPENLIST_API`、`OPENLIST_PUBLIC`、`OPENLIST_ADMIN_USER`、`OPENLIST_ADMIN_PASS` | OpenList 服务地址、播放器地址及访问凭据 |
 | `QUARK_COOKIE`、`QUARK_MOUNT`、`QUARK_PLAY_MOUNT` | 夸克 Cookie 授权及写入、播放挂载路径 |
+| `VOD_DRIVE_<盘ID>_*` | 四个新盘的启用、原生凭据及独立目录映射；详见多网盘接入 |
 | `QUARK_SAVE_BACKEND`、`QUARK_OFFICIAL_ACCESS_TOKEN` | 可选官方 Skill/Open API 写入后端（`auto`、`legacy` 或 `official`）；OAuth token 与 Cookie 独立 |
 | `PENDING_BASE_URL` | 播放器访问 Quark-VOD 的基础 URL |
 | `VOD_JELLYFIN_ENABLED`、`JELLYFIN2_API_BASE`、`JELLYFIN2_KEY`、`JELLYFIN2_DB` | 可选 Jellyfin 集成；默认关闭 |
@@ -177,6 +178,69 @@ services:
 ```
 
 删除 `.env` 中的 `VOD_ADMIN_TOKEN=` 行，再用 `-f docker-compose.yml -f compose.secrets.yml` 作为 Compose 文件参数运行后续的 `config`、`up`、`exec` 等命令。只设置容器路径但不挂载宿主机文件会导致管理认证不可用。
+
+## 多网盘接入（默认关闭）
+
+3.7.0 保留夸克配置，并新增阿里云盘、115、天翼云盘、百度网盘的原生适配器。四个新盘默认全部关闭；仅挂载 OpenList、安装搜索插件或升级程序都不会自动启用。当前完成的是合成 fixture 与协议回归，尚未使用真实账号验收云端保存、完整播放和删除。
+
+先在所选网盘创建独立的点播目录，再将同一账号、同一目录挂载到 OpenList。在 WebUI「配置与集成」的网盘设置中填写以下配置：
+
+| 驱动 ID | 原生凭据与账号 | 点播目录与额外设置 |
+| --- | --- | --- |
+| `alipan` | 原生 `refresh_token`、真实 `account_id`；不能用开放平台 OAuth token 代替 | 已存在目录的 `root_id`、账号资源盘 `drive_id`；`device_id`、`app_id` 可选 |
+| `p115` | 开放接口 `access_token`、分享网页 `cookie`；两套凭据必须属于同一 `account_id` | 已存在目录的 `root_id` |
+| `cloud189` | 网页 `cookie`、真实用户 ID `account_id` | 已存在目录的 `root_id` |
+| `baidu` | 网页 `cookie`、真实 uk `account_id` | `root_id` 是盘内已存在的绝对路径，例如 `/点播`，不是数字目录 ID |
+
+各盘还需填写 `write_mount`、`write_root`、`play_mount`、`play_root`。默认挂载分别是 `/阿里云盘`、`/115网盘`、`/天翼云盘`、`/百度网盘`，默认点播路径为对应挂载下的 `/点播`。这些 OpenList 路径必须与原生目录真实对应；应用不会替用户创建挂载或猜测目录 ID。路径必须为规范绝对路径，点播路径属于对应挂载，启用盘的点播根与其他盘（含夸克）不得重叠或互相包含。
+
+也可通过环境变量提供默认值，前缀分别为 `VOD_DRIVE_ALIPAN_`、`VOD_DRIVE_P115_`、`VOD_DRIVE_CLOUD189_`、`VOD_DRIVE_BAIDU_`。字段名转大写后接在前缀后，字符串字段均支持 `_FILE`；`ENABLED` 使用 `0/1`，不支持 `_FILE`。以下只展示阿里配置结构，值须替换为真实账号和已有目录：
+
+```dotenv
+VOD_DRIVE_ALIPAN_ENABLED=0
+VOD_DRIVE_ALIPAN_ACCOUNT_ID=真实用户ID
+VOD_DRIVE_ALIPAN_DRIVE_ID=真实资源盘ID
+VOD_DRIVE_ALIPAN_ROOT_ID=已有点播目录ID
+VOD_DRIVE_ALIPAN_WRITE_MOUNT=/阿里云盘
+VOD_DRIVE_ALIPAN_WRITE_ROOT=/阿里云盘/点播
+VOD_DRIVE_ALIPAN_PLAY_MOUNT=/阿里云盘
+VOD_DRIVE_ALIPAN_PLAY_ROOT=/阿里云盘/点播
+VOD_DRIVE_ALIPAN_REFRESH_TOKEN_FILE=/run/secrets/alipan_refresh_token
+```
+
+115 对应 `VOD_DRIVE_P115_ACCESS_TOKEN_FILE` 与 `VOD_DRIVE_P115_COOKIE_FILE`；天翼、百度分别对应 `VOD_DRIVE_CLOUD189_COOKIE_FILE`、`VOD_DRIVE_BAIDU_COOKIE_FILE`。容器内凭据路径必须实际只读挂载且对服务 UID 可读，普通变量与 `_FILE` 的优先级沿用上一节。
+
+WebUI 保存的值写入 `DATA_DIR/drive-settings.json`（`0600`），同字段会覆盖环境默认值。秘密字段为空表示保留旧值，只有显式清除才删除；公开响应只说明凭据是否存在。阿里使用应用私密配置时会以旧值匹配方式保存轮换后的原生刷新令牌，不增加页面配置 revision；环境或只读 `_FILE` 来源不会被自动改写，续期后需同步维护来源，详见各盘说明。
+
+管理 API 均要求 Bearer，使用顺序为：
+
+1. `GET /api/admin/drives` 读取本地配置、字段说明及 `revision`，不访问云盘。
+2. `PUT /api/admin/drives/{drive_id}` 提交同一 `revision`、`enabled`、`values` 和可选 `clear_secrets`；成功后 revision 增加，冲突返回 409，须重读后核对，不能盲目覆盖。
+3. 配置完备后显式启用，再调用 `POST /api/admin/drives/{drive_id}/test`；关闭的驱动不会执行检测。
+
+PUT 请求结构如下；凭据字段同样放入 `values`，不应写入公开示例或源码：
+
+```json
+{
+  "revision": 0,
+  "enabled": false,
+  "values": {
+    "account_id": "真实用户ID",
+    "root_id": "已有点播目录ID",
+    "write_mount": "/阿里云盘",
+    "write_root": "/阿里云盘/点播",
+    "play_mount": "/阿里云盘",
+    "play_root": "/阿里云盘/点播"
+  },
+  "clear_secrets": []
+}
+```
+
+`/test` 只核验账号与已存在的点播目录，不保存或删除媒体；鉴权过程可能续期、建立阿里设备会话或原子轮换私密令牌。通过只读检测仍不能证明实际云写、配额、OpenList 字节读取或终端播放可用。原有夸克能力写探针见下方验收顺序。
+
+PanSou 请求只携带当前启用且支持检查的网盘类型。全家桶侧车默认接受 `quark,aliyun,115,tianyi,baidu`，可通过 `PANSOU_CLOUD_TYPES` 覆盖；外部侧车或上游的过滤范围仍需单独核对，应用不会自动更改外部配置。阿里、115、天翼的上游类型名分别为 `aliyun`、`115`、`tianyi`。搜索只返回候选，实际保存统一进入公共 `TransferService`。
+
+各盘的授权、接口和限制见[阿里](providers/alipan.md)、[115](providers/p115.md)、[天翼](providers/cloud189.md)、[百度](providers/baidu.md)。跨盘换源目前明确拒绝；已有任务的恢复、播放和删除按记录的 `pan_type` 与不可变 owner 选择账号和目录，不会改用当前默认盘。
 
 ## 原生 Python 安装
 
@@ -226,9 +290,9 @@ VOD_SEARCH_CONFIG="$PWD/examples/search.json" \
 
 ## Jellyfin 与独立播放模式
 
-关闭 Jellyfin 时，成功解析后直接返回已验证的播放 URL，不创建 STRM 文件。搜索本身只需要已启用的搜索源；新转存还需要夸克授权及 OpenList；已有保存记录的播放只需状态记录，以及服务进程和播放器均可访问的 OpenList。
+关闭 Jellyfin 时，成功解析后直接返回已验证的播放 URL，不创建 STRM 文件。搜索使用已启用的搜索源，并过滤尚未启用的网盘候选；新转存需要所属网盘授权及对应 OpenList。已有记录播放还会按 `pan_type` 核对该盘配置，新盘另核对持久 owner，然后使用服务进程和播放器均可访问的 OpenList。
 
-启用 Jellyfin 是可选集成。请求的影片或剧集必须已有稳定 STRM 映射；缺失映射是集成配置问题，不代表夸克云端没有资源。Jellyfin 的密钥、库路径和保护数据库必须按本机部署单独配置。启用维护或删除操作前，先阅读[架构说明](architecture.md)和对应集成契约。
+启用 Jellyfin 是可选集成。请求的影片或剧集必须已有稳定 STRM 映射；缺失映射是集成配置问题，不代表所属网盘云端没有资源。Jellyfin 的密钥、库路径和保护数据库必须按本机部署单独配置。启用维护或删除操作前，先阅读[架构说明](architecture.md)和对应集成契约。
 
 ## 升级、备份与回滚
 
@@ -329,6 +393,20 @@ docker image load -i "$backup_dir/image.tar" &&
 
 状态库不兼容时，先停掉全部写者并关闭其他数据库连接。保留升级后的配置和状态库，把主库及存在的 `-wal`、`-shm`、`-journal` 一起移离原路径。只有接受备份后新增的状态记录丢失时，才把校验过的 `state.db` 恢复到原路径，保持卷内属主和权限。恢复的主库不能与之前的 WAL/SHM 混用。再次验证完整性后，用与备份匹配的镜像和配置启动。升级与回滚均应保留数据卷。
 
+### 多网盘完整恢复集
+
+上面的脚本仅保留镜像与 SQLite 快照，**不是完整的多网盘恢复备份**。在停止 API、独立 Worker 和其他共享写者后，还须同步保留：
+
+- `DATA_DIR/drive-settings.json`（`0600`）、已有私密运行配置与所有外部 `*_FILE` 来源。
+- `DATA_DIR/drive-owners/` **整个目录树**及原属主、权限；其中每个任务 owner 文件为 `0600`，属于恢复和删除的业务权威，不能按缓存清理。
+- API 和 Worker 实际解析后的 `DATA_DIR`、`VOD_STATE_DB` 绝对路径，以及原生账号、目录和 OpenList 读写挂载的对应清单；清单也应限制访问。
+
+owner 存放于 `drive-owners/<状态库路径指纹>/<transfer-id>.json`，路径指纹为 `sha256(os.path.abspath(STATE_DB).encode()).hexdigest()[:24]`。它取决于进程所见的状态库绝对路径：即使 SQLite 字节未变，跨机器或容器后改了 `VOD_STATE_DB` 路径，也会切换 owner 命名空间。API 与 Worker 必须共享同一份配置、owner 树与相同的状态库绝对路径。
+
+跨路径恢复须停掉所有写者，先核对数据库任务 ID、真实账号、原生目录及 OpenList 映射，再显式迁移并核验 owner 路径对应关系；当前没有自动迁移命令。缺失或不匹配的 owner 会阻止已有新盘任务继续读取、恢复或清理，不能删除 owner 或重建空 owner 来“解锁”。详细流程见[迁移指南](unified-migration.md)。
+
+回滚代码必须保留当前数据库、私密配置与 owner 树；schema 都是 3 也不表示旧程序能够安全处理新盘任务。回滚版本应支持这些驱动，或能明确拒绝新盘记录，不能将其解释为夸克。
+
 ## 网页通知配置
 
 管理台的“通知”页可配置 Telegram，保存后立即生效，再显式发送测试消息。Bot token 不回显，留空保留已有密钥；用户无需修改环境文件。详见[通知设置](notification-settings.md)。通知配置与机器人接收心愿单独立。
@@ -339,8 +417,9 @@ docker image load -i "$backup_dir/image.tar" &&
 
 1. `/health` 返回成功：仅证明 HTTP 服务进程可响应。
 2. `/api/admin/plugins` 可用：证明管理员令牌配置和认证有效；搜索状态仍需确认已配置并启用预期节点。
-3. 只有显式 `POST /api/admin/capability/probe` 才执行能力探测；它会联系夸克和 OpenList，并可能执行唯一测试写入/删除。仅在已理解副作用并准备好时触发，不要把普通 GET 状态查询当成探测。
-4. 使用允许的单个作品验证搜索、保存、OpenList 读取及播放器实际起播与 seek。保存完成、字节读取成功和终端播放是不同验收结果。
+3. 四个新盘先用 `GET /api/admin/drives` 核对配置，再显式执行 `POST /api/admin/drives/{drive_id}/test`：这是账号与目录的业务只读核验，鉴权可能续期、注册设备会话或更新私密令牌，不保存或删除媒体。
+4. 原有夸克 `POST /api/admin/capability/probe` 会联系夸克和 OpenList，并可能执行唯一测试写入/删除；它与新盘只读检测不同，仅在已理解副作用并准备好时触发。
+5. 每个准备启用的盘分别用允许的单个作品验证搜索、精确文件保存、OpenList 字节读取及播放器起播与 seek。保存完成、字节读取成功和终端播放是不同验收结果。本分支的合成 fixture 不代替这些真实账号验收。
 
 搜索节点配置和热重载语义见[搜索插件文档](plugins.md)。安全边界见[安全说明](../SECURITY.md)。
 

@@ -36,6 +36,8 @@ make package
 
 保留路由、别名、深链、稳定控件 ID 与全部旧 API 语义。使用共享 Dialog、ResponsiveTable、InlineNotice、ReportViewer、ObiStrip 和 CalibratedGauge。风险确认须说明业务对象、ID/范围、后果和具体动作；reload 未保存输入为 normal，危险修改为 danger。
 
+网盘配置通过 `tests/test_drive_admin_api.py` 验证鉴权、只写秘密、CAS、账号/目录绑定与故障保护；`tests/verify_drive_settings_ui.py` 使用合成接口核验桌面/手机双主题配置交互，不执行真实云写。
+
 配置保存提交读取 revision，409 保留输入；Sources 使用 snapshot fingerprint 的原子 CAS，磁盘格式仍 `{version,nodes}`。通知 token 只写，保存成功清空新输入，发送测试只用已保存配置；429 保留 `Retry-After`，不自动重试。管理 token 仅存内存，退出或重连中止旧请求；旧 401 不影响新会话。
 
 `web/src/` 是权威，资源只由 `web/scripts/build.mjs` 生成。先 Vite 构建，再按最终字节 SHA-256 重写相对依赖；Vite 内部 hash 不满足后端契约。当前 10 资源、构建 8–12、API/Hub 上限 32。不得手改 `app/quark_vod/static/admin*`、加入内联脚本/样式、使用前导 `/admin-assets/` 或绕过 CSP。
@@ -60,6 +62,7 @@ PYTHONPATH=app python tests/verify_unified_live.py
 PYTHONPATH=app python tests/verify_workbench_ui.py
 PYTHONPATH=app python tests/verify_workbench_preview_races.py
 PYTHONPATH=app python tests/verify_ui_state_races.py
+PYTHONPATH=app python tests/verify_drive_settings_ui.py
 PYTHONPATH=app python tests/verify_shell_components.py
 PYTHONPATH=app python tests/verify_sticky_topbar.py
 PYTHONPATH=app python tests/verify_webui_refactor.py

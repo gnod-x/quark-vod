@@ -1,5 +1,8 @@
 /** Public error messages are fixed copy; untrusted server text is never echoed. */
 export const catalog: Record<string, string> = {
+  "drive_settings_invalid": "网盘配置无法读取或保存，请核对字段；版本冲突时先重新读取并合并。",
+  "drive_not_ready": "该网盘账号、授权或点播目录未通过只读核验。",
+
   "unsupported_drive": "该网盘当前不支持此操作，原任务和文件已保留。",
   "cross_drive_replacement": "当前不支持跨网盘换源，请选择原网盘的片源。",
   "transfer_missing": "找不到这条转存记录，请刷新列表后重试。",

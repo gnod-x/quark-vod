@@ -29,7 +29,7 @@ class DriveRegistryTests(unittest.TestCase):
         self.assertEqual(first.canonical_url, second.canonical_url)
         self.assertNotEqual(first.scope_key, second.scope_key)
 
-    def test_known_but_unimplemented_drive_fails_closed(self):
+    def test_disabled_native_drive_fails_closed(self):
         ref = parse_share("https://www.aliyundrive.com/s/abc123")
         self.assertEqual(ref.drive_id, "alipan")
         with self.assertRaises(UnsupportedDriveError):
@@ -65,6 +65,26 @@ class DriveRegistryTests(unittest.TestCase):
             parse_share("https://example.com/s/abc123")
         with self.assertRaises(DriveError):
             parse_share("https://pan.quark.cn/share/abc123")
+
+
+    def test_all_native_share_formats_and_password_conflicts(self):
+        examples = (
+            ("https://www.alipan.com/s/same#pwd=ab12", "alipan"),
+            ("https://115cdn.com/s/same#ab12", "p115"),
+            ("https://anxia.com/s/same?password=ab12", "p115"),
+            ("https://cloud.189.cn/t/same?accessCode=ab12", "cloud189"),
+            ("https://pan.baidu.com/s/1same?pwd=ab12", "baidu"),
+        )
+        for url, drive_id in examples:
+            with self.subTest(drive_id=drive_id):
+                ref = parse_share(url)
+                self.assertEqual(ref.drive_id, drive_id)
+                self.assertEqual(ref.password, "ab12")
+                self.assertNotIn("ab12", repr(ref))
+        for suffix in ("?pwd=abcd&pwd=efgh", "?pwd=abcd#pwd=efgh",
+                       "?pwd=abcd&password=efgh", "?pwd=bad%20value"):
+            with self.subTest(suffix=suffix), self.assertRaises(DriveError):
+                parse_share("https://pan.quark.cn/s/same" + suffix)
 
     def test_registry_rejects_duplicate_drive_ids(self):
         registry = DriveRegistry()

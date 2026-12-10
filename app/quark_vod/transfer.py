@@ -567,7 +567,6 @@ class TransferService:
                         preferred_dir = pref.get('dir_prefix') or ''
             except Exception:
                 preferred_dir = preferred_tier = ''
-        self.drive.ensure_ready()
         state_options = dict(work.options)
         if _transfer_id is not None:
             state_options["_transfer_id"] = _transfer_id
@@ -578,10 +577,16 @@ class TransferService:
         previous = dict(previous) if previous else {}
         if previous and str(previous.get("pan_type") or "quark") != self.drive.drive_id:
             raise TransferFailed("持久任务属于其他网盘，不能覆盖或接续")
+        if previous:
+            from .drive_owners import require as require_owner
+            require_owner(previous, self)
+        self.drive.ensure_ready()
         if previous.get('save_started_at'):
             return self._resume_save(work, previous, _transfer_id=_transfer_id)
         tid = db.upsert_transfer(*work.args, **state_options, status='searching', share_url=share_url, share_pwd=share_pwd,
                                  pan_type=share_ref.drive_id, error=None)
+        from .drive_owners import bind
+        bind(tid, self)
         phase = 'inspect_source'
         try:
             from .transfer_recovery import recovery_selection
@@ -715,7 +720,9 @@ class TransferService:
         if refs: raise TransferNotReady('伪装文件槽位仍有共享引用')
         if previous.get('id') and not cleanup._restore_all(previous,verbose=False):
             raise TransferNotReady('伪装文件入口恢复失败')
-        self.delete_remote(slot)
+        from .drive_common import MountedDrive
+        target = slot+"/"+item["name"] if isinstance(self.drive, MountedDrive) else slot
+        self.delete_remote(target)
         db.upsert_transfer(*work.args,**state_options,save_started_at=None,save_target=None,
                            save_task_id=None,save_file_fid=None,remote_path=None,status='failed',
                            error='分享内为非视频伪装文件')

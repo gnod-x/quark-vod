@@ -89,7 +89,11 @@ class TransferDriver(Protocol):
 
 
 _SHARE_ID = re.compile(r"^/s/([A-Za-z0-9_-]{1,256})/?$")
-_PASSWORD_KEYS = ("pwd", "passcode", "password")
+_PASSWORD_KEYS = ("pwd", "passcode", "password", "accessCode", "receive_code")
+_SHARE_PATHS = {
+    "cloud189": re.compile(r"^/t/([A-Za-z0-9_-]{1,256})/?$"),
+}
+
 
 
 def _host(value: str) -> str:
@@ -136,18 +140,26 @@ class DriveRegistry:
         descriptor = next((item for item in self._by_id.values() if _matches(host, item.hosts)), None)
         if descriptor is None:
             raise UnsupportedDriveError("未识别的网盘分享链接")
-        match = _SHARE_ID.fullmatch(parsed.path)
+        match = _SHARE_PATHS.get(descriptor.drive_id, _SHARE_ID).fullmatch(parsed.path)
         if not match:
             raise DriveError("无法解析网盘分享 ID")
-        query = parse_qs(parsed.query)
-        fragment = parse_qs(parsed.fragment.lstrip("?"))
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        fragment = parse_qs(parsed.fragment.lstrip("?"), keep_blank_values=True)
+        if descriptor.drive_id == "p115" and re.fullmatch(r"[A-Za-z0-9]{1,16}", parsed.fragment):
+            fragment = {"pwd":[parsed.fragment]}
         for key, values in fragment.items():
-            query.setdefault(key, values)
+            query.setdefault(key, []).extend(values)
         if any(key not in _PASSWORD_KEYS for key in query):
             raise DriveError("分享链接含不支持的参数")
-        password = next((values[0].strip() for key in _PASSWORD_KEYS if (values := query.get(key)) and values[0].strip()), "")
+        passwords = {value.strip() for values in query.values() for value in values if value.strip()}
+        if len(passwords) > 1:
+            raise DriveError("分享链接包含冲突的提取码")
+        password = next(iter(passwords), "")
+        if password and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", password):
+            raise DriveError("分享提取码格式无效")
         canonical_host = descriptor.hosts[0]
-        canonical = f"https://{canonical_host}/s/{match.group(1)}"
+        prefix = "t" if descriptor.drive_id == "cloud189" else "s"
+        canonical = f"https://{canonical_host}/{prefix}/{match.group(1)}"
         return ShareRef(descriptor.drive_id, match.group(1), canonical, password)
 
     def require(self, share: ShareRef | str, capability: str) -> DriveDescriptor:
@@ -156,6 +168,15 @@ class DriveRegistry:
 
     def require_id(self, drive_id: str, capability: str) -> DriveDescriptor:
         descriptor = self.descriptor(drive_id)
+        if drive_id in ("alipan", "p115", "cloud189", "baidu"):
+            from .drive_settings import DriveSettingsError, effective
+            from .runtime_settings import RuntimeSettingsError
+            try:
+                enabled = effective(drive_id).get("enabled")
+            except (DriveSettingsError, RuntimeSettingsError):
+                raise UnsupportedDriveError(f"{descriptor.name}配置不可用，请检查网盘设置") from None
+            if not enabled:
+                raise UnsupportedDriveError(f"{descriptor.name}尚未配置并启用")
         if not getattr(descriptor.capabilities, capability, False):
             raise UnsupportedDriveError(f"{descriptor.name}暂不支持{capability}操作")
         return descriptor
@@ -196,11 +217,15 @@ class DriveRegistry:
         if not isinstance(preferred_id, str):
             preferred_id = "quark"
         if preferred is not None and drive_id == preferred_id:
-            return preferred
-        factory = self._driver_factories.get(drive_id)
-        if factory is None:
-            raise UnsupportedDriveError("网盘驱动尚未实现")
-        return factory(openlist_client)
+            service = preferred
+        else:
+            factory = self._driver_factories.get(drive_id)
+            if factory is None:
+                raise UnsupportedDriveError("网盘驱动尚未实现")
+            service = factory(openlist_client)
+        from .drive_owners import require as require_owner
+        require_owner(row, service)
+        return service
 
 
 DRIVES = DriveRegistry(
@@ -211,13 +236,19 @@ DRIVES = DriveRegistry(
             ("pan.quark.cn",),
             DriveCapabilities(inspect=True, save=True, resume=True, playback=True, remove=True),
         ),
-        # 先识别并隔离阿里云盘链接；真实读取、转存和恢复驱动在后续批次实现。
+        # Implemented adapters remain disabled until the operator configures them.
         DriveDescriptor(
             "alipan",
             "阿里云盘",
             ("alipan.com", "aliyundrive.com"),
-            DriveCapabilities(),
+            DriveCapabilities(inspect=True, save=True, resume=True, playback=True, remove=True),
         ),
+        DriveDescriptor("p115", "115 网盘", ("115.com", "115cdn.com", "anxia.com"),
+            DriveCapabilities(inspect=True, save=True, resume=True, playback=True, remove=True)),
+        DriveDescriptor("cloud189", "天翼云盘", ("cloud.189.cn",),
+            DriveCapabilities(inspect=True, save=True, resume=True, playback=True, remove=True)),
+        DriveDescriptor("baidu", "百度网盘", ("pan.baidu.com", "yun.baidu.com"),
+            DriveCapabilities(inspect=True, save=True, resume=True, playback=True, remove=True)),
     )
 )
 
@@ -256,6 +287,30 @@ def _quark_factory(openlist_client=None):
 
 
 DRIVES.bind_driver("quark", _quark_factory)
+
+
+def _native_factory(drive_id, openlist_client=None):
+    from .transfer import TransferService
+    if drive_id == "alipan":
+        from .alipan_drive import AlipanDrive
+        drive = AlipanDrive(openlist_client=openlist_client)
+    elif drive_id == "p115":
+        from .p115_drive import P115Drive
+        drive = P115Drive(openlist_client=openlist_client)
+    elif drive_id == "cloud189":
+        from .cloud189_drive import Cloud189Drive
+        drive = Cloud189Drive(openlist_client=openlist_client)
+    elif drive_id == "baidu":
+        from .baidu_drive import BaiduDrive
+        drive = BaiduDrive(openlist_client=openlist_client)
+    else:
+        raise UnsupportedDriveError("网盘驱动未注册")
+    return TransferService(drive)
+
+
+for _drive_id in ("alipan", "p115", "cloud189", "baidu"):
+    DRIVES.bind_driver(_drive_id, lambda client=None, drive_id=_drive_id: _native_factory(drive_id, client))
+
 
 
 def share_scope(value: ShareRef | str) -> str:

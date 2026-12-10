@@ -1,6 +1,6 @@
 # Quark-VOD 开发契约
 
-本仓库为 Quark-VOD 3.7.0，SQLite schema 保持 3。正式视觉为现代影音站影院海报网格，其他管理页采用极简无框分隔列表，替代过度紧凑、硬边框与重复桌面导航。58 项 Vitest、289 项 Chromium 矩阵与 88 项现代舒适度检查通过，18 张截图已逐张人工审阅。验收事实见 `docs/web-ui-acceptance.md`，不得将历史门禁当作本轮结果。继承审核 DSL、来源多样性早停、公平五槽、OAuth 自动续期、转存恢复保护与 MP4 有界 Range；不改变 API/worker、队列、鉴权和保护协议。可移植默认值与合成 fixture 不得混入宿主配置。
+本仓库为 Quark-VOD 3.7.0，SQLite schema 保持 3。正式视觉为现代影音站影院海报网格，其他管理页采用极简无框分隔列表，替代过度紧凑、硬边框与重复桌面导航。历史视觉验收见 `docs/web-ui-acceptance.md`，不得将历史门禁当作本轮多网盘验证结果。继承审核 DSL、来源多样性早停、公平五槽、OAuth 自动续期、转存恢复保护与 MP4 有界 Range；不改变 API/worker、队列、鉴权和保护协议。可移植默认值与合成 fixture 不得混入宿主配置。
 
 ## 职责与事实来源
 
@@ -26,13 +26,19 @@
 
 ## 业务与数据保护
 
-网盘转存业务只保留 `TransferService` 一份；`Drive` 协议与 `DrivePaths` 描述底层操作，夸克实现位于 `quark_drive.py`，`QuarkTransfer` 为兼容入口。新任务按分享分发，恢复/播放/清理/自愈/强制重置按持久 `pan_type`；空类型兼容夸克，未知类型与未启用能力拒绝。真实能力仍仅夸克，阿里云盘只识别，跨盘换源拒绝。架构、后续账号持久绑定缺口与回归入口见 `docs/multi-drive.md`。
+网盘业务只保留 `TransferService` 一份；作品身份、选集、季锁、持久 intent、恢复、换源 journal/receipt 不得复制到适配器。`Drive`/`DrivePaths` 描述底层操作，`QuarkTransfer` 为组合夸克驱动的兼容入口。当前源码包含夸克及阿里云盘、115、天翼、百度四个新增原生协议适配器；四者默认 disabled，每盘仅一个账号，配置齐全且显式启用后才能执行。新任务按分享，恢复/播放/清理/自愈/强制重置按持久 `pan_type`；空类型仅兼容夸克，未知类型/关闭能力拒绝，跨盘换源仍拒绝。合成 fixture 通过不代表真实账号云写、删除、OpenList 映射或设备播放验收。
+
+原生公共 HTTP/路径实现位于 `drive_common.py`，只访问编译白名单 HTTPS 主机、不随重定向、不自动重发云写。保存前复核原父目录中的精确文件身份；未知提交只查原任务/目标。115 分享接收没有任务查询协议，不得虚构 ID 或在未知时重收。天翼完成状态缺少明确合法失败计数仍为 unknown。百度 `root_id` 是原生绝对目录路径，不能填数字 fs_id 或 OpenList 路径；保存仅允许经 `folder_id` 回映射确认的直接 `vod_…` 子槽位。OpenList 原生授权必须同账号、同根目录，启用的各盘读写根目录不得重叠；完整协议与限制见 `docs/multi-drive.md` 和 `docs/providers/`。
+
+`drive_settings.py` 管理 `DATA_DIR/drive-settings.json`（schema 1、0600、锁与原子 CAS），WebUI「其他网盘」和 `/api/admin/drives` 共用 revision；凭据只写、留空保留、清除需显式声明，冲突保留非秘密草稿。环境回退为 `VOD_DRIVE_<ID>_<FIELD>`，字符串字段支持 `_FILE`；已保存私密值覆盖环境。阿里原生 refresh token 仅在真实账号核验后对仍匹配旧值的私密配置 CAS 轮换，不覆盖更新凭据、不增加公开 revision；环境/外部 secret file 是只读来源，须运维更新，不能承诺重启后自动续期。
+
+新原生任务由 `drive_owners.py` 在 `DATA_DIR/drive-owners/<STATE_DB绝对路径摘要>/<transfer-id>.json` 持久绑定网盘、稳定账号摘要、原生根目录与读写路径。读取、恢复与清理都核对 owner；已有远端对象/未决 intent 缺绑定时停止，不能按当前账号补认领或删 sidecar 解锁。备份/恢复必须同时保留 WAL-aware 主库快照、完整 owner 树、drive-settings、凭据来源及原有私密数据，并保持状态库路径关系；本轮不迁移 SQLite schema 3。
 
 资源身份以 `source_identity.py` 为唯一判断内核；查包、审计、保存、换源与恢复共用可信作品上下文。多语别名组合、准确状态、冻结确认/撤销及跨进程记忆见 `docs/source-identity.md`；未知尾注不作为技术规格忽略，明确改编冲突不能被确认或 AI 推翻。人工记忆位于独立 0600 文件，按账号/分享/目录/作品/元数据及精确文件隔离，不迁移 schema 3。实现、安装验收、dev CI 与本机部署分别记录在 `docs/source-identity-validation.md`。
 
 综艺分类与期数映射见 `docs/unified-cinema.md`、`docs/share-profile.md`：TV Reality/Talk 新作品进入 `综艺`，已有作品通过精确 TMDB ID 复用原存储分类，不自动搬库。期数/上下段使用已核验 TMDB 分集名或精确本地 NFO，带日期文件必须一致，不能按上下期倍数猜集数；有限拆字/繁体转换仍须完整作品身份。回归为 `tests/test_variety_episode_identity.py`。
 
-管理 API 统一 Bearer 鉴权。支持未设环境变量令牌时通过 `/api/setup/admin-token` 在 WebUI 完成一次性初始化（写为 `0600` 文件 `DATA_DIR/admin-token` 后永久锁定 409）。OpenList、夸克挂载、Cookie、TMDB 与 Jellyfin 基础接入可通过 `/api/admin/runtime-settings` 写入 `0600` 文件 `DATA_DIR/runtime-settings.json` 并热生效，密钥保持只写不回显；`compose.all-in-one.yml` 通过 `VOD_DEFAULT_PANSOU_URL` 为空配置首次启动自动写入默认 PanSou 节点。所有自动任务、AI、Jellyfin 和破坏性维护仍默认为显式 opt-in；`auto_sync` 已退役，人工单次运行不改变计划。模型 endpoint、主备模型、推理设置和任务设置是 revisioned 数据，凭据继续来自显式环境/文件，改变仅作用于下次任务快照。
+管理 API（含多网盘配置与检测）统一 Bearer 鉴权。支持未设环境变量令牌时通过 `/api/setup/admin-token` 在 WebUI 完成一次性初始化（写为 `0600` 文件 `DATA_DIR/admin-token` 后永久锁定 409）。OpenList、夸克挂载、Cookie、TMDB 与 Jellyfin 基础接入可通过 `/api/admin/runtime-settings` 写入 `0600` 文件 `DATA_DIR/runtime-settings.json` 并热生效，密钥保持只写不回显；`compose.all-in-one.yml` 通过 `VOD_DEFAULT_PANSOU_URL` 为空配置首次启动自动写入默认 PanSou 节点。所有自动任务、AI、Jellyfin 和破坏性维护仍默认为显式 opt-in；`auto_sync` 已退役，人工单次运行不改变计划。模型 endpoint、主备模型、推理设置和任务设置是 revisioned 数据，凭据继续来自显式环境/文件，改变仅作用于下次任务快照。
 
 工作台预检冻结服务端登记身份；浏览器不得提交任意路径、URL 或命令。作品/季集/参数变化立即作废旧预检；执行仍提交冻结 `preview_id`、revision、幂等 key，并由服务端再次核验。
 
@@ -49,6 +55,8 @@ Spider 配置只引用源码审核的 production 规则名称/版本及精确 HT
 同季分享/画质/目录轨道由 `season_preferences.py` 保存至私密 `season_preferences.json`，不增加主库迁移。混包精确文件选择决定轨道；有效人工偏好与跨源降级前的高清 auto 主源保持优先。历史审计/转存提供季锁兜底，完整证明缺集的锁源沉底。已播且严格匹配的其它集只补本地零空间占位，不整季转存；WebUI 提供三态选集、季锁条、`populate-season`、布尔 `apply_season` 与不打断 job/播放器的静默刷新。协议、边界与回归入口见 `docs/season-consistency.md`。
 
 ## 验证与交付
+
+多网盘变更须覆盖共享状态机/owner、自愈、配置 CAS/只写、各原生协议与前端设置；入口为 `tests/test_multi_drive_service.py`、`test_multidrive_selfheal.py`、`test_drive_settings.py`、`test_alipan_drive.py`、`test_p115_drive.py`、`test_cloud189_baidu_drives.py` 和 `web/test/drive-settings.test.tsx`，原夸克/恢复/换源/播放保护回归继续执行。测试只用合成凭据，不为离线测试引入真实账号授权。
 
 修改后运行相关单元/业务回归；前端至少运行 `make web-typecheck web-test web-build web-check` 与 `cd web && npm run lint-format`。浏览器与真实 API/worker 检查见 `CONTRIBUTING.md`。fixture 使用合成凭据、临时状态与合成媒体，不访问真实账号。
 

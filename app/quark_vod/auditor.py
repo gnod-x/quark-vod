@@ -121,8 +121,10 @@ class VodAuditor:
                 return
             attempted.add(url)
             try:
-                token, pwd_id, roots = self.tr.resolve_share(url)
-                files = self.tr.share_files(token, pwd_id, roots)
+                from .drives import driver_for_share
+                transfer = driver_for_share(url, self.ol, preferred=self.tr)
+                token, pwd_id, roots = transfer.resolve_share(url)
+                files = transfer.share_files(token, pwd_id, roots)
                 options = {}
                 if preference and preference.get('share_url') == url:
                     options = {'preferred_dir': preference.get('dir_prefix', ''),
@@ -130,10 +132,10 @@ class VodAuditor:
                 for ep in targets:
                     try:
                         import inspect
-                        params = inspect.signature(self.tr.select_share_video).parameters.values()
+                        params = inspect.signature(transfer.select_share_video).parameters.values()
                         supports = (any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
                                     or {'preferred_dir', 'preferred_tier'} <=
-                                    set(inspect.signature(self.tr.select_share_video).parameters))
+                                    set(inspect.signature(transfer.select_share_video).parameters))
                     except (TypeError, ValueError):
                         supports = False
                     if ep not in episode_contexts:
@@ -141,14 +143,14 @@ class VodAuditor:
                     episode_options = dict(episode_contexts[ep], share_url=url,
                         work_context=strm_manager.library_work_context(cat, title, season, ep))
                     try:
-                        parameters = inspect.signature(self.tr.select_share_video).parameters
+                        parameters = inspect.signature(transfer.select_share_video).parameters
                         if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
                             episode_options = {key: value for key, value in episode_options.items() if key in parameters}
                     except (TypeError, ValueError):
                         episode_options = {}
                     from .transfer import _request_context
                     _request_context.last_match_resolution = None
-                    video = self.tr.select_share_video(files, search_title, season, ep, aliases=aliases,
+                    video = transfer.select_share_video(files, search_title, season, ep, aliases=aliases,
                                                        **(options if supports else {}), **episode_options)
                     if not video:
                         from .transfer import _request_context
@@ -300,7 +302,8 @@ class VodAuditor:
         confirmed_dead = False
         unknown_reason = ''
         try:
-            _, _, listed = self.tr.resolve_share(share_url)
+            from .drives import driver_for_share
+            _, _, listed = driver_for_share(share_url, self.ol, preferred=self.tr).resolve_share(share_url)
             if listed:
                 print(f" - [分享可读] 【{cat}】《{title}》({tag})，分集文件证据由片源审计更新")
                 return 'healthy'

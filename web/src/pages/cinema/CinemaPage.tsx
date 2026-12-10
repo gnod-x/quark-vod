@@ -364,7 +364,7 @@ export default function CinemaPage() {
                 const href = safePublicUrl(entry.share_url);
                 return <div class="row-actions">
                   {href && <><a class="button button-secondary" href={href} target="_blank" rel="noopener noreferrer">
-                    <Icon name="external" />打开夸克链接
+                    <Icon name="external" />打开网盘链接
                   </a>
                   <button type="button" class="button-secondary" onClick={() => void copyShare(href)}>
                     <Icon name="copy" />复制链接</button></>}

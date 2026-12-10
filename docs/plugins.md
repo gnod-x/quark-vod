@@ -1,8 +1,8 @@
 # 搜索插件与存储边界
 
 搜索配置可选择内置 provider、内置 Spider 适配器，或显式安装的可信扩展及其 HTTP 端点。JSON 不包含可执行代码；使用内置 Spider 无需另行安装站点插件。
-所有结果只是候选，作品、年份、类型、季集、相对目录和画质仍由内核核验。
-无配置、网络不完整、当前节点无结果都不能描述为全网无源。
+所有结果只是候选，作品、年份、类型、季集、相对目录和画质仍由公共 `TransferService` 核验，精确保存不由搜索插件执行。3.7.0 支持夸克及阿里、115、天翼、百度原生驱动，四个新盘默认关闭；核心只保留已启用且支持分享检查的网盘候选，搜索 JSON 不会安装或授权网盘。
+无配置、网络不完整、当前节点无结果都不能描述为全网无源。SQLite schema 保持 3，当前新盘验证仍为合成 fixture，未宣称真实保存和播放通过。
 
 ## 配置与快照热重载
 
@@ -52,7 +52,7 @@ cf-browser-verification 且无有效详情/分享，记为错误并参与熔断�
 
 发送 GET base+path?query_param=编码词。响应为对象，items 为数组，每条 name
 最多 1000 字、share_url 最多 4096 字；可以附带布尔 partial。
-格式损坏计错误；格式合法但不是夸克的链接静默跳过，不污染 partial。超过 limit
+格式损坏计错误；未识别、未启用或不支持分享检查的网盘链接被过滤，不作为来源 HTTP 故障。超过 limit
 标 truncated。该 provider 不猜测第三方分页。
 
 ### tg_web
@@ -64,10 +64,19 @@ cf-browser-verification 且无有效详情/分享，记为错误并参与熔断�
 
 ### pansou
 
-POST base+path，请求体为 {"kw":"关键词","cloud_types":["quark"],"res":"merge"}。
-接受 data.merged_by_type.quark、data.results[].links 或兼容 items，
-提取 name/title/note/content、url/link/share_url、password/pwd，仅接收夸克。
-上游 code 非 0/200 视作失败，不回传上游错误正文。
+POST base+path，默认仅夸克时请求体为 `{"kw":"关键词","cloud_types":["quark"],"res":"merge"}`；`cloud_types` 会按当前启用且支持检查的驱动生成，映射如下：
+
+| 应用驱动 ID | PanSou 类型 |
+| --- | --- |
+| `quark` | `quark` |
+| `alipan` | `aliyun` |
+| `p115` | `115` |
+| `cloud189` | `tianyi` |
+| `baidu` | `baidu` |
+
+接受 `data.merged_by_type` 各盘分桶、`data.results[].links` 或兼容 `items`，提取 name/title/note/content、url/link/share_url、password/pwd，并按启用能力核验候选。上游 code 非 0/200 视作失败，不回传上游错误正文。
+
+All-in-One 的 PanSou 侧车默认接受 `quark,aliyun,115,tianyi,baidu`，可通过 `PANSOU_CLOUD_TYPES` 覆盖。应用每次仅请求已启用且支持检查的网盘；外部侧车或上游若另有限制，仍须核对过滤范围。
 
 PanSou 应独立容器、限制 128 MiB，只暴露可信内部端点。示例 127.0.0.1:8888 仅适合
 共享网络命名空间；跨容器应配置实际可信地址。镜像编排由宿主负责。
@@ -80,7 +89,7 @@ PanSou 应独立容器、限制 128 MiB，只暴露可信内部端点。示例 1
 Jar、JavaScript、Python Spider。当前内置适配器为：
 
 - `panwebshare`：PanWebShare 系搜索页/详情页解析，详情 ID 只接受该节点同源的规范相对路径。
-- `panwebshare_hj`：保留独立的 HJ 搜索卡与下载行解析，并兼容已审核的花卷模块卡结构；提取详情行内多个锚点后筛出夸克候选。示例中的两个 HJ 节点默认关闭，候选提取成功不代替作品身份、文件和播放验收。
+- `panwebshare_hj`：保留独立的 HJ 搜索卡与下载行解析，并兼容已审核的花卷模块卡结构；提取详情行内多个锚点后筛出已启用网盘候选。示例中的两个 HJ 节点默认关闭，候选提取成功不代替作品身份、文件和播放验收。
 - `dsl_html`：源码内审核的有限 HTML 规则运行时。当前有一条真实站点规则 `huajuan_mx@1`，管理 API 与 WebUI 可列出该适配器及规则引用；内置规则不代表节点已经启用。
 - `cms_json`：type=1 CMS JSON，默认按 `wd/quick/extend/pg` 搜索，以 `vod_id` 调用详情；也可引用源码内审核的有限 JSON 字段路径规则。
 - `cms_xml`：type=0 RSS/XML CMS，默认按同一分页与详情协议抓取；拒绝 DTD/ENTITY 声明，也可引用源码内审核的有限 XML 字段路径规则。
@@ -96,11 +105,10 @@ Jar、JavaScript、Python Spider。当前内置适配器为：
 PanWebShare/PanWebShareHJ 目前实现首页分类、首页视频和分类分页；其余适配器未声明的能力会显式抛出
 `UnsupportedSpiderCapability`，不能当作“搜索无资源”。PanWebShare 首页和分类只读取同源公开页面，
 识别审核过的数字分类链接、详情卡和顺序分页，分类筛选保持 unsupported；`localSearch` 只读当前适配器实例的内存索引，不会联网。
-`playerContent`/`playContent` 只校验并返回规范夸克候选，不打开分享页、不解析媒体直链，
+`playerContent`/`playContent` 只校验并返回已启用网盘的规范候选，不打开分享页、不解析媒体直链，
 也不代替 Quark-VOD 的身份、季集和文件核验。
 生命周期搜索入口统一拒绝空关键词、非布尔 quick、非 ASCII/超范围页码；PanWebShare
-分页只能按搜索页返回的 next 链顺序推进。候选播放 URL 仅接受精确的
-`https://pan.quark.cn/s/<ASCII 分享码>[#pwd=四位字符]` 形式，拒绝额外路径、端口、query 和其他片段。
+分页只能按搜索页返回的 next 链顺序推进。候选播放 URL 必须通过源码网盘注册表：使用已登记分享主机、对应 `/s/<分享码>` 或天翼 `/t/<分享码>` 路径，只接受已支持的提取码参数；拒绝端口、内嵌凭据、额外路径、冲突提取码和未知参数。输出为规范分享地址及可选 `#pwd=`，不是媒体直链。
 `GET /api/admin/plugins` 的 `spider_capabilities` 逐适配器说明搜索、详情、首页、分类、
 本地索引搜索和候选播放接口；`play_resolution=false` 表示不打开分享页或解析媒体直链。
 只有源码内 `tier=production` 的规则元数据会出现在管理 API 和 WebUI。
@@ -116,7 +124,7 @@ PanWebShare/PanWebShareHJ 目前实现首页分类、首页视频和分类分页
 有限 `id_template` 只从审核过的固定同源详情路径提取标识符，不接受表达式或任意路径匹配。
 HTML 的 `all=true` 仅用于分享字段，每行最多选中 30 个节点、合计 16 KiB，超限报错而非
 静默截断；详情响应还必须与请求 ID 严格对齐，不能借用另一作品的标题或分享。
-Spider 配置与底层共享 HTTP 入口都会拒绝 `pan.quark.cn` 分享域作为请求目标。
+Spider 配置与底层共享 HTTP 入口都会拒绝源码注册的全部网盘分享域作为请求目标，搜索层不登录分享、取账号令牌或读取媒体。
 它不执行表达式或脚本，不支持 Cookie/Authorization；不会把 `xiaosa.json` 的专用
 `csp_*` 规则自动导入或映射为启用节点。
 `app/quark_vod/spider_registry.py` 只接受源码内的
@@ -149,7 +157,7 @@ fixture、安全回归和严格低频搜索加首条详情的真实证据，完�
 `csp_PanWebShare` 和 1 个 `csp_PanWebShareHJ`，没有八零条目；示例中的八零候选来自历史
 独立审查。type=3 条目多数使用专用 `csp_*`，不能仅凭 `api/ext` 自动转换成 Spider。新增某站前须为它
 实现并验证具名适配器。6 个标准 CMS JSON API 可用 `cms_json` 搜索，但搜索有返回不代表
-详情包含夸克分享；逐站测速并核实候选后再启用。旧 `fongmi` provider 仍为 type=1 JSON
+详情包含当前启用盘的分享；逐站测速并核实候选后再启用。旧 `fongmi` provider 仍为 type=1 JSON
 兼容入口，现有配置可继续使用。
 
 ## 并发、截止时间、健康度与缓存
@@ -213,14 +221,13 @@ SearchDeadline/ProviderTimeout 节点诊断，budget_seconds 是请求的整轮�
 trusted_initial_alias 使用 pypinyin，只在候选明确年份与唯一 SxxExx 同时吻合时
 提供拼音首字母辅助。缩写不能放宽年份、季集或异名冲突，最终仍须转存身份核验。
 
-分享按 canonical URL 合并，保留标题、来源、标题来源对应和提取码，返回前过滤 dead_sources。
+分享归一化保留网盘、分享 ID 与提取码身份边界，不把不同盘的同名 ID 或不同提取码的身份记忆混用；候选保留标题、来源及标题来源对应，返回前过滤 dead_sources。
 内存 128 项真 LRU（命中移动到末尾），磁盘原子写入。键隔离配置、分类、分页、
-limit、截止预算和早停模式。非空且非 partial 缓存 1800 秒，空或 partial 45 秒。
+limit、截止预算、早停模式及启用网盘/账号配置摘要，不将原始凭据写入缓存键。非空且非 partial 缓存 1800 秒，空或 partial 45 秒。
 显式大于默认快搜预算的高层调用会读取但绕过 partial 缓存并重新请求来源；
 不会让快搜短预算的 partial 阻止 22 秒深搜复核。完整缓存仍可复用。
 达到页数或候选上限会统一视为 partial 并缩短 TTL；degraded 单独不缩短 TTL；
-配置错误即使命中缓存也标 partial。内部缓存格式为 8，旧格式 7 的单源早停缓存失效，
-不会遮蔽本轮来源多样性修复。
+配置错误即使命中缓存也标 partial。旧格式缓存按源码版本标记失效，不作为当前启用配置的结果证据。
 
 节点报告只保留 node/provider、pages/details/errors/candidates/result_state/seconds、
 truncated/partial/degraded、http_status/redirect/http_status_counts/rate_limited 等安全字段，不返回上游 URL、
@@ -236,7 +243,7 @@ truncated/partial/degraded、http_status/redirect/http_status_counts/rate_limite
 0 重试、0 跟随重定向，遇 429、任何 3xx、挑战页、超时或断连立即停止该站。
 低频休眠与单站网络 deadline 分离：休眠计入审计墙钟耗时，但不挤占最多 14 秒的单站
 网络预算；单请求仍受节点 timeout 约束且最多 7 秒。报告分别记录网络与 pacing 耗时。
-不访问夸克、不登录、不云写，不记录完整分享 URL、口令或凭据；HTTP 200 和候选数量
+不访问网盘分享、不登录、不云写，不记录完整分享 URL、口令或凭据；HTTP 200 和候选数量
 不代替文件可用性。各站实测及淘汰原因见[站点台账](spider-site-catalog.md)。
 
 ## 管理与可信 Python 插件
@@ -253,43 +260,25 @@ errors/pages/details/truncated/partial。node 包含配置及内部截止提示�
 失败只记录 entrypoint_load_failed，同进程不重试。代码安装/更新需要重启。
 此为可信代码接口而非沙箱：插件可以使用进程文件、网络与凭据，只能安装可信包。
 
-## 存储后端不是搜索插件
+## 网盘驱动、公共转存与存储接口
 
-搜索 provider 与媒体存储使用不同的接口。公共包提供代码级 `RemoteStore` 协议和
-`OpenListStore` 适配器，但当前通过 Python 构造注入，没有运行时 backend 选择、entry
-point 发现或热加载。夸克分享解析、官方目录核验、转存任务和任务恢复仍由
-`QuarkTransfer` 负责；修改搜索 JSON 不能替换网盘。
+搜索 provider、网盘原生协议与挂载存储使用不同接口：
 
-新的存储适配器必须实现四个操作：
+- 搜索内置 provider、Spider 和可信 `quark_vod.search` entry point 只提供候选，不能通过搜索 JSON 安装驱动、授予账号权限、执行保存或返回客户端可执行的转存 payload。
+- `Drive` 协议承接分享检查、原生授权、目录与精确文件操作；`DrivePaths` 描述账号对应的写入与播放命名空间。夸克接口位于 `quark_drive.py`，四个新盘由各自适配器实现，均默认关闭。
+- 公共 `TransferService` 统一负责查包、作品与季集核验、精确文件选择、锁、保存意图、恢复、完成状态，以及播放和清理协调。`QuarkTransfer` 是继续使用同一公共服务的兼容入口，不再承载另一套网盘业务状态机。
+- 新任务按分享所属盘选驱动；恢复、播放和删除按持久 `pan_type` 与新盘不可变 owner 选择账号、原生根目录和读写映射。仅历史空 `pan_type` 兼容夸克，未知或禁用驱动不回退，跨盘换源明确拒绝。
 
-- `mkdir(write_path)` 和 `remove(write_path)` 接收写挂载路径。只有后端确认操作成功
-  才返回 `True`；返回 `False` 或抛异常都会让生命周期停在失败状态。
-- `direct_url(playback_path)` 和 `refresh_path_tree(playback_path)` 接收经过
-  `config.play_path()` 的播放挂载路径。
-- `refresh_path_tree` 只是最佳努力的刷新提示，返回值不能证明文件存在；刷新失败或
-  查询不到对象也不能直接当作文件缺失。
-- 删除未确认成功时，内核保留原远端路径和可重试的清理记录，不把对象标为已清理。
+`RemoteStore` / `OpenListStore` 仍是窄的挂载存储口，由 Python 构造注入，没有存储 entry point 发现或热加载。它们提供 `mkdir(write_path)`、`remove(write_path)`、`direct_url(playback_path)` 和 `refresh_path_tree(playback_path)`；实际路径由对应驱动的命名空间转换。刷新只是最佳努力提示，不能证明对象存在；删除未确认时保留远端路径与待清理状态。
 
-实现和回归见 `app/quark_vod/backends.py`、`tests/test_backends.py`。这一边界允许
-替换播放存储适配器，但不会把 Quark 专属的分享、鉴权和官方保存流程变成通用网盘
-协议。
+OpenList 的可用挂载不能替代原生账号授权或分享保存协议。新盘设置使用 `DATA_DIR/drive-settings.json`，任务归属保存在 `DATA_DIR/drive-owners/` 整树；这两者与 SQLite 和实际状态库绝对路径共同构成恢复边界，详见[安装与备份](quickstart.md)和[迁移指南](unified-migration.md)。
+
+实现入口见 `app/quark_vod/drive_protocol.py`、`drives.py`、`transfer.py`、`drive_common.py` 与 `backends.py`；各盘授权和限制见[阿里](providers/alipan.md)、[115](providers/p115.md)、[天翼](providers/cloud189.md)、[百度](providers/baidu.md)。
 
 ## 验证
 
-分别运行 `tests/test_search_plugins.py`、`tests/test_search_evolution.py`、
-`tests/test_search_scheduling.py`、`tests/test_search_quality.py`、`tests/test_spider_dsl.py`、
-`tests/test_search_spiders.py`、`tests/test_spider_public_transport.py` 和
-`tests/test_spider_canary.py`，再按 Makefile 独立子进程执行完整 `make test-offline`。
-包改动还需 wheel/sdist 非 editable 安装和受限容器门禁；各门禁的最终状态见 Phase C 报告，
-不能用旧版本包证据代替本轮源码验收。
-专项使用 loopback HTTP、临时状态和合成分享，不触及真实账号或 AI，覆盖 TG/PanSou
-协议与密码、旧 provider 的 HTTP/Cookie 复用及 Spider 凭据隔离、软拦截、非夸克忽略、熔断半开、插件硬截止、
-搜索槽释放与排队预算、多变体共享截止/保留候选、显式深搜与参数验证、全部内置 provider
-的重定向状态与不跟随跳转、LRU、来源多样性早停、5 槽公平派发、S00 和强证据缩写。
+搜索专项使用 loopback HTTP、临时状态和合成分享，覆盖 TG/PanSou 协议与提取码、启用盘候选筛选、分享身份隔离、Spider 凭据隔离、软拦截、熔断半开、硬截止、排队预算、多变体、重定向拒绝、LRU、来源多样性早停、5 槽公平派发、S00 和强证据缩写。网盘专项另行验证各自协议、保存结果不明时的恢复、精确删除、私密配置与 owner 保护，仍不使用真实账号。
 
-Phase A 的 `3.6.4` 已公开发布并部署；Phase C 只修改待审源码与关闭状态示例，现役
-9/9 节点及唯一 Spider 配置保持本轮进入时的状态。本阶段不提交、不推送、不升版、
-不部署或重启服务；监督审阅后才进入 Phase D 的 `3.6.5` 发布部署。
+源码验证按 Makefile 的独立子进程门禁执行 `make test-offline`，前端改动另执行类型、测试、构建和资源检查；包改动需 wheel/sdist 的仓库外非 editable 安装及受限容器核验。验证结果必须对应当前候选源码，不能用旧发行包证据代替。
 
-真实 30 作品召回率、P95 耗时、外挂字幕落盘和生产 TG/PanSou 连通需另行实测，
-不能用合成测试代替。实际搜索不达目标时应报告实测值。
+本分支维持 3.7.0、SQLite schema 3，四个新盘默认关闭。当前合成 fixture 不能证明真实账号的保存、删除、OpenList 字节读取或设备播放已验收；真实 30 作品召回率、P95、外挂字幕落盘与生产 TG/PanSou 连通也须独立实测，未达目标时报告实测值。

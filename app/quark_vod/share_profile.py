@@ -37,7 +37,8 @@ def _key(share_url):
         ref = parse_drive_share(share_url)
     except DriveError as exc:
         raise ValueError('invalid supported drive share URL') from exc
-    return ref.share_id, ref.scope_key
+    from .drive_settings import account_key
+    return ref.share_id, hashlib.sha256((ref.scope_key+account_key(ref.drive_id)).encode()).hexdigest()
 
 
 def _cache_path():

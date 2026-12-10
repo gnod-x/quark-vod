@@ -35,7 +35,7 @@ from quark_vod import season_preferences
 from quark_vod.panshare_matrix import PanshareMatrix
 from quark_vod import coordination
 from quark_vod.openlist_client import OpenListClient
-from quark_vod.transfer import QuarkTransfer
+from quark_vod.transfer import QuarkTransfer, TransferService
 from quark_vod.quality import TIERS, quality_hint, video_quality_hint
 
 CINEMA2 = paths.CINEMA2_DIR
@@ -560,7 +560,7 @@ def source_search(payload):
     if locked_url:
         scored=[row for row in scored if row[1].share_url != locked_url]
         locked=search.SearchResult(engine='panshare',source='locked',name=locked_title or work['folder'],
-            year='',poster='',episodes=[],share_url=locked_url,pan_type='quark',sources=['已审核锁源'])
+            year='',poster='',episodes=[],share_url=locked_url,pan_type=_pan_type(locked_url),sources=['已审核锁源'])
         scored.append([100,locked,True,'',False,None])
 
     if season_sources:
@@ -570,7 +570,7 @@ def source_search(payload):
             if not share_url or share_url in present or db.is_dead_source(share_url):
                 continue
             pinned = search.SearchResult(engine='panshare', source='season_lock', name=label,
-                year='', poster='', episodes=[], share_url=share_url, pan_type='quark',
+                year='', poster='', episodes=[], share_url=share_url, pan_type=_pan_type(share_url),
                 sources=['本季锁源'])
             scored.append([99, pinned, False, '', False, None])
 
@@ -643,11 +643,11 @@ def source_search(payload):
             'configured':report.get('configured'),
             'configuration_error':report.get('configuration_error'),
             'ai_reranked':ai_reranked,
-            'batch_inspect_available':bool(QuarkTransfer(None).is_ready())}
+            'batch_inspect_available':any(_candidate_ready(row['share_url']) for row in candidates if row.get('share_url'))}
 
 
 def raw_pan_search(keyword):
-    """Direct PanSou/matrix Quark search bypassing TMDB matching."""
+    """Direct PanSou/matrix search bypassing TMDB matching."""
     query = str(keyword or '').strip()
     if not query or len(query) > 100 or any(ord(c) < 32 for c in query):
         raise ValueError('片名长度需为 1 到 100 字符')
@@ -697,6 +697,25 @@ def _selected(payload):
     return selected
 
 
+def _pan_type(url):
+    from quark_vod.drives import parse_share
+    return parse_share(url).drive_id
+
+
+def _candidate_ready(url):
+    try:
+        return bool(_share_service(url).is_ready())
+    except (ValueError, RuntimeError):
+        return False
+
+
+def _share_service(url):
+    from quark_vod.drives import driver_for_share, parse_share
+    if parse_share(url).drive_id == "quark":
+        return QuarkTransfer(None)
+    return driver_for_share(url)
+
+
 def _inspect(selected):
     checked=selected.get('inspection')
     if checked and checked.get('checked_at',0)>time.time()-600:
@@ -705,7 +724,7 @@ def _inspect(selected):
     try:
         work=selected['work'];candidate=selected['candidate']
         if candidate is None:raise ValueError('所选条目使用已保存视频，无需重新检查分享')
-        tr=QuarkTransfer(None)
+        tr=_share_service(candidate.share_url)
         original=work['item'].get('original_title') or ''
         aliases=_aliases(work)
         metadata = work.get('episode_data') or {}
@@ -824,7 +843,7 @@ def _sync_season_entries(root, work, candidate, *, selected_video=None, profile=
         except (ValueError, OSError, sqlite3.DatabaseError):
             profile = None
     if profile is None:
-        transfer = QuarkTransfer(None)
+        transfer = _share_service(candidate.share_url)
         if transfer.is_ready():
             profile = share_profile.inspect_share_profile(transfer, candidate.share_url,
                 title=work['folder'], aliases=_aliases(work), season=season,
@@ -838,7 +857,7 @@ def _sync_season_entries(root, work, candidate, *, selected_video=None, profile=
                 'matched_episodes': [], 'library_count': 0, 'preferred_tier': 'unknown',
                 'quality_label': '', 'dir_prefix': ''}
 
-    transfer = QuarkTransfer(None)
+    transfer = _share_service(candidate.share_url)
     aliases = _aliases(work)
     variant = work.get('variant', '')
     files = profile['files']
@@ -1317,7 +1336,7 @@ def _inspect_profile(selected, *, timeout=12, force=False, include_tree=False):
         raise ValueError('正在检查其他片源，请稍后重试')
     try:
         work = selected['work']
-        transfer = QuarkTransfer(None)
+        transfer = _share_service(candidate.share_url)
         profile = share_profile.inspect_share_profile(transfer, candidate.share_url,
             title=work['item']['title'], aliases=_aliases(work), season=work['season'],
             share_title=candidate.name, timeout=max(0.01, timeout-(time.monotonic()-started)),
@@ -1395,7 +1414,7 @@ def inspect_raw_share(payload):
     if not _inspect_slots.acquire(timeout=1):
         raise ValueError('正在检查其他片源，请稍后重试')
     try:
-        transfer = QuarkTransfer(None)
+        transfer = _share_service(candidate.share_url)
         profile = share_profile.inspect_share_profile(transfer, candidate.share_url,
                                                        share_title=candidate.name, allow_truncated=True)
         summary = _profile_summary(profile, None, candidate.name, transfer=transfer, include_tree=True)
@@ -1486,7 +1505,7 @@ def preview_source_identity(payload):
     choice = _identity_choice(payload['token'])
     selected = choice['selected']
     task = _recall(_identity_tasks, choice['scope']+choice['snapshot']+choice['context'].revision) or {}
-    mapping, files, excluded = source_resolution.plan_confirmation(QuarkTransfer(None),
+    mapping, files, excluded = source_resolution.plan_confirmation(TransferService(None),
         choice['profile']['files'], choice['context'], choice['directory'],
         single_key=choice['single_key'], suggestions=task.get('suggestions'))
     token = secrets.token_urlsafe(18)
@@ -1508,7 +1527,7 @@ def confirm_source_identity(payload):
     selected = choice['selected']
     if choice['scope'] != source_bindings.share_scope(selected['candidate'].share_url):
         raise source_bindings.BindingConflict('分享访问账号已变化，请重新查包并预览')
-    transfer = QuarkTransfer(None)
+    transfer = _share_service(selected['candidate'].share_url)
     profile = share_profile.inspect_share_profile(transfer, selected['candidate'].share_url,
         title=choice['context'].title, season=choice['context'].season,
         force=True, timeout=12, allow_truncated=False)
@@ -1775,9 +1794,9 @@ def discovery():
 
 def submit_wishlist(text,source="bot"):
     text=str(text).strip()
-    if not text or len(text)>500: raise ValueError("请发送片名或夸克分享链接")
-    from quark_vod.panshare_matrix import extract_quark_links_and_pwd
-    links=extract_quark_links_and_pwd(text)
+    if not text or len(text)>500: raise ValueError("请发送片名或已启用网盘的分享链接")
+    from quark_vod.panshare_matrix import extract_drive_links_and_pwd
+    links=extract_drive_links_and_pwd(text)
     query=text
     if links:
         for link in links: query=query.replace(link,"")
@@ -1801,7 +1820,7 @@ def submit_wishlist(text,source="bot"):
             for link in links[:5]:
                 if not canonical_share(link): continue
                 candidate=search.SearchResult(engine="panshare",source="wishlist",name=work["folder"],
-                    year=item["year"],poster="",episodes=[],share_url=link,pan_type="quark",sources=[source])
+                    year=item["year"],poster="",episodes=[],share_url=link,pan_type=_pan_type(link),sources=[source])
                 ident=secrets.token_urlsafe(18)
                 _remember(_candidates,ident,{"work":work,"candidate":candidate},ttl=1200,limit=320)
                 candidates.append({"token":ident})

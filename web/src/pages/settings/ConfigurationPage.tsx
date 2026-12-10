@@ -5,6 +5,7 @@ import { confirmDialog } from '../../state/dialog';
 import { notify } from '../../state/feedback';
 import { LocalNotice, PageHeading, errorMessage, isAbort, type NoticeState } from './pageSupport';
 import { RuntimeSetupSection } from './RuntimeSetupSection';
+import { DriveSettingsSection } from './DriveSettingsSection';
 const linkFields = [
   ['jellyfin_href',
     'Jellyfin 播放入口'],
@@ -200,6 +201,7 @@ export default function ConfigurationPage() {
   {(dirty || runtimeDirty) && <div class="dirty-banner" role="status">有未保存的配置修改，请在对应分节保存后离开。</div>}
   <RuntimeSetupSection onDirtyChange={setRuntimeDirty} activeDialog={activeDialog}
     onActiveDialogChange={setActiveDialog} />
+  <DriveSettingsSection />
   <div class="stack integration-settings">
   <div class="section-head"><div><h2>订阅与服务入口</h2><p>订阅偏好和播放入口独立于基础连接保存。</p></div></div>
   <LocalNotice id="configurationMessage" value={

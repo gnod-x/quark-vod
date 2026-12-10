@@ -296,6 +296,45 @@ def admin_runtime_settings_test():
     return runtime_settings.test_connections()
 
 
+@app.get("/api/admin/drives", tags=["Administration"])
+def admin_drives():
+    from quark_vod import drive_settings
+    try:
+        return drive_settings.public_view()
+    except (drive_settings.DriveSettingsError, runtime_settings.RuntimeSettingsError) as exc:
+        return JSONResponse(status_code=getattr(exc, "status", 503),
+                            content={"code":"drive_settings_invalid","error":"网盘配置读取失败"})
+
+
+@app.put("/api/admin/drives/{drive_id}", tags=["Administration"])
+async def admin_drive_update(drive_id: str, request: Request):
+    from quark_vod import drive_settings
+    try:
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw) > drive_settings.MAX_BYTES:
+                raise drive_settings.DriveSettingsError()
+        payload = runtime_settings.parse_json_bytes(bytes(raw), max_bytes=drive_settings.MAX_BYTES)
+        return await run_in_threadpool(drive_settings.update, drive_id, payload)
+    except (drive_settings.DriveSettingsError, runtime_settings.RuntimeSettingsError) as exc:
+        return JSONResponse(status_code=getattr(exc,"status",400),
+                            content={"code":"drive_settings_invalid","error":"网盘配置保存失败"})
+
+
+@app.post("/api/admin/drives/{drive_id}/test", tags=["Administration"])
+def admin_drive_test(drive_id: str):
+    from quark_vod.drives import driver_for_row
+    try:
+        service = driver_for_row({"pan_type":drive_id}, legacy_srv.get_openlist())
+        service.check_write_ready()
+        service.ensure_root()
+        return {"ok":True,"drive_id":drive_id,"detail":"账号与点播目录只读核验通过"}
+    except Exception:
+        return JSONResponse(status_code=503,content={
+            "ok":False,"code":"drive_not_ready","error":"账号、授权或点播目录未通过核验"})
+
+
 @app.get("/api/admin/quark-official/oauth", tags=["Administration"])
 def admin_quark_official_oauth_status():
     return quark_official_oauth.status()

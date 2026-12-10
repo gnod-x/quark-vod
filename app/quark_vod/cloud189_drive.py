@@ -1,0 +1,305 @@
+"""Tianyi Cloud web API adapter, using an explicitly supplied login Cookie.
+
+Only one exact file is submitted by the shared TransferService. Cookie renewal,
+CAPTCHA and account login remain explicit administration work.
+
+Protocol reference (request fields and response shape, no vendored code):
+https://github.com/1307super/cloud189-auto-save/tree/b5f47ef7571c79c9cb98119f303719d69225aef2
+"""
+from __future__ import annotations
+
+import json
+import time
+from urllib.parse import urlencode
+
+from . import config
+from .drive_common import MountedDrive, safe_name
+from .drives import parse_share
+from .transfer_runtime import (
+    TransferFailed, TransferNotReady, TransferTaskFailed,
+)
+
+
+class Cloud189Drive(MountedDrive):
+    drive_id = "cloud189"
+    hosts = ("cloud.189.cn",)
+    credential_fields = ("cookie",)
+    default_mount = "/天翼云盘"
+
+    def __init__(self, settings=None, openlist_client=None, *, transport=None):
+        super().__init__(settings, openlist_client, transport=transport)
+        self._sessions = {}
+        self._owned_files = {}
+        self._owned_folders = {self.root_id}
+
+    def _api(self, path, *, params=None, data=None):
+        headers = {
+            "Cookie": self.settings.get("cookie", ""),
+            "Referer": "https://cloud.189.cn/",
+            "Accept": "application/json;charset=UTF-8",
+        }
+        url = "https://cloud.189.cn" + path
+        if params:
+            url += "?" + urlencode(params)
+        result = self.http.request(
+            "POST" if data is not None else "GET", url, data=data, headers=headers)
+        if "res_code" not in result:
+            raise TransferNotReady("天翼响应缺少可确认的结果")
+        if str(result["res_code"]) != "0":
+            # Error text may contain credentials, filenames or private share URLs.
+            raise TransferNotReady("天翼接口拒绝或需要重新授权，原状态已保留")
+        return result
+
+    def _authenticate(self):
+        self.ensure_ready()
+        result = self._api("/v2/getLoginedInfos.action")
+        if str(result.get("userId") or "") != str(self.settings["account_id"]):
+            raise TransferNotReady("天翼授权账号与配置账号不一致")
+        return result
+
+    def check_write_ready(self):
+        self._authenticate()
+
+    @staticmethod
+    def _entry(item, *, folder=False, share=False):
+        if not isinstance(item, dict):
+            raise TransferNotReady("天翼目录条目无法确认")
+        ident = str(item.get("id") or item.get("fileId") or "")
+        name = item.get("name") or item.get("fileName") or ""
+        if not ident or not safe_name(name):
+            raise TransferNotReady("天翼文件身份或名称无法确认")
+        try:
+            size = int(item.get("size", item.get("fileSize", 0)) or 0)
+        except (TypeError, ValueError):
+            raise TransferNotReady("天翼文件大小无法确认") from None
+        if size < 0:
+            raise TransferNotReady("天翼文件大小无法确认")
+        if share:
+            result = {"fid": ident, "file_name": name, "size": size, "dir": folder}
+            if item.get("md5"):
+                result["md5"] = str(item["md5"])
+            return result
+        return {"fid": ident, "name": name, "size": size, "is_dir": folder}
+
+    def _listing(self, path, params, *, share=False):
+        collected = []
+        seen = set()
+        for page in range(1, 51):
+            result = self._api(path, params=dict(params, pageNum=page, pageSize=100))
+            ao = result.get("fileListAO")
+            if not isinstance(ao, dict):
+                raise TransferNotReady("天翼目录响应不完整")
+            files, folders = ao.get("fileList"), ao.get("folderList")
+            if not isinstance(files, list) or not isinstance(folders, list):
+                raise TransferNotReady("天翼目录分页不完整")
+            part = [self._entry(item, folder=True, share=share) for item in folders]
+            part += [self._entry(item, share=share) for item in files]
+            count = ao.get("count")
+            if isinstance(count, bool) or str(count) != str(len(part)):
+                raise TransferNotReady("天翼目录分页数量不一致")
+            for item in part:
+                if item["fid"] in seen:
+                    raise TransferNotReady("天翼分页重复，不能证明枚举完整")
+                seen.add(item["fid"])
+            collected.extend(part)
+            if len(part) < 100:
+                return collected
+        raise TransferNotReady("天翼目录超过分页上限")
+
+    def resolve_share(self, share_url, *, account="scout"):
+        self._authenticate()
+        ref = parse_share(share_url)
+        if ref.drive_id != self.drive_id:
+            raise TransferFailed("分享与天翼驱动不一致")
+        info = self._api("/api/open/share/getShareInfoByCodeV2.action",
+                         params={"shareCode": ref.share_id})
+        if info.get("needAccessCode") in (True, 1, "1", "true"):
+            if not ref.password:
+                raise TransferNotReady("天翼分享需要访问码")
+            self._api("/api/open/share/checkAccessCode.action",
+                      params={"shareCode": ref.share_id, "accessCode": ref.password})
+        native = str(info.get("shareId") or "")
+        file_id = str(info.get("fileId") or "")
+        if not native or not file_id or "isFolder" not in info:
+            raise TransferNotReady("天翼分享身份不完整")
+        token = {"share_id": native, "access_code": ref.password,
+                 "mode": info.get("shareMode", 1), "scope": ref.scope_key,
+                 "share_code": ref.share_id, "root_id": file_id,
+                 "files": {}, "parents": {}}
+        self._sessions[ref.share_id] = token
+        self._share_scope = ref.scope_key
+        if info["isFolder"] in (True, 1, "1", "true"):
+            roots = self.list_share_children(token, ref.share_id, file_id)
+        else:
+            roots = [self._entry(dict(info, id=file_id), share=True)]
+            token["files"].update({item["fid"]: dict(item) for item in roots})
+            token["parents"].update({item["fid"]: None for item in roots})
+        return token, ref.share_id, roots
+
+    def list_share_children(self, token, share_id, parent):
+        if token is not self._sessions.get(share_id):
+            raise TransferNotReady("天翼分享会话已失效")
+        items = self._listing("/api/open/share/listShareDir.action", {
+            "shareId": token["share_id"], "fileId": str(parent), "isFolder": "true",
+            "shareMode": token["mode"], "accessCode": token["access_code"],
+            "orderBy": "name", "descending": "false",
+        }, share=True)
+        token["files"].update({item["fid"]: dict(item) for item in items})
+        token["parents"].update({item["fid"]: str(parent) for item in items})
+        return items
+
+    def _recheck_selected(self, token, share_id, selected):
+        if token is not self._sessions.get(share_id):
+            raise TransferNotReady("天翼分享会话已失效")
+        fid = str(selected.get("fid") or "")
+        source = token["files"].get(fid)
+        if not source or source.get("dir") or fid not in token["parents"]:
+            raise TransferNotReady("天翼精确源文件身份尚未确认")
+        if any(selected.get(key) != source.get(key)
+               for key in ("file_name", "size", "dir", "md5")):
+            raise TransferNotReady("天翼所选文件与已核验身份不一致")
+        parent = token["parents"][fid]
+        if parent is None:
+            info = self._api("/api/open/share/getShareInfoByCodeV2.action",
+                             params={"shareCode": token["share_code"]})
+            if (str(info.get("shareId") or "") != token["share_id"]
+                    or str(info.get("fileId") or "") != fid
+                    or info.get("isFolder") not in (False, 0, "0", "false")):
+                raise TransferNotReady("天翼单文件分享身份已变化")
+            items = [self._entry(dict(info, id=fid), share=True)]
+        else:
+            items = self.list_share_children(token, share_id, parent)
+        exact = [item for item in items if item["fid"] == fid]
+        if (len(exact) != 1 or any(exact[0].get(key) != source.get(key)
+                for key in ("file_name", "size", "dir", "md5"))
+                or sum(item["file_name"] == source["file_name"] for item in items) != 1):
+            raise TransferNotReady("天翼精确源文件已变化或同名身份不唯一")
+        return dict(selected, **exact[0])
+
+    def prepare_save(self, share_url, token, share_id, selected):
+        self._authenticate()
+        if (token is not self._sessions.get(share_id)
+                or parse_share(share_url).scope_key != token.get("scope")):
+            raise TransferNotReady("天翼保存分享与已核验会话不一致")
+        return token, share_id, self._recheck_selected(token, share_id, selected)
+
+    def list_folder(self, object_id):
+        self._authenticate()
+        if str(object_id) not in self._owned_folders:
+            raise TransferFailed("天翼目录不属于已核验的点播目录树")
+        result = self._listing("/api/open/file/listFiles.action", {
+            "folderId": str(object_id), "mediaType": 0,
+            "orderBy": "name", "descending": "false", "iconOption": 5,
+        })
+        for item in result:
+            if item["is_dir"]:
+                self._owned_folders.add(item["fid"])
+            else:
+                self._owned_files[item["fid"]] = (str(object_id), item["name"])
+        return result
+
+    def create_folder(self, parent_id, name):
+        self._authenticate()
+        if not safe_name(name) or str(parent_id) not in self._owned_folders:
+            raise TransferFailed("天翼目录名或上级范围无效")
+        result = self._api("/api/open/file/createFolder.action",
+                           data={"parentFolderId": str(parent_id), "folderName": name})
+        ident = result.get("id") or result.get("folderId")
+        if not ident:
+            raise TransferNotReady("天翼未返回目录身份")
+        self._owned_folders.add(str(ident))
+        return str(ident)
+
+    def check_capacity(self, need_bytes=0):
+        self._authenticate()
+        result = self._api("/api/portal/getUserSizeInfo.action")
+        info = result.get("cloudCapacityInfo")
+        if not isinstance(info, dict):
+            raise TransferNotReady("天翼容量尚未确认")
+        try:
+            total, used = int(info["totalSize"]), int(info["usedSize"])
+        except (KeyError, TypeError, ValueError):
+            raise TransferNotReady("天翼容量尚未确认") from None
+        if not 0 <= used <= total:
+            raise TransferNotReady("天翼容量数据不一致")
+        return total-used >= need_bytes, total-used
+
+    def submit_save(self, token, share_id, selected, destination_id):
+        self._authenticate()
+        if (str(destination_id) not in self._owned_folders
+                or str(destination_id) == self.root_id):
+            raise TransferNotReady("天翼分享或精确文件身份尚未确认")
+        selected = self._recheck_selected(token, share_id, selected)
+        item = {"fileId": str(selected["fid"]),
+                "fileName": selected["file_name"], "isFolder": 0}
+        if selected.get("md5"):
+            item["md5"] = selected["md5"]
+        result = self._api("/api/open/batch/createBatchTask.action", data={
+            "type": "SHARE_SAVE", "taskInfos": json.dumps([item], ensure_ascii=False),
+            "targetFolderId": str(destination_id), "shareId": token["share_id"],
+        })
+        task_id = result.get("taskId")
+        if not task_id:
+            # The server may still execute the submission; never clear its intent.
+            raise TransferNotReady("天翼未返回任务 ID，请核验原保存意图")
+        return "cloud189:SHARE_SAVE:" + str(task_id)
+
+    def wait_task(self, task_id):
+        parts = str(task_id).split(":", 2)
+        if len(parts) != 3 or parts[:2] not in (
+                ["cloud189", "SHARE_SAVE"], ["cloud189", "DELETE"]):
+            raise TransferNotReady("天翼任务身份无效")
+        self._authenticate()
+        deadline = time.monotonic() + min(config.TRANSFER_TIMEOUT, 60)
+        while time.monotonic() < deadline:
+            result = self._api("/api/open/batch/checkBatchTask.action",
+                               data={"type": parts[1], "taskId": parts[2]})
+            status = result.get("taskStatus")
+            if status == 4:
+                failed = result.get("failedCount")
+                if (isinstance(failed, bool) or not isinstance(failed, (int, str))
+                        or not str(failed).isdigit()):
+                    raise TransferNotReady("天翼任务缺少明确的文件失败计数，保留原任务")
+                if int(failed):
+                    raise TransferTaskFailed("天翼任务已终止但有文件失败")
+                return
+            if status not in (1, 3):
+                raise TransferNotReady("天翼任务冲突或状态不明，保留原任务")
+            time.sleep(1)
+        raise TransferNotReady("天翼任务尚未确认完成，请接续原任务")
+
+    def rename_file(self, object_id, name):
+        self._authenticate()
+        context = self._owned_files.get(str(object_id))
+        if context is None or not safe_name(name):
+            raise TransferNotReady("天翼重命名文件身份未核验")
+        parent, old_name = context
+        entries = self.list_folder(parent)
+        exact = [item for item in entries
+                 if item["fid"] == str(object_id) and item["name"] == old_name]
+        if len(exact) != 1 or any(
+                item["name"] == name and item["fid"] != str(object_id) for item in entries):
+            raise TransferNotReady("天翼重命名对象已变化或目标已被占用")
+        self._api("/api/open/file/renameFile.action",
+                  data={"fileId": str(object_id), "destFileName": name})
+        return len([item for item in self.list_folder(parent)
+                    if item["fid"] == str(object_id) and item["name"] == name]) == 1
+
+    def remove_file(self, object_id, parent_id):
+        self._authenticate()
+        entries = [item for item in self.list_folder(parent_id)
+                   if item["fid"] == str(object_id) and not item["is_dir"]]
+        if len(entries) != 1:
+            raise TransferNotReady("天翼删除对象身份不唯一")
+        result = self._api("/api/open/batch/createBatchTask.action", data={
+            "type": "DELETE", "taskInfos": json.dumps([{
+                "fileId": str(object_id), "fileName": entries[0]["name"], "isFolder": 0,
+            }]),
+        })
+        task_id = result.get("taskId")
+        if not task_id:
+            raise TransferNotReady("天翼未确认删除任务")
+        self.wait_task("cloud189:DELETE:" + str(task_id))
+        if any(item["fid"] == str(object_id) for item in self.list_folder(parent_id)):
+            raise TransferNotReady("天翼删除任务完成后文件仍存在")
+        return True

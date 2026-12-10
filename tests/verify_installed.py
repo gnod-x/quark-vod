@@ -42,7 +42,12 @@ def main():
     environment.update(PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1")
     executable = Path(sys.prefix) / "bin/quark-vod"
     token = "installed-distribution-fixture"
-    checks = ["installed_origin", "version", "ui_resources"]
+    for module in ("alipan_drive", "p115_drive", "cloud189_drive", "baidu_drive",
+                   "drive_settings", "drive_owners"):
+        importlib.import_module("quark_vod." + module)
+    from cryptography.hazmat.primitives.asymmetric import ec
+    assert ec.generate_private_key(ec.SECP256K1()).key_size == 256
+    checks = ["installed_origin", "version", "ui_resources", "native_drive_runtime_dependencies"]
 
     with tempfile.TemporaryDirectory(prefix="vod-installed-") as temporary:
         root = Path(temporary)
@@ -113,10 +118,16 @@ def main():
                 for name in manifest["assets"]:
                     assert request("/admin-assets/" + name, auth=False)[0] == 200
                 assert request("/admin-assets/admin-manifest.json", auth=False)[0] == 404
-                for endpoint in ("/api/admin/automation", "/api/admin/automation/jobs",
+                for endpoint in ("/api/admin/drives", "/api/admin/automation", "/api/admin/automation/jobs",
                                  "/api/admin/automation/runs", "/api/admin/cinema/discovery",
                                  "/api/admin/workbench/features", "/api/admin/workbench/works"):
                     assert request(endpoint, auth=False)[0] == 401
+                status, drives = request("/api/admin/drives")
+                assert status == 200
+                assert {drive["id"] for drive in drives["drives"]} == {"alipan", "p115", "cloud189", "baidu"}
+                assert all(not drive["enabled"] for drive in drives["drives"])
+                assert all(isinstance(value, bool) for drive in drives["drives"] for value in drive["secrets"].values())
+                checks.append("native_drives_disabled_and_secrets_not_returned")
                 assert len(request("/api/admin/automation/jobs")[1]["jobs"]) == 9
                 assert len(request("/api/admin/workbench/features")[1]["features"]) >= 27
                 assert request("/api/admin/workbench/works")[1]["items"] == []
