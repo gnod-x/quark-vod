@@ -4,9 +4,13 @@
 
 ## 职责与事实来源
 
-本机身份/搜源修复现役为 `3.7.0-source-review-20261211`，当时基于 `9b3bb359` 加本地未提交改动构建；实际部署范围与恢复入口见[部署记录](/home/dong/projects/hometheater/docs/quark-source-review-deployment.md)。公开 3.7.0 和该提交原 CI 不代表本地修复已公开发布。
+本机现役为 `3.7.0-audit-final-20261212`，源提交 `012f403e4b4a6cf18bab94057040f11a1696d10d` 已推送 dev，
+五项 CI 与生产 API/唯一 worker、双入口验收通过；固定包与公开 3.7.0 release 分开维护。
+部署及指定应用回滚见[宿主记录](/home/dong/projects/hometheater/docs/quark-deep-audit-deployment.md)。
 
-深度审计 F01–F11 的开发修复见 [修复与验收记录](docs/deep-audit-fixes.md)。该批次尚未切换生产；SQLite 仍为 3，资源身份解析器升为 2，旧解析器版本的人工确认须重新预览确认。不得以本轮隔离回归替代现役生产验收。
+深度审计 F01–F11 及 OAuth 会话/续期隔离已部署；[再复核](docs/audit-recheck-20261212.md)
+记录旧包反例、模型目录别名兼容和验证边界。SQLite 仍为 3，解析器为 2，
+旧解析器版本的人工确认须重新预览确认；真实云写、设备播放和自然周期须另有收据。
 
 包统一拥有点播协调、影院管理、可选 hometheater jobs、工作台与源码版 Jellyfin wrappers。每项能力只保留一个实现，不导入相邻 hometheater checkout，不恢复旧 `app/jobs` 镜像。旧宿主目录是部署，不是源码依赖。
 

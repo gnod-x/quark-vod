@@ -63,3 +63,10 @@ SQLite schema 3 与 drive-runtime schema 2 保持，沿用解析器版本 2 的�
 源码验证、非 editable 安装、受限容器与生产切换分别记录。
 生产最终 generation、双入口/worker/保护摘要、备份及指定应用回滚见宿主部署契约，
 不能把本文件的合成重放当作真实网盘转存、删除、全片解码或设备播放验收。
+
+## 最终部署收据
+
+最终源码 `012f403e4b4a6cf18bab94057040f11a1696d10d` 已推送 dev，[CI 五项通过](https://github.com/gnod-x/quark-vod/actions/runs/48849174857)。
+本机现役 `3.7.0-audit-final-20261212`，API 与唯一 worker 129 文件同包，双入口检查与生产浏览器 8/8 通过。
+指定应用回滚 `3.7.0-deep-audit-20261212` 只读预检通过；业务、配置、计划和邻居保护核验通过，云写为零。
+实际部署与恢复范围见[宿主记录](/home/dong/projects/hometheater/docs/quark-deep-audit-deployment.md)。
