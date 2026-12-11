@@ -910,14 +910,15 @@ def test_connections():
                     valid_models = (isinstance(models, list) and bool(models)
                                     and all(isinstance(row, dict) and isinstance(row.get("id"), str)
                                             and bool(row["id"].strip()) for row in models))
-                    model_available = valid_models and any(
+                    model_listed = valid_models and any(
                         row["id"] == config.AI_PARSE_MODEL for row in models
                     )
                     ai_result = {
                         "enabled": True,
-                        "ok": model_available,
+                        "ok": valid_models,
+                        "model_listed": model_listed,
                         "detail": (f"AI 接口可达（模型: {config.AI_PARSE_MODEL[:32]}）"
-                                   if model_available else "AI 接口未提供所配置的模型"
+                                   if model_listed else "AI 接口可达；配置模型未列出，调用能力待验证"
                                    if valid_models else "AI 接口响应格式无效"),
                     }
                 else:

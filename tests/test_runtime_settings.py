@@ -338,8 +338,9 @@ class RuntimeSettingsTests(unittest.TestCase):
             result = runtime_settings.test_connections()
             with patch.object(config, "AI_PARSE_MODEL", "missing-model"):
                 unavailable = runtime_settings.test_connections()
-                self.assertFalse(unavailable["ai"]["ok"])
-                self.assertEqual(unavailable["ai"]["detail"], "AI 接口未提供所配置的模型")
+                self.assertTrue(unavailable["ai"]["ok"])
+                self.assertFalse(unavailable["ai"]["model_listed"])
+                self.assertEqual(unavailable["ai"]["detail"], "AI 接口可达；配置模型未列出，调用能力待验证")
             for body in (b'<html>proxy error</html>', b'{"error":"denied"}',
                          b'{"data":[]}', b'{"data":[{}]}',
                          b'{"Id":123,"Version":"1","data":[{"id":""}]}',
@@ -352,6 +353,7 @@ class RuntimeSettingsTests(unittest.TestCase):
 
         self.assertTrue(result["jellyfin"]["ok"])
         self.assertTrue(result["ai"]["ok"])
+        self.assertTrue(result["ai"]["model_listed"])
         self.assertEqual(len(requests), 4)
         self.assertEqual(requests[0].get_header("Authorization"),
                          'MediaBrowser Token="synthetic-jellyfin-key"')
