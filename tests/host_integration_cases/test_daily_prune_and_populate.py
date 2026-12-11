@@ -247,7 +247,6 @@ class TestDailyPruneAndPopulate(unittest.TestCase):
                 935001, '剧集', '合成追更', 1, '2024-01-01',
                 metadata={'item': {'id': 935001, 'revision': 'old'}},
             )
-            real_time = time.time
             changed = False
 
             def concurrent_metadata_update():
@@ -260,7 +259,9 @@ class TestDailyPruneAndPopulate(unittest.TestCase):
                             (json.dumps({'item': {'id': 935001, 'revision': 'new'},
                                          'new_field': True}),),
                         )
-                return real_time()
+                # Reproduce SQLite versions that serialize this REAL value
+                # to 15 significant digits, about 5 microseconds away.
+                return 1797014043.909995
 
             with patch.object(vod_db.time, 'time', side_effect=concurrent_metadata_update):
                 attempt = vod_db.record_airing_attempt(935001, 1)
@@ -269,7 +270,7 @@ class TestDailyPruneAndPopulate(unittest.TestCase):
             self.assertTrue(changed)
             self.assertEqual(metadata['item']['revision'], 'new')
             self.assertTrue(metadata['new_field'])
-            self.assertAlmostEqual(metadata['last_attempt_at'], attempt, places=5)
+            self.assertAlmostEqual(metadata['last_attempt_at'], attempt, delta=0.00001)
 
 
 
