@@ -9,11 +9,12 @@ import json
 import os
 from pathlib import Path
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-from quark_vod import config, db, search, strm_manager
+from quark_vod import api_http, config, db, search, strm_manager
 from quark_vod.coordination import maintenance_window, playback_lease, file_lock, Busy
 from quark_vod.openlist_client import OpenListClient
 from quark_vod.identity import Work
@@ -170,7 +171,7 @@ def _api(path, payload=None, method='GET', timeout=8):
     data = json.dumps(payload).encode() if payload is not None else None
     request = urllib.request.Request(config.JELLYFIN2_API + path, data=data, method=method,
         headers={'Authorization': 'MediaBrowser Token="' + key + '"', 'Content-Type': 'application/json'})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with api_http.urlopen(request, timeout=timeout) as response:
         body = response.read(4 * 1024**2 + 1)
     if len(body) > 4 * 1024**2:
         raise ValueError('oversized Jellyfin response')
@@ -372,11 +373,12 @@ def retire_ghosts(limit=20):
 
 def airing_chase(limit=20):
     from quark_vod.integrations.hometheater import tmdb_populate as tm
-    stats = {'checked': 0, 'added': 0, 'errors': 0}
+    stats = {'checked': 0, 'added': 0, 'errors': 0, 'error_counts': {}}
     today = dt.date.today().isoformat()
-    for row in db.list_airing_calendar(due_before=today, limit=limit):
+    for row in db.list_airing_calendar(due_before=today, limit=limit, fair=True):
         stats['checked'] += 1
         try:
+            attempted_at = db.record_airing_attempt(row['tmdb_id'], row['season'])
             metadata = row.get('metadata') or {}
             key = tm.read_tmdb_key()
             detail = tm.tmdb_object(f"https://api.themoviedb.org/3/tv/{row['tmdb_id']}?api_key={key}&language=zh-CN&append_to_response=alternative_titles,translations", 'seasons')
@@ -395,7 +397,6 @@ def airing_chase(limit=20):
             with file_lock('work:' + repr((row['cat'], row['title'].casefold(), 0)), timeout=2):
                 result = publish_staged(staged, only_season=latest)
             stats['added'] += result['published']
-            stats['errors'] += int(bool(result.get('partial')))
             if result['published']:
                 refresh_series(row['tmdb_id'], row['title'])
                 if row.get('is_user_watching'):
@@ -405,17 +406,28 @@ def airing_chase(limit=20):
                     if audits:
                         resolve_playback(Work(row['cat'], row['title'], row['season'], audits['episode']))
             if result.get('partial'):
+                stats['errors'] += 1
+                stats['error_counts']['source_incomplete'] = stats['error_counts'].get('source_incomplete', 0) + 1
                 # Keep this due row retryable; an incomplete source/save result is not completion.
                 continue
             next_ep = detail.get('next_episode_to_air') or {}
             db.update_airing_calendar(row['tmdb_id'], row['season'],
                 next_air_date=next_ep.get('air_date') or (dt.date.today() + dt.timedelta(days=1)).isoformat(),
-                metadata={'item': item, 'detail': detail})
-        except Exception:
+                metadata={'item': item, 'detail': detail, 'last_attempt_at': attempted_at})
+        except Exception as exc:
             stats['errors'] += 1
+            if isinstance(exc, (TimeoutError, urllib.error.URLError)):
+                code = 'upstream_unavailable'
+            elif isinstance(exc, Busy):
+                code = 'resource_busy'
+            elif isinstance(exc, (KeyError, TypeError, ValueError)):
+                code = 'metadata_invalid'
+            else:
+                code = 'operation_failed'
+            stats['error_counts'][code] = stats['error_counts'].get(code, 0) + 1
     stats['partial'] = bool(stats['errors'])
     if stats['errors']:
-        notify('airing_partial', '追更有未确认条目', '本轮追更存在失败，请查看调度日志。')
+        notify('airing_partial', '追更有未确认条目', '本轮追更存在失败，请查看任务中心的脱敏阶段诊断。')
     return stats
 
 

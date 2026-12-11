@@ -13,7 +13,7 @@ import urllib.request
 import os
 import threading
 import time
-from . import config
+from . import api_http, config
 
 _local = threading.local()
 
@@ -105,7 +105,7 @@ def ensure_idle():
     request = urllib.request.Request(config.JELLYFIN2_API + '/Sessions',
         headers={'Authorization': 'MediaBrowser Token="' + key + '"'})
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
+        with api_http.urlopen(request, timeout=5) as response:
             sessions = json.loads(response.read(2 * 1024**2))
         if not isinstance(sessions, list):
             raise ValueError('invalid session response')

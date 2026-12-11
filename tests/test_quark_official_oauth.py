@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import sys
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -65,6 +66,121 @@ class OfficialOAuthFlowTests(unittest.TestCase):
             started = oauth.start()
             self.assertEqual(oauth.cancel(started["session_id"]), {"ok": True})
             self.assertEqual(oauth.cancel(started["session_id"]), {"ok": True})
+
+    def test_persistence_failure_discards_session_and_allows_new_flow(self):
+        _FakeApi.codes = iter(["first-code", "second-code"])
+        failure = oauth.runtime_settings.RuntimeSettingsError()
+        with patch.object(oauth, "OfficialQuarkApi", _FakeApi), \
+             patch.object(oauth.runtime_settings, "save_official_oauth",
+                          side_effect=[failure, None]) as save:
+            old = oauth.start()
+            with self.assertRaises(oauth.runtime_settings.RuntimeSettingsError):
+                oauth.poll(old["session_id"])
+            self.assertNotIn(old["session_id"], oauth._sessions)
+            with self.assertRaises(oauth.runtime_settings.RuntimeSettingsError) as expired:
+                oauth.poll(old["session_id"])
+            self.assertEqual(expired.exception.code, "oauth_session_expired")
+            current = oauth.start()
+            self.assertEqual(oauth.poll(current["session_id"])["state"], "complete")
+            self.assertEqual(save.call_count, 2)
+
+    def test_duplicate_poll_and_expired_inflight_exchange_cannot_persist(self):
+        entered = threading.Event()
+        release = threading.Event()
+        failures = []
+
+        class BlockingApi(_FakeApi):
+            def get_authorization_code(self, _page_code):
+                entered.set()
+                if not release.wait(3):
+                    raise TimeoutError("fixture barrier expired")
+                return "synthetic-code"
+
+        with patch.object(oauth, "OfficialQuarkApi", BlockingApi), \
+             patch.object(oauth.runtime_settings, "save_official_oauth") as save:
+            started = oauth.start()
+
+            def check():
+                try:
+                    oauth.poll(started["session_id"])
+                except Exception as exc:
+                    failures.append(exc)
+
+            worker = threading.Thread(target=check)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                with self.assertRaises(oauth.runtime_settings.RuntimeSettingsError) as duplicate:
+                    oauth.poll(started["session_id"])
+                self.assertEqual(duplicate.exception.code, "oauth_poll_in_progress")
+                with oauth._lock:
+                    oauth._sessions[started["session_id"]]["expires"] = 0
+            finally:
+                release.set()
+                worker.join(3)
+            self.assertFalse(worker.is_alive())
+            save.assert_not_called()
+            self.assertEqual([getattr(exc, "code", None) for exc in failures],
+                             ["oauth_session_expired"])
+
+    def test_cancelled_inflight_poll_cannot_overwrite_new_credentials(self):
+        entered = threading.Event()
+        release = threading.Event()
+        lock = threading.Lock()
+        calls = {"count": 0}
+        failures = []
+
+        class RacingApi(_FakeApi):
+            def get_authorization_code(self, _page_code):
+                with lock:
+                    calls["count"] += 1
+                    current = calls["count"]
+                if current == 1:
+                    entered.set()
+                    if not release.wait(3):
+                        raise TimeoutError("fixture barrier expired")
+                    return "old-code"
+                return "new-code"
+
+            def exchange_authorization_code(self, auth_code, **_kwargs):
+                return {
+                    "access_token": auth_code + "-access",
+                    "refresh_token": auth_code + "-refresh",
+                    "expires_at": "2030-01-01T00:00:00Z",
+                    "device_id": "fixture-device",
+                }
+
+        saved = []
+
+        def capture_credentials(**credentials):
+            saved.append(credentials)
+
+        with patch.object(oauth, "OfficialQuarkApi", RacingApi), \
+             patch.object(oauth.runtime_settings, "save_official_oauth", side_effect=capture_credentials):
+            cancelled = oauth.start()
+
+            def poll_cancelled():
+                try:
+                    oauth.poll(cancelled["session_id"])
+                except Exception as exc:
+                    failures.append(exc)
+
+            worker = threading.Thread(target=poll_cancelled)
+            worker.start()
+            self.assertTrue(entered.wait(2))
+            self.assertEqual(oauth.cancel(cancelled["session_id"]), {"ok": True})
+
+            current = oauth.start()
+            result = oauth.poll(current["session_id"])
+            self.assertEqual(result["state"], "complete")
+            release.set()
+            worker.join(3)
+            self.assertFalse(worker.is_alive())
+
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["access_token"], "new-code-access")
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(getattr(failures[0], "code", None), "oauth_session_expired")
 
 
 if __name__ == "__main__":

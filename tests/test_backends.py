@@ -161,6 +161,13 @@ class StorageContractTests(unittest.TestCase):
 
     def test_format_sniff_uses_injected_direct_and_refresh(self):
         class Response:
+            status = 206
+            headers = {
+                "Content-Type": "application/octet-stream",
+                "Content-Range": f"bytes 0-63/{60 * 1024**2}",
+                "Content-Length": "64",
+            }
+
             def __enter__(self):
                 return self
 
@@ -168,7 +175,7 @@ class StorageContractTests(unittest.TestCase):
                 return False
 
             def read(self, size):
-                return b"\x1a\x45\xdf\xa3" + b"0" * (size - 4)
+                return (b"\x1a\x45\xdf\xa3" + b"0" * 60)[:size]
 
         store = FakeStore()
         transfer = QuarkTransfer(storage=store)

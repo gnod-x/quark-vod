@@ -35,7 +35,7 @@ class PrefetchSubtitleSafetyTests(unittest.TestCase):
                          'Path':'/cinema2/'+str(self.path.relative_to(config.CINEMA2_DIR)),
                          'RunTimeTicks':1000},'PlayState':{'PositionTicks':500,'IsPaused':False}}]
         self.patches=[patch.object(config,'get_jellyfin2_key',return_value='fixture'),
-                      patch('urllib.request.urlopen',side_effect=lambda *a,**k:Response(self.sessions))]
+                      patch.object(prefetch.api_http,'urlopen',side_effect=lambda *a,**k:Response(self.sessions))]
         for item in self.patches:item.start();self.addCleanup(item.stop)
 
     def test_prefetch_matches_dated_work_by_exact_strm_path_without_series_year(self):

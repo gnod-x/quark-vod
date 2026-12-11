@@ -303,6 +303,54 @@ describe('通知与设置版本保护',
         expect((document.querySelector('#token') as HTMLInputElement).value).toBe('');
         expect(health.value.needsSetup).toBe(false);
       });
+    it('首次配置拒绝 Unicode 且不发请求，改为 ASCII 后能继续并立即清空两次输入', async () => {
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+      request.mockResolvedValue({});
+      health.value = { status: '服务在线', version: '3.7.0', needsSetup: true };
+      render(<ConnectScreen />);
+      const token = document.querySelector<HTMLInputElement>('#token')!;
+      const confirmation = document.querySelector<HTMLInputElement>('#tokenConfirm')!;
+      fireEvent.input(token, { target: { value: '中文管理员令牌'.repeat(3) } });
+      fireEvent.input(confirmation, { target: { value: token.value } });
+      fireEvent.submit(document.querySelector('#connect')!);
+      await screen.findByRole('alert');
+      expect(screen.getByRole('alert').textContent).toContain('可见 ASCII');
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+      expect(session.token).toBe('');
+      expect(token.value).toBe('');
+      expect(confirmation.value).toBe('');
+      const ascii = 'synthetic-setup-token-ASCII-2026';
+      fireEvent.input(token, { target: { value: ascii } });
+      fireEvent.input(confirmation, { target: { value: ascii } });
+      fireEvent.submit(document.querySelector('#connect')!);
+      expect(token.value).toBe('');
+      expect(confirmation.value).toBe('');
+      await waitFor(() => expect(request).toHaveBeenCalledWith('/api/admin/overview'));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/setup/admin-token'), expect.objectContaining({
+        method: 'POST', body: JSON.stringify({ token: ascii }),
+      }));
+      expect(session.token).toBe(ascii);
+      expect(health.value.needsSetup).toBe(false);
+    });
+    it('已有令牌的连接同样拒绝 Unicode，重新填入 ASCII 后可连接', async () => {
+      request.mockResolvedValue({});
+      render(<ConnectScreen />);
+      const token = document.querySelector<HTMLInputElement>('#token')!;
+      fireEvent.input(token, { target: { value: '管理员令牌🙂' } });
+      fireEvent.submit(document.querySelector('#connect')!);
+      await screen.findByRole('alert');
+      expect(screen.getByRole('alert').textContent).toContain('可见 ASCII');
+      expect(request).not.toHaveBeenCalled();
+      expect(session.token).toBe('');
+      expect(token.value).toBe('');
+      fireEvent.input(token, { target: { value: 'synthetic-login-token' } });
+      fireEvent.submit(document.querySelector('#connect')!);
+      expect(token.value).toBe('');
+      await waitFor(() => expect(request).toHaveBeenCalledWith('/api/admin/overview'));
+    });
     it('通知只写token不回填；冲突保留新输入，保存成功后清空',
       async () => {
         let fail = true;

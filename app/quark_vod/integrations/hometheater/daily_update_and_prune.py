@@ -3,6 +3,7 @@
 """Bounded daily discovery, episode updates, library refresh and protected cleanup. Writes a durable stage report; incomplete or deferred stages return nonzero."""
 
 from quark_vod.integrations.hometheater import paths
+from quark_vod import api_http
 from quark_vod import config as host_config
 
 import datetime
@@ -699,7 +700,7 @@ def refresh_jellyfin():
     req = urllib.request.Request(f"{vod_cfg.JELLYFIN2_API}/Library/Refresh", data=b"", method="POST")
     if vod_cfg.JELLYFIN2_KEY:
         req.add_header("Authorization", f'MediaBrowser Token="{vod_cfg.JELLYFIN2_KEY}"')
-    with urllib.request.urlopen(req, timeout=10) as resp:
+    with api_http.urlopen(req, timeout=10) as resp:
         if resp.status not in (200, 204):
             raise RuntimeError('Jellyfin refresh not accepted')
         log(f"Jellyfin 刷新命令已送达: HTTP {resp.status}")
@@ -712,7 +713,7 @@ def _refresh_task(vod_cfg):
     req = urllib.request.Request(f'{vod_cfg.JELLYFIN2_API}/ScheduledTasks')
     if vod_cfg.JELLYFIN2_KEY:
         req.add_header('Authorization', f'MediaBrowser Token="{vod_cfg.JELLYFIN2_KEY}"')
-    with urllib.request.urlopen(req, timeout=10) as resp:
+    with api_http.urlopen(req, timeout=10) as resp:
         tasks = json.loads(resp.read(2 * 1024 ** 2))
     if not isinstance(tasks, list):
         raise ValueError('invalid ScheduledTasks response')

@@ -16,4 +16,9 @@ describe('public error catalog', () => {
     expect(friendly({ error: '/private/path token=secret' }, 500)).not.toContain('secret');
     expect(friendly({ code: 'notification_rate_limited' }, 429, { retryAfter: '17' })).toContain('17');
   });
+  it('explains an active OAuth poll and the same ASCII token policy as setup', () => {
+    expect(friendly({ code: 'oauth_poll_in_progress' }, 409)).toContain('授权状态正在检查');
+    expect(friendly({ code: 'invalid_admin_token' }, 400)).toContain('16 至 256 个可见 ASCII');
+    expect(friendly({ code: 'invalid_admin_token' }, 400)).toContain('不能使用中文');
+  });
 });

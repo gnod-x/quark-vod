@@ -38,7 +38,7 @@ flowchart LR
 
 夸克写入后端保留旧 Cookie 接口和官方 Skill 使用的 OAuth/Open API：`QUARK_SAVE_BACKEND=auto`（默认）仅在显式配置 `QUARK_OFFICIAL_ACCESS_TOKEN` 时选官方接口，否则保留旧链路；`official` 模式缺少 OAuth token 会 Fail-Closed。两套凭据相互独立，Cookie 仍用于当前分享读取和写入后的目录核验。
 
-官方 OAuth 浏览器流程由 `/api/admin/quark-official/oauth/*` 提供，并沿用管理 Bearer 鉴权。`page_code`、临时会话和授权码只留在 API 进程内；浏览器仅获取夸克授权页 URL、短期会话 ID 与状态。Access/refresh token、过期时间及 device ID 通过 `runtime-settings.json` 的原子 `0600` 写入保存，响应只提供是否已配置及来源。服务端在 access token 临近过期时用 refresh token 轮换并持久化新凭据；对于官方明确的 HTTP 400、`status=-1`、`errno=11001` 且无任务数据的前置鉴权拒绝，也会在服务端 OAuth 配置下串行强制续期并最多重试原请求一次。未配置续期凭据或续期后仍被拒绝会作为确定未受理错误清除本次 intent；其它未明确分类的 HTTP、网络和响应异常继续保留 intent。OAuth 不替换 Cookie。
+官方 OAuth 浏览器流程由 `/api/admin/quark-official/oauth/*` 提供，并沿用管理 Bearer 鉴权。`page_code`、临时会话和授权码只留在 API 进程内；浏览器仅获取夸克授权页 URL、短期会话 ID 与状态。Access/refresh token、过期时间及 device ID 通过 `runtime-settings.json` 的原子 `0600` 写入保存，响应只提供是否已配置及来源。服务端在 access token 临近过期时用 refresh token 轮换并持久化新凭据；对于官方明确的 HTTP 400、`status=-1`、`errno=11001` 且无任务数据的前置鉴权拒绝，也会在服务端 OAuth 配置下串行强制续期并最多重试原请求一次。未配置续期凭据或续期后仍被拒绝会作为确定未受理错误清除本次 intent；其它未明确分类的 HTTP、网络和响应异常继续保留 intent。OAuth 不替换 Cookie。单会话最多一个在途 poll；网络交换结束后，取消、过期检查与凭据提交使用同一会话锁，已取消或过期的旧请求不能保存凭据。交换或保存失败会丢弃会话，须重新开始授权，不留下永久 checking。
 
 未知拉丁字母译名的单集文件名，只有在通过季、集、年份与版本技术后缀核验后，才允许从同次枚举的父目录名称继承精确作品标识。通用压制组后缀可接受，但明确的剪辑/版本标签（如 `Director's Cut`、`Theatrical`、`Extended`、`Unrated` 以及冲突的编号 `Version/Part`）构成严格身份冲突；纯技术类 `Remastered` 或兼容分片标记不单独否定精确分集匹配。解析与挑文件共享确定性的 `episode_rules` 模块；日历日期不拆成集数，综艺期数与上/中/下分段按服务端 TMDB 分集或精确本地 NFO 映射，不能按经验或倍数公式猜测集数。文件带日期时必须一致，同日附加内容不继承正片身份；有限字形转换仍须证明完整作品、季号和精确文件，详见[综艺匹配边界](share-profile.md#综艺期数上下段与日期)。
 
@@ -49,6 +49,10 @@ flowchart LR
 `DrivePaths` 统一每盘的写挂载、播放挂载与点播根目录。原生授权和 OpenList 必须是同一真实账号，原生根目录 ID 与读写完整路径须指向同一目录；百度根标识使用网盘内规范绝对路径。启用网盘的点播根路径不可相同或互相包含；百度保存目标还须是经 `folder_id` 回映射核实的直接 `vod_…` 子槽位。只读账号/原生目录检测不证明 OpenList 挂载正确。
 
 `MountedDrive` 共享受限 HTTP、路径映射和精确目录操作；各新增驱动原生创建、枚举、重命名/删除自己的文件，再由 OpenList 提供播放直链与建议性刷新。夸克兼容 `RemoteStore` 仍保持 `mkdir/direct_url/refresh_path_tree/remove` 最小接口。任何建目录/删文件失败都阻断生命周期；刷新不是存在性证明。内建驱动 HTTP 使用源码限定的 HTTPS 主机，外部驱动的主机声明须与审阅后的 manifest 一致；公共 HTTP 禁止重定向和自动重发云写，可信插件本身仍不是沙箱。
+
+旧转存记录省略年份时，只有现有唯一 STRM 映射能将其恢复到规范作品；最终完成校验使用同一规范标题，同时精确核对分类、季集、版本和远端路径，不放宽 owner 或驱动代次。
+
+非标准后缀大文件的格式探测只信任精确的 `206 bytes 0-63/<持久对象大小>`、64 字节未压缩响应；HTTP 200、HTML/JSON/XML、错误长度与范围均为未知。只有少量明确的非视频签名才进入终态拒绝，未知格式保留文件和 intent；Ogg/ID3 不能据此认定非视频。详见[转存恢复](transfer-recovery.md)。
 
 播放解析按精确的「作品/季/集/版本（variant）」键合并并发请求。当需要触发新转存时，先按规范分类、标题、季号与版本获取共享工作锁，避免同一季内多个分集的目录写入或激活互相覆盖；对已保存且就绪片源的读取在获取写锁前即直接完成，不会被另一集的慢速转存阻塞。
 
@@ -94,14 +98,14 @@ SQLite 保存转存状态、保存意图恢复字段、STRM 映射、访问计�
 - **独立点播模式（关闭 Jellyfin）**：解析成功后直接返回已验证的可播放地址，不在磁盘生成或改写任何 STRM 文件。
 - **Jellyfin 集成模式**：依赖已存在且身份匹配的 STRM 映射；STRM 内写入稳定的 `/play` 路由，播放时动态解析现役片源，而不固化短期签名链接。
 
-MP4 播放可走 `/media` 有界 Range 代理：单次读取 2 MiB 块，进程内最多缓存 24 MiB（TTL 5 分钟），顺序多块流式播放时启用至多 3 块滑动窗口后台并发预读，最多允许 5 个并发上游读块（其中为前台实时读取/seek 保留 2 个槽位），`HEAD` 与单块小区间探测不触发预读。HTTP 层对 `/media` 与 `/clean` 共享最多 32 个并发流槽位，并在 `HEAD`、错误与客户端断开时即时归还；`/health` 异步响应，不受同步播放/转存线程拥塞影响。
+MP4 播放可走 `/media` 有界 Range 代理：单次读取 2 MiB 块，进程内最多缓存 24 MiB（TTL 5 分钟），顺序多块流式播放时启用至多 3 块滑动窗口后台并发预读，同块并发合并锁按完整 `(identity, skip, index)` 隔离、引用归零即回收，不让不同影片相同块号互相阻塞；最多允许 5 个并发上游读块（其中为前台实时读取/seek 保留 2 个槽位），`HEAD` 与单块小区间探测不触发预读。HTTP 层对 `/media` 与 `/clean` 共享最多 32 个并发流槽位，并在 `HEAD`、错误与客户端断开时即时归还；`/health` 异步响应，不受同步播放/转存线程拥塞影响。
 
 ## 搜索与运行时配置集成
 
-搜索配置采用版本化 JSON：管理接口读取同时返回快照 fingerprint 作为 `revision`；WebUI 保存携带该 `revision` 在注册表 `RLock` 内执行 CAS 原子替换，冲突返回 `409`。旧客户端省略 `revision` 仍保持兼容，磁盘文档始终为 `{version,nodes}`。新部署可通过 `VOD_DEFAULT_PANSOU_URL` 在首次启动缺失配置文件时自动写入默认 PanSou 节点。每个搜索请求固定使用同一不可变快照；无效配置文件不会破坏当前内存中的上一有效快照。内置 Spider 以 `init/searchContent/detailContent` 为必需搜索生命周期，并提供可选首页、分类、播放候选、动作和本地搜索接口；仅选择仓库中白名单 Python 适配器，配置不携带代码，也不加载站点 Jar/脚本。独立 DSL 仅解析受限声明式规则，不执行站点代码。另允许管理员接入可信 Python 搜索插件（`quark_vod.search` + `VOD_SEARCH_PLUGINS` 白名单）。协议细节见[搜索插件与存储边界](plugins.md)。
+搜索配置采用版本化 JSON：管理接口读取同时返回快照 fingerprint 作为 `revision`；WebUI 保存携带该 `revision`，在进程内 `RLock` 和配置旁 `search.json.lock` 的跨进程 `flock` 内重读、执行 CAS 与原子替换，冲突返回 `409`。旧客户端省略 `revision` 仍保持兼容，磁盘文档始终为 `{version,nodes}`。新部署可通过 `VOD_DEFAULT_PANSOU_URL` 在首次启动缺失配置文件时自动写入默认 PanSou 节点。每个搜索请求固定使用同一不可变快照；无效配置文件不会破坏当前内存中的上一有效快照。内置 Spider 以 `init/searchContent/detailContent` 为必需搜索生命周期，并提供可选首页、分类、播放候选、动作和本地搜索接口；仅选择仓库中白名单 Python 适配器，配置不携带代码，也不加载站点 Jar/脚本。独立 DSL 仅解析受限声明式规则，不执行站点代码。另允许管理员接入可信 Python 搜索插件（`quark_vod.search` + `VOD_SEARCH_PLUGINS` 白名单）。协议细节见[搜索插件与存储边界](plugins.md)。
 
 在 WebUI「配置与集成」与 `/api/setup/admin-token`、`/api/admin/runtime-settings` 中提供了**首次部署向导与运行时配置热更新**（`app/quark_vod/runtime_settings.py`）：
-- 未设管理员令牌时允许通过 `/api/setup/admin-token` 完成一次性初始化并写入 `0600` 文件 `DATA_DIR/admin-token`，之后永久锁定返回 `409`；若已在环境中配置令牌则跳过该向导。
+- 未设管理员令牌时允许通过 `/api/setup/admin-token` 完成一次性初始化并写入 `0600` 文件 `DATA_DIR/admin-token`，之后永久锁定返回 `409`；首启只接受 16–256 个可见 ASCII 字符（0x21–0x7e），前后端一致，非法输入不会写文件或锁住向导。已有环境令牌保留原长度兼容；若已在环境中配置令牌则跳过该向导。
 - 核心连接（OpenList 地址/账号/密码、夸克读写挂载、对外播放基址）与可选影院设置（TMDB API Key、Jellyfin 启用/地址/API Key）均可在认证后通过 WebUI 原子保存至 `DATA_DIR/runtime-settings.json`（`0600`），并立即刷新内存配置、清理旧客户端缓存及更新 `strm_manager.PENDING_PREFIX`。TMDB 也支持宿主显式配置的 `TMDB_API_KEY[_FILE]` 或 `VOD_HOST_TMDB_XML`；WebUI 的配置状态复用 TMDB 请求的凭据解析器，只公开是否可用，不回显密钥。所有密码/Key 保持只写，公开视图绝不回显。
 
 
@@ -110,6 +114,8 @@ MP4 播放可走 `/media` 有界 Range 代理：单次读取 2 MiB 块，进程�
 阿里使用消费级原生 refresh token 和设备签名，不混用 Open OAuth。真实账号核验后，只有私密配置仍保存同一旧 refresh token 时才 CAS 写入轮换值，不增加公开 revision、不覆盖管理员新值；存活进程可接续同一稳定配置的轮换值。环境或外部 `_FILE` 只读来源不会自动写回或创建私密配置，运维须更新来源并协调重启；上游多进程同时换旧 token 的许可不能由本地 CAS 保证。115 自有文件使用官方 Open API，分享使用同账号网页 Cookie；天翼和百度使用显式网页 Cookie。协议和授权限制见各 [provider 文档](multi-drive.md#当前适配范围)。
 
 OpenList API 响应限制在 8 MiB 以内，并发鉴权失效共享单次串行 Token 刷新并禁用危险重定向；搜索缓存对完整非空结果保留 30 分钟，空/不完整结果保留 45 秒，并限频清理过期 `ps4_*.json` 临时缓存。
+
+AI、Jellyfin 与带管理 Bearer 的内部 API 客户端统一通过 `api_http.urlopen` 发出请求，连接检测也使用此入口。所有 30x 均拒绝，不转发凭据、不改写 POST 为 GET；反代须直接配置最终 API 地址。连接检测仅接受有界 JSON 对象及必需的 Jellyfin Id/Version、非空模型 id 列表，错误页或空模型列表不记可用。媒体下载继续使用其独立的受限下载协议。
 
 ## 安全与受控维护
 
@@ -141,7 +147,7 @@ V4 使用固定左侧栏与桌面吸顶栏、手机遮罩抽屉和浅深设计�
 
 能力目录保留四维真实状态，并显式返回 `domain` 与 `scope_mode`，前端不靠正则猜测。维护只接受服务端登记作品或全局 scope；范围/参数变化作废预检，执行仍提交冻结 `preview_id`、revision、幂等 key，复用原共享 worker 队列。外部库只读 WAL-aware 访问、原 library/work 锁、观看/收藏保护、原子元数据写入和未知 intent 阻断均保留；没有任意命令/路径/URL 执行器或直接 Jellyfin SQL writer。
 
-集成、任务、通知和识别记忆保持独立 revision。Sources 的 revision 为 snapshot fingerprint：GET 返回、V2 PUT 提交，在注册表 RLock 内比较并原子替换；409 保留编辑输入。旧省略 revision 的调用仍兼容，磁盘配置仍 `{version,nodes}`。该 CAS 不改变媒体锁、队列或 SQLite schema。通知 token 只写，成功保存清空新输入；测试 429 保留 Retry-After，不自动重试。
+集成、任务、通知和识别记忆保持独立 revision。Sources 的 revision 为 snapshot fingerprint：GET 返回、V2 PUT 提交，在注册表 RLock 与配置旁共享 flock 内重新读取、比较并原子替换；409 保留编辑输入。旧省略 revision 的调用仍兼容，磁盘配置仍 `{version,nodes}`。该 CAS 不改变媒体锁、队列或 SQLite schema。通知 token 只写，成功保存清空新输入；测试 429 保留 Retry-After，不自动重试。
 
 工作台设置与识别记忆文件独立于 SQLite schema，schema 保持 3；记忆编辑只影响未来识别。`auto_sync` 永久退役，人工单次运行不启用计划。实现细节见[前端开发](../web/README.md)、[统一职责](unified-cinema.md)、[能力覆盖](workbench-coverage.md)、[维护操作](workbench-operations.md)和[偏好](workbench-preferences.md)。隔离、发行包、容器、实际代理和设备播放各自验证，不能以 UI 或 fixture 成功推断部署完成。
 

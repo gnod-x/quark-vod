@@ -5,6 +5,7 @@ import hashlib
 import heapq
 import itertools
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -119,15 +120,38 @@ class TransferService:
                 self.drive.refresh_playback(self.drive.paths.play(parent_path))
             url = self.drive.direct_url(play_path) if self.drive else None
             if url:
-                req = urllib.request.Request(url, headers={"Range": "bytes=0-63", "User-Agent": "Mozilla/5.0"})
+                req = urllib.request.Request(url, headers={
+                    "Range": "bytes=0-63", "Accept-Encoding": "identity", "User-Agent": "Mozilla/5.0",
+                })
                 with download_http.urlopen(req, timeout=5) as resp:
-                    head = resp.read(64)
-                    if len(head) >= 16:
+                    head = resp.read(65)
+                    headers = getattr(resp, "headers", {})
+                    content_range = headers.get("Content-Range", "") if headers else ""
+                    content_length = headers.get("Content-Length") if headers else None
+                    content_encoding = (headers.get("Content-Encoding", "identity") if headers else "identity").lower()
+                    content_type = (headers.get("Content-Type", "") if headers else "").lower()
+                    exact_range = bool(re.fullmatch(
+                        rf"bytes 0-63/{int(size)}", str(content_range).strip(), re.IGNORECASE))
+                    exact_length = content_length is None or str(content_length).strip() == "64"
+                    valid_probe = (
+                        getattr(resp, "status", None) == 206
+                        and exact_range
+                        and exact_length
+                        and content_encoding in ("", "identity")
+                        and len(head) == 64
+                        and not any(kind in content_type for kind in ("text/", "html", "json", "xml"))
+                    )
+                    if valid_probe:
                         correct_ext = detect_video_magic(head)
                         if is_poisoned_fake_header(head):
                             correct_ext = detect_video_magic(head[8:])
                         if not correct_ext:
-                            raise ConfirmedNonVideo("文件头确认不是视频容器")
+                            nonvideo_signatures = (
+                                b"%PDF-", b"PK\x03\x04", b"Rar!\x1a\x07", b"7z\xbc\xaf\x27\x1c",
+                                b"\x1f\x8b", b"fLaC", b"MZ", b"SQLite format 3\x00",
+                            )
+                            if head.startswith(nonvideo_signatures):
+                                raise ConfirmedNonVideo("文件头确认是已知非视频格式")
         except ConfirmedNonVideo:
             raise
         except Exception:

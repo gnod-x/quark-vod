@@ -12,6 +12,7 @@ Jellyfin2 孤儿剧照、演职员头像与僵尸元数据全量深度清理器
 """
 
 from quark_vod.integrations.hometheater import paths
+from quark_vod import api_http
 from quark_vod import config as host_config
 
 import os
@@ -150,7 +151,7 @@ def purge_orphan_person_entities_via_api(active_names, max_workers=20):
             method="DELETE",
         )
         try:
-            with urllib.request.urlopen(req, timeout=10) as r:
+            with api_http.urlopen(req, timeout=10) as r:
                 return r.status in (200, 204)
         except urllib.error.HTTPError as ex:
             return ex.code == 404
@@ -182,7 +183,7 @@ def trigger_db_optimization():
             f"{vod_cfg.JELLYFIN2_API}/ScheduledTasks",
             headers={"Authorization": f'MediaBrowser Token="{vod_cfg.JELLYFIN2_KEY}"'},
         )
-        with urllib.request.urlopen(req_list, timeout=10) as r:
+        with api_http.urlopen(req_list, timeout=10) as r:
             tasks = json.loads(r.read().decode("utf-8"))
         task_id = next((t["Id"] for t in tasks if t.get("Key") == "OptimizeDatabaseTask"), None)
         if not task_id:
@@ -194,7 +195,7 @@ def trigger_db_optimization():
             headers={"Authorization": f'MediaBrowser Token="{vod_cfg.JELLYFIN2_KEY}"'},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with api_http.urlopen(req, timeout=10) as resp:
             if resp.status not in (200, 204):
                 raise RuntimeError('optimization not accepted')
             log(f"数据库优化任务已入队: HTTP {resp.status}，未等待其执行完成")

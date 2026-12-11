@@ -15,6 +15,7 @@ class HostResultTests(unittest.TestCase):
         detail={'seasons':[{'season_number':1}],'next_episode_to_air':{'air_date':'2099-01-01'}}
         with ExitStack() as stack:
             stack.enter_context(patch.object(va.db,'list_airing_calendar',return_value=[row]))
+            attempt=stack.enter_context(patch.object(va.db,'record_airing_attempt',return_value=123.5))
             update=stack.enter_context(patch.object(va.db,'update_airing_calendar'))
             stack.enter_context(patch.object(tm,'read_tmdb_key',return_value='synthetic-fixture'))
             stack.enter_context(patch.object(tm,'tmdb_object',return_value=detail))
@@ -23,6 +24,7 @@ class HostResultTests(unittest.TestCase):
             stack.enter_context(patch.object(va,'publish_staged',return_value=published or {'published':0,'partial':False},side_effect=error))
             notify=stack.enter_context(patch.object(va,'notify'))
             result=va.airing_chase()
+            attempt.assert_called_once_with(1,1)
             return result,update.call_args_list,notify.call_args_list
 
     def test_partial_publish_preserves_due_calendar(self):
@@ -39,6 +41,7 @@ class HostResultTests(unittest.TestCase):
         result,updated,notifications=self.chase()
         self.assertFalse(result['partial']);self.assertEqual(result['errors'],0)
         self.assertEqual(len(updated),1);self.assertEqual(notifications,[])
+        self.assertEqual(updated[0].kwargs['metadata']['last_attempt_at'],123.5)
 
     def test_wrapper_partial_not_suppressed_when_errors_zero(self):
         with patch.object(ac,'airing_chase',return_value={'errors':0,'partial':True}),patch.object(ac.db,'close'),redirect_stdout(io.StringIO()) as out:

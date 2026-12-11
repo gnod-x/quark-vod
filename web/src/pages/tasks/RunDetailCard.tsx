@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { usePageScope } from '../../core/hooks';
 import { date } from '../../core/format';
 import { friendly } from '../../core/errors';
-import { operationNames, runStates, stageNames } from '../../core/model';
+import { operationNames, runStates, stageNames, taskErrorNames } from '../../core/model';
 import { navigate } from '../../state/router';
 import { confirmDialog } from '../../state/dialog';
 import { notify } from '../../state/feedback';
@@ -82,12 +82,12 @@ if (!await confirmDialog({ title: '请求安全取消此任务？', body: '已�
       {run.status === 'partial' && <InlineNotice tone="warning" message="任务仅部分完成，请核对执行报告与保护状态后再决定后续操作。" />}
       {run.status === 'unknown' && <InlineNotice tone="warning" message="远端写入结果尚未确认，请核验保留的写入记录，不要重复提交写操作。" />}
 <div class="run-detail-grid"><section class="run-events"><h3>阶段事件</h3>{events.length ? <ol class="task-events task-timeline run-timeline">{events.map((event, index) => <li key={`${event.cursor ?? index}-${event.stage || ''}`}><div class="task-event-heading"><strong>{
-        stageNames[event.stage || ''] || event.stage || '阶段'}</strong><time class="task-event-time">{date(event.at || event.timestamp || event.created_at || event.time)}</time></div><span>{event.message || (event.error ? friendly({ error: event.error }
-        ) : '阶段状态已更新')}</span>{event.count != null && <small>已处理 {event.count}{event.total != null ? ` / ${event.total}` : ''}</small>}</li>)}</ol> : <p class="muted">尚无结构化阶段事件。原始上游日志不在浏览器显示。</p>}
+        stageNames[event.stage || ''] || event.stage || '阶段'}</strong><time class="task-event-time">{date(event.at || event.timestamp || event.created_at || event.time)}</time></div><span>{taskErrorNames[event.error_code || ''] || event.message || (event.error ? friendly({ error: event.error }
+        ) : '阶段状态已更新')}</span>{event.count != null && <small>{event.error_code ? '失败 ' : '已处理 '}{event.count}{event.total != null ? ` / ${event.total}` : ''}{event.error_code ? ' 项' : ''}</small>}</li>)}</ol> : <p class="muted">尚无结构化阶段事件。原始上游日志不在浏览器显示。</p>}
       </section>
       {(data.result != null || run.result != null) && <details class="run-report" open><summary>执行报告</summary><ReportViewer value={data.result ?? run.result} /></details>}
       </div>
-      {run.error && <InlineNotice tone="error" message={friendly({ error: run.error })} />}
+      {run.error && <InlineNotice tone="error" message={taskErrorNames[run.error] || friendly({ error: run.error })} />}
     </>}
     {message && <InlineNotice message={message} tone={run ? 'error' : undefined} />}
 <div class="toolbar"><button type="button" class="button-secondary" data-action="refresh" disabled={busy} onClick={() => void poll(true)}>刷新详情</button>{

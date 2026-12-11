@@ -19,7 +19,7 @@ import subprocess
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from quark_vod import config, strm_manager
+from quark_vod import api_http, config, strm_manager
 from quark_vod.openlist_client import OpenListClient
 
 
@@ -113,7 +113,7 @@ def main():
                                    f"&ReplaceAllMetadata=false&ReplaceAllImages=false")
                         req = urllib.request.Request(ref_url, data=b"", method="POST")
                         req.add_header("Authorization", f'MediaBrowser Token="{config.JELLYFIN2_KEY}"')
-                        with urllib.request.urlopen(req, timeout=10) as resp:
+                        with api_http.urlopen(req, timeout=10) as resp:
                             pass
                     except Exception as e:
                         print(f"Jellyfin2 Item 刷新调用警告: {e}")

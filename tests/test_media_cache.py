@@ -46,6 +46,49 @@ class CacheTests(unittest.TestCase):
         with patch.object(media_cache.time,'monotonic',return_value=10**12):self.read('bytes=0-3','a')
         self.assertEqual(len(self.calls),3)
 
+    def test_equal_block_indexes_on_different_movies_fetch_concurrently(self):
+        import concurrent.futures
+        import threading
+
+        cache = media_cache.RangeCache(
+            block_size=64, max_bytes=512, prefetch_blocks=0, fetch_slots=5
+        )
+        self.addCleanup(cache.close)
+        slow_started = threading.Event()
+        release_slow = threading.Event()
+        fast_started = threading.Event()
+
+        def upstream(url, skip, rng, *, opener=None):
+            start, end = map(int, rng[6:].split('-'))
+            if url.endswith('/slow') and start == 0:
+                slow_started.set()
+                if not release_slow.wait(2):
+                    raise TimeoutError('slow fixture released too late')
+            if url.endswith('/fast') and start == 0:
+                fast_started.set()
+            data = self.body[start:min(end + 1, len(self.body))]
+            return cleaner.CleanStream(
+                io.BytesIO(data), 206,
+                {'Content-Range': f'bytes {start}-{start + len(data) - 1}/{len(self.body)}'},
+                0, len(data),
+            )
+
+        def read(identity, url):
+            _, _, chunks = cache.open(identity, url, 0, 'bytes=0-15')
+            return b''.join(chunks)
+
+        with patch.object(cleaner, 'open_clean_stream', side_effect=upstream):
+            with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                slow = pool.submit(read, 'movie-a', 'https://fixture/slow')
+                self.assertTrue(slow_started.wait(1))
+                fast = pool.submit(read, 'movie-b', 'https://fixture/fast')
+                try:
+                    self.assertTrue(fast_started.wait(0.5))
+                    self.assertEqual(fast.result(1), self.body[:16])
+                finally:
+                    release_slow.set()
+                self.assertEqual(slow.result(1), self.body[:16])
+
     def test_truncated_upstream_is_not_cached(self):
         bad=cleaner.CleanStream(io.BytesIO(b'broken'),206,{'Content-Range':'bytes 0-63/765'},0,64)
         with patch.object(cleaner,'open_clean_stream',return_value=bad):

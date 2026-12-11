@@ -9,13 +9,16 @@ import datetime
 import shutil
 import sqlite3
 import subprocess
+import time
 import unittest
 import urllib.request
 
 import tempfile
 from pathlib import Path
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'app'))
 
 TEMP = tempfile.TemporaryDirectory(prefix="cinema-jobs-")
 BASE_DIR = TEMP.name
@@ -24,6 +27,8 @@ os.environ.update(HOMETHEATER_BASE_DIR=BASE_DIR, VOD_BASE_DIR=BASE_DIR,
                   VOD_STATE_DB=BASE_DIR + "/data/quark_plays.db", AI_PARSE_ENABLED="0")
 NETWORK = patch("urllib.request.urlopen", side_effect=AssertionError("offline test attempted network"))
 NETWORK.start()
+API_NETWORK = patch("quark_vod.api_http.urlopen", side_effect=AssertionError("offline test attempted network"))
+API_NETWORK.start()
 
 from quark_vod import config as vod_cfg
 from quark_vod import db as vod_db
@@ -31,7 +36,23 @@ from quark_vod import coordination
 from quark_vod.integrations.hometheater import tmdb_populate
 from quark_vod.integrations.hometheater import daily_update_and_prune
 from quark_vod.integrations.hometheater import purge_orphan_metadata
+from quark_vod.integrations.hometheater import vod_automation
 class TestDailyPruneAndPopulate(unittest.TestCase):
+
+    @contextmanager
+    def airing_database(self):
+        try:
+            with tempfile.TemporaryDirectory(dir=BASE_DIR) as temp:
+                path = Path(temp) / 'airing-state.db'
+                with patch.object(vod_cfg, 'STATE_DB', str(path)):
+                    vod_db.close()
+                    vod_db.init_db()
+                    try:
+                        yield path
+                    finally:
+                        vod_db.close()
+        finally:
+            vod_db.init_db()
 
     def setUp(self):
         idle = patch.object(coordination, 'ensure_idle')
@@ -59,6 +80,196 @@ class TestDailyPruneAndPopulate(unittest.TestCase):
             with patch.object(daily_update_and_prune,'run_pruning') as work:
                 daily_update_and_prune.main()
             work.assert_not_called()
+
+    def test_airing_chase_rotates_failed_rows_and_keeps_them_retryable(self):
+        with tempfile.TemporaryDirectory(dir=BASE_DIR) as temp:
+            database = Path(temp) / 'airing-state.db'
+            with patch.object(vod_cfg, 'STATE_DB', str(database)):
+                vod_db.close()
+                vod_db.init_db()
+                for offset in range(21):
+                    identifier = 930001 + offset
+                    vod_db.upsert_airing_calendar(
+                        identifier, '剧集', f'合成追更{offset + 1}', 1, '2024-01-01',
+                        metadata={'item': {'id': identifier}},
+                    )
+
+                visited = []
+
+                def unavailable(url, *_args):
+                    identifier = int(url.split('/tv/')[1].split('?')[0])
+                    visited.append(identifier)
+                    raise TimeoutError('synthetic upstream timeout')
+
+                try:
+                    with patch.object(tmdb_populate, 'read_tmdb_key', return_value='fixture'), \
+                         patch.object(tmdb_populate, 'tmdb_object', side_effect=unavailable), \
+                         patch.object(vod_automation, 'notify'):
+                        first = vod_automation.airing_chase(limit=20)
+                        first_batch = list(visited)
+                        first_attempt = json.loads(vod_db._conn().execute(
+                            'SELECT metadata_json FROM airing_calendar WHERE tmdb_id=? AND season=1',
+                            (930001,),
+                        ).fetchone()[0])['last_attempt_at']
+                        vod_db.upsert_airing_calendar(
+                            930001, '剧集', '合成追更1', 1, '2024-01-01',
+                            metadata={'item': {'id': 930001, 'updated': True}},
+                        )
+                        refreshed = json.loads(vod_db._conn().execute(
+                            'SELECT metadata_json FROM airing_calendar WHERE tmdb_id=? AND season=1',
+                            (930001,),
+                        ).fetchone()[0])
+                        self.assertEqual(refreshed['last_attempt_at'], first_attempt)
+                        visited.clear()
+                        second = vod_automation.airing_chase(limit=20)
+                        second_batch = list(visited)
+
+                    self.assertEqual(first['errors'], 20)
+                    self.assertEqual(first['error_counts'], {'upstream_unavailable': 20})
+                    self.assertEqual(set(first_batch), set(range(930001, 930021)))
+                    self.assertEqual(second['errors'], 20)
+                    self.assertEqual(second_batch[0], 930021)
+                    self.assertIn(930021, second_batch)
+                    self.assertEqual(
+                        vod_db._conn().execute(
+                            'SELECT next_air_date FROM airing_calendar WHERE tmdb_id=? AND season=1',
+                            (930001,),
+                        ).fetchone()[0],
+                        '2024-01-01',
+                    )
+                finally:
+                    vod_db.close()
+                    vod_db.init_db()
+
+    def test_airing_chase_keeps_corrupt_metadata_behind_healthy_rows(self):
+        corrupt_values = ('{', '[]', 'null', '1', '"text"', 'true')
+        with self.airing_database():
+            for offset in range(21):
+                identifier = 931001 + offset
+                vod_db.upsert_airing_calendar(
+                    identifier, '剧集', f'异常追更{offset}', 1, '2024-01-01',
+                    metadata={'item': {'id': identifier}},
+                )
+                with vod_db._conn() as con:
+                    con.execute('UPDATE airing_calendar SET metadata_json=? WHERE tmdb_id=?',
+                                (corrupt_values[offset % len(corrupt_values)], identifier))
+            vod_db.upsert_airing_calendar(
+                932001, '剧集', '健康追更', 1, '2024-01-01',
+                metadata={'item': {'id': 932001}},
+            )
+            before = list(vod_db._conn().execute(
+                'SELECT tmdb_id,metadata_json FROM airing_calendar WHERE tmdb_id<>932001 ORDER BY tmdb_id'
+            ))
+
+            with patch.object(tmdb_populate, 'read_tmdb_key', return_value='fixture'), \
+                 patch.object(tmdb_populate, 'tmdb_object', return_value={'status': 'Ended'}) as upstream, \
+                 patch.object(vod_automation, 'notify'):
+                stats = vod_automation.airing_chase(limit=20)
+
+            self.assertEqual(stats['checked'], 20)
+            self.assertEqual(stats['errors'], 19)
+            self.assertEqual(stats['error_counts'], {'metadata_invalid': 19})
+            self.assertTrue(stats['partial'])
+            upstream.assert_called_once()
+            self.assertIn('/tv/932001?', upstream.call_args.args[0])
+            self.assertEqual(vod_db._conn().execute(
+                'SELECT next_air_date FROM airing_calendar WHERE tmdb_id=932001'
+            ).fetchone()[0], '9999-12-31')
+            after = list(vod_db._conn().execute(
+                'SELECT tmdb_id,metadata_json FROM airing_calendar WHERE tmdb_id<>932001 ORDER BY tmdb_id'
+            ))
+            self.assertEqual([tuple(row) for row in after], [tuple(row) for row in before])
+
+    def test_airing_chase_isolates_metadata_changed_after_selection(self):
+        with self.airing_database():
+            for identifier in (933001, 933002):
+                vod_db.upsert_airing_calendar(
+                    identifier, '剧集', f'合成追更{identifier}', 1, '2024-01-01',
+                    metadata={'item': {'id': identifier}},
+                )
+            original = vod_db.list_airing_calendar
+
+            def change_after_selection(*args, **kwargs):
+                rows = original(*args, **kwargs)
+                with vod_db._conn() as con:
+                    con.execute("UPDATE airing_calendar SET metadata_json='[]' WHERE tmdb_id=933001")
+                return rows
+
+            with patch.object(vod_db, 'list_airing_calendar', side_effect=change_after_selection), \
+                 patch.object(tmdb_populate, 'read_tmdb_key', return_value='fixture'), \
+                 patch.object(tmdb_populate, 'tmdb_object', return_value={'status': 'Ended'}) as upstream, \
+                 patch.object(vod_automation, 'notify'):
+                stats = vod_automation.airing_chase(limit=20)
+
+            self.assertEqual(stats['checked'], 2)
+            self.assertEqual(stats['error_counts'], {'metadata_invalid': 1})
+            upstream.assert_called_once()
+            self.assertIn('/tv/933002?', upstream.call_args.args[0])
+            self.assertEqual(vod_db._conn().execute(
+                'SELECT metadata_json FROM airing_calendar WHERE tmdb_id=933001'
+            ).fetchone()[0], '[]')
+
+    def test_airing_chase_rotates_successful_rows_still_due_today(self):
+        with self.airing_database():
+            today = datetime.date.today().isoformat()
+            for identifier in range(934001, 934022):
+                vod_db.upsert_airing_calendar(
+                    identifier, '剧集', f'合成追更{identifier}', 1, today,
+                    metadata={'item': {'id': identifier}},
+                )
+            visited = []
+
+            def detail(url, *_args):
+                visited.append(int(url.split('/tv/')[1].split('?')[0]))
+                return {'status': 'Returning Series', 'seasons': [{'season_number': 1}],
+                        'next_episode_to_air': {'air_date': today}}
+
+            with patch.object(tmdb_populate, 'read_tmdb_key', return_value='fixture'), \
+                 patch.object(tmdb_populate, 'tmdb_object', side_effect=detail), \
+                 patch.object(vod_automation, 'stage'), \
+                 patch.object(vod_automation, 'publish_staged', return_value={'published': 0, 'partial': False}), \
+                 patch.object(vod_automation, 'notify'):
+                first = vod_automation.airing_chase(limit=20)
+                self.assertEqual(set(visited), set(range(934001, 934021)))
+                visited.clear()
+                second = vod_automation.airing_chase(limit=20)
+
+            self.assertFalse(first['partial'])
+            self.assertFalse(second['partial'])
+            self.assertEqual(visited[0], 934021)
+            for row in vod_db.list_airing_calendar(limit=100):
+                self.assertEqual(row['next_air_date'], today)
+                self.assertIn('last_attempt_at', row['metadata'])
+
+    def test_airing_attempt_preserves_concurrently_updated_metadata(self):
+        with self.airing_database() as database:
+            vod_db.upsert_airing_calendar(
+                935001, '剧集', '合成追更', 1, '2024-01-01',
+                metadata={'item': {'id': 935001, 'revision': 'old'}},
+            )
+            real_time = time.time
+            changed = False
+
+            def concurrent_metadata_update():
+                nonlocal changed
+                if not changed:
+                    changed = True
+                    with sqlite3.connect(database) as connection:
+                        connection.execute(
+                            'UPDATE airing_calendar SET metadata_json=? WHERE tmdb_id=935001',
+                            (json.dumps({'item': {'id': 935001, 'revision': 'new'},
+                                         'new_field': True}),),
+                        )
+                return real_time()
+
+            with patch.object(vod_db.time, 'time', side_effect=concurrent_metadata_update):
+                attempt = vod_db.record_airing_attempt(935001, 1)
+
+            metadata = vod_db.list_airing_calendar(limit=1)[0]['metadata']
+            self.assertTrue(changed)
+            self.assertEqual(metadata['item']['revision'], 'new')
+            self.assertTrue(metadata['new_field'])
+            self.assertAlmostEqual(metadata['last_attempt_at'], attempt, places=5)
 
 
 
@@ -734,6 +945,7 @@ class TestJobEntrypoints(unittest.TestCase):
             self.assertFalse(daily_update_and_prune._wait_library_refresh(vod_cfg, max_wait=3, previous=old))
 
 def tearDownModule():
+    API_NETWORK.stop()
     NETWORK.stop()
     if hasattr(vod_db._local, "conn"):
         vod_db._local.conn.close()

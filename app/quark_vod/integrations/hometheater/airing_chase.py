@@ -8,6 +8,7 @@ import json
 
 from quark_vod.integrations.hometheater.vod_automation import airing_chase
 from quark_vod import db
+from quark_vod import automation_events
 
 
 def main():
@@ -19,6 +20,11 @@ def main():
         finally:
             db.close()
     except Exception as exc:
+        automation_events.emit({
+            'stage': 'failed', 'status': 'failed',
+            'error_code': 'airing_execution_failed',
+            'message': '追更任务未完成，请核对任务配置与日历状态后重新运行。',
+        })
         print(json.dumps({
             'task': 'airing_chase',
             'started_at': started_at,
@@ -26,7 +32,26 @@ def main():
             'status': 'failed',
             'error_type': type(exc).__name__,
         }, ensure_ascii=False), flush=True)
-        raise
+        return 1
+
+    for code, count in sorted((result.get('error_counts') or {}).items()):
+        automation_events.emit({
+            'stage': 'airing_item_failure',
+            'status': 'partial',
+            'error_code': code,
+            'count': count,
+            'message': '部分追更条目未完成；保留待处理状态并安排公平重试。',
+        })
+
+    automation_events.emit({
+        'stage': 'result',
+        'result': {
+            'status': 'partial' if failed else 'complete',
+            'count': result.get('checked', 0),
+            'changed': result.get('added', 0),
+            'failed': result.get('errors', 0),
+        },
+    })
 
     print(json.dumps({
         **result,

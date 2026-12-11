@@ -13,7 +13,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import config
+from . import api_http, config
 
 CACHE_TTL_SECONDS = 7 * 86400
 MAX_MEM_CACHE = 512
@@ -220,7 +220,7 @@ def _chat_completion(messages: list[dict], *, max_tokens: int, timeout: float):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError('AI request budget exhausted')
-        with urllib.request.urlopen(req, timeout=remaining) as resp:
+        with api_http.urlopen(req, timeout=remaining) as resp:
             return json.loads(resp.read(1024 * 1024).decode("utf-8"))
 
     try:

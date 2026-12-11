@@ -553,7 +553,7 @@ def run_next(stop_event=None, run_id=None):
                             pending = b''
                             oversized = True
                     if part.endswith(b'\n'):
-                        if not oversized and row['task'] == OPERATION_TASK and pending.startswith(events.PREFIX):
+                        if not oversized and pending.startswith(events.PREFIX):
                             try:
                                 event = settings.parse_request(pending[len(events.PREFIX):])
                                 _accept_event(row['id'],event)

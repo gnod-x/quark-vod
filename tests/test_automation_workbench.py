@@ -125,6 +125,42 @@ class WorkbenchQueueTests(unittest.TestCase):
         for f in self.root.glob('*events*'):
             self.assertNotIn('secret.invalid',f.read_text());self.assertNotIn('private',f.read_text())
 
+    def test_automation_task_events_record_safe_failure_codes(self):
+        job = r.enqueue('digest', 0, dry_run=False, manual_run=True)
+        real_popen = subprocess.Popen
+        event = {
+            'stage': 'airing_item_failure',
+            'status': 'partial',
+            'error_code': 'upstream_unavailable',
+            'count': 3,
+            'message': 'See https://private.example.test/resource?token=synthetic and /private/file',
+        }
+        encoded = json.dumps(event, separators=(',', ':'))
+        summary = {'stage': 'result', 'result': {'status': 'partial', 'count': 4,
+                                               'changed': 1, 'failed': 3}}
+        summary_bytes = json.dumps(summary).encode()
+        code = (f"import os;os.write(1,b'QV_EVENT_1 '+{encoded.encode()!r}+b'\\n');"
+                f"os.write(1,b'QV_EVENT_1 '+{summary_bytes!r}+b'\\n')")
+
+        def child(argv, **kwargs):
+            self.assertEqual(argv[2], 'quark_vod.automation_child')
+            return real_popen([sys.executable, '-c', code], **kwargs)
+
+        with patch.object(r.subprocess, 'Popen', side_effect=child):
+            row = r.run_next(run_id=job['run_id'])
+
+        self.assertEqual(row['status'], 'complete')
+        result = r.run_events(job['run_id'])
+        failure = next(event for event in result['events']
+                       if event.get('error_code') == 'upstream_unavailable')
+        self.assertEqual(failure['count'], 3)
+        self.assertEqual(r.run_detail(job['run_id'])['result'], summary['result'])
+        raw = json.dumps(result)
+        self.assertNotIn('private.example.test', raw)
+        self.assertNotIn('/private/file', raw)
+        self.assertNotIn('synthetic', raw)
+        self.assertNotIn('https://', raw)
+
     def test_running_legacy_cancellation_unsafe(self):
         job=r.enqueue('digest',0,False,manual_run=True)
         with s.locked() as directory:

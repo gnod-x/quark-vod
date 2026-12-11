@@ -138,9 +138,9 @@ class LegacyWorkbenchTests(unittest.TestCase):
         def action():
             request=urllib.request.Request(config.JELLYFIN2_API+'/Items/fixture-person',
                      data=b'{"Overview":"fixture"}',method='POST')
-            try:urllib.request.urlopen(request,timeout=1)
+            try:l.api_http.urlopen(request,timeout=1)
             except Exception:pass
-        with patch.object(l,'_night_lock',return_value=nullcontext()),patch.object(night,'init_state_db'),patch.object(night,'is_timeout',return_value=False),patch.object(night,'run_library_integrity_check',side_effect=action),patch.object(urllib.request,'urlopen',side_effect=OSError('fixture lost response')) as network:
+        with patch.object(l,'_night_lock',return_value=nullcontext()),patch.object(night,'init_state_db'),patch.object(night,'is_timeout',return_value=False),patch.object(night,'run_library_integrity_check',side_effect=action),patch.object(l.api_http,'urlopen',side_effect=OSError('fixture lost response')) as network:
             first=l._execute_night('night_artwork',{},lambda _:None,lambda:False)
             second=l._execute_night('night_artwork',{},lambda _:None,lambda:False)
         self.assertEqual(first['status'],'unknown');self.assertEqual(second['status'],'unknown')

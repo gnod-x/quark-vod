@@ -1,5 +1,6 @@
 """One immutable AI routing snapshot per task process; no implicit providers."""
 import copy
+from quark_vod import api_http
 from quark_vod.automation_settings import get_ai_config, ai_models
 SNAPSHOT = copy.deepcopy(get_ai_config())
 def models():
@@ -28,7 +29,7 @@ def request_chat(messages, *, task, timeout=30, max_tokens=2048):
         request = urllib.request.Request(SNAPSHOT["base_url"].rstrip("/") + "/chat/completions",
             data=json.dumps(payload).encode(), headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with api_http.urlopen(request, timeout=timeout) as response:
                 raw = response.read(2 * 1024**2 + 1)
                 if len(raw) > 2 * 1024**2:
                     raise ValueError("oversized AI response")

@@ -3,6 +3,7 @@
 """Optional Jellyfin people and artwork maintenance. Uses a read-only protection database and Jellyfin APIs; unknown protection state stops destructive work."""
 
 from quark_vod.integrations.hometheater import paths
+from quark_vod import api_http
 from quark_vod import config as host_config
 
 import os
@@ -49,7 +50,7 @@ def _api(method, path, payload=None, timeout=30):
     if data:
         req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with api_http.urlopen(req, timeout=timeout) as resp:
             body = resp.read().decode("utf-8", "replace")
             try:
                 return resp.status, json.loads(body)

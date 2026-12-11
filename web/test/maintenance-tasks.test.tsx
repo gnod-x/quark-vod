@@ -5,6 +5,7 @@ import OperationEditor from '../src/pages/enhance/OperationEditor';
 import MemoryDisclosure from '../src/pages/enhance/MemoryDisclosure';
 import AutomationPage from '../src/pages/tasks/AutomationPage';
 import TransfersPage from '../src/pages/tasks/TransfersPage';
+import RunDetailCard from '../src/pages/tasks/RunDetailCard';
 import { emptyScope, normalizeEpisodes, registeredScope, type Operation, type ScopeState } from '../src/pages/enhance/types';
 
 const mocks = vi.hoisted(() => ({ request: vi.fn(), confirm: vi.fn(), navigate: vi.fn(), notify: vi.fn(), scroll: vi.fn() }));
@@ -170,6 +171,29 @@ describe('authoritative memory refresh', () => {
 });
 
 describe('task polling and schedule safety', () => {
+  it('renders safe Chinese task errors, failure counts and partial results without raw diagnostics', async () => {
+    const diagnostic = 'https://upstream.invalid/private?token=synthetic-only Bearer synthetic-only';
+    mocks.request.mockImplementation(async (path: string) => path.includes('/events?') ? {
+      events: [
+        { cursor: 0, stage: 'airing_item_failure', error_code: 'upstream_unavailable', message: diagnostic, count: 2, total: 5 },
+        { cursor: 1, stage: 'result', message: '本轮处理结束', count: 3, total: 5 },
+      ], next_cursor: 2,
+    } : {
+      run: { id: 'synthetic-partial', status: 'partial', task: 'airing_chase', operation_title: '剧集追更', error: 'airing_execution_failed' },
+      result: { completed: 3, failed: 2, error: diagnostic }, cancellable: false,
+    });
+    const view = render(<RunDetailCard runId="synthetic-partial" />);
+    await screen.findByText('上游服务暂时不可用');
+    expect(screen.getByText('追更条目未完成')).toBeTruthy();
+    expect(screen.getByText('失败 2 / 5 项')).toBeTruthy();
+    expect(screen.getByText('已处理 3 / 5')).toBeTruthy();
+    expect(screen.getByText('追更任务未完成，请核对任务配置与日历状态')).toBeTruthy();
+    expect(view.container.querySelector('.run-report')?.textContent).toContain('已完成3');
+    expect(view.container.querySelector('.run-report')?.textContent).toContain('失败2');
+    expect(view.container.textContent).not.toMatch(/upstream\.invalid|synthetic-only|Bearer/);
+    expect(screen.queryByText('请求安全取消')).toBeNull();
+    expect(mocks.request.mock.calls).toHaveLength(2);
+  });
   function taskFixture(status = 'complete') {
 mocks.request.mockImplementation(async (path: string) => path === '/api/admin/automation' ? settings() : path.endsWith('/jobs') ? { jobs: [{ id: 'digest', label: '每日简报' }, { id: 'auto_sync', label: '旧同步' }] } : path.endsWith('/runs') ? { runs: [{
       id: 'r1', status, operation_title: '作品巡检', scope_summary: '合成电影（2026）' }] } : { run_id: 'r2' });

@@ -99,6 +99,16 @@ export const stageNames: Record<string, string> = {
   failed: '执行失败',
   result: '汇总结果',
   prepare: '准备执行',
+  airing_item_failure: '追更条目未完成',
+};
+
+export const taskErrorNames: Record<string, string> = {
+  upstream_unavailable: '上游服务暂时不可用',
+  resource_busy: '点播或维护资源正忙',
+  metadata_invalid: '剧集元数据无效',
+  source_incomplete: '片源检查或保存未完成',
+  operation_failed: '条目处理未完成',
+  airing_execution_failed: '追更任务未完成，请核对任务配置与日历状态',
 };
 
 export const stateNames: Record<string, string> = {

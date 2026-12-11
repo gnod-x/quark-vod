@@ -22,8 +22,16 @@ from quark_vod.quark_accounts import AccountPool
 
 class Response:
     status=206
-    headers={'Content-Type':'video/x-matroska'}
-    def __init__(self,data):self.data=data
+    headers={'Content-Type':'application/octet-stream'}
+    def __init__(self,data,*,size=1024**3,content_type='application/octet-stream',status=206,content_encoding='identity'):
+        self.data=data
+        self.status=status
+        self.headers={
+            'Content-Type':content_type,
+            'Content-Range':f'bytes 0-63/{size}',
+            'Content-Length':'64',
+            'Content-Encoding':content_encoding,
+        }
     def read(self,n=-1):return self.data[:n] if n>=0 else self.data
     def __enter__(self):return self
     def __exit__(self,*_):pass
@@ -126,11 +134,23 @@ class EvolutionTests(unittest.TestCase):
         tr=QuarkTransfer(storage=Mock())
         tr.storage.direct_url.return_value='http://fixture.invalid/d/file'
         file={'fid':'f','name':'masked.dat','size':1024**3}
-        with patch('quark_vod.download_http.urlopen',return_value=Response(b'%PDF-1.7'+b'0'*64)):
+        with patch('quark_vod.download_http.urlopen',return_value=Response(b'%PDF-1.7'+b'0'*56)):
             with self.assertRaises(ConfirmedNonVideo):tr.sniff_and_fix_file(file,config.QUARK_VOD_ROOT+'/vod_test')
+        for response in (
+            Response(b'<!doctype html>'+b' '*49,content_type='text/html'),
+            Response(b'{"error":"temporary"}'+b' '*43,content_type='application/json'),
+            Response(b'%PDF-1.7'+b'0'*56,status=200),
+            Response(b'%PDF-1.7'+b'0'*56,size=file['size']+1),
+            Response(b'%PDF-1.7'+b'0'*57),
+            Response(b'OggS'+b'0'*60,content_type='video/ogg'),
+            Response(b'ID3'+b'0'*61),
+            Response(b'%PDF-1.7'+b'0'*56,content_encoding='gzip'),
+        ):
+            with patch('quark_vod.download_http.urlopen',return_value=response):
+                self.assertIsNone(tr.sniff_and_fix_file(file,config.QUARK_VOD_ROOT+'/vod_test'))
         with patch('quark_vod.download_http.urlopen',side_effect=OSError()):
             self.assertIsNone(tr.sniff_and_fix_file(file,config.QUARK_VOD_ROOT+'/vod_test'))
-        with patch('quark_vod.download_http.urlopen',return_value=Response(b'\x89PNG\r\n\x1a\n\x1aE\xdf\xa3'+b'0'*64)),patch.object(tr,'rename_quark_file',return_value=True):
+        with patch('quark_vod.download_http.urlopen',return_value=Response(b'\x89PNG\r\n\x1a\n\x1aE\xdf\xa3'+b'0'*52)),patch.object(tr,'rename_quark_file',return_value=True):
             self.assertTrue(tr.sniff_and_fix_file(file,config.QUARK_VOD_ROOT+'/vod_test')['name'].endswith('.mkv'))
 
     def test_confirmed_nonvideo_only_clears_after_exact_slot_deletion(self):
@@ -152,6 +172,35 @@ class EvolutionTests(unittest.TestCase):
         self.assertIsNone(row['save_started_at'])
         self.assertTrue(db.is_dead_source('https://pan.quark.cn/s/fixture'))
         tr.delete_remote.assert_called_once_with(slot)
+
+    def test_http_200_error_page_never_deletes_or_clears_save_intent(self):
+        work = Work('电影', 'Synthetic (2026)')
+        slot = config.QUARK_VOD_ROOT + '/vod_http_error'
+        item = {'fid': 'synthetic-error-file', 'name': 'Synthetic.dat',
+                'size': 1024**3, 'is_dir': False}
+        transfer_id = db.upsert_transfer(
+            *work.args, status='saving', share_url='https://pan.quark.cn/s/http-error-fixture',
+            save_started_at=db.now(), save_target=slot + '/' + item['name'],
+            save_file_fid=item['fid'], file_size=item['size'],
+        )
+        storage = Mock()
+        storage.direct_url.return_value = 'https://media.fixture.invalid/d/Synthetic.dat'
+        tr = QuarkTransfer(storage=storage)
+        tr._get_quark_fid = Mock(return_value='synthetic-slot')
+        tr._quark_list_fid = Mock(return_value=[item])
+        error_page = Response(
+            b'<!doctype html><html><body>Temporarily unavailable</body></html>',
+            size=item['size'], content_type='text/html', status=200,
+        )
+        with patch('quark_vod.download_http.urlopen', return_value=error_page):
+            with self.assertRaises(TransferNotReady):
+                tr._resume_save(work, dict(db.get_transfer_by_id(transfer_id)))
+
+        row = db.get_transfer_by_id(transfer_id)
+        self.assertEqual(row['status'], 'saving')
+        self.assertIsNotNone(row['save_started_at'])
+        self.assertFalse(db.is_dead_source('https://pan.quark.cn/s/http-error-fixture'))
+        storage.remove.assert_not_called()
 
     def test_selfheal_reuses_fid_from_parent_listing(self):
         root=config.QUARK_VOD_ROOT

@@ -44,7 +44,7 @@ class RangeCache:
         self.prefetch_blocks=max(0,int(prefetch_blocks))
         self.prefetch_workers=max(1,int(prefetch_workers))
         self._entries=OrderedDict();self._bytes=0;self._lock=threading.Lock()
-        self._stripes=[threading.Lock() for _ in range(64)]
+        self._key_locks={}
         self._fetch_slots=threading.BoundedSemaphore(max(1,int(fetch_slots)))
         self._prefetching=set()
         self._prefetch_pool=None
@@ -66,11 +66,36 @@ class RangeCache:
             self._entries.move_to_end(key)
             return entry[1:]
 
+    def _block_lock(self, key):
+        cache = self
+
+        class KeyLock:
+            def __enter__(self):
+                with cache._lock:
+                    entry = cache._key_locks.get(key)
+                    if entry is None:
+                        entry = [threading.Lock(), 0]
+                        cache._key_locks[key] = entry
+                    entry[1] += 1
+                    self.entry = entry
+                entry[0].acquire()
+                return self
+
+            def __exit__(self, *_):
+                entry = self.entry
+                entry[0].release()
+                with cache._lock:
+                    entry[1] -= 1
+                    if entry[1] == 0 and cache._key_locks.get(key) is entry:
+                        cache._key_locks.pop(key, None)
+
+        return KeyLock()
+
     def block(self,identity,url,skip,index):
         key=(identity,skip,index)
         cached=self._lookup(key)
         if cached is not None:return cached
-        with self._stripes[index%len(self._stripes)]:
+        with self._block_lock(key):
             cached=self._lookup(key)
             if cached is not None:return cached
             start=index*self.block_size

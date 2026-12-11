@@ -81,7 +81,7 @@ class HostMigrationTests(unittest.TestCase):
             from pathlib import Path
             from unittest.mock import patch
             from quark_vod.integrations import hometheater
-            with patch("urllib.request.urlopen", side_effect=AssertionError("network forbidden")):
+            with patch("urllib.request.urlopen", side_effect=AssertionError("network forbidden")), patch("quark_vod.api_http.urlopen", side_effect=AssertionError("credential network forbidden")):
                 for module in pkgutil.iter_modules(hometheater.__path__):
                     importlib.import_module(hometheater.__name__ + "." + module.name)
             assert list(Path(os.environ["VOD_BASE_DIR"]).rglob("*")) == []
@@ -91,7 +91,7 @@ class HostMigrationTests(unittest.TestCase):
         self.script("""
             from unittest.mock import patch
             from quark_vod.integrations.hometheater import ai, ai_night_worker as night, subtitle_ad_cleaner as sub, ai_extractor as names
-            with patch("urllib.request.urlopen", side_effect=AssertionError("network forbidden")) as net:
+            with patch("urllib.request.urlopen", side_effect=AssertionError("network forbidden")) as public_net, patch("quark_vod.api_http.urlopen", side_effect=AssertionError("credential network forbidden")) as net:
                 assert ai.models() == []
                 assert ai.request_chat([], task="plot") is None
                 assert night.call_llm("fixture") == (None, None)
@@ -99,6 +99,7 @@ class HostMigrationTests(unittest.TestCase):
                 assert sub.request_ai_ad_judgment([{"id": 1, "text": "synthetic"}]) == {}
                 assert names.request_ai_completions([]) == ""
                 net.assert_not_called()
+                public_net.assert_not_called()
         """)
 
     def test_portal_uses_configured_non_default_api_port_and_exact_file(self):
@@ -162,7 +163,7 @@ class HostMigrationTests(unittest.TestCase):
                 if body["model"] == "first":
                     raise urllib.error.URLError("synthetic")
                 return io.BytesIO(json.dumps({"choices":[{"message":{"content":"answer"}}]}).encode())
-            with patch.object(ai, "SNAPSHOT", snapshot), patch("urllib.request.urlopen", side_effect=request):
+            with patch.object(ai, "SNAPSHOT", snapshot), patch("quark_vod.api_http.urlopen", side_effect=request):
                 assert ai.request_chat([], task="filename") == "answer"
             assert [x["model"] for x in seen] == ["first", "second"]
             assert all(x["reasoning_effort"] == "medium" for x in seen)

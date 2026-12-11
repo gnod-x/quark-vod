@@ -28,6 +28,7 @@ export interface RunEvent {
   time?: string;
   message?: string;
   error?: string;
+  error_code?: string;
   count?: number;
   total?: number;
 }

@@ -11,6 +11,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+ROOT = Path(__file__).resolve().parents[1]
 BOOT = tempfile.TemporaryDirectory(prefix='source-api-')
 os.environ.update(VOD_BASE_DIR=BOOT.name, VOD_DATA_DIR=BOOT.name+'/data', AI_PARSE_ENABLED='0',
                   QUARK_COOKIE='synthetic-account', VOD_JELLYFIN_ENABLED='0')
@@ -169,6 +170,7 @@ print(json.dumps([row['name'] for row in matches]))
                            VOD_DATA_DIR=self.temp.name, VOD_ENV_FILE='',
                            VOD_CINEMA2_DIR=str(cinema),
                            AI_PARSE_ENABLED='0', QUARK_COOKIE='synthetic-account')
+        environment['PYTHONPATH'] = str(ROOT / 'app') + os.pathsep + environment.get('PYTHONPATH', '')
         for _ in range(2):
             result = subprocess.run([sys.executable, '-B', '-c', program],
                 input=json.dumps(payload), text=True, capture_output=True,

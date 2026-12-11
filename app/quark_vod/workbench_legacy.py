@@ -16,7 +16,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from . import config, automation_settings as settings
+from . import api_http, config, automation_settings as settings
 from .coordination import maintenance_window, Busy
 from .workbench_library import WorkbenchError
 
@@ -405,7 +405,7 @@ def _execute_night(op,params,emit,cancelled):
         value=original_image(*args,**kw)
         if value:count['changed']+=1;count['completed']+=1
         return value
-    original_open=urllib.request.urlopen
+    original_open=api_http.urlopen
     def protected_open(request,*args,**kw):
         url=getattr(request,'full_url',str(request))
         writing=getattr(request,'get_method',lambda:'GET')()=='POST' and url.startswith(config.JELLYFIN2_API.rstrip('/')+'/')
@@ -432,7 +432,7 @@ def _execute_night(op,params,emit,cancelled):
         stack.enter_context(_patched(night,'mark_processed',marked))
         stack.enter_context(_patched(night,'_atomic_text_replace',wrote(night._atomic_text_replace)))
         stack.enter_context(_patched(tmdb_populate,'download_image',image))
-        stack.enter_context(_patched(urllib.request,'urlopen',protected_open))
+        stack.enter_context(_patched(api_http,'urlopen',protected_open))
         night.init_state_db()
         emit({'stage':op,'message':'manual_stage_started'})
         if STAGES[op][3]:night.probe_free_models()

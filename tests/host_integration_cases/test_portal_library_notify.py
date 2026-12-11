@@ -68,10 +68,10 @@ class JellyfinJsonRequestTests(unittest.TestCase):
         response.__exit__=Mock(return_value=False)
         node=next(x for x in TREE.body if isinstance(x,ast.FunctionDef) and x.name=='_jf_request')
         ns={'config':SimpleNamespace(JELLYFIN2_API='http://jellyfin.invalid',get_jellyfin2_key=lambda:'test-only'),
-            'json':json,'urllib':urllib}
+            'json':json,'urllib':urllib,'api_http':__import__('quark_vod.api_http',fromlist=['urlopen'])}
         exec(compile(ast.Module(body=[node],type_ignores=[]),str(SOURCE),'exec'),ns)
         payload={'Updates':[{'Path':'/library/one','UpdateType':'Created'}]}
-        with patch.object(urllib.request,'urlopen',return_value=response) as opened:
+        with patch('quark_vod.api_http.urlopen',return_value=response) as opened:
             self.assertEqual(ns['_jf_request']('/Library/Media/Updated','POST',payload),{})
         request=opened.call_args.args[0]
         self.assertEqual(json.loads(request.data),payload)

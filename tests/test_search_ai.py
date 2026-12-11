@@ -315,7 +315,7 @@ class SearchAndAiTests(unittest.TestCase):
              patch.object(config, "AI_PARSE_BASE_URL", "http://127.0.0.1:8317/v1"), \
              patch.object(config, "AI_PARSE_MODEL", "fake-model"), \
              patch.object(config, "AI_PARSE_REASONING_EFFORT", ""), \
-             patch("urllib.request.urlopen", side_effect=fake_urlopen):
+             patch("quark_vod.api_http.urlopen", side_effect=fake_urlopen):
             res1 = search_ai.rewrite_query("花少5")
             res2 = search_ai.rewrite_query("花少五")
 

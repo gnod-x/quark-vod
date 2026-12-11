@@ -39,12 +39,20 @@ class AuditPortabilityAndRepairTests(unittest.TestCase):
         sequence.attach_mock(storage.direct_url, "direct")
         storage.direct_url.return_value = "https://openlist.example/base/d/file"
         response = MagicMock()
-        response.__enter__.return_value.read.return_value = b"\x1aE\xdf\xa3" + b"0" * 12
+        size = 60 * 1024 * 1024
+        response.__enter__.return_value.status = 206
+        response.__enter__.return_value.headers = {
+            "Content-Type": "application/octet-stream",
+            "Content-Range": f"bytes 0-63/{size}",
+            "Content-Length": "64",
+            "Content-Encoding": "identity",
+        }
+        response.__enter__.return_value.read.return_value = b"\x1aE\xdf\xa3" + b"0" * 60
         transfer = QuarkTransfer(storage)
         transfer.rename_quark_file = Mock(return_value=True)
         with patch("quark_vod.download_http.urlopen", return_value=response):
             fixed = transfer.sniff_and_fix_file(
-                {"fid": "file-id", "name": "Fixture.mp3", "size": 60 * 1024 * 1024},
+                {"fid": "file-id", "name": "Fixture.mp3", "size": size},
                 config.QUARK_VOD_ROOT + "/vod_fixture",
             )
         self.assertTrue(fixed["name"].endswith(".mkv"))
@@ -105,7 +113,7 @@ class AuditPortabilityAndRepairTests(unittest.TestCase):
                  patch.object(config, "AI_PARSE_MODEL", "test-model"), \
                  patch.object(config, "AI_PARSE_REASONING_EFFORT", ""), \
                  patch.object(config, "load_cliproxy_token", return_value=""), \
-                 patch("urllib.request.urlopen", side_effect=capture):
+                 patch("quark_vod.api_http.urlopen", side_effect=capture):
                 call()
         self.assertTrue(all("reasoning_effort" not in payload for payload in captured))
 

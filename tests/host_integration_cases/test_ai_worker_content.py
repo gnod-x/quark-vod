@@ -40,6 +40,7 @@ class ContentTests(unittest.TestCase):
         self.stack.enter_context(patch.object(worker,'is_timeout',return_value=False))
         self.stack.enter_context(patch.object(worker.time,'sleep'))
         self.stack.enter_context(patch('urllib.request.urlopen',side_effect=AssertionError('network forbidden')))
+        self.stack.enter_context(patch('quark_vod.api_http.urlopen',side_effect=AssertionError('network forbidden')))
         self.llm = self.stack.enter_context(patch.object(worker,'call_llm',side_effect=AssertionError('model forbidden')))
         worker.init_state_db()
 
@@ -118,7 +119,7 @@ class ContentTests(unittest.TestCase):
             data=json.loads(req.data);writes.append(data)
             if data['Id']=='b':raise OSError('synthetic API failure')
             response=io.BytesIO();response.status=204;return response
-        with patch('urllib.request.urlopen',side_effect=api):worker.run_enrich_peoples_knowledge()
+        with patch('quark_vod.api_http.urlopen',side_effect=api):worker.run_enrich_peoples_knowledge()
         self.assertTrue(worker.is_already_processed('enrich_people','people_a_a'))
         self.assertFalse(worker.is_already_processed('enrich_people','people_b_b'))
         self.assertEqual({d['Id'] for d in writes},{'a','b'})
@@ -130,7 +131,7 @@ class ContentTests(unittest.TestCase):
                 pid = req.full_url.rsplit('/',1)[-1]
                 return io.BytesIO(json.dumps({'Id':pid,'Name':pid,'ProviderIds':{'Tmdb':'123'}}).encode())
             writes.append(json.loads(req.data));response=io.BytesIO();response.status=204;return response
-        with patch('urllib.request.urlopen',side_effect=ok):worker.run_enrich_peoples_knowledge()
+        with patch('quark_vod.api_http.urlopen',side_effect=ok):worker.run_enrich_peoples_knowledge()
         self.assertEqual([d['Id'] for d in writes],['b'])
         self.assertTrue(worker.is_already_processed('enrich_people','people_b_b'))
 

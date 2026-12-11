@@ -68,10 +68,12 @@ def poll(session_id):
         session = _sessions.get(session_id)
         if not session:
             raise runtime_settings.RuntimeSettingsError("oauth_session_expired", 404)
+        if session.get("state") == "checking":
+            raise runtime_settings.RuntimeSettingsError("oauth_poll_in_progress", 409)
         page_code = session["page_code"]
         session["state"] = "checking"
-    api = OfficialQuarkApi(getattr(config, "QUARK_OFFICIAL_ACCESS_TOKEN", "") or "bootstrap")
     try:
+        api = OfficialQuarkApi(getattr(config, "QUARK_OFFICIAL_ACCESS_TOKEN", "") or "bootstrap")
         auth_code = api.get_authorization_code(page_code)
         if not auth_code:
             with _lock:
@@ -85,17 +87,34 @@ def poll(session_id):
         )
         if not credentials.get("device_id"):
             credentials["device_id"] = session.get("device_id", "")
-        runtime_settings.save_official_oauth(**credentials)
+        # Cancellation and credential persistence share this lock. Once the
+        # network exchange finishes, a cancelled/expired session cannot commit
+        # over credentials from a newer authorization flow.
+        with _lock:
+            _purge()
+            if _sessions.get(session_id) is not session:
+                raise runtime_settings.RuntimeSettingsError("oauth_session_expired", 404)
+            runtime_settings.save_official_oauth(**credentials)
+            _sessions.pop(session_id, None)
     except OfficialQuarkError as exc:
         with _lock:
-            if session_id in _sessions:
-                _sessions[session_id]["state"] = "error"
+            _purge()
+            if _sessions.get(session_id) is session:
+                if str(exc) == "授权尚未完成":
+                    session["state"] = "waiting"
+                else:
+                    _sessions.pop(session_id, None)
         # Pending authorization is a normal poll result; the client maps it to waiting.
         if str(exc) == "授权尚未完成":
             return {"state": "waiting", "expires_in": max(0, int(session["expires"] - time.monotonic()))}
         raise runtime_settings.RuntimeSettingsError("oauth_failed", 502) from None
-    with _lock:
-        _sessions.pop(session_id, None)
+    except Exception:
+        # A code exchange or persistence may have partially completed. Discard
+        # this session so retrying cannot repeat that exchange indefinitely.
+        with _lock:
+            if _sessions.get(session_id) is session:
+                _sessions.pop(session_id, None)
+        raise
     return {"state": "complete", "configured": True}
 
 

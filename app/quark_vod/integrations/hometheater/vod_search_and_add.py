@@ -7,7 +7,7 @@ item. No fabricated episodes, resolution certification or ready claims.
 """
 
 from quark_vod.integrations.hometheater import paths
-from quark_vod import config as host_config
+from quark_vod import api_http, config as host_config
 import copy
 import hashlib
 import json
@@ -782,7 +782,7 @@ def _refresh():
     req=urllib.request.Request(config.JELLYFIN2_API+'/Library/Refresh',data=b'',method='POST',
         headers={'Authorization':'MediaBrowser Token="'+key+'"'})
     try:
-        with urllib.request.urlopen(req,timeout=10) as response:return response.status in (200,204)
+        with api_http.urlopen(req,timeout=10) as response:return response.status in (200,204)
     except Exception:return False
 
 
@@ -793,7 +793,7 @@ def _queue_preheat(cat, folder, season, episode, *, variant=''):
         raise ValueError('点播服务管理凭证尚未配置')
     request = urllib.request.Request(VOD_API+'/preheat?'+params,
         headers={'Authorization': 'Bearer '+token})
-    with urllib.request.urlopen(request,timeout=12) as response:
+    with api_http.urlopen(request,timeout=12) as response:
         if response.status not in (200,202):raise ValueError('点播服务暂时无法接收转存')
 
 
@@ -1197,7 +1197,7 @@ def _core_resolve(selected,replace=False,reason="corrupted",apply_season=False):
     req=urllib.request.Request(VOD_API+"/api/admin/"+("replace" if replace else "resolve"),
         data=json.dumps(payload).encode(),method="POST",headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"})
     try:
-        with urllib.request.urlopen(req,timeout=config.TRANSFER_TIMEOUT+20) as response:
+        with api_http.urlopen(req,timeout=config.TRANSFER_TIMEOUT+20) as response:
             data=json.loads(response.read(65536))
         if not data.get("ok"): raise ValueError("新片源保存或读取尚未就绪")
         return data
@@ -1640,7 +1640,7 @@ def _jf_request(path,method="GET",payload=None):
     headers={"Authorization":'MediaBrowser Token="'+key+'"'}
     if payload is not None:headers['Content-Type']='application/json'
     req=urllib.request.Request(config.JELLYFIN2_API+path,method=method,data=data,headers=headers)
-    with urllib.request.urlopen(req,timeout=6) as response:
+    with api_http.urlopen(req,timeout=6) as response:
         raw=response.read(2*1024*1024+1)
         if len(raw)>2*1024*1024: raise ValueError("Jellyfin response too large")
         return json.loads(raw) if raw else {}

@@ -4,6 +4,8 @@ Only explicitly installed, trusted entry points execute Python. JSON files
 select providers and their HTTP endpoints; they never contain executable code.
 """
 from dataclasses import dataclass
+from contextlib import contextmanager
+import fcntl
 from importlib import metadata
 import hashlib
 import json
@@ -31,6 +33,29 @@ class PluginConfigError(ValueError):
     def __init__(self, code="invalid_configuration"):
         self.code = code
         super().__init__(code)
+
+
+@contextmanager
+def _persistent_config_lock(path):
+    if path is None:
+        raise PluginConfigError('search_config_not_set')
+    lock_path = Path(str(path) + '.lock')
+    lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    descriptor = os.open(
+        lock_path,
+        os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0),
+        0o600,
+    )
+    try:
+        if not os.path.isfile(lock_path) or os.path.islink(lock_path):
+            raise PluginConfigError('search_config_unavailable')
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+        finally:
+            os.close(descriptor)
 
 
 @dataclass(frozen=True)
@@ -340,12 +365,12 @@ class SearchRegistry:
         """Serialize API edits with reloads; old callers may omit the revision.
 
         The revision is the semantic snapshot fingerprint, not a new disk schema.
-        The supported API has one process; its existing registry RLock protects
-        compare-and-replace across concurrent request threads.
+        The registry lock serializes request threads and the adjacent file lock
+        coordinates edits with the host synchronizer process.
         """
         import os
         import tempfile
-        with self._lock:
+        with self._lock, _persistent_config_lock(self.path):
             if self.path is None:
                 raise PluginConfigError('search_config_not_set')
             if revision is not None:

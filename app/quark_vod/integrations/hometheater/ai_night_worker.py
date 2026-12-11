@@ -10,6 +10,7 @@ stop scheduling subsequent items. Unknown state remains retryable.
 """
 
 from quark_vod.integrations.hometheater import paths
+from quark_vod import api_http
 from quark_vod import config as host_config
 
 import os
@@ -159,7 +160,7 @@ def check_and_yield_for_playback():
             req = urllib.request.Request(f"{vod_cfg.JELLYFIN2_API}/Sessions")
             if vod_cfg.get_jellyfin2_key():
                 req.add_header("Authorization", f'MediaBrowser Token="{vod_cfg.get_jellyfin2_key()}"')
-            with urllib.request.urlopen(req, timeout=3) as resp:
+            with api_http.urlopen(req, timeout=3) as resp:
                 sessions = json.loads(resp.read(2 * 1024**2).decode("utf-8"))
                 if not isinstance(sessions, list):
                     raise ValueError('invalid sessions response')
@@ -259,7 +260,7 @@ def probe_free_models():
             req.add_header('Authorization', f'Bearer {api_key}')
         req.add_header('Content-Type', 'application/json')
         try:
-            with urllib.request.urlopen(req, timeout=8) as resp:
+            with api_http.urlopen(req, timeout=8) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 msg = data.get('choices', [{}])[0].get('message', {})
                 txt = (msg.get('content') or "").strip()
@@ -332,7 +333,7 @@ def _request_chat(model_name, prompt, system_prompt, max_tokens=2048, reasoning_
         req.add_header('Authorization', f'Bearer {api_key}')
     req.add_header('Content-Type', 'application/json')
     try:
-        with urllib.request.urlopen(req, timeout=35) as resp:
+        with api_http.urlopen(req, timeout=35) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             msg = data.get('choices', [{}])[0].get('message', {})
             content = (msg.get('content') or "").strip()
@@ -537,7 +538,7 @@ def _get_jellyfin_user_id():
         return _jellyfin_user_id
     req = urllib.request.Request(vod_cfg.JELLYFIN2_API + '/Users',
         headers={'Authorization': 'MediaBrowser Token="' + vod_cfg.get_jellyfin2_key() + '"'})
-    with urllib.request.urlopen(req, timeout=8) as response:
+    with api_http.urlopen(req, timeout=8) as response:
         users = json.loads(response.read(2 * 1024**2))
     if not isinstance(users, list) or not users or not users[0].get('Id'):
         raise ValueError('Jellyfin user identity unavailable')
@@ -572,7 +573,7 @@ def _sync_nfo_to_jellyfin2(nfo_path, final_plot, all_tags):
 
         req_get = urllib.request.Request(f"{vod_cfg.JELLYFIN2_API}/Users/{uid}/Items/{item_id}")
         req_get.add_header("Authorization", f'MediaBrowser Token="{vod_cfg.get_jellyfin2_key()}"')
-        with urllib.request.urlopen(req_get, timeout=8) as response:
+        with api_http.urlopen(req_get, timeout=8) as response:
             dto = json.loads(response.read(2 * 1024**2).decode("utf-8"))
         if not isinstance(dto, dict) or str(dto.get("Id")) != str(item_id):
             return False
@@ -591,7 +592,7 @@ def _sync_nfo_to_jellyfin2(nfo_path, final_plot, all_tags):
         )
         from quark_vod.coordination import maintenance_window
         with maintenance_window():
-            with urllib.request.urlopen(req_post, timeout=10) as resp:
+            with api_http.urlopen(req_post, timeout=10) as resp:
                 return resp.status in (200, 204)
     except Exception:
         return False
@@ -843,7 +844,7 @@ def run_enrich_peoples_knowledge():
                             uid = _get_jellyfin_user_id()
                             req_get = urllib.request.Request(f"{vod_cfg.JELLYFIN2_API}/Users/{uid}/Items/{target_pid}",
                                 headers={"Authorization": f'MediaBrowser Token="{vod_cfg.get_jellyfin2_key()}"'})
-                            with urllib.request.urlopen(req_get, timeout=8) as response:
+                            with api_http.urlopen(req_get, timeout=8) as response:
                                 dto = json.loads(response.read(2 * 1024**2))
                             if not isinstance(dto, dict) or str(dto.get("Id")) != str(target_pid):
                                 raise ValueError('mismatched person DTO')
@@ -854,7 +855,7 @@ def run_enrich_peoples_knowledge():
                             req.add_header("Content-Type", "application/json")
                             from quark_vod.coordination import maintenance_window
                             with maintenance_window():
-                                with urllib.request.urlopen(req, timeout=10) as resp:
+                                with api_http.urlopen(req, timeout=10) as resp:
                                     if resp.status in (200, 204):
                                         mark_processed("enrich_people", p_key, model_used=model_name)
                                         enriched_count += 1

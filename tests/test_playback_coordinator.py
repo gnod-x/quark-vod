@@ -222,6 +222,22 @@ class PlaybackTests(unittest.TestCase):
         self.assertIsNotNone(db.find_done_transfer(*self.work.args))
         self.assertIsNone(db.find_done_transfer('电影','样例 (1995)',0,0))
 
+    def test_legacy_missing_year_transfer_completes_normal_playback(self):
+        legacy = Work('电影', '样例')
+        transfer_id = db.upsert_transfer(
+            *legacy.args, status='done', remote_path=self.remote
+        )
+        db.save_strm_map(*legacy.args, str(self.path))
+        expected = server.PlaybackResult(
+            'https://media.example.test/video.mkv', transfer_id, self.remote,
+            'quark', 'fixture-generation',
+        )
+        with patch.object(server, 'playback_driver', return_value=object()), \
+             patch.object(server, '_finish_owned', return_value=expected):
+            result = server.resolve_playback(legacy)
+        self.assertEqual(result, expected)
+        self.assertEqual(db.get_transfer_by_id(transfer_id)['status'], 'done')
+
     def test_no_substring_preheat_correction(self):
         db.save_strm_map('国产剧集','样例续集 (2026)',1,1,str(self.path))
         self.assertEqual(server._resolve_strm_row('电影','样例 (2026)',0,0),('电影',0,0,False))
@@ -282,7 +298,7 @@ class PlaybackTests(unittest.TestCase):
 
     def test_maintenance_stops_on_jellyfin_session_query_failure(self):
         import urllib.request
-        with patch.object(coordination.os.path,'isfile',return_value=True),patch.object(config,'get_jellyfin2_key',return_value='synthetic'),patch.object(urllib.request,'urlopen',side_effect=OSError('offline')):
+        with patch.object(coordination.os.path,'isfile',return_value=True),patch.object(config,'get_jellyfin2_key',return_value='synthetic'),patch.object(coordination.api_http,'urlopen',side_effect=OSError('offline')):
             with self.assertRaises(coordination.Busy):coordination.ensure_idle()
 
     def test_readiness_probe_uses_configured_download_transport(self):
@@ -302,7 +318,7 @@ class PlaybackTests(unittest.TestCase):
     def test_maintenance_stops_when_jellyfin_database_is_missing(self):
         import urllib.request
         with patch.object(config, 'JELLYFIN2_DB', str(Path(TMP.name)/'missing.db')), \
-             patch.object(urllib.request, 'urlopen') as network:
+             patch.object(coordination.api_http, 'urlopen') as network:
             with self.assertRaises(coordination.Busy):coordination.ensure_idle()
         network.assert_not_called()
 
@@ -313,7 +329,7 @@ class PlaybackTests(unittest.TestCase):
         for sessions, allowed in (([], True), ([{'NowPlayingItem': {'Name': 'fixture'}}], False), ({}, False)):
             with self.subTest(allowed=allowed), patch.object(coordination.os.path, 'isfile', return_value=True), \
                  patch.object(config, 'get_jellyfin2_key', return_value='synthetic'), \
-                 patch.object(urllib.request, 'urlopen', return_value=io.BytesIO(json.dumps(sessions).encode())):
+                 patch.object(coordination.api_http, 'urlopen', return_value=io.BytesIO(json.dumps(sessions).encode())):
                 if allowed:
                     coordination.ensure_idle()
                 else:

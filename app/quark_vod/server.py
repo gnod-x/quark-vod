@@ -227,7 +227,11 @@ def _finish(work, tid, remote):
     row = db.get_transfer_by_id(tid)
     if row is None:
         raise PlaybackUnavailable("转存记录不存在", "transfer_missing")
-    saved_work = Work(row["cat"], row["title"], row["season"], row["episode"],
+    mapped_title = db.library_title(
+        row["cat"], row["title"], row["season"], row["episode"],
+        variant=row["variant"] or "",
+    )
+    saved_work = Work(row["cat"], mapped_title, row["season"], row["episode"],
                       row["variant"] or "")
     if saved_work != work or row["remote_path"] != remote:
         raise PlaybackUnavailable("转存结果与当前任务不一致，已保留原记录",

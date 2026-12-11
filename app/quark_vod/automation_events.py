@@ -1,12 +1,13 @@
 """Bounded structured task telemetry; raw child output is never persisted."""
 import json
 import math
+import os
 import re
 from . import automation_settings as settings
 PREFIX = b'QV_EVENT_1 '
 MAX_EVENTS = 96
 MAX_LINE = 8192
-SAFE_KEYS = {'status','stage','message','count','total','completed','skipped','failed','changed','progress','result','error','operation_id','cancelled','warnings','items','work_key','title','revision','available','enabled','reason','checks','name','ok','released_bytes','remaining','truncated'}
+SAFE_KEYS = {'status','stage','message','count','total','completed','skipped','failed','changed','progress','result','error','error_code','operation_id','cancelled','warnings','items','work_key','title','revision','available','enabled','reason','checks','name','ok','released_bytes','remaining','truncated'}
 def clean(value, depth=0):
     if depth > 4: return None
     if value is None or type(value) is bool: return value
@@ -35,6 +36,15 @@ def compact(value):
         result.update(message='structured_report_truncated',truncated=True)
     else:result={'message':'structured_report_truncated','truncated':True}
     return {'stage':value.get('stage','report'),'result':result,'truncated':True}
+
+
+def emit(event):
+    """Write one bounded, credential-free event from an allowlisted child task."""
+    value = compact(event)
+    raw = PREFIX + json.dumps(value, ensure_ascii=False, allow_nan=False,
+                              separators=(',', ':')).encode('utf-8') + b'\n'
+    if len(raw) <= MAX_LINE:
+        os.write(1, raw)
 
 def filename(run_id):
     if type(run_id) is not str or not re.fullmatch('[0-9a-f]{32}',run_id):

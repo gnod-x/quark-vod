@@ -95,6 +95,13 @@ class RuntimeSettingsTests(unittest.TestCase):
         self.assertEqual(again.status_code, 409)
         self.assertEqual(again.json()["code"], "admin_already_configured")
 
+    def test_first_boot_rejects_non_ascii_token_before_locking_setup(self):
+        response = self.client.post("/api/setup/admin-token", json={"token": "管理令牌" * 6})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["code"], "invalid_admin_token")
+        self.assertEqual(self.client.get("/api/setup/status").json(), {"needs_setup": True})
+        self.assertFalse((self.data_dir / "admin-token").exists())
+
     def test_env_admin_token_disables_setup_endpoint(self):
         with patch.dict(os.environ, {"VOD_ADMIN_TOKEN": "env-configured-token-value"}):
             self.assertEqual(self.client.get("/api/setup/status").json(), {"needs_setup": False})
@@ -231,6 +238,70 @@ class RuntimeSettingsTests(unittest.TestCase):
         self.assertTrue(data["quark"]["ok"])
         self.assertNotIn("synthetic-secret-pass", resp.text)
         self.assertNotIn("synthetic-cookie", resp.text)
+
+    def test_connection_probe_blocks_redirects_and_checks_success_payloads(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+
+        class Response:
+            status = 200
+
+            def __init__(self, body):
+                self.body = body
+
+            def read(self, size=-1):
+                return self.body if size < 0 else self.body[:size]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        requests = []
+
+        def open_probe(request, timeout=4):
+            requests.append(request)
+            if request.full_url.endswith("/System/Info"):
+                return Response(b'{"Id":"fixture-id","Version":"1.0"}')
+            return Response(b'{"data":[{"id":"fixture-model"}]}')
+
+        with patch.object(config, "VOD_JELLYFIN_ENABLED", True), \
+             patch.object(config, "JELLYFIN2_API", "https://jellyfin.example.test"), \
+             patch.object(config, "get_jellyfin2_key", return_value="synthetic-jellyfin-key"), \
+             patch.object(config, "AI_PARSE_ENABLED", True), \
+             patch.object(config, "AI_PARSE_BASE_URL", "https://ai.example.test/v1"), \
+             patch.object(config, "AI_PARSE_MODEL", "fixture-model"), \
+             patch.object(config, "load_cliproxy_token", return_value="synthetic-ai-token"), \
+             patch.object(runtime_settings.api_http, "urlopen", side_effect=open_probe), \
+             patch("quark_vod.drives.driver_for_row", return_value=object()), \
+             patch("quark_vod.drive_plugins.operation", return_value=nullcontext()), \
+             patch.object(runtime_settings, "_test_quark_connections", return_value=(
+                 {"ok": True, "detail": "fixture"}, {"ok": True, "detail": "fixture"}
+             )), \
+             patch.object(search_plugins, "get_registry", return_value=SimpleNamespace(
+                 status=lambda **_kwargs: {"enabled_count": 1}
+             )):
+            result = runtime_settings.test_connections()
+            for body in (b'<html>proxy error</html>', b'{"error":"denied"}',
+                         b'{"data":[]}', b'{"data":[{}]}',
+                         b'{"Id":123,"Version":"1","data":[{"id":""}]}',
+                         b'{"Id":"fixture","Version":"","data":[{"id":42}]}'):
+                with self.subTest(invalid_schema=body), \
+                     patch.object(runtime_settings.api_http, "urlopen", return_value=Response(body)):
+                    invalid = runtime_settings.test_connections()
+                    self.assertFalse(invalid["jellyfin"]["ok"])
+                    self.assertFalse(invalid["ai"]["ok"])
+
+        self.assertTrue(result["jellyfin"]["ok"])
+        self.assertTrue(result["ai"]["ok"])
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[0].get_header("Authorization"),
+                         'MediaBrowser Token="synthetic-jellyfin-key"')
+        self.assertEqual(requests[1].get_header("Authorization"), "Bearer synthetic-ai-token")
+        for body in (b"not json", b"[]", b"null", b" " * 65537):
+            with self.subTest(body_size=len(body)):
+                self.assertIsNone(runtime_settings._probe_json(Response(body)))
 
     def test_default_pansou_seed_only_when_missing(self):
         target = self.root / "seeded" / "search.json"

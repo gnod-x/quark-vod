@@ -24,7 +24,7 @@ import time
 
 from . import config
 from . import db
-from . import cleaner, download_http
+from . import api_http, cleaner, download_http
 
 VARIANT_LABELS={'hdr':'4K HDR 原声','sdr':'SDR 兼容','dubbed':'1080P 国配','remux':'4K REMUX'}
 
@@ -66,7 +66,7 @@ def _do_jellyfin_refresh_sync(strm_path: str):
         req = urllib.request.Request(url, data=b"", method="POST")
         if config.JELLYFIN2_KEY:
             req.add_header("Authorization", f'MediaBrowser Token="{config.JELLYFIN2_KEY}"')
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with api_http.urlopen(req, timeout=10) as resp:
             pass
     except Exception:
         pass

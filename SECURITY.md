@@ -15,7 +15,7 @@ Quark-VOD 3.7.0 是单进程点播服务，可按需接入夸克、阿里、115�
 当服务端尚未配置任何管理员令牌时：
 
 - 受保护的管理与统计接口返回 `503`（`admin_not_configured`）。
-- 仅 `GET /api/setup/status` 与 `POST /api/setup/admin-token` 开放一次初始化设置：令牌须为 16 至 256 个非空白、非控制字符；持久化成功后或通过环境变量已存在令牌时，任何后续初始化请求均永久返回 `409`（`admin_already_configured`）。
+- 仅 `GET /api/setup/status` 与 `POST /api/setup/admin-token` 开放一次初始化设置：令牌须为 16 至 256 个可见 ASCII 字符（0x21–0x7e，不能含空白、控制字符或中文）；持久化成功后或通过环境变量已存在令牌时，任何后续初始化请求均永久返回 `409`（`admin_already_configured`）。
 - 令牌缺失、格式错误或不匹配时返回 `401`，在路由处理函数执行前即拦截。
 
 以下内置路由按设计无需 Bearer 令牌即可访问：
@@ -55,6 +55,8 @@ JSON 搜索配置指定已安装提供方及其 HTTP 端点。允许可信管理
 本机网盘插件目录通过 `VOD_DRIVE_PLUGIN_DIR[_FILE]` 指定，目录每包仅含审阅后的 `manifest.json` 与 `adapter.py`。发现只读文件、语法和摘要，不执行代码；显式加载或已登记驱动在各进程首次使用时会执行可信 Python，拥有服务进程权限，格式校验不是沙箱。路径拒绝符号链接、非普通/多硬链接文件及不安全写权限，无 Web 上传、远程安装或自动依赖下载接口。详见[驱动插件边界](docs/drive-plugins.md)。
 
 内建和外部驱动使用相同的接单状态：drain 停新接单，等待在途网盘操作后才能卸载，resume 可恢复；busy 仅反映应用网盘调用，不统计物理播放器连接。共享 `DATA_DIR/drive-runtime/plugins.json`（`0600`）与每盘 flock、不可变 generation 阻止旧实例接管新加载。该状态与账号 enabled 分别管理，外部任务 owner 另绑定实现摘要，新摘要不自动接管旧记录。
+
+AI、Jellyfin 和携带管理 Bearer 的内部 API 请求统一使用拒绝全部 30x 的 `api_http` transport，连接检测与实际业务保持同一策略；不得向重定向地址转发凭据或将写请求静默改成 GET。配置须指向最终 API 地址。OAuth 取消/过期会话在网络交换后重新核验，同会话提交与取消串行，失效会话不保存凭据。
 
 默认独立安装模式不启用 Jellyfin 集成、AI 名称辅助、启动写探测、后台自愈与破坏性清理维护。
 

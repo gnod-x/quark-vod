@@ -38,7 +38,7 @@ class RealSessionsDtoTests(unittest.TestCase):
                          'RunTimeTicks':1000},
                        'PlayState':{'MediaSourceId':self.item_id,'PositionTicks':450,'IsPaused':False}}]
         self.patches=[patch.object(config,'get_jellyfin2_key',return_value='fixture'),
-                      patch('urllib.request.urlopen',side_effect=lambda *a,**k:Response(self.sessions))]
+                      patch('quark_vod.api_http.urlopen',side_effect=lambda *a,**k:Response(self.sessions))]
         for item in self.patches:item.start();self.addCleanup(item.stop)
 
     def watching(self):return prefetch.SmartPrefetcher()._watching(self.work)

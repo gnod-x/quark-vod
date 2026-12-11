@@ -727,7 +727,7 @@ class IntegrationTests(IsolatedCase):
                 patch.object(config, 'AI_PARSE_MODEL', 'synthetic-model'), \
                 patch.object(config, 'AI_PARSE_REASONING_EFFORT', 'low'), \
                 patch.object(name_parser, '_load_token', return_value=''), \
-                patch('urllib.request.urlopen', side_effect=transport):
+                patch('quark_vod.api_http.urlopen', side_effect=transport):
             self.assertEqual(name_parser._ask_model(['a.mkv'], 1)[0][0], 1)
             self.assertEqual(name_parser._ask_model(['a.mkv'], 1)[0][0], 1)
         self.assertIn('reasoning_effort', sent[0])

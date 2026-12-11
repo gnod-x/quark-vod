@@ -13,6 +13,14 @@ function randomTokenHex(byteLength = 16): string {
   return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function validHeaderToken(token: string): boolean {
+  return token.length > 0 && /^[\x21-\x7e]+$/.test(token);
+}
+
+function validAdminToken(token: string): boolean {
+  return token.length >= 16 && token.length <= 256 && validHeaderToken(token);
+}
+
 export function ConnectScreen() {
   const input = useRef<HTMLInputElement>(null);
   const confirmInput = useRef<HTMLInputElement>(null);
@@ -51,8 +59,8 @@ export function ConnectScreen() {
     setCopyStatus('');
 
     if (setupMode) {
-      if (token.length < 16 || token.length > 256 || /\s/.test(token)) {
-        setMessage('管理员令牌需为 16 至 256 位字符，且不能包含空格或换行。');
+      if (!validAdminToken(token)) {
+        setMessage('管理员令牌需为 16 至 256 个可见 ASCII 字符，且不能包含空格。');
         input.current?.focus();
         return;
       }
@@ -89,6 +97,12 @@ export function ConnectScreen() {
       } finally {
         if (session.isCurrent(setupEpoch)) connecting.value = false;
       }
+    }
+
+    if (!setupMode && !validHeaderToken(token)) {
+      setMessage('管理员令牌需为可放入 HTTP Header 的可见 ASCII 字符。');
+      input.current?.focus();
+      return;
     }
 
     connectSession(token);
@@ -129,13 +143,14 @@ export function ConnectScreen() {
     <form id="connect" onSubmit={(event) => void submit(event)}>
       <label htmlFor="token">{setupMode ? '设置管理员令牌（至少 16 位）' : '管理员令牌'}</label>
       <input id="token" ref={input} type="password" autoComplete="off" spellcheck={false}
-        required minLength={setupMode ? 16 : undefined}
+        required minLength={setupMode ? 16 : undefined} maxLength={setupMode ? 256 : undefined}
+        pattern={setupMode ? '[!-~]{16,256}' : undefined}
         placeholder={setupMode ? '输入或点击下方生成强令牌' : '输入管理员令牌'}
         aria-describedby="connectionTokenHelp" />
       {setupMode && <>
         <label htmlFor="tokenConfirm">确认管理员令牌</label>
         <input id="tokenConfirm" ref={confirmInput} type="password" autoComplete="off" spellcheck={false}
-          required minLength={16} placeholder="再次输入确认" />
+          required minLength={16} maxLength={256} pattern="[!-~]{16,256}" placeholder="再次输入确认" />
       </>}
       <button className="button-primary" type="submit" disabled={connecting.value} aria-busy={connecting.value}>
         {connecting.value

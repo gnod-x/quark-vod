@@ -7,7 +7,7 @@ import urllib.request
 import uuid
 from collections import OrderedDict
 from pathlib import Path
-from . import config, db, strm_manager
+from . import api_http, config, db, strm_manager
 from .identity import Work
 
 class SmartPrefetcher:
@@ -40,7 +40,7 @@ class SmartPrefetcher:
         if not key:
             return False
         req=urllib.request.Request(config.JELLYFIN2_API+"/Sessions",headers={"Authorization":'MediaBrowser Token="'+key+'"'})
-        with urllib.request.urlopen(req,timeout=5) as response:
+        with api_http.urlopen(req,timeout=5) as response:
             raw=response.read(2*1024*1024+1)
             if len(raw)>2*1024*1024: return False
             sessions=json.loads(raw)

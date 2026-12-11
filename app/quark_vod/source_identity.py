@@ -13,7 +13,7 @@ import re
 import threading
 import unicodedata
 
-PARSER_VERSION = 1
+PARSER_VERSION = 2
 _INDEX_LOCK = threading.RLock()
 _INDEXES = OrderedDict()
 _MAX_INDEXES = 8
@@ -85,6 +85,60 @@ def label_identity(value, context, *, parent=False):
     return _label_identity(value, context.title, context.season, context.names, parent)
 
 
+def _known_name_spans(text, names):
+    spans = []
+    for name in names:
+        compact_name = _compact(name)
+        if not compact_name:
+            continue
+        pattern = r"(?<![A-Za-z0-9])[\W_]*" + r"[\W_]*".join(
+            re.escape(char) for char in compact_name
+        ) + r"[\W_]*(?![A-Za-z0-9])"
+        spans.extend(match.span() for match in re.finditer(pattern, text, re.IGNORECASE))
+    return spans
+
+
+def _release_years(value, names):
+    text = unicodedata.normalize('NFKC', value or '').translate(_GLYPHS)
+    title_spans = _known_name_spans(text, names)
+    return [match.group(0) for match in re.finditer(r'(?<!\d)(?:19|20)\d{2}(?!\d)', text)
+            if not any(start <= match.start() and match.end() <= end for start, end in title_spans)]
+
+
+def _without_release_years(value, names):
+    text = unicodedata.normalize('NFKC', value or '').translate(_GLYPHS)
+    title_spans = _known_name_spans(text, names)
+    return re.sub(
+        r'(?<!\d)(?:19|20)\d{2}(?!\d)',
+        lambda match: match.group(0) if any(
+            start <= match.start() and match.end() <= end for start, end in title_spans
+        ) else ' ',
+        text,
+    )
+
+
+def _same_work_parent_year_conflict(value, context, *, season_evidence=False):
+    from .episode_rules import air_date_markers
+    from .identity import split_title
+    text = unicodedata.normalize('NFKC', value or '')
+    for match, valid in reversed(air_date_markers(text)):
+        if valid:
+            text = text[:match.start()] + text[match.end():]
+    wanted_year = split_title(context.title)[1]
+    years = _release_years(text, context.names)
+    if not wanted_year or not any(year != wanted_year for year in years):
+        return False
+    if context.season > 1:
+        from .search import _extract_season_from_name
+        if season_evidence or _extract_season_from_name(text) == context.season:
+            return False
+    title_only = _without_release_years(text, context.names)
+    evidence = _label_identity(
+        title_only, context.title, context.season, context.names, True
+    )
+    return evidence.matched
+
+
 @lru_cache(maxsize=4096)
 def _label_identity(value, title, season, names, parent):
     """Consume whole known title/alias spans, in any language or order.
@@ -95,7 +149,16 @@ def _label_identity(value, title, season, names, parent):
     from .identity import split_title
     from .search import _extract_season_coverage
     text = unicodedata.normalize('NFKC', value or '')
-    text = re.sub(r'^(?:\d+[-_ ]+|\[\d+\]\s*|[A-Za-z]\s+|[A-Za-z](?=[【\[]))+', '', text)
+    numbered = re.match(r'^\d+[-_ ]+', text)
+    if numbered:
+        token_end = numbered.start() + len(numbered.group(0).rstrip(' -_'))
+        title_prefix = any(
+            start == 0 and end >= token_end
+            for start, end in _known_name_spans(text, names)
+        )
+        if not title_prefix:
+            text = text[numbered.end():]
+    text = re.sub(r'^(?:\[\d+\]\s*|[A-Za-z]\s+|[A-Za-z](?=[【\[]))+', '', text)
     text = re.sub(r'^(?:[【\[](?:韩综|综艺|剧集|真人秀|韩剧|日剧|美剧|英剧|电影|动漫)[】\]]\s*)+', '', text)
     if parent:
         # A full date decorating an ancestor is an upload note, not premiere year.
@@ -103,12 +166,12 @@ def _label_identity(value, title, season, names, parent):
             if valid:
                 text = text[:match.start()] + text[match.end():]
     year = split_title(title)[1]
-    years = re.findall(r'(?<!\d)(?:19|20)\d{2}(?!\d)', text)
+    years = _release_years(text, names)
     coverage = _extract_season_coverage(text)
     if year and years and any(found != year for found in years):
         if not (season > 1 and coverage and season in coverage):
             return TitleEvidence(False, remainder=text)
-    text = re.sub(r'(?<!\d)(?:19|20)\d{2}(?!\d)', '', text)
+    text = _without_release_years(text, names)
     text = re.sub(r'(?i)(?<![A-Za-z])S\d{1,2}(?:[ ._-]*EP?\d{1,4})?|Season\s*\d{1,2}|'
                   r'第\s*[0-9一二两三四五六七八九十]+\s*季|全\s*[0-9一二两三四五六七八九十]+\s*季', '', text)
     rest = _compact(text)
@@ -399,6 +462,15 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
         file_title = item['file_name']
         episode_name=file_title
         binding = _bindings.get(file_key(item))
+        ancestors = path.split('/')[:-1]
+        season_evidence = season > 1 and (
+            _extract_season_from_name(file_title) == season
+            or any(_extract_season_from_name(parent) == season for parent in ancestors)
+        )
+        if any(_same_work_parent_year_conflict(parent, _context, season_evidence=season_evidence)
+               for parent in ancestors):
+            reject(item, 'year')
+            continue
         if (not episode or season != 0) and _edition_conflict(file_title, _context):
             reject(item, 'edition')
             continue
@@ -409,18 +481,6 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
             reject(item, 'episode')
             continue
         if binding:
-            wanted = split_title(title)[1]
-            parent_conflict = False
-            for ancestor in path.split('/')[:-1]:
-                for match, valid in reversed(air_date_markers(ancestor)):
-                    if valid:
-                        ancestor = ancestor[:match.start()] + ancestor[match.end():]
-                years = re.findall(r'(?<!\d)(?:19|20)\d{2}(?!\d)', ancestor)
-                if wanted and any(value != wanted for value in years) and season <= 1:
-                    parent_conflict = True
-            if parent_conflict:
-                reject(item, 'year')
-                continue
             # Manual confirmation fills missing identity; it cannot suppress
             # explicit adaptations, cuts or a known title's numbered sequel.
             if season != 0 and re.search(
@@ -532,7 +592,7 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
             file_title=episode_name
             confirmed_episode=episode
         wanted_year=split_title(title)[1]
-        named_years=re.findall(r'(?<!\d)((?:19|20)\d{2})(?!\d)',item['file_name'])
+        named_years=_release_years(item['file_name'], _context.names)
         # Later seasons may carry their own release year, distinct from series premiere.
         parents=path.split('/')[:-1]
         indicated=[_extract_season_from_name(parent) for parent in parents]
@@ -628,7 +688,7 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
             season_match = re.search(r'(?i)(?:第\s*\d+\s*季|Season\s*\d{1,2}|\bS0*\d{1,2}\b)', file_title)
             if season_match:
                 file_title = file_title[:season_match.start()] + file_title[season_match.end():]
-            file_title = re.sub(r'(?i)(?:^|[ ._-])(?:20\d{2}|19\d{2})(?=$|[ ._-])', ' ', file_title)
+            file_title = _without_release_years(file_title, _context.names)
             file_title = re.sub(r'(?i)(?:\b4k\b|\b2160p?\b|\b1080p?\b|\b720p?\b|\bhdr\d*\b|\bweb[- ]?dl\b|\bbluray\b|\bremux\b)', '', file_title)
             file_title = file_title.strip(' ._-()[]')
             if not file_title and not binding and not any(trusted_parent(p) for p in parents):

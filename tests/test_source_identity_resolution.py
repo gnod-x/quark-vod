@@ -156,6 +156,86 @@ class IdentityResolutionTests(unittest.TestCase):
             binding = {identity.file_key(row): {'episode': 1}}
             self.assertFalse(self.resolve([row], bindings=binding).matches)
 
+    def test_numeric_titles_are_consumed_before_release_year_validation(self):
+        titles = (
+            ('1917', 2019),
+            ('2012', 2009),
+            ('2001: A Space Odyssey', 1968),
+            ('请回答1988', 2015),
+            ('1923', 2022),
+        )
+        for title, year in titles:
+            context = identity.WorkContext(f'{title} ({year})')
+            row = {
+                'fid': f'numeric-{year}',
+                'file_name': f'{title} ({year}).1080p.mkv',
+                'relative_path': f'电影/{title} ({year})/{title} ({year}).1080p.mkv',
+                'size': 2 * 1024**3,
+            }
+            with self.subTest(title=title):
+                self.assertEqual(identity.resolve_inventory(self.transfer, [row], context).state, 'matched')
+
+        wrong = {
+            'fid': 'numeric-remake-conflict',
+            'file_name': '1917 (2020).mkv',
+            'relative_path': '电影/1917 (2020).mkv',
+            'size': 2 * 1024**3,
+        }
+        self.assertEqual(
+            identity.resolve_inventory(self.transfer, [wrong], identity.WorkContext('1917 (2019)')).state,
+            'conflict',
+        )
+
+    def test_same_work_parent_year_conflict_is_rejected_with_or_without_binding(self):
+        cases = (
+            (identity.WorkContext('目标电影 (2026)'),
+             {'fid': 'movie-parent-year', 'file_name': '目标电影.2026.1080p.mkv',
+              'relative_path': '目标电影 (2025)/目标电影.2026.1080p.mkv', 'size': 2 * 1024**3}),
+            (identity.WorkContext('目标剧 (2026)', 1, 1),
+             {'fid': 'tv-parent-year', 'file_name': '目标剧.2026.S01E01.mkv',
+              'relative_path': '目标剧 (2025)/Season 01/目标剧.2026.S01E01.mkv', 'size': 2 * 1024**3}),
+        )
+        for context, row in cases:
+            with self.subTest(title=context.title):
+                for bindings in ({}, {identity.file_key(row): {'episode': context.episode}}):
+                    resolution = identity.resolve_inventory(
+                        self.transfer, [row], context, bindings=bindings
+                    )
+                    self.assertEqual(resolution.state, 'conflict')
+                    self.assertEqual(resolution.decisions[identity.file_key(row)].code, 'year')
+
+    def test_numeric_tv_titles_match_without_parent_title_evidence(self):
+        for title, year in (('1923', 2022), ('请回答1988', 2015)):
+            context = identity.WorkContext(f'{title} ({year})', 1, 1)
+            for parent in ('', f'{title} ({year})'):
+                row = item(name=f'{title}.{year}.S01E01.1080p.mkv', parent=parent)
+                with self.subTest(title=title, parent=parent):
+                    resolution = identity.resolve_inventory(self.transfer, [row], context)
+                    self.assertEqual(resolution.state, 'matched')
+                    self.assertEqual(resolution.matches[0]['share']['fid'], row['fid'])
+
+    def test_later_season_release_year_allows_split_season_directories(self):
+        context = identity.WorkContext('目标剧 (2020)', 2, 1)
+        for parent in ('目标剧 (2022)/S02', '目标剧 S02 (2022)'):
+            row = item(name='目标剧.2022.S02E01.1080p.mkv', parent=parent)
+            with self.subTest(parent=parent):
+                resolution = identity.resolve_inventory(self.transfer, [row], context)
+                self.assertEqual(resolution.state, 'matched')
+        for parent in ('目标剧 (2022)/S01', '目标剧 S01 (2022)'):
+            row = item(name='目标剧.2022.S01E01.1080p.mkv', parent=parent)
+            with self.subTest(parent=parent, wrong_season=True):
+                self.assertFalse(identity.resolve_inventory(self.transfer, [row], context).matches)
+
+    def test_collection_year_does_not_override_exact_work_identity(self):
+        context = identity.WorkContext('目标电影 (2026)')
+        row = item(name='目标电影.2026.1080p.mkv', parent='2025年度合集')
+        for bindings in ({}, {identity.file_key(row): {'episode': 0}}):
+            with self.subTest(confirmed=bool(bindings)):
+                resolution = identity.resolve_inventory(
+                    self.transfer, [row], context, bindings=bindings
+                )
+                self.assertEqual(resolution.state, 'matched')
+
     def test_model_receives_names_and_metadata_without_cloud_identifiers(self):
         files = [dict(item(name='未知命名.mp4'), share_fid_token='private-test-token')]
         with patch.object(search_ai, '_cache_get', return_value=None), patch.object(search_ai, '_cache_put'), \

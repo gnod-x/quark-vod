@@ -85,7 +85,7 @@ def main():
 
     print("\n=== 3. AI 输出硬校验 ===")
     names = ["a.mkv", "b.mkv", "c.mkv"]
-    orig = name_parser.urllib.request.urlopen
+    orig = name_parser.api_http.urlopen
     def fake_factory(content):
         def fake(req, timeout=None):
             payload = {"choices": [{"message": {"content": content}}]}
@@ -96,7 +96,7 @@ def main():
             return R()
         return fake
 
-    name_parser.urllib.request.urlopen = fake_factory(
+    name_parser.api_http.urlopen = fake_factory(
         '[{"i":0,"episode":3,"confidence":0.9},'
         ' {"i":1,"episode":0,"confidence":0.9},'      # 值域非法 → None
         ' {"i":2,"episode":5,"confidence":0.5}]')     # 置信度不足 → None
@@ -105,7 +105,7 @@ def main():
     check("低置信度判 None", out[2][0], None)
     check("正常采信", out[0][0], 3)
 
-    name_parser.urllib.request.urlopen = fake_factory(
+    name_parser.api_http.urlopen = fake_factory(
         '[{"i":0,"episode":3,"confidence":0.9}]')     # 下标不全
     try:
         name_parser._ask_model(names, 1)
@@ -113,19 +113,19 @@ def main():
     except ValueError:
         check("下标不完整应抛异常", "raise", "raise")
 
-    name_parser.urllib.request.urlopen = fake_factory(
+    name_parser.api_http.urlopen = fake_factory(
         '```json\n[{"i":0,"episode":7,"confidence":0.9},{"i":1,"episode":null,"confidence":0.9},{"i":2,"episode":null,"confidence":0.9}]\n```')
     check("Markdown 围栏可解析", name_parser._ask_model(names, 1)[0][0], 7)
 
     # 2026-11-13 实测缺陷：模型下标整体偏移/漏项时，必须按 file_name 归位而不是错挂。
-    name_parser.urllib.request.urlopen = fake_factory(
+    name_parser.api_http.urlopen = fake_factory(
         '[{"i":1,"file_name":"b.mkv","episode":9,"confidence":0.9},'
         ' {"i":2,"file_name":"c.mkv","episode":12,"confidence":0.9},'
         ' {"i":0,"file_name":"a.mkv","episode":null,"confidence":0.9}]')
     out = name_parser._ask_model(names, 1)
     check("乱序按下标之外的 file_name 归位", (out[0][0], out[1][0], out[2][0]), (None, 9, 12))
 
-    name_parser.urllib.request.urlopen = fake_factory(
+    name_parser.api_http.urlopen = fake_factory(
         '[{"i":1,"file_name":"b.mkv","episode":9,"confidence":0.9}]')  # 漏掉 a、c
     try:
         name_parser._ask_model(names, 1)
@@ -133,10 +133,10 @@ def main():
     except ValueError:
         check("条目缺失应抛异常", "raise", "raise")
 
-    name_parser.urllib.request.urlopen = orig
+    name_parser.api_http.urlopen = orig
 
     print("\n=== 4. 模型异常时回落纯规则 ===")
-    name_parser.urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(OSError("boom"))
+    name_parser.api_http.urlopen = lambda *a, **k: (_ for _ in ()).throw(OSError("boom"))
     os.environ["AI_PARSE_ENABLED"] = "1"
     name_parser.config.AI_PARSE_ENABLED = True
     name_parser._mem.clear()
@@ -149,7 +149,7 @@ def main():
     got = name_parser.parse_names_batch(batch, 1)
     want = {n: Transfer.extract_episode_num(n, 1) for n in batch}
     check("模型不可用时结果等于纯规则", got, want)
-    name_parser.urllib.request.urlopen = orig
+    name_parser.api_http.urlopen = orig
 
     print("\n=== 4b. 4K 判定（2026-11-13 根治 HDR≠4K）===")
     from quark_vod.auditor import is_4k_candidate

@@ -1091,19 +1091,55 @@ def update_staging_media(tmdb_id, media_type, **fields):
 
 
 def upsert_airing_calendar(tmdb_id, cat, title, season, next_air_date, typical_air_hour=18, is_user_watching=False, metadata=None):
+    tmdb_id, season = int(tmdb_id), int(season)
+    metadata = dict(metadata or {})
     with _conn() as con:
-        con.execute("INSERT INTO airing_calendar(tmdb_id,cat,title,season,next_air_date,typical_air_hour,is_user_watching,metadata_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(tmdb_id,season) DO UPDATE SET cat=excluded.cat,title=excluded.title,next_air_date=excluded.next_air_date,typical_air_hour=excluded.typical_air_hour,is_user_watching=excluded.is_user_watching,metadata_json=excluded.metadata_json,updated_at=excluded.updated_at",
-                    (int(tmdb_id),cat,title,int(season),next_air_date,int(typical_air_hour),int(bool(is_user_watching)),json.dumps(metadata or {},ensure_ascii=False),now()))
+        con.execute("""
+            INSERT INTO airing_calendar(
+                tmdb_id,cat,title,season,next_air_date,typical_air_hour,
+                is_user_watching,metadata_json,updated_at
+            ) VALUES(?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(tmdb_id,season) DO UPDATE SET
+                cat=excluded.cat,title=excluded.title,next_air_date=excluded.next_air_date,
+                typical_air_hour=excluded.typical_air_hour,
+                is_user_watching=excluded.is_user_watching,
+                metadata_json=CASE
+                    WHEN json_valid(airing_calendar.metadata_json)
+                        AND json_type(airing_calendar.metadata_json,'$.last_attempt_at') IS NOT NULL
+                        AND json_type(excluded.metadata_json,'$.last_attempt_at') IS NULL
+                    THEN json_set(excluded.metadata_json,'$.last_attempt_at',
+                        json_extract(airing_calendar.metadata_json,'$.last_attempt_at'))
+                    ELSE excluded.metadata_json
+                END,
+                updated_at=excluded.updated_at
+            """,
+                    (tmdb_id,cat,title,season,next_air_date,int(typical_air_hour),int(bool(is_user_watching)),json.dumps(metadata,ensure_ascii=False),now()))
     return _metadata_row(_conn().execute("SELECT * FROM airing_calendar WHERE tmdb_id=? AND season=?",(tmdb_id,season)).fetchone())
 
 
-def list_airing_calendar(due_before=None, limit=100):
+def list_airing_calendar(due_before=None, limit=100, *, fair=False):
     query="SELECT * FROM airing_calendar"
     args=[]
     if due_before is not None:
         query+=" WHERE next_air_date<>'' AND next_air_date<=?"
         args.append(str(due_before))
-    query+=" ORDER BY is_user_watching DESC,next_air_date LIMIT ?"
+    if fair:
+        # Keep corrupt/non-object metadata available for diagnosis without
+        # letting an unrecordable attempt consume every slot ahead of healthy rows.
+        # Nested CASE guards every JSON accessor, including malformed JSON.
+        query+=""" ORDER BY
+            CASE WHEN json_valid(metadata_json) THEN
+                CASE WHEN json_type(metadata_json)='object' THEN 0 ELSE 1 END
+            ELSE 1 END,
+            CASE WHEN json_valid(metadata_json) THEN
+                CASE WHEN json_type(metadata_json)='object'
+                    THEN CAST(json_extract(metadata_json,'$.last_attempt_at') AS REAL)
+                END
+            END ASC,
+            is_user_watching DESC,next_air_date,updated_at"""
+    else:
+        query+=" ORDER BY is_user_watching DESC,next_air_date"
+    query+=" LIMIT ?"
     args.append(min(1000,max(1,int(limit))))
     return [_metadata_row(row) for row in _conn().execute(query,args)]
 
@@ -1111,6 +1147,21 @@ def list_airing_calendar(due_before=None, limit=100):
 def update_airing_calendar(tmdb_id, season, **fields):
     return _update_metadata("airing_calendar",{"tmdb_id":tmdb_id,"season":season},fields,
                             {"cat","title","next_air_date","typical_air_hour","is_user_watching","metadata"})
+
+
+def record_airing_attempt(tmdb_id, season):
+    """Advance the fair retry position without marking an unsuccessful row complete."""
+    attempted_at = time.time()
+    with _conn() as con:
+        result = con.execute("""
+            UPDATE airing_calendar SET
+                metadata_json=json_set(metadata_json,'$.last_attempt_at',?),updated_at=?
+            WHERE tmdb_id=? AND season=? AND CASE WHEN json_valid(metadata_json)
+                THEN json_type(metadata_json)='object' ELSE 0 END
+            """, (attempted_at, now(), int(tmdb_id), int(season)))
+    if result.rowcount != 1:
+        raise ValueError("airing calendar metadata unavailable")
+    return attempted_at
 
 
 def _update_metadata(table, keys, fields, allowed):

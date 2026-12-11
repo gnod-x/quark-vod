@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groups, operationNames, routeTab, runIdFromHash } from '../src/core/model';
+import { groups, operationNames, routeTab, runIdFromHash, stageNames, taskErrorNames } from '../src/core/model';
 import { bytes, describeCron, redactText, validateCron } from '../src/core/format';
 
 describe('fixed public model', () => {
@@ -16,6 +16,10 @@ describe('fixed public model', () => {
   it('redacts upstream URLs and credentials while retaining readable measurements', () => {
     expect(redactText('https://example.test/private Bearer synthetic-only __puus=fake')).not.toMatch(/example|synthetic|fake/);
     expect(bytes(1024)).toBe('1 KiB');
+  });
+  it('names safe automation error codes without exposing raw upstream diagnostics', () => {
+    expect(stageNames.airing_item_failure).toBe('追更条目未完成');
+    expect(taskErrorNames.upstream_unavailable).toBe('上游服务暂时不可用');
   });
   it('validates and describes cron without enabling any scheduler', () => {
     expect(describeCron('0 3 * * *')).toBe('每天 03:00');

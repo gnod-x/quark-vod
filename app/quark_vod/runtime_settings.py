@@ -18,6 +18,8 @@ import urllib.error
 from urllib.parse import urlsplit
 import urllib.request
 
+from . import api_http
+
 MAX_BYTES = 32768
 _MAX_TOKEN_BYTES = 1024
 _ADMIN_TOKEN_FILE = "admin-token"
@@ -25,6 +27,11 @@ _SETTINGS_FILE = "runtime-settings.json"
 _LOCK_FILE = "runtime-settings.lock"
 _MISSING = object()
 _SECRET_SENTINEL = "unreadable"
+
+
+def _valid_admin_token(value):
+    return (type(value) is str and 16 <= len(value) <= 256
+            and all(0x21 <= ord(char) <= 0x7e for char in value))
 
 _COMMON_FIELDS = {
     "openlist_api",
@@ -83,6 +90,17 @@ class RuntimeSettingsError(Exception):
         super().__init__(code)
         self.code = code
         self.status = status
+
+
+def _probe_json(response):
+    raw = response.read(65537)
+    if len(raw) > 65536:
+        return None
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def _invalid(code="runtime_settings_invalid", status=400):
@@ -405,7 +423,7 @@ def read_bootstrapped_admin_token(data_dir=None) -> str:
     finally:
         if directory is not None:
             os.close(directory)
-    if len(token) < 16 or len(token) > 256 or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in token):
+    if not _valid_admin_token(token):
         return ""
     return token
 
@@ -415,7 +433,7 @@ def bootstrap_admin_token(token: str, data_dir=None):
     if type(token) is not str:
         _invalid("invalid_admin_token")
     cleaned = token.strip()
-    if len(cleaned) < 16 or len(cleaned) > 256 or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in cleaned):
+    if not _valid_admin_token(cleaned):
         _invalid("invalid_admin_token")
 
     from . import config
@@ -836,12 +854,18 @@ def test_connections():
             req = urllib.request.Request(config.JELLYFIN2_API + endpoint)
             if key:
                 req.add_header("Authorization", f'MediaBrowser Token="{key}"')
-            with urllib.request.urlopen(req, timeout=4) as resp:
+            with api_http.urlopen(req, timeout=4) as resp:
                 if resp.status == 200:
+                    body = _probe_json(resp)
+                    valid_server = (body is not None and isinstance(body.get("Id"), str)
+                                    and isinstance(body.get("Version"), str)
+                                    and bool(body["Id"].strip()) and bool(body["Version"].strip()))
                     jellyfin_result = {
                         "enabled": True,
-                        "ok": bool(key),
-                        "detail": "Jellyfin 连接与密钥有效" if key else "服务可达，但尚未填写 API Key",
+                        "ok": bool(key) and valid_server,
+                        "detail": ("Jellyfin 连接与密钥有效" if key and valid_server
+                                   else "服务可达，但尚未填写 API Key" if not key
+                                   else "Jellyfin 响应格式无效"),
                     }
                 else:
                     jellyfin_result = {"enabled": True, "ok": False, "detail": f"HTTP {resp.status}"}
@@ -871,9 +895,19 @@ def test_connections():
             req = urllib.request.Request(config.AI_PARSE_BASE_URL.rstrip("/") + "/models")
             if ai_tok:
                 req.add_header("Authorization", f"Bearer {ai_tok}")
-            with urllib.request.urlopen(req, timeout=4) as resp:
+            with api_http.urlopen(req, timeout=4) as resp:
                 if resp.status == 200:
-                    ai_result = {"enabled": True, "ok": True, "detail": f"AI 接口可达（模型: {config.AI_PARSE_MODEL[:32]}）"}
+                    body = _probe_json(resp)
+                    models = body.get("data") if body is not None else None
+                    valid_models = (isinstance(models, list) and bool(models)
+                                    and all(isinstance(row, dict) and isinstance(row.get("id"), str)
+                                            and bool(row["id"].strip()) for row in models))
+                    ai_result = {
+                        "enabled": True,
+                        "ok": valid_models,
+                        "detail": (f"AI 接口可达（模型: {config.AI_PARSE_MODEL[:32]}）"
+                                   if valid_models else "AI 接口响应格式无效"),
+                    }
                 else:
                     ai_result = {"enabled": True, "ok": False, "detail": f"HTTP {resp.status}"}
         except urllib.error.HTTPError as exc:

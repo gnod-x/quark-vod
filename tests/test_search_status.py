@@ -7,6 +7,8 @@ import sys
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -147,6 +149,183 @@ class SearchStatusTests(unittest.TestCase):
         cls.cf_server.shutdown()
         cls.cf_server.server_close()
         cls.cf_thread.join(3)
+
+    def host_sync(self):
+        script_path = Path(os.environ.get("VOD_HOST_FRESHNESS_SYNC_SCRIPT") or
+                           (ROOT.parent / "hometheater" / "scripts" / "sync_quark_search_sources.py"))
+        if not script_path.is_file():
+            self.skipTest("host sync script absent in portable package test")
+        spec = importlib.util.spec_from_file_location("sync_quark_search_review", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def host_sync_args(self, module, root, *extra):
+        return module.parse_args([
+            "--xiaosa", str(root / "xiaosa.json"),
+            "--search-config", str(root / "search.json"),
+            "--status-file", str(root / "status.json"),
+            "--no-notify", *extra,
+        ])
+
+    def host_probe_result(self):
+        return {"alive": True, "origin": "https://search.example.test",
+                "redirected": False, "latency_ms": 1, "detail_count": 1,
+                "quark_links": 1, "reason": "ok"}
+
+    def test_host_sync_refreshes_only_base_of_existing_enabled_nodes(self):
+        module = self.host_sync()
+        previous = {"id": "huanjuan", "provider": "html", "enabled": True,
+                    "base": "https://old.example.test", "name": "我的花卷",
+                    "timeout": 6, "path": "/custom-search", "categories": ["series"]}
+        candidate = {"id": "huanjuan", "provider": "html", "enabled": True,
+                     "base": "https://search.example.test", "name": "探针名称", "timeout": 4}
+        merged = module._merge_live_search_nodes(
+            {"version": 1, "nodes": [previous]}, [(1, candidate, {})]
+        )
+        self.assertEqual(merged["nodes"], [dict(previous, base=candidate["base"])])
+        self.assertEqual(previous["base"], "https://old.example.test")
+
+    def test_host_sync_new_html_stays_disabled_beside_active_web_origin(self):
+        module = self.host_sync()
+        candidate = {"id": "huanjuan", "provider": "html", "enabled": True,
+                     "base": "https://search.example.test", "name": "花卷", "timeout": 4}
+        for provider, enabled, expected_enabled in (
+            ("html", True, False), ("spider", True, False),
+            ("html", False, True), ("spider", False, True),
+            ("pansou", True, True), ("tg_web", True, True),
+        ):
+            existing = {"id": "operator-source", "provider": provider,
+                        "base": "https://SEARCH.example.test:443/path", "enabled": enabled}
+            with self.subTest(provider=provider, enabled=enabled):
+                merged = module._merge_live_search_nodes(
+                    {"version": 1, "nodes": [existing]}, [(1, candidate, {})]
+                )
+                self.assertEqual(merged["nodes"][0], existing)
+                self.assertIs(merged["nodes"][1]["enabled"], expected_enabled)
+                self.assertTrue(candidate["enabled"])
+
+    def test_host_sync_preserves_explicit_same_origin_choices(self):
+        module = self.host_sync()
+        spider = {"id": "operator-spider", "provider": "spider", "enabled": True,
+                  "base": "https://search.example.test"}
+        candidate = {"id": "huanjuan", "provider": "html", "enabled": True,
+                     "base": "https://search.example.test", "name": "花卷", "timeout": 4}
+        for enabled in (False, True):
+            existing = dict(candidate, enabled=enabled, name="显式设置", timeout=6)
+            with self.subTest(enabled=enabled):
+                merged = module._merge_live_search_nodes(
+                    {"version": 1, "nodes": [spider, existing]}, [(1, candidate, {})]
+                )
+                self.assertEqual(merged["nodes"], [spider, existing])
+
+    def test_host_sync_new_nodes_consider_refreshed_existing_origins(self):
+        module = self.host_sync()
+        existing = {"id": "labi", "provider": "html", "enabled": True,
+                    "base": "https://old.example.test"}
+        new = {"id": "huanjuan", "provider": "html", "enabled": True,
+               "base": "https://search.example.test"}
+        refreshed = dict(existing, base=new["base"])
+        merged = module._merge_live_search_nodes(
+            {"version": 1, "nodes": [existing]}, [(1, new, {}), (2, refreshed, {})]
+        )
+        self.assertEqual(merged["nodes"], [dict(new, enabled=False), refreshed])
+        discovered = module._merge_live_search_nodes(
+            {"version": 1, "nodes": []}, [(1, new, {}), (2, refreshed, {})]
+        )["nodes"]
+        self.assertEqual([node["enabled"] for node in discovered], [True, False])
+
+    def test_host_sync_dry_run_writes_no_files_or_locks(self):
+        module = self.host_sync()
+        with tempfile.TemporaryDirectory(prefix="vod-sync-dry-") as temp:
+            root = Path(temp)
+            (root / "xiaosa.json").write_text("{}")
+            (root / "search.json").write_text('{"version":1,"nodes":[]}')
+            (root / "search.json").chmod(0o640)
+            (root / "status.json").write_text('{"previous":true}')
+            before = {path.name: (path.read_bytes(), path.stat().st_mode & 0o777)
+                      for path in root.iterdir()}
+            args = self.host_sync_args(module, root, "--dry-run")
+            with patch.object(module, "extract_managed_candidates", return_value=[
+                    ("huanjuan", "花卷", 4, ["https://search.example.test"])]), \
+                 patch.object(module, "probe_candidate_url", return_value=self.host_probe_result()), \
+                 patch.object(module, "collect_pansou_health", return_value={
+                     "reachable": True, "plugin_total": 10, "active_plugins": 10}), \
+                 patch.object(module, "_atomic_write_json", side_effect=AssertionError("dry run wrote a file")), \
+                 patch.object(module, "_search_config_lock", side_effect=AssertionError("dry run created a lock")), \
+                 patch.object(module, "_send_alert", side_effect=AssertionError("dry run notified")), \
+                 redirect_stdout(io.StringIO()):
+                self.assertEqual(module.run_sync(args), 0)
+            after = {path.name: (path.read_bytes(), path.stat().st_mode & 0o777)
+                     for path in root.iterdir()}
+            self.assertEqual(after, before)
+
+    def test_host_sync_rereads_preferences_after_waiting_for_api_lock(self):
+        module = self.host_sync()
+        requested = threading.Event()
+        real_lock = module._search_config_lock
+
+        @contextmanager
+        def observed_lock(path):
+            requested.set()
+            with real_lock(path):
+                yield
+
+        with tempfile.TemporaryDirectory(prefix="vod-sync-concurrent-") as temp:
+            root = Path(temp)
+            (root / "xiaosa.json").write_text("{}")
+            path = root / "search.json"
+            node = {"id": "huanjuan", "provider": "html", "enabled": True,
+                    "base": "https://search.example.test", "timeout": 6, "name": "显式设置"}
+            module._atomic_write_json(path, {"version": 1, "nodes": [node]}, mode=0o600)
+            changed = {"version": 1, "nodes": [dict(node, enabled=False)]}
+            args = self.host_sync_args(module, root)
+            with patch.object(module, "extract_managed_candidates", return_value=[
+                    ("huanjuan", "花卷", 4, [node["base"]])]), \
+                 patch.object(module, "probe_candidate_url", return_value=self.host_probe_result()), \
+                 patch.object(module, "collect_pansou_health", return_value={
+                     "reachable": True, "plugin_total": 10, "active_plugins": 10}), \
+                 patch.object(module, "_search_config_lock", side_effect=observed_lock), \
+                 redirect_stdout(io.StringIO()), ThreadPoolExecutor(max_workers=1) as pool:
+                with search_plugins._persistent_config_lock(path):
+                    future = pool.submit(module.run_sync, args)
+                    self.assertTrue(requested.wait(2))
+                    self.assertFalse(future.done())
+                    module._atomic_write_json(path, changed, mode=0o600)
+                self.assertEqual(future.result(timeout=3), 0)
+            self.assertEqual(json.loads(path.read_text()), changed)
+
+    def test_api_save_waits_for_host_lock_and_rejects_stale_revision(self):
+        module = self.host_sync()
+        requested = threading.Event()
+        real_lock = search_plugins._persistent_config_lock
+
+        @contextmanager
+        def observed_lock(path):
+            requested.set()
+            with real_lock(path):
+                yield
+
+        with tempfile.TemporaryDirectory(prefix="vod-api-concurrent-") as temp:
+            path = Path(temp) / "search.json"
+            node = {"id": "huanjuan", "provider": "html", "enabled": True,
+                    "base": "https://search.example.test"}
+            document = {"version": 1, "nodes": [node]}
+            module._atomic_write_json(path, document, mode=0o600)
+            registry = search_plugins.SearchRegistry(path)
+            revision = registry.snapshot().fingerprint
+            changed = {"version": 1, "nodes": [dict(node, enabled=False)]}
+            with patch.object(search_plugins, "_persistent_config_lock", side_effect=observed_lock), \
+                 ThreadPoolExecutor(max_workers=1) as pool:
+                with module._search_config_lock(path):
+                    future = pool.submit(registry.save, document, revision=revision)
+                    self.assertTrue(requested.wait(2))
+                    self.assertFalse(future.done())
+                    module._atomic_write_json(path, changed, mode=0o600)
+                with self.assertRaises(search_plugins.PluginConfigError) as failed:
+                    future.result(timeout=3)
+            self.assertEqual(failed.exception.code, "search_revision_conflict")
+            self.assertEqual(json.loads(path.read_text()), changed)
 
     def test_no_pansou_nodes_makes_zero_network_calls(self):
         snapshot = search_plugins.snapshot_from_nodes(
@@ -307,6 +486,8 @@ class SearchStatusTests(unittest.TestCase):
                         "nodes": [
                             {"id": "pansou_local", "provider": "pansou", "base": self.base, "enabled": True},
                             {"id": "huban_ip", "provider": "html", "base": "https://old.invalid", "enabled": False},
+                            {"id": "huanjuan", "provider": "html", "base": "https://old-managed.invalid", "enabled": False,
+                             "timeout": 4.5, "operator_note": "keep"},
                         ],
                     }
                 ),
@@ -327,10 +508,15 @@ class SearchStatusTests(unittest.TestCase):
             updated = json.loads(search_cfg.read_text(encoding="utf-8"))
             ids = [n["id"] for n in updated["nodes"]]
             self.assertIn("pansou_local", ids)
-            self.assertNotIn("huban_ip", ids)
+            self.assertIn("huban_ip", ids)
+            self.assertFalse(next(node for node in updated["nodes"] if node["id"] == "huban_ip")["enabled"])
             self.assertIn("labi", ids)
             self.assertIn("kuaiying", ids)
-            self.assertNotIn("huanjuan", ids)
+            self.assertIn("huanjuan", ids)
+            disabled = next(node for node in updated["nodes"] if node["id"] == "huanjuan")
+            self.assertFalse(disabled["enabled"])
+            self.assertEqual(disabled["operator_note"], "keep")
+            self.assertTrue(search_cfg.with_suffix(search_cfg.suffix + ".lock").is_file())
             status_doc = json.loads(status_file.read_text(encoding="utf-8"))
             self.assertEqual(status_doc["status"], "ok")
             self.assertNotIn(self.base, status_file.read_text(encoding="utf-8"))

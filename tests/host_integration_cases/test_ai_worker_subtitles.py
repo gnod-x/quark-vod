@@ -56,6 +56,7 @@ class SubtitleWorkerTests(unittest.TestCase):
             patch.object(worker, 'log'),
             patch.object(worker.time, 'sleep'),
             patch('urllib.request.urlopen', side_effect=AssertionError('network forbidden')),
+            patch('quark_vod.api_http.urlopen', side_effect=AssertionError('network forbidden')),
         ]
         for item in patches:
             item.start()

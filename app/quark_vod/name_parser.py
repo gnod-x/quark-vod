@@ -40,7 +40,7 @@ import threading
 import urllib.error
 import urllib.request
 
-from . import config
+from . import api_http, config
 from . import db
 
 _NO_REASONING_EFFORT = set()
@@ -174,7 +174,7 @@ def _ask_model(names, season):
         if tok:
             req.add_header('Authorization', f'Bearer {tok}')
         req.add_header('Content-Type', 'application/json')
-        with urllib.request.urlopen(req, timeout=config.AI_PARSE_TIMEOUT) as resp:
+        with api_http.urlopen(req, timeout=config.AI_PARSE_TIMEOUT) as resp:
             return json.loads(resp.read().decode('utf-8'))
 
     try:
