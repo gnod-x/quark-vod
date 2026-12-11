@@ -8,3 +8,4 @@ httpx>=0.27,<1
 pypinyin>=0.53,<1
 python-dotenv>=1.0,<2
 tzdata>=2025.1
+cryptography>=44,<50

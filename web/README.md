@@ -41,7 +41,7 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 | --- | --- |
 | `main.tsx`、`index.html` | Preact 装配、认证生命周期、路由懒加载、静态版本降级锚点 |
 | `core/http.ts`、`sequence.ts`、`hooks.ts` | 唯一 HTTP 客户端、会话/请求序列、每 key 取消与页面卸载隔离、dirty hook |
-| `core/base.ts`、`model.ts`、`errors.ts`、`format.ts` | 同源前缀、安全路径、路由/状态/21 操作名、197 后端错误码、脱敏与 Cron 等格式化 |
+| `core/base.ts`、`model.ts`、`errors.ts`、`format.ts` | 同源前缀、安全路径、路由/状态/21 操作名、统一后端错误码、脱敏与 Cron 等格式化 |
 | `state/` | 内存会话、主题、路由/离开守卫、瞬态反馈、确认框、后台任务与跨页作品查询 |
 | `types/api.ts` 与页内接口 | 共享协议与各页精确 API 类型；不以 `any` 绕过边界 |
 | `components/` | Shell、连接、Toast、BusinessDialog、保留表单的 DialogDisclosure、MoreActions、ObiStrip、Gauge、ResponsiveTable、ReportViewer、InlineNotice |
@@ -66,6 +66,7 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 
 - 管理 token 只在内存，提交连接立即清空输入；不写浏览器存储、Cookie、URL 或 DOM 属性。退出/重连旋转 epoch 并中止旧请求，旧 401 不能断开新会话。
 - 页面统一通过 `usePageScope().request<T>`，相同 sequence key 的后到请求使旧请求失效；卸载 abort 全部请求。作品范围额外以 generation 隔离跨季、跨作品和已失效预检。
+- dirty 登记以独立子节 ID 和所属路由页聚合；保存或卸载一节不能清除其他节草稿或待核对结果。
 - 5 组 11 页、`#tasks`/`#storage`/`#settings` 别名与 `#tasks/<run-id>` 保留。pushState、hashchange、popstate 比较完整 tab/runId；脏表单离开使用统一 Dialog。
 - 维护使用唯一作品/季集状态，不存在第二个手输季号。参数或范围变化立即作废预检；到期门禁、显式勾选、冻结 `preview_id`、revision 和 idempotency key 同时约束执行。
 - 集成、自动化、通知和识别记忆保存绑定读取 revision；Sources 绑定服务器 snapshot fingerprint，服务端在注册表锁内 CAS。409 保留本地输入，重新读取必须显式放弃或人工合并。
@@ -160,3 +161,4 @@ Python 包包含已生成资源、TS/TSX 源码及锁文件，不包含 `node_mo
 候选“更多”和 `#cinemaFiles` 顶部的“仅入库本季占位”调用 `POST populate-season`，复用 operation 门禁。剧集换源的 `#cinemaApplySeason` 每次打开默认勾选，取消时发送 `apply_season:false`；完整 label 可点击并保留危险二次确认。`poll` 首次 ready 与占位成功通过独立 `cinema:catalogue-refresh` 静默更新片目，仅匹配原作品/季/版本/generation 的结果生效，不清 job、候选和播放器，失败不改变任务态。
 
 协议、偏好降级与保护边界见[同季锁源与零空间占位](../docs/season-consistency.md)。前端业务回归在 `cinema-flow.test.tsx`，浏览器新增 `tests/verify_season_consistency_ui.py`，使用生产资源与 CSP 检查六宽度双主题、三态/季锁条、占位刷新、换源勾选和焦点回退，截图由 `VOD_UI_EVIDENCE` 指定。原画像、全站与移动端验收脚本继续作为回归入口。
+\n配置页的分节定位、高级驱动维护、账号/驱动双状态、检测历史归属、公共离页保护与焦点恢复统一见 [管理交互](../docs/management-interactions.md)。本轮结果与既有发行基线分开记录，不以 UI 测试追认生产部署。\n

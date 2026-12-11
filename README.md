@@ -1,14 +1,18 @@
 # Quark-VOD
 
-Quark-VOD 是可独立部署的夸克网盘点播与影视管理服务：自动多源搜索夸克分享、精确核对电影或剧集季集身份、安全转存单集/单片，并通过稳定的 `/play` 入口与有界 HTTP Range 代理提供流畅播放；同时提供基于 Preact/TypeScript 的同源管理工作台（WebUI V4）。
+Quark-VOD 是可独立部署的多网盘点播与影视管理服务：多源搜索分享，精确核对电影或剧集身份，按所选网盘安全转存单集/单片，并通过稳定的 `/play` 入口、有界 HTTP Range 代理及同源 WebUI 管理片源。作品识别、选集、保存意图、恢复和换源共用一套 `TransferService`，各网盘只实现自己的底层协议。
 
 当前正式版本为 **3.7.0**（SQLite 状态 schema 为 **3**）。本版将 5 组 11 页升级为现代影音站海报墙与极简无框 WebUI 工作台，保留固定左侧栏、浅深设计系统与真实四步点播进度。详见[3.7.0 发行说明](docs/releases/3.7.0.md)。继承 [3.6.5](docs/releases/3.6.5.md) 的受限 DSL、来源多样性早停、公平五槽与全部转存保护。
+
+当前开发分支在原夸克能力之外，增加**阿里云盘、115、天翼云盘和百度网盘**四个原生协议适配器。新增网盘均默认关闭，每盘独立配置授权、真实账号及 OpenList 映射后显式启用；跨盘换源仍拒绝。本轮新增能力已进行合成 fixture 验证，尚无真实账号云写、删除或设备播放验收，不能据此认定生产已切换。接入与限制见[多网盘公共流程](docs/multi-drive.md)。
+
+开发分支同时支持[本机网盘驱动插件](docs/drive-plugins.md)：管理员放置已审阅的 `manifest.json` 与 `adapter.py`，WebUI 只读发现并显式加载；内建和外部驱动统一停止接单、等待在途操作后卸载。驱动接单状态与账号启用分别管理，插件仍复用公共转存层，无 Web 上传或远程安装入口。卸载不撤回已打开的主机字节流、旧/独立 clean 链接或外部 OpenList 直链，完整播放边界见插件文档。
 
 `dev` 新增独立 `综艺` 分类，按 TMDB 真人秀/脱口秀类型识别，并依据正式分集标题和播出日期匹配“第几期上/下”；旧作品保留原路径。实现边界见[统一影院](docs/unified-cinema.md)与[综艺匹配](docs/share-profile.md#综艺期数上下段与日期)，当前部署状态另见部署环境契约。
 
 `dev` 同时提供[统一资源身份解析与目录确认](docs/source-identity.md)：多语别名组合共享判断，命名不清楚时预览并确认目录/精确文件，支持撤销与跨进程记忆。确认不转存或播放，明确的年份、季号和改编冲突仍拒绝。
 
-影院片库、发现与搜索采用 2:3 海报网格，本地 NFO/追更日历零外网复用海报，并提供六色确定性深色排版封面；详情采用柔和渐变 Hero 与唯一可见选季控件，桌面取消重复页签。管理页统一为无框 24px KPI 与发丝线舒展列表。58 项 Vitest、289 项多视口双主题 Chromium 矩阵、88 项现代舒适度检查通过，18 张截图已逐张人工审阅。视觉与产品契约见 `DESIGN.md`、`PRODUCT.md`。
+影院片库、发现与搜索采用 2:3 海报网格，本地 NFO/追更日历复用海报，并提供确定性文字封面；详情保留唯一可见选季控件。管理页使用无框 KPI 与分隔列表。视觉与产品契约见 `DESIGN.md`、`PRODUCT.md`，历史视觉验收见 `docs/web-ui-acceptance.md`，不作为本轮多网盘验收结果。
 
 ## 快速开始（推荐：All-in-One 一键全家桶 + WebUI 全配置）
 
@@ -37,14 +41,28 @@ Quark-VOD 是可独立部署的夸克网盘点播与影视管理服务：自动�
 
 3. **在 WebUI 一站式完成基础配置**
 
-   - **配置与集成（`#configuration`）**：填写 OpenList 管理员密码、播放器可访问的 `OPENLIST_PUBLIC` 与 `PENDING_BASE_URL`、夸克网盘挂载路径（默认 `/夸克网盘`、播放挂载 `/夸克`），粘贴夸克 Cookie 并验证；需要官方 Skill 转存时，在同页点击「开始官方授权」完成 OAuth；如需刮削或接入 Jellyfin，可在同页填写 TMDB API Key 与 Jellyfin 地址/密钥，随后点击「保存基础配置」与「测试连接」。
+   - **配置与集成（`#configuration`）**：填写 OpenList 管理员密码、播放器可访问的 `OPENLIST_PUBLIC` 与 `PENDING_BASE_URL`。使用夸克时配置其挂载和 Cookie；可选官方 OAuth 仍使用原授权入口。使用其他网盘时，进入「其他网盘」填写该账号授权、已有点播目录与 OpenList 读写路径，保存后显式启用，再做只读检测。TMDB 和 Jellyfin 按需配置。保存配置或只读检测不会转存媒体，也不能代替真实播放验收。
    - **搜索源（`#sources`）**：All-in-One 首次启动已自动生成指向 `http://pansou:8888` 的 `/data/data/search.json`，可在页面查看 PanSou 插件/TG 频道实时活性、增删 HTML/JSON/TG/PanSou/Spider 节点并单节点测速，保存即时热生效。
 
 > OpenList 首次启动查看初始管理员密码：
 > ```sh
 > docker compose -f compose.all-in-one.yml logs openlist | grep -i password
 > ```
-> 登录 `http://127.0.0.1:5244` 挂载夸克网盘（挂载路径对应 `/夸克网盘`，或在 WebUI 中同步调整）。
+> 登录 `http://127.0.0.1:5244` 挂载要使用的网盘，核对原生授权与 OpenList 是同一真实账号、点播根目录对应一致。夸克默认写挂载 `/夸克网盘`；其他网盘各自使用独立挂载，不共用点播根路径。
+
+## 支持的网盘与接入
+
+| 网盘 | 账号授权 | 目录与恢复边界 |
+| --- | --- | --- |
+| 夸克 | Cookie；可选官方 OAuth/Open API | 沿用原配置与精确任务恢复 |
+| [阿里云盘](docs/providers/alipan.md) | 原生 refresh token、真实账号核验与设备签名 | 原生目录 ID、异步任务；轮换凭据只对私密配置做 CAS 保存 |
+| [115](docs/providers/p115.md) | 官方 access token + 同账号网页 Cookie | 原生目录 ID；接收结果未知时只查原目标，不虚构任务查询 |
+| [天翼云盘](docs/providers/cloud189.md) | 已登录网页 Cookie | 原生目录 ID、批任务与精确目标核验 |
+| [百度网盘](docs/providers/baidu.md) | 已登录网页 Cookie | `root_id` 填网盘内绝对路径，如 `/点播`，不是 fs_id 或 OpenList 路径 |
+
+四个新增网盘默认禁用，每盘当前支持一个账号。配置页及 `/api/admin/drives` 采用 revision/CAS，凭据只写不回显；也可用 `VOD_DRIVE_<ID>_<FIELD>` 与字符串字段对应的 `_FILE` 配置。阿里只从环境/外部文件提供的 refresh token 不会自动写回，需由运维更新来源。授权、字段、账号绑定和恢复限制见[多网盘文档](docs/multi-drive.md)。
+
+备份必须同时保留主库的 WAL-aware 快照、`DATA_DIR/drive-settings.json`、整个 `DATA_DIR/drive-owners/` 与 `DATA_DIR/drive-runtime/`、`DATA_DIR/.drive-runtime-initialized`、已登记插件的原安装包，以及原有配置、凭据来源和 STRM/NFO。新原生任务的 owner sidecar 持久绑定账号、根目录及挂载；丢失绑定或更换账号时旧任务停止自动读取/清理，不能删绑定解锁。数据库绝对路径参与绑定目录摘要，恢复时保留原路径关系。外部任务还绑定 adapter 实现摘要，新版本不能自动接管旧任务；可按插件文档重新加载原安装包恢复。运行锁 schema 2 的复制恢复及旧 schema 1 迁移须在停止全部写者后使用[离线锁重绑命令](docs/drive-plugins.md#离线重建锁绑定)。
 
 ## 轻量部署与原生安装
 
@@ -68,8 +86,8 @@ Quark-VOD 是可独立部署的夸克网盘点播与影视管理服务：自动�
 ## 主要能力
 
 - **多源搜索与热重载**：内置 `pansou`、`html`、`json`、`tg_web`、`fongmi`、`spider` 六类提供方。自研 Spider 适配层统一搜索和详情协议，当前实现 PanWebShare、CMS JSON、CMS XML；支持按节点超时、熔断器、24h 成功率统计及 PanSou 侧车实时活性展示。Spider 配置选择白名单适配器，不执行远程 Jar 或脚本；配置采用不可变快照与 fingerprint revision 并发保护，热更新即时生效。
-- **严谨身份校验与精确转存**：先核验片名、年份、季集、多语别名与版本（如导演剪辑版/重制版冲突），再按画质/大小择优；转存前记录持久 `save_intent`，超时或中断可安全恢复而非盲目重复写入。
-- **稳定流式播放与换源**：支持 `/play` 稳定 STRM 入口、`/media` 有界 MP4 Range 缓存与 `/clean` 流式清理；换源遵循“先验证激活新源，确认后再清理旧源”事务边界。
+- **统一身份与多盘精确转存**：先核验片名、年份、季集、多语别名及版本，再按画质/大小择优。各盘保存前复核原文件身份，只提交一个文件；公共层持久化 `save_intent`，超时或中断先核对原任务/原目标，禁止盲目重发。
+- **稳定播放与同盘换源**：`/play`、`/media` 与清理按持久网盘及账号绑定分发；同盘换源先验证激活新源，确认提交后再精确清理旧源。跨盘换源仍拒绝。
 - **同源 WebUI V4 工作台**：基于 **Vite 8 + Preact + TypeScript strict**，构建为 10 个带内容 SHA-256 的同源静态资源（9 JS + 1 CSS），由 FastAPI 配合严格 CSP 直接托管，**生产环境无需运行 Node**。固定侧栏、浅深主题、影院双栏/四步进度及 KPI 覆盖影视/待定、增强维护（冻结预检与确认）、任务中心、空间保护、配置/搜索源/通知/诊断 5 组 11 页。
 - **默认保守安全边界**：所有自动定时计划、AI 解析、Jellyfin 接入与破坏性删除维护默认关闭；管理员令牌仅存浏览器内存，所有私有密钥在服务端以 `0600` 原子持久化，接口响应从不回显真实密钥。
 
@@ -79,6 +97,8 @@ Quark-VOD 是可独立部署的夸克网盘点播与影视管理服务：自动�
 - [系统架构说明](docs/architecture.md)：搜索、转存、状态库、存储边界与同源工作台架构
 - [转存失败与人工恢复](docs/transfer-recovery.md)：明确拒绝重试、未知提交核验与保留旧任务的隔离恢复
 - [搜索插件与存储边界](docs/plugins.md)：搜索节点 JSON 规范、协议与 `RemoteStore` 契约
+- [多网盘公共流程](docs/multi-drive.md)：共享状态机、五盘适配、默认禁用、私密配置、账号绑定与验证边界
+- [网盘驱动插件与热插拔](docs/drive-plugins.md)：本机可信安装包、只读发现、接单排空、版本摘要与旧任务恢复
 - [自动化与任务中心](docs/automation.md)：独立 Worker 调度、模型路由与任务队列
 - [安全边界](SECURITY.md)：认证范围、初始化锁定、`/clean` 代理边界与密钥保存规则
 - [通知设置](docs/notification-settings.md)：Telegram 私密设置与测试冷却机制

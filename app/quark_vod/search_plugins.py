@@ -147,6 +147,15 @@ def _is_quark_share_host(hostname):
     return normalized == "pan.quark.cn" or normalized.endswith(".pan.quark.cn")
 
 
+def _is_drive_share_host(hostname):
+    from .drives import DRIVES
+    if not isinstance(hostname, str):
+        return False
+    host = hostname.casefold().rstrip(".")
+    return any(host == domain or host.endswith("."+domain)
+               for ident in DRIVES.ids() for domain in DRIVES.descriptor(ident).hosts)
+
+
 def _valid_base(value):
     if not isinstance(value, str) or not value or len(value) > 2048 or any(ord(c) < 33 for c in value):
         raise PluginConfigError("invalid_node_url")
@@ -156,7 +165,7 @@ def _valid_base(value):
             or parts.username is not None or parts.password is not None
             or parts.query or parts.fragment):
             raise PluginConfigError("invalid_node_url")
-        if _is_quark_share_host(parts.hostname):
+        if _is_drive_share_host(parts.hostname):
             raise PluginConfigError("invalid_node_url")
         if parts.port is not None and not 1 <= parts.port <= 65535:
             raise PluginConfigError("invalid_node_url")

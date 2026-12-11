@@ -1,6 +1,8 @@
 # 安全边界
 
-Quark-VOD 是单进程点播服务，可按需接入夸克网盘、OpenList、Jellyfin 与搜索源。服务面向受信任的家庭内网、防火墙/VPN 之后或带认证的反向代理网关运行。管理员令牌用于保护运维管理接口，不构成多用户播放认证体系。
+Quark-VOD 3.7.0 是单进程点播服务，可按需接入夸克、阿里、115、天翼、百度网盘及 OpenList、Jellyfin、搜索源。四个新盘默认关闭，升级、挂载 OpenList 或安装搜索插件都不会自动启用；当前适配验证使用合成 fixture，尚未完成真实账号的云端保存与播放验收。SQLite schema 保持 3。
+
+服务面向受信任的家庭内网、防火墙/VPN 之后或带认证的反向代理网关运行。管理员令牌用于保护运维管理接口，不构成多用户播放认证体系。
 
 ## 认证范围与首次初始化
 
@@ -23,13 +25,13 @@ Quark-VOD 是单进程点播服务，可按需接入夸克网盘、OpenList、Je
 - `/docs`、`/redoc`、`/openapi.json` 与 `/docs/oauth2-redirect`
 - `/play`、`/pending`、`/media/{transfer_id}` 与 `/clean`
 
-接口文档与 schema 路由仅暴露接口定义，不会绕过管理鉴权；`/admin` 页面本身为静态外壳，所有管理动作均需浏览器内存中的 Bearer 令牌。播放路由会向能访问监听端口的客户端提供已转存媒体，且 `/play` 可能触发已配置的搜源与转存流程；`/media/{transfer_id}` 中的 `v` 参数用于标识片源版本，不是访问凭据。请勿将监听端口直接暴露到公网，跨不可信网络访问时请配合防火墙、VPN、TLS 及反代访问控制。
+接口文档与 schema 路由仅暴露接口定义，不会绕过管理鉴权；`/admin` 页面本身为静态外壳，所有管理动作均需浏览器内存中的 Bearer 令牌。播放路由会向能访问监听端口的客户端提供已转存媒体，且 `/play` 可能触发已配置网盘的搜源与转存流程；`/media/{transfer_id}` 中的 `v` 参数用于标识片源版本，不是访问凭据。请勿将监听端口直接暴露到公网，跨不可信网络访问时请配合防火墙、VPN、TLS 及反代访问控制。
 
 ## 签名链接与访问日志
 
 `/clean` 会通过查询参数接收上游 OpenList 下载地址（其中可能包含短期签名）。默认 `quark-vod` 与兼容入口已关闭 Uvicorn 访问日志，流清理日志也不会打印来源或生成后的 URL。但前端反向代理、容器运行时、自定义 Uvicorn 启动方式或链路追踪中间件仍可能记录完整请求路径。请将访问日志视为敏感信息，对 `/clean` 禁用或脱敏查询参数，并控制日志读取权限与保留周期。
 
-切勿将夸克 Cookie、OpenList 密码、Jellyfin 密钥、TMDB 密钥、管理员令牌、带签名媒体 URL 或数据库转存暴露至源码库、Issue、截图或测试样本。WebUI 仅将管理员令牌保留在页面内存，不写入浏览器存储或 Cookie。
+切勿将任一网盘的 Cookie、access/refresh token、设备会话材料、OpenList 密码、Jellyfin/TMDB 密钥、管理员令牌、提取码、带签名媒体 URL 或数据库副本暴露至源码库、Issue、截图、日志或测试样本。WebUI 仅将管理员令牌保留在页面内存，不写入浏览器存储或 Cookie。
 
 ## `/clean` 流式清理代理边界
 
@@ -40,11 +42,19 @@ Quark-VOD 是单进程点播服务，可按需接入夸克网盘、OpenList、Je
 - 仅转发必要的 `User-Agent` 与 `Accept` 请求头，绝不向外部跳转或上游转发调用方的 `Cookie` 或 `Authorization`。
 - 逐次仅处理单个字节区间（Range），以不超过 128 KiB 的流式分块读取，不将整部影片缓存在内存中。请结合网络与带宽限制保护播放端口。
 
-## 搜索提供方与可选集成
+服务端生成的 VOD `/clean` 链接附带 `transfer_id` 与 `v` 时，先核对记录版本、owner和驱动代次；`/media` 每次新的 HEAD/Range 也重新核验。没有任务关联的 legacy/独立 clean URL 继续按上述同源主机白名单工作，不因某个驱动卸载而撤销。已打开且只读主机URL的字节流可继续，外部OpenList直链不可由此撤回；卸载不构成全网盘媒体授权撤销或终止当前视频的保证。
 
-JSON 搜索配置指定已安装提供方及其 HTTP 端点。允许可信管理员配置本地或内网盘搜服务地址（如 Compose 内的 PanSou 容器）；仅应允许可信管理员修改搜索配置并定期审阅节点地址。
+## 搜索提供方、原生驱动与可选集成
 
-通过 `VOD_SEARCH_PLUGINS` 显式允许的 `quark_vod.search` Python entry point 会在服务进程内执行，不属于沙箱隔离代码（可访问进程文件系统、网络与凭据），请只安装来源可信的扩展包。修改 JSON 节点支持热重载，安装或更新 Python 插件代码需要重启进程。
+JSON 搜索配置指定已安装提供方及其 HTTP 端点。允许可信管理员配置本地或内网盘搜服务地址（如 Compose 内的 PanSou 容器）；仅应允许可信管理员修改搜索配置并定期审阅节点地址。搜索插件只返回启用网盘的候选，不能通过 JSON 安装驱动、开启账号权限或替代公共 `TransferService` 的身份与文件核验。
+
+通过 `VOD_SEARCH_PLUGINS` 显式允许的 `quark_vod.search` Python entry point 会在服务进程内执行，不属于沙箱隔离代码（可访问进程文件系统、网络与凭据），请只安装来源可信的扩展包。修改 JSON 节点支持热重载，安装或更新 Python 插件代码需要重启进程。搜索 Spider 和公共搜索 HTTP 入口拒绝源码注册的网盘分享域，不在搜索提供方中登录分享、交换令牌或解析媒体直链。
+
+原生驱动的授权与分享请求使用各自源码限定的上游主机，拒绝将凭据自动重放到第三方重定向。账号 ID、原生点播目录和 OpenList 读写映射必须真实对应；新盘根目录不得与其他盘的根目录重叠。未知驱动、禁用驱动、凭据不匹配或 owner 不一致均停止操作，不回退到夸克。跨盘换源当前明确拒绝。
+
+本机网盘插件目录通过 `VOD_DRIVE_PLUGIN_DIR[_FILE]` 指定，目录每包仅含审阅后的 `manifest.json` 与 `adapter.py`。发现只读文件、语法和摘要，不执行代码；显式加载或已登记驱动在各进程首次使用时会执行可信 Python，拥有服务进程权限，格式校验不是沙箱。路径拒绝符号链接、非普通/多硬链接文件及不安全写权限，无 Web 上传、远程安装或自动依赖下载接口。详见[驱动插件边界](docs/drive-plugins.md)。
+
+内建和外部驱动使用相同的接单状态：drain 停新接单，等待在途网盘操作后才能卸载，resume 可恢复；busy 仅反映应用网盘调用，不统计物理播放器连接。共享 `DATA_DIR/drive-runtime/plugins.json`（`0600`）与每盘 flock、不可变 generation 阻止旧实例接管新加载。该状态与账号 enabled 分别管理，外部任务 owner 另绑定实现摘要，新摘要不自动接管旧记录。
 
 默认独立安装模式不启用 Jellyfin 集成、AI 名称辅助、启动写探测、后台自愈与破坏性清理维护。
 
@@ -54,16 +64,33 @@ JSON 搜索配置指定已安装提供方及其 HTTP 端点。允许可信管理
 
 - 所有维护变更均获取共享互斥锁，若必需的播放保护或远端枚举检查缺失、不可读、结构异常或不完整，立即按 Fail-Closed 原则终止。
 - 实际修改或删除前，按具体任务核查 Jellyfin 播放会话、收藏状态、未完播进度、显式置顶、近期访问 grace 期以及元数据引用。
-- OpenList 删除行为由远端驱动语义决定，Quark-VOD 不假定删除对象必然进入回收站或可恢复。
+- 恢复、播放与删除按持久 `pan_type` 及新盘不可变 owner 选择驱动、账号和目录；只有历史空 `pan_type` 兼容旧夸克。
+- 各盘删除或回收语义不同，不能假定所有对象都进入可恢复的回收站；新盘操作只处理已确认归属的精确文件，不整库删除或清空回收站。不明保存结果不重提，无法完整枚举或核验的对象保留待查。
 - 配额清理按 `playback_access`（回退至历史 `plays`）执行 LRU 淘汰：无访问记录优先淘汰，同时间较大目录优先。
 
 ## 私密状态与凭据保存
 
 优先通过私密环境文件、`*_FILE` 只读凭据挂载或在认证后的 WebUI 中保存配置：
 
-- 切勿将凭据文件纳入版本控制，并限制宿主访问权限；同一变量同时存在普通变量与 `*_FILE` 时普通变量优先，请勿混用造成歧义。
-- 通过 WebUI 保存的私密文件（`DATA_DIR/admin-token`、`DATA_DIR/quark_cookie.txt`、`DATA_DIR/runtime-settings.json`、`DATA_DIR/notification-settings.json`）均通过目录文件描述符防符号链接遍历（`O_NOFOLLOW`）、互斥文件锁、`0600` 权限与 `os.replace` + `fsync` 原子写入，只写接口绝不在公开响应中回显秘密值。
+- 切勿将凭据文件纳入版本控制，并限制宿主访问权限；同一变量同时存在普通变量与 `*_FILE` 时普通变量优先，即使为空。四个新盘的字符串配置支持 `VOD_DRIVE_<盘ID>_<字段>_FILE`；`ENABLED` 不支持文件来源。
+- 应用保存的 `DATA_DIR/admin-token`、`quark_cookie.txt`、`runtime-settings.json`、`notification-settings.json` 和 `drive-settings.json` 均为私密文件。通过目录文件描述符防符号链接遍历（`O_NOFOLLOW`）、互斥文件锁、`0600` 权限与 `os.replace` + `fsync` 原子写入；只写接口不回显秘密，网盘公开配置只返回凭据是否存在。
+- `drive-settings.json` 中已保存字段覆盖环境默认值。保存使用 revision CAS，冲突不能覆盖用户新配置；秘密空值保留原值，显式清除才删除。阿里原生 refresh token 自动轮换仅在旧值仍匹配时原子替换，不增加公共 revision；环境与只读凭据来源不被自动改写。
+- `DATA_DIR/drive-owners/<状态库路径指纹>/<transfer-id>.json` 同样使用私密文件读写机制与 `0600` 权限，绑定驱动、账号摘要、原生目录与 OpenList 读写映射。它不是缓存，已有保存意图或远端状态的任务缺失或不匹配 owner 时会停止自动恢复、读取和清理。
+
+`GET /api/admin/drives` 只读本地配置。`POST /api/admin/drives/{drive_id}/test` 只核验账号与已有目录，不保存或删除媒体，但鉴权可能续期、建立阿里设备会话或更新私密令牌。原有夸克 `POST /api/admin/capability/probe` 会执行唯一测试写入/删除；二者都不能替代端到端播放验收。
+
+## 备份与跨路径恢复
+
+完整恢复集包括 SQLite 一致快照、`drive-settings.json` 及其他私密配置、所有外部凭据来源、`drive-owners/` 与 `drive-runtime/` **完整目录树**、原插件安装包，以及 API/Worker 实际 `DATA_DIR`、`VOD_STATE_DB` 路径和原生目录/挂载映射清单。备份需保持权限并限制访问，不能只拷 SQLite 就宣称可恢复。
+
+owner 的状态库路径指纹为 `sha256(os.path.abspath(STATE_DB).encode()).hexdigest()[:24]`。API 与 Worker 必须共享同一数据目录、配置、owner 树和相同的状态库绝对路径。跨机器或容器改了进程所见的状态库路径，即使数据库未变也会使用不同 owner 子目录。
+
+跨路径迁移应停止全部写者，核对任务 ID、真实账号、原生根目录和读写映射，再显式迁移并核验 owner 对应关系；没有自动迁移命令，不能删除 owner、重建空记录或回退其他账号来解除保护。回滚代码继续保留当前数据库、owner、运行登记与原插件安装包；相同 schema 不代表旧程序支持新盘记录。恢复外部旧任务还须保持原实现摘要、账号与根目录，不能修改 owner 摘要或清空运行状态解除保护。具体操作见[安装与备份](docs/quickstart.md)和[迁移指南](docs/unified-migration.md)。
 
 ## 漏洞报告
 
 如发现疑似安全漏洞，请通过仓库维护者私密联系方式或 GitHub Private Vulnerability Reporting 渠道私下反馈。切勿在公开 Issue 中披露漏洞复现详情、Cookie、密码、私有分享链接、签名媒体地址或数据库副本。
+
+驱动运行状态的恢复还须保留 `DATA_DIR/.drive-runtime-initialized` 私密初始化标记。已初始化后若 `drive-runtime/plugins.json` 或运行目录缺失，服务停止接单；不要删除标记来恢复默认状态。参见 `docs/drive-plugins.md`。
+
+运行锁身份保护使用独立的 drive-runtime schema 2（SQLite 仍为 3）。普通复制恢复或旧 schema 1 状态须在全部 API/Worker/旧写者停止后，先用 `quark-vod drives rebind-locks` 只读预检，再以冻结摘要、`--apply --writers-stopped` 显式重绑锁并轮换全部运行代次；保留驱动状态、账号和 owner。不得删标记或在线重建锁。完整步骤见[驱动离线恢复](docs/drive-plugins.md#离线重建锁绑定)。

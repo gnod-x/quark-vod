@@ -136,6 +136,75 @@ class EvolutionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pansou_rows({"code":500,"data":{}},"x","node",24)
 
+
+    def test_enabled_native_links_keep_drive_identity_and_password(self):
+        text = (
+            "阿里 https://www.alipan.com/s/ali?pwd=ab12\n"
+            "115 https://anxia.com/s/p115#cd34\n"
+            "天翼 https://cloud.189.cn/t/ct 提取码：ef56\n"
+            "百度 https://pan.baidu.com/s/1bd?pwd=gh78"
+        )
+        with patch("quark_vod.drive_settings.effective", return_value={"enabled": True}):
+            links = matrix.extract_drive_links_and_pwd(text)
+            rows = pansou_rows({"data":{"merged_by_type":{
+                "aliyun":[{"url":"https://www.alipan.com/s/ali", "password":"ab12", "note":"Sample"}],
+                "115":[{"url":"https://115.com/s/p115", "password":"cd34", "note":"Sample"}],
+                "tianyi":[{"url":"https://cloud.189.cn/t/ct", "password":"ef56", "note":"Sample"}],
+                "baidu":[{"url":"https://pan.baidu.com/s/1bd", "password":"gh78", "note":"Sample"}],
+            }}}, "Sample", "fixture", 24)
+            matrix.PanshareMatrix.search_report(
+                "Native sample", snapshot=self.snapshot("pansou"), use_cache=False)
+        self.assertEqual(links, [
+            "https://alipan.com/s/ali#pwd=ab12", "https://115.com/s/p115#pwd=cd34",
+            "https://cloud.189.cn/t/ct#pwd=ef56", "https://pan.baidu.com/s/1bd#pwd=gh78"])
+        self.assertEqual({matrix.share_drive_id(row["share_url"]) for row in rows},
+                         {"alipan", "p115", "cloud189", "baidu"})
+        self.assertEqual(self.server.payload["cloud_types"],
+                         ["quark", "aliyun", "115", "tianyi", "baidu"])
+
+    def test_wishlist_routes_enabled_native_share_to_same_common_entry(self):
+        from quark_vod.integrations.hometheater import vod_search_and_add as portal
+        item = {"id":42, "cat":"电影", "title":"Sample", "year":"2026", "media_type":"movie"}
+        work = {"folder":"Sample (2026)", "item":item, "season":0, "episode":0}
+        with patch("quark_vod.drive_settings.effective", return_value={"enabled": True}), \
+                patch.object(portal, "search_all", return_value=[item]), \
+                patch.object(portal.db, "upsert_staging_media") as staged, \
+                patch.object(portal, "_work", return_value=work), \
+                patch.object(portal, "_remember") as remember, \
+                patch.object(portal, "add_to_library", return_value={"job":"synthetic-job"}):
+            result = portal.submit_wishlist("Sample (2026) https://pan.baidu.com/s/1bd#pwd=ab12")
+        self.assertEqual(result["status"], "queued")
+        candidate = remember.call_args.args[2]["candidate"]
+        self.assertEqual(candidate.pan_type, "baidu")
+        self.assertEqual(staged.call_args.kwargs["metadata"]["share_urls"],
+                         ["https://pan.baidu.com/s/1bd#pwd=ab12"])
+
+    def test_spider_play_normalizes_enabled_native_candidates_without_network(self):
+        from quark_vod.search_spiders import _canonical_drive_candidate
+        with patch("quark_vod.drive_settings.effective", return_value={"enabled": True}):
+            self.assertEqual(_canonical_drive_candidate("https://anxia.com/s/exact#abcd"),
+                             "https://115.com/s/exact#pwd=abcd")
+        with self.assertRaises(ValueError):
+            _canonical_drive_candidate("https://pan.baidu.com/s/1bd")
+
+
+    def test_search_cache_isolated_by_enabled_drives_and_native_account(self):
+        settings = {"enabled": False, "account_id": "synthetic-first"}
+        with patch("quark_vod.drive_settings.effective", side_effect=lambda _ident: dict(settings)):
+            first = matrix.PanshareMatrix.search_report("Cached sample", snapshot=self.snapshot("pansou"))
+            again = matrix.PanshareMatrix.search_report("Cached sample", snapshot=self.snapshot("pansou"))
+            self.assertFalse(first["cached"])
+            self.assertTrue(again["cached"])
+            settings["enabled"] = True
+            enabled = matrix.PanshareMatrix.search_report("Cached sample", snapshot=self.snapshot("pansou"))
+            self.assertFalse(enabled["cached"])
+            settings["account_id"] = "synthetic-second"
+            changed = matrix.PanshareMatrix.search_report("Cached sample", snapshot=self.snapshot("pansou"))
+            self.assertFalse(changed["cached"])
+            settings["enabled"] = False
+            disabled = matrix.PanshareMatrix.search_report("Cached sample", snapshot=self.snapshot("pansou"))
+            self.assertFalse(disabled["cached"])
+
     def test_persistent_http_connection_and_cookie_jar(self):
         matrix._fetch_html(self.base+"/empty",1)
         matrix._fetch_html(self.base+"/empty",1)

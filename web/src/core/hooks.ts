@@ -46,6 +46,6 @@ export function usePageScope(): { request: Requester } {
   useEffect(() => { scope.enter(); return () => scope.leave(); }, [scope]);
   return scope;
 }
-export function useDirty(tab: string, dirty: boolean): void {
-  useLayoutEffect(() => { dirtyRegistry.set(tab, dirty); return () => dirtyRegistry.clear(tab); }, [tab, dirty]);
+export function useDirty(id: string, dirty: boolean, page = id): void {
+  useLayoutEffect(() => { dirtyRegistry.set(id, dirty, page); return () => dirtyRegistry.clear(id); }, [id, dirty, page]);
 }

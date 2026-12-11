@@ -59,7 +59,9 @@ class AdminResetIntentTests(unittest.TestCase):
     def assert_force_unconfirmed(self):
         self.seed_force_state()
         before = self.force_state()
-        backend = Mock(spec=["_wait_saved_task", "delete_remote"])
+        backend = main.QuarkTransfer(None)
+        backend._wait_saved_task = Mock()
+        backend.delete_remote = Mock(return_value=True)
         with patch.object(coordination, "ensure_idle"), \
              patch.object(main.legacy_srv, "get_transfer", return_value=backend) as acquire, \
              patch.object(strm_manager, "restore_pending", wraps=strm_manager.restore_pending) as restore:
@@ -111,13 +113,16 @@ class AdminResetIntentTests(unittest.TestCase):
         other_before = dict(db.get_transfer_by_id(other_id))
         other_queue = [tuple(row) for row in db._conn().execute("SELECT * FROM cleanup_queue WHERE transfer_id=?", (other_id,))]
         events = []
-        backend = Mock(spec=["_wait_saved_task", "delete_remote"])
+        backend = main.QuarkTransfer(None)
+        backend._wait_saved_task = Mock()
+        backend.delete_remote = Mock(return_value=True)
         backend._wait_saved_task.side_effect = lambda task_id: events.append(("terminal", task_id))
 
         def delete_exact(path):
             self.assertTrue(strm_manager.is_pending(self.strm.read_text()))
             self.assertEqual(db.get_transfer_by_id(self.tid)["status"], "saving")
             events.append(("delete", path))
+            return True
 
         backend.delete_remote.side_effect = delete_exact
         with patch.object(coordination, "ensure_idle"), patch.object(main.legacy_srv, "get_transfer", return_value=backend):
@@ -138,7 +143,9 @@ class AdminResetIntentTests(unittest.TestCase):
         self.seed_force_state()
         db.upsert_transfer("电影", "样例 (2026)", 0, 0, save_task_id="fixture-task")
         before = self.force_state()
-        backend = Mock(spec=["_wait_saved_task", "delete_remote"])
+        backend = main.QuarkTransfer(None)
+        backend._wait_saved_task = Mock()
+        backend.delete_remote = Mock(return_value=True)
         backend._wait_saved_task.side_effect = TimeoutError("fixture task still unknown")
         with patch.object(coordination, "ensure_idle"), patch.object(main.legacy_srv, "get_transfer", return_value=backend):
             response = main.admin_reset_transfer(self.tid, force=1)
@@ -152,13 +159,42 @@ class AdminResetIntentTests(unittest.TestCase):
         db.upsert_transfer("电影", "样例 (2026)", 0, 0, status="done",
                            remote_path="/夸克网盘/点播/vod_fixture/video.mkv",
                            save_target=None, save_started_at=None, save_task_id=None)
-        backend = Mock(spec=["_wait_saved_task", "delete_remote"])
+        backend = main.QuarkTransfer(None)
+        backend._wait_saved_task = Mock()
+        backend.delete_remote = Mock(return_value=True)
         with patch.object(coordination, "ensure_idle"), patch.object(main.legacy_srv, "get_transfer", return_value=backend):
             result = main.admin_reset_transfer(self.tid, force=1)
         self.assertEqual(result, {"ok": True, "id": self.tid, "strm_restored": True})
         backend._wait_saved_task.assert_not_called()
         backend.delete_remote.assert_called_once_with("/夸克网盘/点播/vod_fixture/video.mkv")
         self.assertEqual(db.get_transfer_by_id(self.tid)["status"], "cleaned")
+
+    def test_force_reset_foreign_record_does_not_acquire_quark_or_change_state(self):
+        db.upsert_transfer("电影", "样例 (2026)", 0, 0, status="done",
+                           pan_type="alipan", remote_path="/夸克网盘/点播/vod_fixture/video.mkv",
+                           save_target=None, save_started_at=None, save_task_id=None)
+        before = self.force_state()
+        with patch.object(coordination, "ensure_idle"), \
+                patch.object(main.legacy_srv, "get_transfer") as default:
+            response = main.admin_reset_transfer(self.tid, force=1)
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(json.loads(response.body)["code"], "unsupported_drive")
+        default.assert_not_called()
+        self.assertEqual(self.force_state(), before)
+
+    def test_force_reset_false_delete_does_not_clear_cloud_intent(self):
+        db.upsert_transfer("电影", "样例 (2026)", 0, 0, status="done",
+                           remote_path="/夸克网盘/点播/vod_fixture/video.mkv",
+                           save_target=None, save_started_at=None, save_task_id=None)
+        before = dict(db.get_transfer_by_id(self.tid))
+        backend = main.QuarkTransfer(None)
+        backend.delete_remote = Mock(return_value=False)
+        with patch.object(coordination, "ensure_idle"), \
+                patch.object(main.legacy_srv, "get_transfer", return_value=backend):
+            response = main.admin_reset_transfer(self.tid, force=1)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(json.loads(response.body)["code"], "transfer_delete_unconfirmed")
+        self.assertEqual(dict(db.get_transfer_by_id(self.tid)), before)
 
     def test_unconfirmed_save_intent_is_not_cleared_or_retried(self):
         before = dict(db.get_transfer_by_id(self.tid))

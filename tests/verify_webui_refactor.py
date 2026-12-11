@@ -84,6 +84,20 @@ def install_fixture(page, state, calls, failures):
         if suffix == '/api/admin/workbench/settings':
             return r.fulfill(json={'revision':1,'rss_url':'','douban_feeds':[],'telegram_allowed_chat_ids':[],
                                    'wecom_corp_id':'','integrations':{},'secrets':{}})
+        if suffix == '/api/admin/drive-plugins':
+            return r.fulfill(json={'revision': 0, 'plugins': [
+                {'id': ident, 'name': name, 'origin': 'builtin', 'version': '3.7.0',
+                 'state': 'active', 'busy': False, 'capabilities': ['inspect', 'save', 'resume', 'playback', 'remove']}
+                for ident, name in [('quark', '夸克网盘'), ('alipan', '阿里云盘'),
+                                    ('p115', '115 网盘'), ('cloud189', '天翼云盘'), ('baidu', '百度网盘')]
+            ], 'candidates': [], 'errors': []})
+        if suffix == '/api/admin/drives':
+            return r.fulfill(json={'revision': 0, 'drives': [
+                {'id': ident, 'name': name, 'enabled': False, 'values': {},
+                 'secrets': {}, 'fields': []}
+                for ident, name in [('alipan', '阿里云盘'), ('p115', '115 网盘'),
+                                    ('cloud189', '天翼云盘'), ('baidu', '百度网盘')]
+            ]})
         if suffix == '/api/admin/runtime-settings':
             return r.fulfill(json={'revision':0,'source':'environment','openlist_api':'http://127.0.0.1:5244',
                                    'openlist_public':'http://127.0.0.1:5244','openlist_admin_user':'admin',

@@ -163,12 +163,19 @@ def _safe_text(value, maximum=256):
     return value
 
 
-def _canonical_quark_candidate(value):
+def _canonical_drive_candidate(value):
     """Validate a share candidate without making a network request."""
     from urllib.parse import urlsplit
 
     value = _safe_text(value, 2048)
     parsed = urlsplit(value)
+    from .drives import parse_share, require_drive
+    ref = parse_share(value)
+    if ref.drive_id != "quark":
+        if parsed.scheme.casefold() != "https":
+            raise ValueError("invalid Spider share candidate")
+        require_drive(ref, "inspect")
+        return ref.canonical_url + ("#pwd=" + ref.password if ref.password else "")
     if (parsed.scheme.casefold() != "https" or parsed.hostname is None or
             parsed.hostname.casefold() != "pan.quark.cn" or
             parsed.port is not None or parsed.username is not None or
@@ -182,6 +189,14 @@ def _canonical_quark_candidate(value):
     if parsed.fragment:
         result += "#" + parsed.fragment
     return result
+
+
+def _canonical_quark_candidate(value):
+    """Legacy Quark-only canary boundary; general playback uses drive parsing."""
+    from .drives import parse_share
+    if parse_share(_safe_text(value, 2048)).drive_id != "quark":
+        raise ValueError("invalid Spider Quark candidate")
+    return _canonical_drive_candidate(value)
 
 
 _DETAIL_IDENTIFIER = re.compile(r"[A-Za-z0-9_.:-]{1,128}\Z")
@@ -418,10 +433,10 @@ class Spider:
                 target_parts.netloc != base_parts.netloc or
                 target_parts.username is not None or target_parts.password is not None):
             raise ValueError("Spider request outside configured origin")
-        from .search_plugins import _is_quark_share_host
+        from .search_plugins import _is_drive_share_host
 
-        if (_is_quark_share_host(base_parts.hostname) or
-                _is_quark_share_host(target_parts.hostname)):
+        if (_is_drive_share_host(base_parts.hostname) or
+                _is_drive_share_host(target_parts.hostname)):
             raise ValueError("Quark share origin is forbidden")
         if params:
             target += ("&" if "?" in target else "?") + urlencode(params)
@@ -466,7 +481,7 @@ class Spider:
         raise UnsupportedSpiderCapability("category")
 
     def playerContent(self, flag, id, vip=False):
-        """Return a validated Quark candidate without opening its URL.
+        """Return a validated drive candidate without opening its URL.
 
         A site adapter may override this for a reviewed local mapping, but
         arbitrary media URLs, cookies and remote parsers are never accepted.
@@ -474,13 +489,14 @@ class Spider:
         _safe_text(flag, 64)
         if not isinstance(vip, bool):
             raise ValueError("invalid Spider vip flag")
-        share_url = _canonical_quark_candidate(id)
+        share_url = _canonical_drive_candidate(id)
         return SpiderPlay(flag=flag, id=share_url, share_url=share_url)
 
     def playContent(self, url):
         """Normalize a player result without resolving its share or media URL."""
-        share_url = _canonical_quark_candidate(url)
-        return SpiderPlay(flag="quark", id=share_url, share_url=share_url)
+        share_url = _canonical_drive_candidate(url)
+        from .drives import parse_share
+        return SpiderPlay(flag=parse_share(share_url).drive_id, id=share_url, share_url=share_url)
 
     def action(self, action, value=None):
         _safe_text(action, 64)
@@ -630,12 +646,12 @@ class PanWebShareSpider(Spider):
 
     def _standard_detail(self, path, body):
         from .panshare_matrix import (ProviderRateLimited, _soft_block,
-                                      extract_quark_links_and_pwd, parse_download_rows)
+                                      extract_drive_links_and_pwd, parse_download_rows)
 
         if _soft_block(body):
             raise ProviderRateLimited("upstream challenge", http_status=200)
         rows = parse_download_rows(body)
-        links = extract_quark_links_and_pwd(body)
+        links = extract_drive_links_and_pwd(body)
         if not rows:
             title_match = re.search(r"<title[^>]*>(.*?)</title>", body, re.S | re.I)
             title = " ".join(re.sub(r"<[^>]+>", "", title_match.group(1)).split()) if title_match else ""
@@ -738,7 +754,7 @@ class PanWebShareHJSpider(PanWebShareSpider):
                           page_count=page_number + 1 if self.next_url else page_number)
 
     def _detail(self, path):
-        from .panshare_matrix import ProviderRateLimited, _soft_block, extract_quark_links_and_pwd
+        from .panshare_matrix import ProviderRateLimited, _soft_block, extract_drive_links_and_pwd
         from .spider_dsl import _descendants, _select_nodes, select_html_nodes
 
         if not isinstance(path, str) or not self._DETAIL_PATH.fullmatch(path):
@@ -759,7 +775,7 @@ class PanWebShareHJSpider(PanWebShareSpider):
                 if child.tag == "input" and "value" in child.attrs:
                     values.append(child.attrs["value"])
             values.append(row.plain_text())
-            links = extract_quark_links_and_pwd("\n".join(values))
+            links = extract_drive_links_and_pwd("\n".join(values))
             for link in links:
                 results.append({
                     "vod_id": path,
@@ -875,7 +891,7 @@ class DslHtmlSpider(Spider):
                           malformed=malformed, page=page_number)
 
     def _detail(self, identifier):
-        from .panshare_matrix import ProviderRateLimited, _soft_block, extract_quark_links_and_pwd
+        from .panshare_matrix import ProviderRateLimited, _soft_block, extract_drive_links_and_pwd
         from .spider_dsl import extract_html_rows, select_html
 
         if (not isinstance(identifier, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", identifier)
@@ -893,7 +909,7 @@ class DslHtmlSpider(Spider):
         for row in rows:
             detail_id = " ".join(row.get("vod_id", "").split())
             title = " ".join(row.get("vod_name", "").split())[:1000]
-            links = extract_quark_links_and_pwd(row.get("vod_play_url", ""))
+            links = extract_drive_links_and_pwd(row.get("vod_play_url", ""))
             if detail_id:
                 results.append({"vod_id": detail_id, "vod_name": title,
                                 "vod_play_url": "\n".join(dict.fromkeys(links)),
@@ -1337,9 +1353,9 @@ def spider_capability_map():
 
 
 def fetch_spider(node, keyword, limit, max_pages):
-    """Run one reviewed adapter and normalize VOD records to Quark candidates."""
+    """Run one reviewed adapter and normalize VOD records to enabled drive candidates."""
     from .panshare_matrix import (ERROR_CLASSES, ProviderRateLimited, _error_class, _error_status,
-                                  canonical_share, extract_quark_links_and_pwd)
+                                  canonical_share, extract_drive_links_and_pwd)
 
     started = time.monotonic()
     timeout = max(.1, float(node.get("timeout", 4)))
@@ -1420,7 +1436,7 @@ def fetch_spider(node, keyword, limit, max_pages):
                 values = "\n".join(row.get(key, "") for key in
                                     ("vod_content", "vod_play_url", "vod_play_id")
                                     if isinstance(row.get(key, ""), str))
-                links = extract_quark_links_and_pwd(values)
+                links = extract_drive_links_and_pwd(values)
                 raw_id = row.get("vod_id")
                 identifier = (str(raw_id).strip() if isinstance(raw_id, (str, int))
                               and not isinstance(raw_id, bool) else "")
@@ -1497,7 +1513,7 @@ def fetch_spider(node, keyword, limit, max_pages):
                         values = "\n".join(row.get(key, "") for key in
                                             ("vod_content", "vod_play_url", "vod_play_id")
                                             if isinstance(row.get(key, ""), str))
-                        for link in extract_quark_links_and_pwd(values):
+                        for link in extract_drive_links_and_pwd(values):
                             key = canonical_share(link)
                             if key:
                                 candidates.setdefault(key, {"source": node["key"], "name": name,

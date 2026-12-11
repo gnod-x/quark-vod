@@ -1,8 +1,8 @@
-"""Small dependency boundaries for QuarkTransfer storage operations.
+"""Narrow storage boundary used by the Quark drive adapter.
 
 The public contract deliberately covers only the storage operations currently
 used by the transfer lifecycle.  Quark share inspection and save-task handling
-remain a separate concern in :mod:`quark_vod.transfer`.
+remain a separate concern in :mod:`quark_vod.quark_drive`.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from typing import Any, Protocol
 
 
 class RemoteStore(Protocol):
-    """Storage operations currently required by QuarkTransfer.
+    """Storage operations currently required by QuarkDrive.
 
     Path namespaces intentionally mirror the current integration:
 
@@ -21,7 +21,7 @@ class RemoteStore(Protocol):
       after ``config.play_path`` (normally ``/夸克/...``).
 
     ``mkdir`` and ``remove`` return true only after their operation is accepted;
-    return false or raise on failure. QuarkTransfer turns false mutation results
+    return false or raise on failure. QuarkDrive turns false mutation results
     into TransferFailed, without advancing the save or cleanup lifecycle.
     ``refresh_path_tree`` is best-effort: its return value is advisory and must
     never be used as proof that an object exists. Implementations may raise

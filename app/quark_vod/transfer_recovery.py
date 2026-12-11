@@ -14,6 +14,7 @@ import time
 from types import SimpleNamespace
 
 from . import config, coordination, db, strm_manager
+from .drives import DriveError, driver_for_row, parse_share, require_drive_id
 from .identity import Work
 from . import replacement
 
@@ -90,7 +91,23 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+from .drive_plugins import protect_row
+
+
+@protect_row
 def _inspect(row, transfer):
+    try:
+        try:
+            drive_id = str(row["pan_type"] or "quark")
+        except (KeyError, IndexError, TypeError):
+            drive_id = "quark"
+        require_drive_id(drive_id, "inspect")
+        row_transfer = driver_for_row(
+            row, getattr(transfer, "ol", None), "inspect", preferred=transfer)
+        if parse_share(row["share_url"]).drive_id != drive_id:
+            raise DriveError("分享所属网盘与持久任务不一致")
+    except DriveError as exc:
+        raise RecoveryUnavailable(str(exc), "unsupported_drive", 422) from None
     work = _work(row)
     state = _state(work)
     latest = db.get_transfer(*work.args, **work.options)
@@ -108,17 +125,16 @@ def _inspect(row, transfer):
     else:
         if not latest or latest['id'] != row['id'] or not row['save_started_at'] or row['remote_path']:
             raise RecoveryUnavailable('此记录不是当前未决转存，请刷新任务', 'recovery_conflict')
-        target = row['save_target'] or ''
-        root = config.QUARK_VOD_ROOT.rstrip('/') + '/'
-        parts = target[len(root):].split('/') if target.startswith(root) else []
-        if len(parts) != 2 or not parts[0].startswith('vod_') or any(p in ('', '.', '..') for p in parts):
-            raise RecoveryUnavailable('目标边界无法确认', 'transfer_target_rejected')
-        fid = transfer._get_quark_fid(target.rsplit('/', 1)[0])
-        if not fid:
-            raise RecoveryUnavailable('原目录不存在，需先核验账户与原任务')
-        entries = transfer._quark_list_fid(fid)
-        matches = [f for f in entries if not f['is_dir'] and
-                   (str(f['fid']) == str(row['save_file_fid']) if row['save_file_fid'] else f['name'] == parts[1])]
+        target = row_transfer.paths.write(row["save_target"] or "")
+        parts = row_transfer.paths.leaf_parts(target)
+        if len(parts) != 2:
+            raise RecoveryUnavailable("目标边界无法确认", "transfer_target_rejected")
+        entries = row_transfer.list_remote(target.rsplit("/", 1)[0])
+        matches = [item for item in entries if not item["is_dir"] and (
+            str(item["fid"]) == str(row["save_file_fid"])
+            if row["save_file_fid"] else item["name"] == parts[1])]
+        if len(matches) > 1:
+            raise RecoveryUnavailable("原转存文件身份不唯一，停止恢复")
         if len(matches) == 1 and (not row['file_size'] or matches[0]['size'] == row['file_size']):
             action, summary = 'resume', '已找到准确目标文件，将接续原转存，不重新提交。'
             selected_fid = ''
@@ -129,7 +145,7 @@ def _inspect(row, transfer):
             if entries:
                 raise RecoveryUnavailable('原目录含未确认对象，请先人工核验')
             search_title, aliases = strm_manager.library_search_identity(*work.args[:3])
-            checked = transfer.inspect_share_video(row['share_url'], search_title, row['season'], row['episode'],
+            checked = row_transfer.inspect_share_video(row['share_url'], search_title, row['season'], row['episode'],
                 timeout=30, aliases=aliases, **work.options,
                 work_context=strm_manager.library_work_context(*work.args, **work.options))
             if not checked or not checked.get('share', {}).get('fid'):
@@ -175,6 +191,18 @@ def execute(transfer_id, request, transfer, finish, invalidate):
             or frozen['revision'] != request.revision):
         raise RecoveryUnavailable('核验已失效，请重新核验', 'recovery_preview_expired')
     row = _row(transfer_id)
+    try:
+        row_transfer = driver_for_row(
+            row, getattr(transfer, "ol", None), "resume", preferred=transfer)
+    except DriveError as exc:
+        raise RecoveryUnavailable(str(exc), "unsupported_drive", 422) from None
+    from .drive_plugins import operation
+    with operation(row_transfer):
+        return _execute_with_service(transfer_id, request, transfer, finish, invalidate,
+                                     row, row_transfer)
+
+
+def _execute_with_service(transfer_id, request, transfer, finish, invalidate, row, row_transfer):
     work = _work(row)
     with coordination.file_lock('work:' + repr(work.key), timeout=2):
         # The durable journal wins after execution starts, even if the HTTP reply
@@ -191,7 +219,7 @@ def execute(transfer_id, request, transfer, finish, invalidate):
             if _digest(checked) != request.revision:
                 raise RecoveryUnavailable('源文件、目录或入口已变化，请重新核验', 'recovery_conflict')
             if checked['action'] == 'resume':
-                tid, remote = transfer.transfer(*work.args, row['share_url'], transfer_id=transfer_id, **work.options)
+                tid, remote = row_transfer.transfer(*work.args, row['share_url'], transfer_id=transfer_id, **work.options)
                 finish(work, tid, remote)
                 db.upsert_transfer(*work.args, _transfer_id=tid, status='done', error=None, **work.options)
                 invalidate(tid)
@@ -203,7 +231,7 @@ def execute(transfer_id, request, transfer, finish, invalidate):
             try:
                 timestamp = db.now()
                 cursor = con.execute('INSERT INTO transfers(cat,title,season,episode,variant,share_url,share_pwd,pan_type,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                                     (*work.args, work.variant, row['share_url'], row['share_pwd'], 'quark', 'pending', timestamp, timestamp))
+                                     (*work.args, work.variant, row['share_url'], row['share_pwd'], row['pan_type'] or 'quark', 'pending', timestamp, timestamp))
                 state = {'candidate_id': cursor.lastrowid, 'old_id': transfer_id, 'phase': 'preparing',
                          'selected_fid': checked['selected_fid'], 'reason': '管理员确认保留旧提交并隔离恢复',
                          'strm': snapshots, 'preserve_old': True, 'duplicate_risk_accepted': True,

@@ -152,7 +152,7 @@ export const route = signal<{ tab: string; runId?: string }>(parseRoute(
 const router = createRouter({
   dirtyRegistry: defaultDirty,
   confirmLeave: () => confirmDialog({
-    title: '尚有未保存的修改', body: '离开将放弃本页尚未保存的输入。是否继续？',
+    title: '尚有未保存的修改', body: '本页还有未保存的输入或待核对的操作结果。离开将丢失这些本地状态。是否继续？',
     confirmText: '放弃更改并离开', cancelText: '继续编辑', tone: 'danger',
   }),
   onRoute(next) { clearNotifications(); route.value = { tab: next.tab, runId: next.runId }; },

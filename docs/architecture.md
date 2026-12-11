@@ -1,51 +1,78 @@
 # 系统架构说明
 
-Quark-VOD 提供单工作进程（single ASGI worker）的 FastAPI 核心服务，负责夸克网盘资源发现、片源转存与播放解析。可选的独立自动化 Worker 进程执行打包后的影院/片库与工作台维护任务，与 API 共享排队队列及最多两个并行执行槽；API 启动时不会自动拉起 Worker。搜索提供方可通过配置灵活替换与热重载；夸克账号鉴权与转存任务协调位于核心模块；OpenList 当前作为远端存储与直链解析适配器。
+Quark-VOD 由单 ASGI worker 的 FastAPI 核心服务、可选独立自动化 worker、共享 SQLite/私密数据目录及同源 WebUI 组成。网盘执行复用一套 `TransferService`，底层包含夸克及阿里云盘、115、天翼、百度四个新增原生协议适配器。新增网盘默认关闭，按真实账号、原生目录和 OpenList 映射配置后显式启用；账号与真实云写/播放仍须独立验收。
+
+API 负责发现、点播协调、状态与播放入口；独立 worker 执行包内影院和维护任务，共享原队列与最多两个执行槽，不由 API 隐式启动。OpenList 提供同账号挂载映射和直链，不能代替各网盘的分享授权、精确保存和任务协议。
 
 ```mermaid
 flowchart LR
-    Client[客户端 / 播放器] --> API[FastAPI 核心服务]
-    API --> Search[搜索注册表快照]
-    Search --> HTML[HTML 提供方]
-    Search --> JSON[JSON 提供方]
-    Search --> TG[Telegram 网页预览]
-    Search --> PanSou[可选 PanSou 侧车]
-    Search --> Trusted[白名单 Python 插件]
-    API --> Resolve[播放协调器]
-    Resolve --> State[SQLite 状态库]
-    Resolve --> Transfer[QuarkTransfer 转存]
-    Transfer --> Quark[夸克分享与转存接口]
-    Transfer --> Store[RemoteStore 抽象]
-    Store --> OpenList[OpenList 适配器]
-    Resolve --> Ready[可读就绪校验]
+    Client[客户端 / 播放器] --> API[FastAPI 单 ASGI worker]
+    API --> Search[搜索注册表 / 启用网盘候选]
+    API --> Resolve[播放 / 换源 / 恢复协调]
+    Resolve --> State[SQLite schema 3]
+    Resolve --> Registry[分享或持久 pan_type 分发]
+    Registry --> Admission[共享接单状态 / 每盘租约]
+    Admission --> Transfer[唯一 TransferService]
+    Plugins[管理员本机驱动安装包] --> Admission
+    Transfer --> Owners[私密 owner sidecar / 账号与路径保护]
+    Transfer --> Driver[Drive / DrivePaths]
+    Driver --> Quark[QuarkDrive]
+    Driver --> Native[Alipan / P115 / Cloud189 / Baidu]
+    Driver --> External[受信任外部 MountedDrive]
+    Native --> HTTP[共享受限 HTTP 与原生目录操作]
+    Quark --> Legacy[RemoteStore 兼容桥接]
+    Legacy --> OpenList[OpenList 同账号读写挂载]
+    Native --> OpenList
+    Resolve --> Ready[读取就绪 / 有界 Range]
     Ready --> OpenList
-    Resolve --> STRM[已有 STRM 映射]
+    Resolve --> STRM[可选 STRM 映射]
     STRM --> Jellyfin[可选 Jellyfin]
-    Resolve --> Range[有界 MP4 Range 代理]
-    Range --> OpenList
+    Settings[私密 CAS 配置 / 默认禁用] --> Registry
 ```
 
 ## 转存与存储边界
 
 作品身份由共享 `source_identity` 结构化内核判断，不以搜索分数代替文件身份；多语别名组合、目录索引与明确状态供查包、后台审计、占位、保存、换源和恢复共用。私密 `source_bindings` 在主库之外保存经冻结确认的目录/精确文件映射，有界模型建议始终需要用户确认；接口、失效和持久协议见[资源身份解析](source-identity.md)。
 
-搜索仅返回分享候选。转存前内核严格核对作品身份并挑选匹配文件；体积更大或文件名携带 `4K` 字样不能覆盖片名、年份、季号或集号冲突。夸克分享解析、账号鉴权、官方转存请求与任务轮询均保留在 `QuarkTransfer`。写入后端支持旧 Cookie 接口和夸克官方 Skill 使用的 OAuth/Open API：`QUARK_SAVE_BACKEND=auto`（默认）仅在显式配置 `QUARK_OFFICIAL_ACCESS_TOKEN` 时选官方接口，否则保留旧链路；`official` 模式缺少 OAuth token 会 Fail-Closed。两套凭据相互独立，Cookie 仍用于当前分享读取和写入后的目录核验。
+搜索只返回候选，不启动云写。`source_identity` 严格核对作品、年份、季集和版本，画质/大小不能覆盖身份冲突。作品锁、完整枚举策略、文件选择、保存意图、恢复和完成入库都在唯一 `TransferService`；`Drive` 把账号核验、分享 session、提交/任务查询、原生目录和精确文件操作交给适配器。`QuarkTransfer` 保留原兼容入口，四个新增适配器由同一 `TransferService(drive)` 调用，不复制业务状态机。新任务按分享，已保存播放、恢复、清理、自愈和重置按持久 `pan_type` 分发；历史空类型仅兼容夸克，未知或未启用网盘拒绝。跨盘换源仍拒绝，夸克专用配额扫描/治理和外挂字幕等未因此变成通用能力。分层与接入见[多网盘公共流程](multi-drive.md)。
+
+夸克写入后端保留旧 Cookie 接口和官方 Skill 使用的 OAuth/Open API：`QUARK_SAVE_BACKEND=auto`（默认）仅在显式配置 `QUARK_OFFICIAL_ACCESS_TOKEN` 时选官方接口，否则保留旧链路；`official` 模式缺少 OAuth token 会 Fail-Closed。两套凭据相互独立，Cookie 仍用于当前分享读取和写入后的目录核验。
 
 官方 OAuth 浏览器流程由 `/api/admin/quark-official/oauth/*` 提供，并沿用管理 Bearer 鉴权。`page_code`、临时会话和授权码只留在 API 进程内；浏览器仅获取夸克授权页 URL、短期会话 ID 与状态。Access/refresh token、过期时间及 device ID 通过 `runtime-settings.json` 的原子 `0600` 写入保存，响应只提供是否已配置及来源。服务端在 access token 临近过期时用 refresh token 轮换并持久化新凭据；对于官方明确的 HTTP 400、`status=-1`、`errno=11001` 且无任务数据的前置鉴权拒绝，也会在服务端 OAuth 配置下串行强制续期并最多重试原请求一次。未配置续期凭据或续期后仍被拒绝会作为确定未受理错误清除本次 intent；其它未明确分类的 HTTP、网络和响应异常继续保留 intent。OAuth 不替换 Cookie。
 
 未知拉丁字母译名的单集文件名，只有在通过季、集、年份与版本技术后缀核验后，才允许从同次枚举的父目录名称继承精确作品标识。通用压制组后缀可接受，但明确的剪辑/版本标签（如 `Director's Cut`、`Theatrical`、`Extended`、`Unrated` 以及冲突的编号 `Version/Part`）构成严格身份冲突；纯技术类 `Remastered` 或兼容分片标记不单独否定精确分集匹配。解析与挑文件共享确定性的 `episode_rules` 模块；日历日期不拆成集数，综艺期数与上/中/下分段按服务端 TMDB 分集或精确本地 NFO 映射，不能按经验或倍数公式猜测集数。文件带日期时必须一致，同日附加内容不继承正片身份；有限字形转换仍须证明完整作品、季号和精确文件，详见[综艺匹配边界](share-profile.md#综艺期数上下段与日期)。
 
-发起不确定的远端云写前，服务端先持久化记录 `save_intent`（含目标槽位与夸克 `task_id`）。官方 Open API 的任务 ID 以 `official:` 前缀与旧 Cookie 任务区分；请求超时、HTTP 中断或进程重启，下次恢复会先核验已记录目标与任务状态，禁止盲目重新提交。重命名已转存文件前也会先保存稳定的夸克文件 `fid`，即使过程意外中断仍可精确找回文件。转存完成入库与到期清理队列入队处于同一个 SQLite 事务内。完成转存记录独立于播放就绪状态与 Jellyfin 激活状态；当某条记录仍有未决 `save_intent` 时，管理重置接口返回 HTTP `409` 并保留恢复状态，待原流程核验终态后才允许重置。
+发起远端云写前，公共层先持久化 `save_intent`、精确目标槽位及可用的原生任务 ID。各盘保存前复核原父目录内的精确文件身份，只提交一个文件；分页不完整、鉴权/网络错误及未知返回都不能作为目标缺失或未受理的证明。115 分享接收没有任务查询协议，结果未知只核验原目标；百度缺任务 ID 时同样不重发，天翼完成状态缺明确失败计数仍保持 unknown。官方 Open API 的任务 ID 以 `official:` 前缀与旧 Cookie 任务区分；请求超时、HTTP 中断或进程重启，下次恢复会先核验已记录目标与任务状态，禁止盲目重新提交。重命名已转存文件前也会先保存所属网盘的稳定文件 `fid`，即使过程意外中断仍可精确找回文件。转存完成入库与到期清理队列入队处于同一个 SQLite 事务内。完成转存记录独立于播放就绪状态与 Jellyfin 激活状态；当某条记录仍有未决 `save_intent` 时，管理重置接口返回 HTTP `409` 并保留恢复状态，待原流程核验终态后才允许重置。
 
 官方保存省略来自 Cookie 分享枚举的可选 `fid_token_list`，不混用两套 token。HTTP 错误默认仍为未知；仅 HTTP400 且结构化 `status=-1/errno=41020`、无任务数据的文件 token 校验拒绝可确认为未受理。提交、任务查询及目标核验阶段写入私密有界诊断，不保存原始响应或凭据。缺少任务 ID 且目标不存在时返回 `transfer_manual_review`。管理员明确接受重复风险后，可通过冻结核验启动独立恢复候选，保留旧 intent，沿用换源 journal、发布 receipt 和全部保护锁；不新增 schema、调度器或自动超时重提。详见[转存恢复](transfer-recovery.md)。
 
-`RemoteStore` 保持最小接口集：`mkdir`、`direct_url`、`refresh_path_tree` 与 `remove`。创建和删除使用写挂载命名空间；直链获取与目录刷新使用播放挂载命名空间。建目录或删文件被拒会阻断当前生命周期；`refresh_path_tree` 仅为建议性刷新，不作为文件存在性证明。当前默认适配器封装 OpenList，但不将夸克分享解析与转存 API 混同为通用网盘协议。
+`DrivePaths` 统一每盘的写挂载、播放挂载与点播根目录。原生授权和 OpenList 必须是同一真实账号，原生根目录 ID 与读写完整路径须指向同一目录；百度根标识使用网盘内规范绝对路径。启用网盘的点播根路径不可相同或互相包含；百度保存目标还须是经 `folder_id` 回映射核实的直接 `vod_…` 子槽位。只读账号/原生目录检测不证明 OpenList 挂载正确。
+
+`MountedDrive` 共享受限 HTTP、路径映射和精确目录操作；各新增驱动原生创建、枚举、重命名/删除自己的文件，再由 OpenList 提供播放直链与建议性刷新。夸克兼容 `RemoteStore` 仍保持 `mkdir/direct_url/refresh_path_tree/remove` 最小接口。任何建目录/删文件失败都阻断生命周期；刷新不是存在性证明。内建驱动 HTTP 使用源码限定的 HTTPS 主机，外部驱动的主机声明须与审阅后的 manifest 一致；公共 HTTP 禁止重定向和自动重发云写，可信插件本身仍不是沙箱。
 
 播放解析按精确的「作品/季/集/版本（variant）」键合并并发请求。当需要触发新转存时，先按规范分类、标题、季号与版本获取共享工作锁，避免同一季内多个分集的目录写入或激活互相覆盖；对已保存且就绪片源的读取在获取写锁前即直接完成，不会被另一集的慢速转存阻塞。
 
+## 网盘驱动的发现与接单门禁
+
+`drive_plugin_bundle.py` 从管理员维护的本机目录发现单文件驱动安装包（`manifest.json` + `adapter.py`），扫描只校验格式、语法、文件身份和摘要。显式加载后，可信 Python 类继承 `MountedDrive`、使用 `api_version=1` 并交给同一 `TransferService`；无 Web 上传、远程 pip 或依赖下载入口，代码以服务进程权限执行。搜索提供方继续只返回候选，不能充当网盘协议。
+
+`drive_plugins.py` 在 `DATA_DIR/drive-runtime/plugins.json` 持久保存接单状态与不可变 generation（文件 schema 2、0600），通过跨进程控制锁与每盘 `flock` 保护 `active/draining/unloaded`。drain 停止新操作，已持有租约的调用继续；卸载前须空闲，resume 可取消 draining。load 创建新 generation，旧实例不能取得新资格。busy 是持锁网盘调用的即时状态，不代表物理播放连接数或全部云端任务。
+
+内建五盘也使用这套门禁，初始 active；四个新增原生账号的默认 disabled 和外部账号的显式 enabled 与驱动接单状态分别管理。`GET /api/admin/drive-plugins` 只读发现；带 revision 的 PUT 负责 load/drain/unload/resume，外部加载同时核对候选 bundle/digest，冲突不自动重提。接口统一 Bearer，UI 复用 Dialog、scope、dirty 与 CAS 保护。
+
+API/Worker 共享插件目录、运行状态、账号配置与 owner 树；`VOD_DRIVE_PLUGIN_DIR[_FILE]` 指定插件目录，默认 `BASE_DIR/drive-plugins`。每个进程按已登记摘要导入代码，扫描不执行；卸载通过门禁阻止旧引用继续调用，不强杀在途操作。详细格式、更新与恢复流程见[网盘驱动插件](drive-plugins.md)。
+
+播放层区分后续驱动调用与既有主机字节流：`/media` 每次新 HEAD/Range 核对当前代次与 owner；服务端生成的 VOD `/clean` 链接携带 `transfer_id/v`，关联请求按版本、owner 与代次执行门禁。旧/独立 `/clean` 继续原同源 OpenList 主机能力，已打开的纯主机字节流和服务外 OpenList 直链不被卸载撤回。排空与卸载不承诺终止当前视频。
+
+## 原生任务的持久账号归属
+
+四个新增原生驱动在创建任务时，用 `drive_owners.py` 写入 `DATA_DIR/drive-owners/<STATE_DB绝对路径摘要>/<transfer-id>.json`。私密 sidecar 固定网盘、稳定账号摘要、原生内部盘、原生根目录及读写路径；外部 MountedDrive 还绑定实现摘要，播放、恢复和清理按持久 `pan_type` 选服务后还核对该绑定。新实现摘要不能自动接管旧任务，相同原安装包摘要重新加载则继续核对原账号和路径。有远端对象或未决 intent 的记录缺绑定，或当前账号/路径不符时停止，不能根据新配置补认领或删除 sidecar 解锁。
+
+账号轮换、挂载调整和原生目录变化不是自动数据迁移。备份/恢复应同时保留 WAL-aware 主库快照、完整 `drive-owners/` 与 `drive-runtime/`、`drive-settings.json`、原插件安装包、凭据来源、原有私密设置与 STRM/NFO，并保留状态库绝对路径关系。owner 在主库之外，不迁移 schema 3；丢失绑定即使文件仍可见也不得自动读取或删除。夸克历史兼容继续使用原约束，不凭新增 sidecar 暗示已有多账号迁移能力。
+
 ## 状态协调与数据库边界
 
-分享只读检查新增独立的 `share_profile.py`：优先队列递归扫描完整目录，以夸克原生尺寸、文件名及祖先目录生成分级画质证据，统一复用严格的全上下文身份选择器。影院搜索、批量检查、原始分享浏览、点播预览和审计共享这些证据；所有 `verified` 保持 false。完整树使用按分享/账号/季隔离的 128 项进程 LRU，私密画像持久化于单独的 `DATA_DIR/share_profile_cache.db`（0600、WAL、2000 项上限）。该库不属于主状态库迁移，schema 3 保持不变；临时网络错误只短暂冷却，截断不能证明缺失，转存和审计的严格枚举仍拒绝截断。纯缓存查询不访问网络或创建旁文件。token 边界、时限、证据与接口见[分享画像与递归验源](share-profile.md)。
+分享只读检查新增独立的 `share_profile.py`：优先队列递归扫描完整目录，以所属网盘的原生尺寸、文件名及祖先目录生成分级画质证据，统一复用严格的全上下文身份选择器。影院搜索、批量检查、原始分享浏览、点播预览和审计共享这些证据；所有 `verified` 保持 false。完整树使用按分享/账号/季隔离的 128 项进程 LRU，私密画像持久化于单独的 `DATA_DIR/share_profile_cache.db`（0600、WAL、2000 项上限）。该库不属于主状态库迁移，schema 3 保持不变；临时网络错误只短暂冷却，截断不能证明缺失，转存和审计的严格枚举仍拒绝截断。纯缓存查询不访问网络或创建旁文件。token 边界、时限、证据与接口见[分享画像与递归验源](share-profile.md)。
 
 同季偏好由 `season_preferences.py` 独立保存到 `DATA_DIR/season_preferences.json`（0600、跨进程锁、原子替换、最多 2000 项），按分类/片名年份/季/版本隔离，主库 schema 仍为 3。人工精确文件决定画质与目录轨道；跨源缺集降级不会覆盖仍有效的高清 auto 主源，人工/换源偏好也不被自动播放覆盖。历史审计和已完成转存可作为季锁兜底。严格匹配的已播集可补本地零空间 STRM/NFO 占位，云端只转存播放集，既有文件、单集保护和 save intent 协议保留；详见[同季锁源与零空间占位](season-consistency.md)。
 
@@ -60,7 +87,7 @@ SQLite 保存转存状态、保存意图恢复字段、STRM 映射、访问计�
 
 ## 安全换源
 
-换源在独占维护租约及精确作品/版本锁下执行：先验证选中分享与文件身份、建立独立候选记录并持久化旧 STRM 快照与换源意图；在确认新源转存就绪、全部关联 STRM 激活成功并回读验证前，原有有效转存与审计继续作为权威版本；随后以单个 SQLite 事务提交切换、写入审计、封禁失效旧分享并记录唯一的 `replacement_commits` 凭证。提交前任何故障均回滚并恢复原 STRM 与保留旧文件；提交后仅当明确可确认旧文件不再被任何活跃映射引用时，才精确删除该旧叶子目录。详情见[转存与多版本说明](transfer-evolution.md)。
+换源在独占维护租约及精确作品/版本锁下执行：先验证选中分享与文件身份、建立独立候选记录并持久化旧 STRM 快照与换源意图；在确认新源转存就绪、全部关联 STRM 激活成功并回读验证前，原有有效转存与审计继续作为权威版本；随后以单个 SQLite 事务提交切换、写入审计、封禁失效旧分享并记录唯一的 `replacement_commits` 凭证。提交前任何故障均回滚并恢复原 STRM 与保留旧文件；提交后仅当明确可确认旧文件不再被任何活跃映射引用时，才精确删除该旧文件。详情见[转存与多版本说明](transfer-evolution.md)。
 
 ## 播放模式
 
@@ -76,6 +103,11 @@ MP4 播放可走 `/media` 有界 Range 代理：单次读取 2 MiB 块，进程�
 在 WebUI「配置与集成」与 `/api/setup/admin-token`、`/api/admin/runtime-settings` 中提供了**首次部署向导与运行时配置热更新**（`app/quark_vod/runtime_settings.py`）：
 - 未设管理员令牌时允许通过 `/api/setup/admin-token` 完成一次性初始化并写入 `0600` 文件 `DATA_DIR/admin-token`，之后永久锁定返回 `409`；若已在环境中配置令牌则跳过该向导。
 - 核心连接（OpenList 地址/账号/密码、夸克读写挂载、对外播放基址）与可选影院设置（TMDB API Key、Jellyfin 启用/地址/API Key）均可在认证后通过 WebUI 原子保存至 `DATA_DIR/runtime-settings.json`（`0600`），并立即刷新内存配置、清理旧客户端缓存及更新 `strm_manager.PENDING_PREFIX`。TMDB 也支持宿主显式配置的 `TMDB_API_KEY[_FILE]` 或 `VOD_HOST_TMDB_XML`；WebUI 的配置状态复用 TMDB 请求的凭据解析器，只公开是否可用，不回显密钥。所有密码/Key 保持只写，公开视图绝不回显。
+
+
+四个新增网盘由独立 `drive_settings.py` 管理，通过「配置与集成 → 其他网盘」及 `/api/admin/drives` 的 GET、带 revision 的单盘 PUT 和只读 test 配置。`DATA_DIR/drive-settings.json` 使用 schema 1、0600、跨进程锁与原子 CAS，冲突返回 409，凭据只写、留空保留、移除需显式声明；损坏/权限异常停止执行。每盘当前一个账号，默认 disabled；字符串字段支持 `VOD_DRIVE_<ID>_<FIELD>[_FILE]`，保存值优先于环境回退，API 和 worker 共享配置。
+
+阿里使用消费级原生 refresh token 和设备签名，不混用 Open OAuth。真实账号核验后，只有私密配置仍保存同一旧 refresh token 时才 CAS 写入轮换值，不增加公开 revision、不覆盖管理员新值；存活进程可接续同一稳定配置的轮换值。环境或外部 `_FILE` 只读来源不会自动写回或创建私密配置，运维须更新来源并协调重启；上游多进程同时换旧 token 的许可不能由本地 CAS 保证。115 自有文件使用官方 Open API，分享使用同账号网页 Cookie；天翼和百度使用显式网页 Cookie。协议和授权限制见各 [provider 文档](multi-drive.md#当前适配范围)。
 
 OpenList API 响应限制在 8 MiB 以内，并发鉴权失效共享单次串行 Token 刷新并禁用危险重定向；搜索缓存对完整非空结果保留 30 分钟，空/不完整结果保留 45 秒，并限频清理过期 `ps4_*.json` 临时缓存。
 
@@ -116,3 +148,8 @@ V4 使用固定左侧栏与桌面吸顶栏、手机遮罩抽屉和浅深设计�
 ## 现代影音列表与无框工作台
 
 当前开发版经用户授权将片库、发现与作品搜索升级为现代海报网格，候选源与包内文件保留分隔列表；TMDB 图片懒加载，无图/失败使用确定性深色文字封面，详情只显示一套选季。五组 11 路由、稳定 ID、同源 CSP 和 API 语义保留。精细指针桌面控件至少 36px（含 `a.button`），触屏与窄屏至少 44px；复选框通过完整标签提供点击区域。
+
+
+本轮四个新增原生适配器只完成合成 transport/临时状态的协议与共享流程验证，尚无真实账号云写、删除、OpenList 映射或物理播放器验收；测试、构建、隔离安装和部署各自留证，不能以 fixture 成功声明生产已切换。
+
+运行锁身份保护使用独立的 drive-runtime schema 2（SQLite 仍为 3）。普通复制恢复或旧 schema 2 状态须在全部 API/Worker/旧写者停止后，先用 `quark-vod drives rebind-locks` 只读预检，再以冻结摘要、`--apply --writers-stopped` 显式重绑锁并轮换全部运行代次；保留驱动状态、账号和 owner。不得删标记或在线重建锁。完整步骤见[驱动离线恢复](drive-plugins.md#离线重建锁绑定)。

@@ -143,11 +143,11 @@ class EvolutionTests(unittest.TestCase):
         tr._get_quark_fid=Mock(return_value='folder')
         tr._quark_list_fid=Mock(return_value=[item])
         tr.delete_remote=Mock(side_effect=TransferFailed('unconfirmed deletion'))
-        with patch.object(cleanup,'_restore_all',return_value=True):
-            with self.assertRaises(TransferFailed):tr._discard_confirmed_nonvideo(work,dict(db.get_transfer_by_id(tid)),item,slot)
-            self.assertIsNotNone(db.get_transfer_by_id(tid)['save_started_at'])
-            tr.delete_remote=Mock(return_value=True)
+        with self.assertRaises(TransferFailed):
             tr._discard_confirmed_nonvideo(work,dict(db.get_transfer_by_id(tid)),item,slot)
+        self.assertIsNotNone(db.get_transfer_by_id(tid)['save_started_at'])
+        tr.delete_remote=Mock(return_value=True)
+        tr._discard_confirmed_nonvideo(work,dict(db.get_transfer_by_id(tid)),item,slot)
         row=db.get_transfer_by_id(tid)
         self.assertIsNone(row['save_started_at'])
         self.assertTrue(db.is_dead_source('https://pan.quark.cn/s/fixture'))

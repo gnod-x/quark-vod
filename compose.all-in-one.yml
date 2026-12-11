@@ -1,4 +1,4 @@
-# 开箱即用全家桶编排：Quark-VOD + 夸克调优版 PanSou + OpenList（可选 Jellyfin 与独立 Worker）。
+# 开箱即用全家桶编排：Quark-VOD + 多网盘 PanSou + OpenList（可选 Jellyfin 与独立 Worker）。
 # 新部署无需手改 .env，直接运行 `docker compose -f compose.all-in-one.yml up -d --build`，
 # 然后打开浏览器完成 WebUI 首次令牌初始化与一键连接配置。
 services:
@@ -60,7 +60,7 @@ services:
     restart: unless-stopped
     environment:
       PORT: "8888"
-      CLOUD_TYPES: "quark"
+      CLOUD_TYPES: "${PANSOU_CLOUD_TYPES:-quark,aliyun,115,tianyi,baidu}"
       ASYNC_PLUGIN_ENABLED: "true"
       CHANNELS: "leoziyuan,yydf_hzl,Aliyun_4K_Movies,Quark_Movies,QuarkFree,quarkshare,PanjClub,XiangxiuNBB,guoman4K,kuakedongman"
       ENABLED_PLUGINS: "xiaokupan,erxiaopan,wanou,aipan,miosou,melost,yingso,yunso,huban,ikantv,duoduo,haitunsou,xiaoyu,lingjisp,diduan"

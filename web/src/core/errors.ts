@@ -1,5 +1,19 @@
 /** Public error messages are fixed copy; untrusted server text is never echoed. */
 export const catalog: Record<string, string> = {
+  "drive_settings_invalid": "网盘配置无法读取或保存，请核对字段；版本冲突时先重新读取并合并。",
+  "drive_plugin_invalid": "驱动操作未完成，请重新发现并核对状态。",
+  "drive_runtime_invalid": "驱动运行状态无效，请核对完整恢复集。",
+  "drive_runtime_missing": "驱动运行状态缺失，请先恢复完整备份。",
+  "drive_runtime_marker_invalid": "驱动初始化标记缺失或损坏，请核对完整恢复集。",
+  "drive_runtime_source_changed": "预检后运行状态已变化，请重新预检。",
+  "drive_runtime_limit": "驱动运行状态超过大小或版本上限。",
+  "drive_runtime_busy": "仍有网盘操作或维护进程持锁，请确认全部写者已停止。",
+  "drive_runtime_apply_confirmation_required": "离线修复需要确认写者已停止，并提供本次预检摘要。",
+  "drive_not_ready": "该网盘账号、授权或点播目录未通过只读核验。",
+
+  "unsupported_drive": "该网盘当前不支持此操作，原任务和文件已保留。",
+  "cross_drive_replacement": "当前不支持跨网盘换源，请选择原网盘的片源。",
+  "transfer_missing": "找不到这条转存记录，请刷新列表后重试。",
   "source_identity_conflict": "目录或确认记忆已变化，请重新查包并预览映射。",
   "source_identity_scope_limit": "目录文件太多，请选择一个具体文件或更小的目录。",
   "source_identity_mixed": "这个目录含多种作品命名，请选择具体文件分别确认。",

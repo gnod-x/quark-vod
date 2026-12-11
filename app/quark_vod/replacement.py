@@ -11,6 +11,13 @@ from pathlib import Path
 import tempfile
 
 from . import config, coordination, db, strm_manager
+from .drives import (
+    DriveError,
+    driver_for_row,
+    driver_for_share,
+    parse_share,
+    require_drive,
+)
 from .identity import Work
 from .panshare_matrix import canonical_share
 
@@ -19,6 +26,44 @@ class ReplacementUnavailable(RuntimeError):
     def __init__(self, message, code="replacement_unavailable", status=409):
         super().__init__(message)
         self.code, self.status = code, status
+
+
+def _service_drive_id(service):
+    return service.drive_id
+
+
+def _write_path(service, value):
+    return service.paths.write(value)
+
+
+def _leaf_parts(service, value):
+    return service.paths.leaf_parts(value)
+
+
+def _list_remote(service, path):
+    return service.list_remote(path)
+
+
+def _service_for_row(row, existing, capability):
+    return driver_for_row(
+        row,
+        getattr(existing, "ol", None),
+        capability=capability,
+        preferred=existing,
+    )
+
+
+def _share_identity(value):
+    try:
+        ref = parse_share(value)
+        return ref.drive_id, ref.share_id, ref.password
+    except DriveError:
+        return None
+
+
+def _same_share(left, right):
+    identity = _share_identity(left)
+    return identity is not None and identity == _share_identity(right)
 
 
 def _journal_path(work):
@@ -79,49 +124,88 @@ def _retire_old(state, transfer):
     old = db.get_transfer_by_id(state.get("old_id")) if state.get("old_id") else None
     if not old or old["status"] == "cleaned" or not old["remote_path"]:
         return True
-    target = config.write_path(old["remote_path"] or "")
-    root = config.write_path(config.QUARK_VOD_ROOT).rstrip("/")
-    # Delete one exact old leaf; unknown siblings or shared references are retained.
-    parts = target[len(root) + 1:].split("/") if target.startswith(root + "/") else []
-    if len(parts) != 2 or not parts[0].startswith("vod_") or ".." in parts or not parts[1]:
+    try:
+        old_service = _service_for_row(old, transfer, "remove")
+        old_drive = _service_drive_id(old_service)
+        candidate = db.get_transfer_by_id(state["candidate_id"])
+        candidate_service = _service_for_row(candidate, transfer, "inspect") if candidate else None
+    except DriveError:
         return False
-    for other in db._conn().execute("SELECT * FROM transfers WHERE id<>? AND status<>'cleaned'", (old["id"],)):
+    if candidate_service is None or _service_drive_id(candidate_service) != old_drive:
+        return False
+    target = _write_path(old_service, old["remote_path"] or "")
+    parts = _leaf_parts(old_service, target)
+    if len(parts) != 2:
+        return False
+    parent = target.rsplit("/", 1)[0]
+    try:
+        entries = _list_remote(old_service, parent)
+    except Exception:
+        return False
+    exact = [entry for entry in entries
+             if not entry.get("is_dir") and entry.get("name") == parts[1]]
+    if len(exact) != 1:
+        return False
+    for other in db._conn().execute(
+            "SELECT * FROM transfers WHERE id<>? AND status<>'cleaned'", (old["id"],)):
         for value in (other["remote_path"], other["save_target"]):
-            value = config.write_path(value or "").rstrip("/")
-            if value and (value == target or value.startswith(target + "/") or target.startswith(value + "/")):
+            value = _write_path(old_service, value or "").rstrip("/")
+            if value and (value == target or value.startswith(target + "/")
+                          or target.startswith(value + "/")):
                 return False
-    # Recheck the published replacement on cleanup retries too. A manual
-    # pending/rollback edit is a reason to preserve the old object.
     candidate = db.get_transfer_by_id(state["candidate_id"])
     if not candidate or candidate["status"] != "done" or not candidate["remote_path"]:
         return False
     if config.VOD_JELLYFIN_ENABLED and not state["strm"]:
         return False
+    candidate_target = _write_path(old_service, candidate["remote_path"])
     for saved in state["strm"]:
         current = strm_manager.parse_live_remote_path(strm_manager.read_strm(saved["path"]))
-        if not current or config.write_path(current) != config.write_path(candidate["remote_path"]):
+        if not current or _write_path(old_service, current) != candidate_target:
             return False
     try:
-        if not transfer.delete_remote(target):
+        if not old_service.delete_remote(target):
             return False
     except Exception:
         return False
     with db._conn() as con:
-        con.execute("UPDATE transfers SET status='cleaned',remote_path=NULL,updated_at=? WHERE id=? AND remote_path=?",
-                    (db.now(), old["id"], old["remote_path"]))
-        con.execute("UPDATE cleanup_queue SET cleaned=1 WHERE transfer_id=?", (old["id"],))
+        con.execute(
+            "UPDATE transfers SET status='cleaned',remote_path=NULL,updated_at=? "
+            "WHERE id=? AND remote_path=?",
+            (db.now(), old["id"], old["remote_path"]))
+        con.execute("UPDATE cleanup_queue SET cleaned=1 WHERE transfer_id=?",
+                    (old["id"],))
     return True
 
 
 def replace(req, transfer, finish, invalidate):
     work = Work(req.cat, req.title, req.season, req.episode, req.variant)
-    if not canonical_share(req.share_url):
-        raise ReplacementUnavailable("只接受夸克分享", status=422)
+    try:
+        # Saving is the first mutating capability. This also validates the
+        # share belongs to a registered drive before any cloud inspection.
+        require_drive(parse_share(req.share_url), "save")
+    except DriveError as exc:
+        raise ReplacementUnavailable(str(exc), status=422) from None
     with coordination.file_lock("work:" + repr(work.key), timeout=2):
         return _replace_locked(work, req, transfer, finish, invalidate)
 
 
 def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=None):
+    try:
+        new_ref = parse_share(req.share_url)
+        new_service = driver_for_share(
+            new_ref, getattr(transfer, "ol", None), capability="save",
+            preferred=transfer)
+    except DriveError as exc:
+        raise ReplacementUnavailable(str(exc), status=422) from None
+    from .drive_plugins import operation
+    with operation(new_service):
+        return _replace_with_service(work, req, transfer, finish, invalidate,
+                                     new_service, new_ref, recovery_from=recovery_from)
+
+
+def _replace_with_service(work, req, transfer, finish, invalidate,
+                          new_service, new_ref, *, recovery_from=None):
     path = _journal_path(work)
     state = json.loads(path.read_text()) if path.exists() else None
     checked = None
@@ -130,9 +214,16 @@ def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=No
         candidate = db.get_transfer_by_id(state["candidate_id"])
         if not candidate:
             raise ReplacementUnavailable("换源恢复记录不完整，已保留旧源")
+        if str(candidate["pan_type"] or "quark") != new_ref.drive_id:
+            raise ReplacementUnavailable("换源记录所属网盘不匹配", "unsupported_drive", 422)
         if recovery_from is not None and (not state.get('preserve_old') or state.get('old_id') != recovery_from):
             raise ReplacementUnavailable('已有其他换源任务，不能开始恢复', 'replacement_in_progress')
-        different = (canonical_share(candidate["share_url"]) != canonical_share(req.share_url)
+        old = db.get_transfer_by_id(state.get("old_id")) if state.get("old_id") else None
+        if old and str(old["pan_type"] or "quark") != new_ref.drive_id:
+            raise ReplacementUnavailable(
+                "新旧片源属于不同网盘，当前版本不会跨盘清理旧源",
+                "cross_drive_replacement", 422)
+        different = (not _same_share(candidate["share_url"], req.share_url)
                      or state["selected_fid"] != req.selected_fid)
         terminal_empty = (candidate["status"] in ("failed", "cleaned") and not any(
             candidate[key] for key in ("remote_path", "save_started_at", "save_task_id", "save_target", "save_file_fid")))
@@ -157,19 +248,20 @@ def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=No
             return _replace_locked(work, req, transfer, finish, invalidate)
         if different:
             raise ReplacementUnavailable("此集有尚未结束的换源任务，请先重试原选择或核查候选任务", "replacement_in_progress")
-        old = db.get_transfer_by_id(state.get("old_id")) if state.get("old_id") else None
     else:
         old = (db.get_transfer_by_id(recovery_from) if recovery_from is not None else
                db.find_done_transfer(*work.args, **work.options) or db.get_transfer(*work.args, **work.options))
+        if old and str(old["pan_type"] or "quark") != new_ref.drive_id:
+            raise ReplacementUnavailable("新旧片源属于不同网盘，当前版本不会跨盘清理旧源", "cross_drive_replacement", 422)
         if recovery_from is not None and (not old or not old['save_started_at'] or old['save_task_id']):
             raise ReplacementUnavailable('旧任务状态已改变，请重新核验', 'recovery_conflict')
-        if recovery_from is None and old and canonical_share(old["share_url"]) == canonical_share(req.share_url) and not req.selected_fid:
+        if recovery_from is None and old and _same_share(old["share_url"], req.share_url) and not req.selected_fid:
             raise ReplacementUnavailable("新旧片源相同，请选择其他分享")
         if recovery_from is None and old and (old["save_started_at"] or old["save_task_id"] or old["save_target"]):
             raise ReplacementUnavailable("当前保存意图尚未确认，不能换源", "save_intent_unconfirmed")
         try:
             search_title, aliases = strm_manager.library_search_identity(*work.args[:3])
-            checked = transfer.inspect_share_video(req.share_url, search_title, req.season, req.episode,
+            checked = new_service.inspect_share_video(req.share_url, search_title, req.season, req.episode,
                 aliases=aliases, selected_fid=req.selected_fid, **work.options,
                 work_context=strm_manager.library_work_context(*work.args, **work.options))
         except Exception as exc:
@@ -182,15 +274,13 @@ def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=No
         if old and req.selected_fid:
             # A different file in one share is a valid replacement; the same
             # deterministic slot would merely overwrite the current object.
-            from .transfer import QuarkTransfer
-            pwd_id, _ = QuarkTransfer.parse_share(req.share_url)
             selected = checked.get("share") or {}
-            identity = repr((*work.args, work.variant, pwd_id, selected.get("fid"))).encode()
-            slot = config.QUARK_VOD_ROOT + "/vod_" + hashlib.sha256(identity).hexdigest()[:24]
-            if config.write_path(old["remote_path"] or "").startswith(config.write_path(slot) + "/"):
+            slot = new_service.source_slot(work, new_ref, selected.get("fid"))
+            if _write_path(new_service, old["remote_path"] or "").startswith(
+                    _write_path(new_service, slot) + "/"):
                 raise ReplacementUnavailable("所选文件已是当前片源，请选择其他文件")
         snapshots = _snapshot(work)
-        tid = db.create_transfer(*work.args, share_url=req.share_url, **work.options)
+        tid = db.create_transfer(*work.args, share_url=req.share_url, pan_type=new_ref.drive_id, **work.options)
         state = {"candidate_id": tid, "old_id": old["id"] if old else None,
                  "phase": "preparing", "selected_fid": req.selected_fid,
                  "reason": req.reason, "strm": snapshots}
@@ -212,7 +302,7 @@ def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=No
             if state["phase"] == "activating":
                 _restore(state, remote)
             if not remote or candidate["save_started_at"]:
-                tid, remote = transfer.transfer(*work.args, req.share_url, selected_fid=req.selected_fid,
+                tid, remote = new_service.transfer(*work.args, req.share_url, selected_fid=req.selected_fid,
                                                 transfer_id=tid, **work.options)
             # This row must not supersede the still-live source until activation.
             db.upsert_transfer(*work.args, _transfer_id=tid, status="found", **work.options)
@@ -224,7 +314,7 @@ def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=No
                     raise ReplacementUnavailable("新入口为空，已保留旧源")
                 for saved in state["strm"]:
                     current = strm_manager.parse_live_remote_path(strm_manager.read_strm(saved["path"]))
-                    if not current or config.write_path(current) != config.write_path(remote):
+                    if not current or new_service.paths.write(current) != new_service.paths.write(remote):
                         raise ReplacementUnavailable("新入口激活未确认，已保留旧源")
             # One SQLite commit publishes the source audit, ban and new active row.
             timestamp = db.now()
@@ -236,9 +326,9 @@ def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=No
                 con.execute("INSERT OR REPLACE INTO source_audits(cat,title,season,episode,variant,has_quark_source,is_4k,best_share_url,best_share_title,checked_at,check_status) VALUES(?,?,?,?,?,1,?,?,?,?,'selected_file')",
                             (*work.args, work.variant, is_4k, req.share_url,
                              (checked or {}).get('name', ''), timestamp))
-                if old and old["share_url"] and canonical_share(old["share_url"]) != canonical_share(req.share_url):
+                if old and old["share_url"] and not _same_share(old["share_url"], req.share_url):
                     con.execute("INSERT OR REPLACE INTO dead_sources(source_url,source_type,reason,created_at,expires_at) VALUES(?,'panshare',?,?,?)",
-                                (canonical_share(old["share_url"]) or old["share_url"], state["reason"], timestamp, timestamp + 7*86400))
+                                (old["share_url"], state["reason"], timestamp, timestamp + 7*86400))
             state["phase"] = "committed"
             _write(path, state)
         except Exception:
@@ -254,7 +344,7 @@ def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=No
     invalidate(tid)
     if work.season > 0 and bool(getattr(req, 'apply_season', False)):
         try:
-            _apply_season_hint(work, req, transfer, checked, checked_quality)
+            _apply_season_hint(work, req, new_service, checked, checked_quality)
         except Exception:
             # The single-episode replacement has already committed. Season
             # hints are opportunistic and must never roll it back.
@@ -312,10 +402,10 @@ def _apply_season_hint(work, req, transfer, checked, quality):
     if not callable(selector):
         save_preference([work.episode])
         return
-    from .transfer import QuarkTransfer
+    from .transfer import TransferService
     episodes = set(db.list_season_strm_episodes(*work.args[:3], variant=work.variant))
     for file in profile['files']:
-        episode = QuarkTransfer.extract_episode_num(file.get('relative_path') or file.get('file_name', ''), work.season)
+        episode = TransferService.extract_episode_num(file.get('relative_path') or file.get('file_name', ''), work.season)
         if episode is not None and 1 <= episode <= 10000:
             episodes.add(episode)
     for episode in sorted(ep for ep in episodes if 1 <= ep <= 10000)[:500]:

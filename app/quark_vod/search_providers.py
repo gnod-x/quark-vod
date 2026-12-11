@@ -68,7 +68,7 @@ class _Messages(HTMLParser):
 
 
 def telegram_rows(text, keyword, source):
-    from .panshare_matrix import extract_quark_links_and_pwd
+    from .panshare_matrix import extract_drive_links_and_pwd
     parser = _Messages()
     parser.feed(text)
     result = []
@@ -77,7 +77,7 @@ def telegram_rows(text, keyword, source):
         if not name:
             continue
         combined = "".join(message["evidence"]) + "\n" + "\n".join(message["links"])
-        for link in extract_quark_links_and_pwd(combined):
+        for link in extract_drive_links_and_pwd(combined):
             result.append({"source": source, "name": name[:1000],
                            "share_url": link, "published_at": message["published_at"]})
     return result
@@ -140,7 +140,7 @@ def fetch_tg_web(node, keyword, limit, max_pages):
 
 def pansou_rows(body, keyword, source, limit):
     """Accept merged_by_type, results[].links and compatible items shapes."""
-    from .panshare_matrix import canonical_share, extract_quark_links_and_pwd
+    from .panshare_matrix import canonical_share, extract_drive_links_and_pwd
     if not isinstance(body, dict):
         raise ValueError("invalid provider response")
     if body.get("code") not in (None, 0, 200, "0", "200"):
@@ -161,14 +161,14 @@ def pansou_rows(body, keyword, source, limit):
             raw = next((value[k] for k in ("share_url", "url", "link")
                         if isinstance(value.get(k), str)), "")
             if canonical_share(raw):
-                links = extract_quark_links_and_pwd(raw)
+                links = extract_drive_links_and_pwd(raw)
                 if links:
                     url = links[0]
                     password = value.get("password", value.get("pwd", ""))
                     if isinstance(password, str) and re.fullmatch(r"[A-Za-z0-9]{4}", password):
                         url = canonical_share(url) + "#pwd=" + password
                     result.append({"name": name[:1000], "share_url": url, "source": source})
-            for key in ("merged_by_type", "results", "items", "links", "quark"):
+            for key in ("merged_by_type", "results", "items", "links", "quark", "aliyun", "alipan", "115", "tianyi", "baidu"):
                 if key in value:
                     visit(value[key], name, depth+1)
     visit(root)
@@ -177,7 +177,19 @@ def pansou_rows(body, keyword, source, limit):
 
 def fetch_pansou(node, keyword, limit, max_pages):
     from .panshare_matrix import _http_request
-    payload = {"kw": keyword, "cloud_types": ["quark"], "res": "merge"}
+    from .drives import DRIVES, DriveError
+    types = []
+    names = {"quark":"quark","alipan":"aliyun","p115":"115","cloud189":"tianyi","baidu":"baidu"}
+    from .drive_plugins import manifests
+    names.update({ident: manifest["pansou_type"] for ident, manifest in manifests().items()
+                  if manifest.get("pansou_type")})
+    for ident, name in names.items():
+        try:
+            DRIVES.require_id(ident,"inspect")
+            types.append(name)
+        except DriveError:
+            pass
+    payload = {"kw": keyword, "cloud_types": types, "res": "merge"}
     body = json.loads(_http_request(node["base"].rstrip("/") + node.get("path", "/api/search"),
                                    node.get("timeout", 4), method="POST", json_body=payload))
     rows = pansou_rows(body, keyword, node["key"], limit)
@@ -212,7 +224,7 @@ def _fongmi_search_url(node, params):
 
 
 def _fongmi_rows_to_shares(rows, source, fallback_names=None):
-    from .panshare_matrix import extract_quark_links_and_pwd
+    from .panshare_matrix import extract_drive_links_and_pwd
     fallback_names = fallback_names or {}
     result = []
     for row in rows:
@@ -227,7 +239,7 @@ def _fongmi_rows_to_shares(rows, source, fallback_names=None):
         for text in text_parts:
             if not isinstance(text, str):
                 continue
-            for share_url in extract_quark_links_and_pwd(text):
+            for share_url in extract_drive_links_and_pwd(text):
                 if name:
                     result.append({"source": source, "name": name, "share_url": share_url})
     return result

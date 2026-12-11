@@ -260,7 +260,7 @@ class PlaybackTests(unittest.TestCase):
                 count['active']+=1;count['peak']=max(count['peak'],count['active'])
             entered.set();release.wait(3)
             with guard:count['active']-=1
-            return 999,self.remote
+            return db.complete_transfer(*args[:4], self.remote, 1024, db.now()+86400), self.remote
         candidate=self.candidate();candidate.name='串行剧 (2026) S01 4K'
         tr=Mock();tr.transfer.side_effect=save
         original_lock=coordination.file_lock

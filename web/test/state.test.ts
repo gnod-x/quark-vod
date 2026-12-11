@@ -91,3 +91,47 @@ describe('native history route contract', () => {
     await browser.step(1); expect(browser.host.location.hash).toBe('#configuration'); router.destroy();
   });
 });
+
+
+describe('page-owned dirty sections', () => {
+  it('aggregates independent drafts and pending reviews without one section clearing another', () => {
+    const dirty = createDirtyRegistry();
+    dirty.set('configuration', false);
+    dirty.set('drive-settings', true, 'configuration');
+    dirty.set('drive-plugins', true, 'configuration');
+    expect(dirty.isDirty('configuration')).toBe(true);
+    expect(dirty.ids()).toEqual(['drive-settings', 'drive-plugins']);
+    expect(dirty.pages()).toEqual(['configuration']);
+    dirty.set('drive-settings', false, 'configuration');
+    expect(dirty.isDirty('configuration')).toBe(true);
+    dirty.clear('drive-plugins');
+    expect(dirty.isDirty('configuration')).toBe(false);
+    expect(dirty.pages()).toEqual([]);
+  });
+  it('keeps replacement registrations when an earlier owner unmounts', () => {
+    const dirty = createDirtyRegistry();
+    const removeOld = dirty.register('draft', () => true, 'configuration');
+    dirty.register('draft', () => true, 'sources');
+    removeOld();
+    expect(dirty.isDirty('sources')).toBe(true);
+    expect(dirty.isDirty('configuration')).toBe(false);
+  });
+  it('guards ordinary navigation and Back for child drafts, then permits an explicit discard', async () => {
+    const browser = browserHost(); const dirty = createDirtyRegistry(); let accepted = false;
+    const confirmLeave = vi.fn(async () => accepted);
+    const router = createRouter({ host: browser.host, dirtyRegistry: dirty, confirmLeave });
+    await router.start(); await router.navigate('#configuration');
+    dirty.set('drive-settings', true, 'configuration');
+    expect(await router.navigate('#cinema')).toBe(false);
+    expect(browser.host.location.hash).toBe('#configuration');
+    await browser.step(-1);
+    expect(browser.host.location.hash).toBe('#configuration');
+    dirty.clear('drive-settings'); dirty.set('drive-plugins', true, 'configuration');
+    expect(await router.navigate('#sources')).toBe(false);
+    expect(confirmLeave).toHaveBeenCalledTimes(3);
+    accepted = true;
+    expect(await router.navigate('#sources')).toBe(true);
+    expect(browser.host.location.hash).toBe('#sources');
+    router.destroy();
+  });
+});

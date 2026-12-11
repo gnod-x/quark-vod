@@ -764,28 +764,33 @@ def clean_orphan_people():
 def run_vod_canary_test(sample_count=10):
     """Read-only saved-media samples; source discovery is reported separately."""
     import random
-    from quark_vod import config as cfg
-    from quark_vod.transfer import QuarkTransfer
-    from quark_vod.selfheal import _remote_exists_batch
-    rows=vod_db._conn().execute("SELECT remote_path FROM transfers WHERE status='done' AND remote_path IS NOT NULL").fetchall()
-    remotes=list({r['remote_path'] for r in rows})
-    selected=random.sample(remotes,min(sample_count,len(remotes)))
-    exists=_remote_exists_batch(QuarkTransfer(None),selected)
-    readable=0
-    for remote in selected:
-        if not exists.get(remote,False):
-            continue
-        url=cfg.OPENLIST_PUBLIC+'/d'+urllib.parse.quote(cfg.play_path(remote))
+    from quark_vod import download_http
+    from quark_vod.drive_plugins import operation
+    from quark_vod.drives import driver_for_row
+
+    rows = vod_db._conn().execute(
+        "SELECT * FROM transfers WHERE status='done' AND remote_path IS NOT NULL"
+    ).fetchall()
+    # Equal path strings may belong to distinct providers or immutable owners.
+    selected = random.sample(rows, min(sample_count, len(rows)))
+    readable = 0
+    for row in selected:
         try:
-            request=urllib.request.Request(url,headers={'Range':'bytes=0-31'})
-            with urllib.request.urlopen(request,timeout=10) as response:
-                body=response.read(32)
-                if response.status in (200,206) and body:
-                    readable+=1
+            service = driver_for_row(row, capability="playback")
+            with operation(service):
+                remote = row["remote_path"]
+                if service.remote_exists(remote) is not True:
+                    continue
+                request = urllib.request.Request(
+                    service.playback_url(remote), headers={"Range": "bytes=0-31"})
+                with download_http.urlopen(request, timeout=10) as response:
+                    body = response.read(32)
+                    if response.status in (200, 206) and body:
+                        readable += 1
         except Exception:
             pass
     log(f'[Canary] 已转存视频短读取通过 {readable}/{len(selected)}；本检查不触发新转存，不代表完整播放')
-    return {'sampled':len(selected),'readable':readable}
+    return {"sampled": len(selected), "readable": readable}
 
 
 def _save_run_report(report):

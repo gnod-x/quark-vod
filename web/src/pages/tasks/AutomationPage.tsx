@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
 import { useDirty, usePageScope } from '../../core/hooks';
 import { date, describeCron, validateCron } from '../../core/format';
@@ -85,20 +85,18 @@ export default function AutomationPage({ runId }: { runId?: string }) {
     if (next === view) return;
     setView(next);
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (firstView.current) {
       firstView.current = false;
       return;
     }
-    requestAnimationFrame(() => {
-      const element = tabs.current;
-      if (!element) return;
-      const topbarHeight = Number.parseFloat(
-        getComputedStyle(document.documentElement).getPropertyValue('--topbar-height'),
-      ) || 0;
-      const top = window.scrollY + element.getBoundingClientRect().top - topbarHeight;
-      window.scrollTo({ top: Math.max(0, top), behavior: 'instant' });
-    });
+    const element = tabs.current;
+    if (!element) return;
+    const topbarHeight = Number.parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue('--topbar-height'),
+    ) || 0;
+    const top = window.scrollY + element.getBoundingClientRect().top - topbarHeight;
+    window.scrollTo({ top: Math.max(0, top), behavior: 'instant' });
   }, [view]);
   function revealSettingsField(field: HTMLElement) {
     selectView('settings');
@@ -162,10 +160,10 @@ if (!dry && !await confirmDialog({ title: '单次运行“' + job.label + '”�
     { key: 'actions', label: '操作', render: (run: Run) => run.run_id || run.id ? <button type="button" class="button-secondary" onClick={() => void navigate('#tasks/' + encodeURIComponent(run.run_id || run.id || ''))}>查看详情</button> : '无详情 ID' },
   ];
   return <div class="stack automation-page">
-    <div class="page-heading"><div><h1>任务中心</h1><p>查看执行记录与安全取消，单次运行与定时计划分别控制。</p></div><button id="automationReload" type="button" class="button-secondary" disabled={busy} onClick={() => void loadSettings(true)}>重新读取设置</button></div>
-    <div id="automationMessage"><InlineNotice message={message} tone={failed ? 'error' : undefined} /></div>
+    <div class="page-heading"><div><h1>任务中心</h1><p>查看执行记录与安全取消，单次运行与定时计划分别控制。</p></div>{view === 'settings' && <button id="automationReload" type="button" class="button-secondary" disabled={busy} onClick={() => void loadSettings(true)}>重新读取设置</button>}</div>
+    <div id="automationMessage"><InlineNotice message={view === 'settings' || failed ? message : ''} tone={failed ? 'error' : undefined} /></div>
     <dl class="metrics-strip automation-kpis" aria-label="任务状态总览">
-      <div><dt>运行中</dt><dd>{runs ? activeCount : '—'}</dd><small>{worker?.status ? workerNames[worker.status] || '状态未知' : '工作进程状态待读取'}</small></div>
+      <div><dt>进行中</dt><dd>{runs ? activeCount : '—'}</dd><small>{worker?.status ? '排队与执行中的记录 · ' + (workerNames[worker.status] || '状态未知') : '工作进程状态待读取'}</small></div>
       <div><dt>已完成</dt><dd>{runs ? readyCount : '—'}</dd><small>当前记录中的完成与部分完成</small></div>
       <div class={attentionCount ? 'needs-attention' : ''}><dt>需关注</dt><dd>{runs ? attentionCount : '—'}</dd><small>失败、中断或结果待确认</small></div>
       <div><dt>调度配置</dt><dd>{draft ? draft.enabled ? '已启用' : '已暂停' : '读取中'}</dd><small>{dirty ? '尚有未保存修改' : draft ? '设置保存状态' : '等待配置读取'}</small></div>
