@@ -182,6 +182,76 @@ class OfficialOAuthFlowTests(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertEqual(getattr(failures[0], "code", None), "oauth_session_expired")
 
+    def test_new_flow_supersedes_uncancelled_inflight_poll(self):
+        entered = threading.Event()
+        release = threading.Event()
+        failures = []
+
+        class RacingApi(_FakeApi):
+            def get_authorization_code(self, page_code):
+                if threading.current_thread().name == "old-poll":
+                    entered.set()
+                    if not release.wait(3):
+                        raise TimeoutError("fixture barrier expired")
+                    return "old-code"
+                return "new-code"
+
+        def old_poll(session_id):
+            try:
+                oauth.poll(session_id)
+            except Exception as exc:
+                failures.append(exc)
+
+        with patch.object(oauth, "OfficialQuarkApi", RacingApi), \
+             patch.object(oauth.runtime_settings, "save_official_oauth") as save:
+            old = oauth.start()
+            worker = threading.Thread(target=old_poll, args=(old["session_id"],), name="old-poll")
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                current = oauth.start()
+                self.assertEqual(oauth.poll(current["session_id"])["state"], "complete")
+            finally:
+                release.set()
+                worker.join(3)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(save.call_count, 1)
+            self.assertEqual([getattr(exc, "code", None) for exc in failures],
+                             ["oauth_session_expired"])
+
+    def test_slow_old_start_cannot_replace_a_newer_flow(self):
+        entered = threading.Event()
+        release = threading.Event()
+        failures = []
+
+        class SlowStartApi(_FakeApi):
+            def get_authorize_page_url(self, **kwargs):
+                if threading.current_thread().name == "old-start":
+                    entered.set()
+                    if not release.wait(3):
+                        raise TimeoutError("fixture barrier expired")
+                return super().get_authorize_page_url(**kwargs)
+
+        def old_start():
+            try:
+                oauth.start()
+            except Exception as exc:
+                failures.append(exc)
+
+        with patch.object(oauth, "OfficialQuarkApi", SlowStartApi):
+            worker = threading.Thread(target=old_start, name="old-start")
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                current = oauth.start()
+            finally:
+                release.set()
+                worker.join(3)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(list(oauth._sessions), [current["session_id"]])
+            self.assertEqual([getattr(exc, "code", None) for exc in failures],
+                             ["oauth_session_expired"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

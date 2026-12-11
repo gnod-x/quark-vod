@@ -13,6 +13,7 @@ from .quark_official import OfficialQuarkApi, OfficialQuarkError
 SESSION_TTL = 10 * 60
 _lock = threading.Lock()
 _sessions: dict[str, dict] = {}
+_start_generation = 0
 
 
 def _purge(now=None):
@@ -34,6 +35,14 @@ def status():
 
 
 def start():
+    global _start_generation
+    # The single configured account has one current browser authorization.
+    # Reserve its generation before network I/O so a slow older start cannot
+    # publish a session after a newer flow has already completed.
+    with _lock:
+        _start_generation += 1
+        generation = _start_generation
+        _sessions.clear()
     api = OfficialQuarkApi(getattr(config, "QUARK_OFFICIAL_ACCESS_TOKEN", "") or "bootstrap")
     client_device_id = getattr(config, "QUARK_OFFICIAL_DEVICE_ID", "") or str(uuid.uuid4())
     device_name = "Quark-VOD WebUI"
@@ -45,6 +54,8 @@ def start():
     )
     session_id = secrets.token_urlsafe(24)
     with _lock:
+        if generation != _start_generation:
+            raise runtime_settings.RuntimeSettingsError("oauth_session_expired", 404)
         _purge()
         _sessions[session_id] = {
             "page_code": page_code,

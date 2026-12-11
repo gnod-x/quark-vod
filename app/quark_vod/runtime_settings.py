@@ -734,7 +734,8 @@ def update_settings(value):
     return _project_public({**saved, "source": "server"})
 
 
-def save_official_oauth(*, access_token, refresh_token, expires_at="", device_id=""):
+def save_official_oauth(*, access_token, refresh_token, expires_at="", device_id="",
+                        expected_credentials=None):
     """Store OAuth credentials without ever returning them to the caller."""
     for value, maximum in ((access_token, 4096), (refresh_token, 4096), (expires_at, 64), (device_id, 256)):
         if type(value) is not str or len(value.strip()) > maximum:
@@ -746,6 +747,13 @@ def save_official_oauth(*, access_token, refresh_token, expires_at="", device_id
     from . import config
     with _locked() as directory:
         current = _load(directory)
+        if expected_credentials is not None:
+            actual = tuple(current.get(key, "") for key in (
+                "quark_official_access_token", "quark_official_refresh_token",
+                "quark_official_device_id",
+            ))
+            if actual != expected_credentials:
+                raise RuntimeSettingsError("runtime_settings_conflict", 409)
         next_revision = current["revision"] + 1
         saved = {**current, "revision": next_revision,
                  "quark_official_access_token": access_token,
@@ -902,10 +910,14 @@ def test_connections():
                     valid_models = (isinstance(models, list) and bool(models)
                                     and all(isinstance(row, dict) and isinstance(row.get("id"), str)
                                             and bool(row["id"].strip()) for row in models))
+                    model_available = valid_models and any(
+                        row["id"] == config.AI_PARSE_MODEL for row in models
+                    )
                     ai_result = {
                         "enabled": True,
-                        "ok": valid_models,
+                        "ok": model_available,
                         "detail": (f"AI 接口可达（模型: {config.AI_PARSE_MODEL[:32]}）"
+                                   if model_available else "AI 接口未提供所配置的模型"
                                    if valid_models else "AI 接口响应格式无效"),
                     }
                 else:

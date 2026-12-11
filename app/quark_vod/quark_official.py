@@ -96,9 +96,31 @@ class OfficialQuarkApi:
             expiry = self._expiry_epoch(getattr(config, "QUARK_OFFICIAL_ACCESS_TOKEN_EXPIRES_AT", ""))
             if expiry and expiry > time.time() + 60:
                 return
+            refresh = getattr(config, "QUARK_OFFICIAL_REFRESH_TOKEN", "")
+            device_id = getattr(config, "QUARK_OFFICIAL_DEVICE_ID", "")
+            expected = (getattr(config, "QUARK_OFFICIAL_ACCESS_TOKEN", ""), refresh, device_id)
+            if not refresh or not device_id:
+                raise OfficialQuarkError("官方授权已变化，请重新授权")
             credentials = self.rotate_access_token(refresh, device_id)
-            from . import runtime_settings
-            runtime_settings.save_official_oauth(**credentials)
+            self._persist_rotation(credentials, expected)
+
+    def _persist_rotation(self, credentials, expected):
+        from . import runtime_settings
+        try:
+            runtime_settings.save_official_oauth(**credentials, expected_credentials=expected)
+        except runtime_settings.RuntimeSettingsError as exc:
+            if exc.code != "runtime_settings_conflict":
+                raise
+            # Another process may have authorized or cleared the account while
+            # the rotation was in flight. Never overwrite its committed state.
+            config.apply_runtime_settings()
+            current = getattr(config, "QUARK_OFFICIAL_ACCESS_TOKEN", "")
+            if (getattr(config, "QUARK_OFFICIAL_TOKEN_SOURCE", "none") != "server"
+                    or not current or current == expected[0]):
+                raise OfficialQuarkError("官方授权已变化，请重新授权") from None
+            self.access_token = current
+            return
+        self.access_token = credentials["access_token"]
 
     def _url(self, path, **extra):
         query = {"req_id": self.request_id(), "access_token": self.access_token}
@@ -152,11 +174,10 @@ class OfficialQuarkApi:
             device_id = getattr(config, "QUARK_OFFICIAL_DEVICE_ID", "")
             if not refresh or not device_id:
                 raise OfficialQuarkError("官方授权续期不可用")
+            expected = (current_token, refresh, device_id)
             try:
                 credentials = self.rotate_access_token(refresh, device_id)
-                from . import runtime_settings
-                runtime_settings.save_official_oauth(**credentials)
-                self.access_token = credentials["access_token"]
+                self._persist_rotation(credentials, expected)
             except Exception:
                 raise OfficialQuarkError("官方授权续期失败") from None
 

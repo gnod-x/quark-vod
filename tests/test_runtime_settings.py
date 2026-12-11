@@ -239,6 +239,59 @@ class RuntimeSettingsTests(unittest.TestCase):
         self.assertNotIn("synthetic-secret-pass", resp.text)
         self.assertNotIn("synthetic-cookie", resp.text)
 
+    def test_stale_official_rotation_cannot_replace_new_login_or_restore_cleared_login(self):
+        from quark_vod.quark_official import OfficialQuarkApi, OfficialQuarkError
+
+        for clear, forced in ((False, False), (True, False), (False, True), (True, True)):
+            with self.subTest(cleared=clear, forced=forced):
+                runtime_settings.save_official_oauth(
+                    access_token="old-access", refresh_token="old-refresh", device_id="old-device",
+                    expires_at="2000-01-01T00:00:00Z",
+                )
+
+                def delayed_rotation(*_):
+                    runtime_settings.save_official_oauth(
+                        access_token="new-access", refresh_token="new-refresh", device_id="new-device",
+                        expires_at="2030-01-01T00:00:00Z",
+                    )
+                    if clear:
+                        runtime_settings.clear_official_oauth()
+                    self.expected_oauth_bytes = (self.data_dir / "runtime-settings.json").read_bytes()
+                    return {"access_token": "stale-access", "refresh_token": "stale-refresh",
+                            "device_id": "old-device", "expires_at": "2030-01-01T00:00:00Z"}
+
+                with patch.object(OfficialQuarkApi, "rotate_access_token", side_effect=delayed_rotation):
+                    try:
+                        api = OfficialQuarkApi("old-access")
+                        if forced:
+                            api._force_refresh_after_11001("old-access")
+                        else:
+                            api._refresh_if_needed()
+                    except OfficialQuarkError:
+                        self.assertTrue(clear)
+                self.assertEqual((self.data_dir / "runtime-settings.json").read_bytes(),
+                                 self.expected_oauth_bytes)
+
+    def test_current_official_rotation_persists_without_changing_other_settings(self):
+        from quark_vod.quark_official import OfficialQuarkApi
+
+        runtime_settings.save_official_oauth(
+            access_token="old-access", refresh_token="old-refresh", device_id="device",
+            expires_at="2000-01-01T00:00:00Z",
+        )
+        before = runtime_settings.read_saved_readonly()
+        rotated = {"access_token": "rotated-access", "refresh_token": "rotated-refresh",
+                   "device_id": "device", "expires_at": "2030-01-01T00:00:00Z"}
+        with patch.object(OfficialQuarkApi, "rotate_access_token", return_value=rotated):
+            OfficialQuarkApi("old-access")._refresh_if_needed()
+        after = runtime_settings.read_saved_readonly()
+        self.assertEqual(after["quark_official_access_token"], rotated["access_token"])
+        self.assertEqual(after["revision"], before["revision"] + 1)
+        oauth_fields = {"revision", "quark_official_access_token", "quark_official_refresh_token",
+                        "quark_official_access_token_expires_at", "quark_official_device_id"}
+        self.assertEqual({k: v for k, v in before.items() if k not in oauth_fields},
+                         {k: v for k, v in after.items() if k not in oauth_fields})
+
     def test_connection_probe_blocks_redirects_and_checks_success_payloads(self):
         from contextlib import nullcontext
         from types import SimpleNamespace
@@ -283,6 +336,10 @@ class RuntimeSettingsTests(unittest.TestCase):
                  status=lambda **_kwargs: {"enabled_count": 1}
              )):
             result = runtime_settings.test_connections()
+            with patch.object(config, "AI_PARSE_MODEL", "missing-model"):
+                unavailable = runtime_settings.test_connections()
+                self.assertFalse(unavailable["ai"]["ok"])
+                self.assertEqual(unavailable["ai"]["detail"], "AI 接口未提供所配置的模型")
             for body in (b'<html>proxy error</html>', b'{"error":"denied"}',
                          b'{"data":[]}', b'{"data":[{}]}',
                          b'{"Id":123,"Version":"1","data":[{"id":""}]}',
@@ -295,7 +352,7 @@ class RuntimeSettingsTests(unittest.TestCase):
 
         self.assertTrue(result["jellyfin"]["ok"])
         self.assertTrue(result["ai"]["ok"])
-        self.assertEqual(len(requests), 2)
+        self.assertEqual(len(requests), 4)
         self.assertEqual(requests[0].get_header("Authorization"),
                          'MediaBrowser Token="synthetic-jellyfin-key"')
         self.assertEqual(requests[1].get_header("Authorization"), "Bearer synthetic-ai-token")
