@@ -84,6 +84,37 @@ class SourceIdentityApiTests(unittest.TestCase):
         self.assertEqual(self.post('files', self.token).json()['state'], 'needs_resolution')
         self.assertFalse(Path(self.temp.name, 'quark_plays.db').exists())
 
+    def test_obfuscated_movie_with_year_resolution_can_be_reviewed_and_confirmed(self):
+        name = '2026.2160p.WEB-DL.H265.HDR.60fps.FLAC.6Audios-Fixture.mkv'
+        directory = '合z成z电z影 (2026) 4K 60帧 HDR'
+        self.profile['files'] = [share_profile._clean_file({
+            'file_name': name, 'relative_path': directory+'/'+name,
+            'size': 12*1024**3, 'fid': 'movie', 'parent_fid': 'synthetic',
+            'video_width': 3840, 'video_height': 1610})]
+        self.profile['dirs'] = [directory]
+        self.selected['work'].update(folder='合成电影 (2026)', season=0, episode=0,
+            item={'id': 43, 'title': '合成电影', 'original_title': '合成电影',
+                  'year': '2026', 'media_type': 'movie'}, episode_data={})
+        self.selected['candidate'].name = '合成电影 2026 4K'
+
+        result = self.post('files', self.token).json()
+        self.assertEqual(result['state'], 'needs_resolution')
+        self.assertEqual(result['files'], [])
+        self.assertEqual(result['tree'][0]['files'][0]['filter_reason'], '作品身份尚待确认')
+        self.assertEqual(result['quality']['tier'], '4k')
+        self.assertEqual(result['quality']['verified'], False)
+        option = next(row for row in result['identity_options'] if row.get('name') == name)
+        response = self.post('identity-preview', option['token'])
+        self.assertEqual(response.status_code, 200, response.text)
+        preview = response.json()
+        self.assertEqual(preview['files'], [{'name': name, 'episode': 0, 'size': 12*1024**3}])
+        self.assertFalse(Path(self.temp.name, 'source-bindings.json').exists())
+        self.assertEqual(self.post('identity-confirm', preview['preview_token']).status_code, 200)
+        result = self.post('files', self.token).json()
+        self.assertEqual(result['state'], 'matched')
+        self.assertEqual([row['path'] for row in result['files']], [directory+'/'+name])
+        self.assertFalse(Path(self.temp.name, 'quark_plays.db').exists())
+
     def test_file_replacement_after_preview_returns_conflict_and_saves_nothing(self):
         preview = self.preview()
         self.profile['files'][0]['size'] += 1

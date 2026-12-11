@@ -3,7 +3,11 @@ import os
 import re
 from datetime import date
 
-_AIR_DATE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})[._-]?(\d{2})[._-]?(\d{2})(?!\d)")
+# A date is compact or has both separators. A single separator followed by
+# resolution metadata (2026.2160p) must not become an invalid month/day.
+_AIR_DATE_RE = re.compile(
+    r"(?<!\d)(?P<year>(?:19|20)\d{2})(?P<separator>[._-])?"
+    r"(?P<month>\d{2})(?(separator)[._-])(?P<day>\d{2})(?!\d)")
 _VARIETY_RE = re.compile(
     r"第\s*([0-9零〇一二两三四五六七八九十百]{1,6})\s*期"
     r"\s*(?:[（(]?\s*([上中下])(?:半)?(?:集|篇|部)?\s*[）)]?)?")
@@ -14,7 +18,7 @@ def air_date_markers(text):
     result = []
     for match in _AIR_DATE_RE.finditer(text):
         try:
-            value = date(*map(int, match.groups())).strftime('%Y%m%d')
+            value = date(int(match['year']), int(match['month']), int(match['day'])).strftime('%Y%m%d')
         except ValueError:
             value = ''
         result.append((match, value))

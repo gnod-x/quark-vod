@@ -383,6 +383,15 @@ class ConfigAndOwnershipTests(Case):
             "https://pan.quark.cn/s/abcd1234")
         self.assertEqual(links, ["https://pan.quark.cn/s/abcd1234"])
 
+    def test_quark_link_normalization_does_not_load_native_runtime(self):
+        from quark_vod.drives import DRIVES
+        from quark_vod.panshare_matrix import canonical_share, extract_drive_links_and_pwd
+        with patch.object(DRIVES, '_sync', side_effect=AssertionError('native runtime read')):
+            self.assertEqual(canonical_share('https://pan.quark.cn/s/abcd1234?pwd=1234'),
+                             'https://pan.quark.cn/s/abcd1234')
+            self.assertEqual(extract_drive_links_and_pwd('https://pan.quark.cn/s/abcd1234#pwd=1234'),
+                             ['https://pan.quark.cn/s/abcd1234#pwd=1234'])
+
     def test_unreadable_environment_secret_excludes_native_candidates(self):
         from quark_vod.panshare_matrix import extract_drive_links_and_pwd
         with patch.dict(os.environ, {

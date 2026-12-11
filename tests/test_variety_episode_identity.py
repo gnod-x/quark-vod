@@ -13,7 +13,7 @@ os.environ.update(VOD_BASE_DIR=BOOT.name, VOD_DATA_DIR=BOOT.name+'/data',
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'app'))
 
 from quark_vod import config, db, share_profile, strm_manager
-from quark_vod.episode_rules import classify_by_rules, variety_episode_label
+from quark_vod.episode_rules import air_date_markers, classify_by_rules, variety_episode_label
 from quark_vod.integrations.hometheater import vod_search_and_add as portal
 from quark_vod.integrations.hometheater import daily_update_and_prune, tmdb_populate
 from quark_vod.identity import Work
@@ -46,6 +46,19 @@ class VarietyIdentityTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIsNone(classify_by_rules(name, 2)[0])
         self.assertEqual(classify_by_rules('节目.2026.11.24.S02E11.4K.mp4', 2), (11, 'strong'))
+
+    def test_release_year_and_resolution_are_not_calendar_dates(self):
+        for separator in ('.', '-', '_'):
+            for resolution in ('2160p', '1440p', '1080p', '720p', '480p'):
+                name = f'2026{separator}{resolution}.WEB-DL.H265.mkv'
+                with self.subTest(name=name):
+                    self.assertEqual(air_date_markers(name), [])
+                    self.assertIsNone(classify_by_rules(name)[0])
+        for value, expected in (('20261124', '20261124'), ('2026.11.24', '20261124'),
+                                ('2026-11-24', '20261124'), ('2026_11_24', '20261124'),
+                                ('2026.13.40', ''), ('20260230', '')):
+            with self.subTest(value=value):
+                self.assertEqual([date for _, date in air_date_markers(value)], [expected])
 
     def test_chinese_issue_numbers_and_parts_use_metadata_not_arithmetic(self):
         self.assertEqual(variety_episode_label('第七期（下）：合成标题'), (7, '下'))

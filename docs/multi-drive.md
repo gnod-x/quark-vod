@@ -35,6 +35,11 @@ Quark-VOD 使用一套 `TransferService`，由各网盘适配器提供底层授�
 
 `QuarkTransfer(openlist_client=None, *, storage=None)` 仍是兼容入口，内部组合公共 `TransferService` 与 `QuarkDrive`；新增适配器通过 `TransferService(drive)` 调用同一实现。作品身份、选集、季锁、保存意图、人工恢复与换源业务不在各适配器中复制。
 
+搜索中规范化夸克链接使用原有严格域名/路径解析，不为每条夸克链接读取原生网盘配置。
+原生账号的一次有效配置求值只读取一份 provider 字段清单，字段默认值和校验复用该清单；
+不缓存到下一次调用。真正查包、转存和播放仍重新检查当前驱动状态、账号、代次及 owner。
+这避免大量搜索链接耗尽 7.5 秒预算，不放宽禁用盘、路径重叠、私密配置损坏或云写门禁。
+
 ## 驱动加载与账号启用
 
 网盘驱动可从管理员维护的本机目录发现并显式加载。安装包仅含 `manifest.json` 与 `adapter.py`，使用版本化 `api_version=1` 的可信 Python 接口；发现只读文件、校验语法和摘要，不执行代码。加载复用公共 `MountedDrive` / `TransferService`，不引入第二套保存、恢复或换源状态机。安装、权限、manifest 和限制见[网盘驱动插件](drive-plugins.md)。

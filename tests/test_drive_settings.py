@@ -39,6 +39,16 @@ class SettingsTests(unittest.TestCase):
         self.assertFalse(any(item["enabled"] for item in result["drives"]))
         self.assertFalse(self.data.exists())
 
+    def test_effective_accounts_use_one_coherent_provider_catalogue(self):
+        catalogue = drive_settings.providers()
+        with patch.object(drive_settings, 'providers', side_effect=[catalogue,
+                AssertionError('provider catalogue reread for every account field')]) as read:
+            values = drive_settings._effective_all({'drives': {}})
+        self.assertEqual(set(values), set(catalogue))
+        self.assertFalse(any(item['enabled'] for item in values.values()))
+        self.assertEqual(read.call_count, 1)
+        self.assertFalse(self.data.exists())
+
     def test_private_cas_and_write_only_credentials(self):
         result=self.save()
         self.assertEqual(result["revision"],1)

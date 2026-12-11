@@ -56,24 +56,27 @@ class DriveSettingsError(RuntimeError):
         self.status = status
 
 
-def _fields(drive_id):
-    if drive_id not in providers():
+def _fields(drive_id, *, catalogue=None):
+    catalogue = providers() if catalogue is None else catalogue
+    if drive_id not in catalogue:
         raise DriveSettingsError("网盘类型未注册")
-    result = {**COMMON, **providers()[drive_id]["fields"]}
+    result = {**COMMON, **catalogue[drive_id]["fields"]}
     if drive_id == "baidu":
         result["root_id"] = ("网盘内点播路径", False, "填写百度网盘内已存在的绝对目录，例如 /点播。")
     return result
 
 
-def _defaults(drive_id):
-    provider = providers()[drive_id]
+def _defaults(drive_id, *, catalogue=None):
+    catalogue = providers() if catalogue is None else catalogue
+    provider = catalogue[drive_id]
+    fields = _fields(drive_id, catalogue=catalogue)
     mount = provider["mount"]
-    result = {key: "" for key in _fields(drive_id)}
+    result = {key: "" for key in fields}
     result.update(enabled=False, write_mount=mount, write_root=mount + "/点播",
                   play_mount=mount, play_root=mount + "/点播")
     prefix = "VOD_DRIVE_" + drive_id.upper() + "_"
     try:
-        for key in _fields(drive_id):
+        for key in fields:
             result[key] = config._secret(prefix + key.upper()) or result[key]
         raw_enabled = config._value(prefix + "ENABLED", "0").lower()
         if raw_enabled not in ("0", "1", "false", "true", "no", "yes"):
@@ -84,8 +87,9 @@ def _defaults(drive_id):
     return result
 
 
-def _validate_item(drive_id, item):
-    if type(item) is not dict or set(item)-(_fields(drive_id).keys() | {"enabled"}):
+def _validate_item(drive_id, item, *, catalogue=None):
+    fields = _fields(drive_id, catalogue=catalogue)
+    if type(item) is not dict or set(item)-(fields.keys() | {"enabled"}):
         raise DriveSettingsError()
     cleaned = {}
     for key, value in item.items():
@@ -93,7 +97,7 @@ def _validate_item(drive_id, item):
             if type(value) is not bool:
                 raise DriveSettingsError()
         else:
-            secret = _fields(drive_id)[key][1]
+            secret = fields[key][1]
             if not isinstance(value, str) or len(value) > (32768 if secret else 2048):
                 raise DriveSettingsError()
             if any(ord(c) < 32 or ord(c) == 127 for c in value):
@@ -154,10 +158,15 @@ def _read():
 
 
 def _effective_all(doc):
+    # Read plugin declarations once per evaluation, rather than reopening the
+    # runtime tree for every field in every account. Execution still rereads
+    # current configuration and lifecycle state on each admission.
+    catalogue = providers()
     values = {
         drive_id: _validate_item(drive_id, {
-            **_defaults(drive_id), **doc["drives"].get(drive_id, {})})
-        for drive_id in providers()
+            **_defaults(drive_id, catalogue=catalogue), **doc["drives"].get(drive_id, {})},
+            catalogue=catalogue)
+        for drive_id in catalogue
     }
     roots = [(config.QUARK_VOD_ROOT, "quark"), (config.QUARK_PLAY_ROOT, "quark")]
     for ident, item in values.items():

@@ -4,6 +4,8 @@
 
 ## 职责与事实来源
 
+本机身份/搜源修复现役为 `3.7.0-source-review-20261211`，基于 `9b3bb359` 加本地未提交改动；实际部署范围与恢复入口见[部署记录](/home/dong/projects/hometheater/docs/quark-source-review-deployment.md)。公开 3.7.0 和该提交原 CI 不代表本地修复已公开发布。
+
 包统一拥有点播协调、影院管理、可选 hometheater jobs、工作台与源码版 Jellyfin wrappers。每项能力只保留一个实现，不导入相邻 hometheater checkout，不恢复旧 `app/jobs` 镜像。旧宿主目录是部署，不是源码依赖。
 
 修改相应契约前读取 `README.md`、`docs/architecture.md`、`docs/unified-cinema.md`、`docs/automation.md`、`docs/unified-migration.md`；前端另读 `web/README.md`、`PRODUCT.md` 与 `DESIGN.md`。源码与真实测试优先于历史验收描述。

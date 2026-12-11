@@ -229,6 +229,9 @@ atexit.register(_close_clients)
 
 def canonical_share(url):
     from .drives import DriveError, parse_share
+    quark = _canonical_quark_share(url)
+    if quark:
+        return quark
     try:
         ref = parse_share(html.unescape(url or "").strip())
     except (DriveError, ValueError):
@@ -332,6 +335,10 @@ def extract_drive_links_and_pwd(text):
     matches = list(re.finditer(r"""https?://[^\s"'<>，；】》」』]+""", text, re.I))
     for index, match in enumerate(matches):
         raw = match.group().rstrip(".,。;；,，:：)）]}\\\"'\\\\】》」』"+chr(96))
+        # The strict Quark parser above already handled these links. Loading
+        # native accounts for every Quark URL can exhaust the search budget.
+        if _canonical_quark_share(raw):
+            continue
         try:
             ref = parse_share(raw)
         except (DriveError, ValueError):
