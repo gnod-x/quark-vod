@@ -123,9 +123,11 @@ def ensure_variant(cat, title, season, episode, variant):
             or root not in path.parent.resolve(strict=True).parents):
         raise ValueError('版本路径越界')
     if path.is_symlink():raise ValueError('版本入口不能是符号链接')
-    if not path.exists():
-        query=urllib.parse.urlencode({'cat':cat,'t':title,'s':season,'e':episode,'variant':variant})
-        _atomic_write(str(path),PENDING_PREFIX+'?'+query)
+    from .coordination import strm_write_lock
+    with strm_write_lock(path):
+        if not path.exists():
+            query=urllib.parse.urlencode({'cat':cat,'t':title,'s':season,'e':episode,'variant':variant})
+            _atomic_write(str(path),PENDING_PREFIX+'?'+query)
     db.save_strm_map(*work.args,str(path),variant=variant)
     return str(path)
 
@@ -345,6 +347,12 @@ def parse_pending_params(content):
 
 
 def _atomic_write(path, content):
+    from .coordination import strm_write_lock
+    with strm_write_lock(path):
+        _atomic_write_locked(path, content)
+
+
+def _atomic_write_locked(path, content):
     previous = os.stat(path) if os.path.exists(path) else None
     fd, temporary = tempfile.mkstemp(prefix='.strm-', dir=os.path.dirname(path))
     try:
@@ -373,6 +381,12 @@ def write_live(path, direct_url, force=False):
     现在改为按「源等级」比较，允许低等级被高等级覆盖：
       clean（含伪装清洗，通常是 4K 原盘/臻彩） > 网盘直链 > CMS m3u8
     """
+    from .coordination import strm_write_lock
+    with strm_write_lock(path):
+        return _write_live_locked(path, direct_url, force)
+
+
+def _write_live_locked(path, direct_url, force):
     if not os.path.isfile(path):
         raise FileNotFoundError(path)
     cur = read_strm(path)
@@ -404,6 +418,12 @@ def restore_pending(path, cat, title, season, episode, *, variant=None):
     同名不同片（《功夫 2004》vs《功夫旋风儿 1984》）互相串台。
     这里只清洗不可见控制字符，保留年份。
     """
+    from .coordination import strm_write_lock
+    with strm_write_lock(path):
+        return _restore_pending_locked(path,cat,title,season,episode,variant=variant)
+
+
+def _restore_pending_locked(path, cat, title, season, episode, *, variant=None):
     if not os.path.isfile(path):
         return False
     from .search import strip_invisible

@@ -21,6 +21,8 @@ os.environ.update(
     VOD_JELLYFIN_ENABLED='1',
 )
 SCRIPTS = Path(__file__).resolve().parents[1]
+if os.environ.get('QV_TEST_INSTALLED') != '1':
+    sys.path.insert(0, str(SCRIPTS.parent / 'app'))
 
 from quark_vod import config, coordination, db
 from quark_vod.integrations.hometheater import vod_search_and_add as portal
@@ -90,6 +92,17 @@ class PortalAddCoordinationTests(unittest.TestCase):
         self.assertTrue(path.is_file())
         self.assertIn('/pending?', path.read_text())
         maintenance.assert_not_called()
+
+    def test_repeat_add_reuses_pending_and_repairs_missing_mapping(self):
+        path = self.cinema/'movies'/'sample'/'sample.strm'
+        path.parent.mkdir(parents=True)
+        self.assertTrue(portal.tmdb_populate.add_pending_strm(str(path),'movies','sample',0,0))
+        before = path.stat()
+        content = path.read_text()
+        work={'variant':''}
+        self.assertTrue(portal._register_pending(path,'movies','sample',0,0,work))
+        self.assertEqual(path.read_text(),content)
+        self.assertEqual(path.stat().st_ino,before.st_ino)
 
     def test_batch_writer_still_requires_maintenance(self):
         path = self.cinema / "batch.strm"

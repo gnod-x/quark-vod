@@ -305,9 +305,9 @@ class PlaybackTests(unittest.TestCase):
         import io
         self.stack[0].stop()  # setUp normally stubs this resolver for playback tests
         try:
-            response = io.BytesIO(b"synthetic media")
+            response = io.BytesIO(b"\x1aE\xdf\xa3synthetic media".ljust(64,b"\0"))
             response.status = 206
-            response.headers = {"Content-Type": "video/mp4"}
+            response.headers = {"Content-Type": "video/mp4", "Content-Range":"bytes 0-63/1024", "Content-Length":"64"}
             url = config.OPENLIST_PUBLIC + "/d/fixture.mkv"
             with patch.object(server.download_http, "urlopen", return_value=response) as opened:
                 self.assertTrue(server._wait_direct_url_ready(url, max_wait=0.1))

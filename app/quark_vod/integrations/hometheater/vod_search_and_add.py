@@ -412,7 +412,10 @@ def _register_pending(path, cat, folder, season, episode, work):
     if work.get("variant"):
         created=strm_manager.ensure_variant(cat,folder,season,episode,work["variant"])
         return Path(created)==path and strm_manager.is_pending(path.read_text())
-    return tmdb_populate.add_pending_strm(str(path),cat,folder,season,episode)
+    result = tmdb_populate.add_pending_strm(str(path),cat,folder,season,episode)
+    # Portal registration asks whether this pending entry is usable; batch
+    # publication asks whether a new file was created. An idempotent add succeeds.
+    return result is not tmdb_populate.PendingWrite.REJECTED
 
 
 def _looks_plausible_ambiguous(candidate_name: str, title: str, aliases=()):
@@ -833,7 +836,8 @@ def _pending_entry_lock(cat, folder, season):
     # Pending STRM/NFO writes are non-destructive. Share the library lease so
     # playback can continue, while serializing this work against the resolver
     # and other adds for the same season.
-    lock_name = 'work:' + repr((cat, folder.casefold(), season))
+    from quark_vod.coordination import work_lock_name
+    lock_name = work_lock_name(cat, folder, season)
     with coordination.playback_lease(), coordination.file_lock(lock_name, timeout=config.TRANSFER_TIMEOUT):
         yield
 

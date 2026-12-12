@@ -25,6 +25,12 @@ class HostMigrationTests(unittest.TestCase):
                 env.pop(key, None)
         env.update(VOD_BASE_DIR=root, VOD_DATA_DIR=root + "/data",
                    VOD_STATE_DB=root + "/data/quark_plays.db", PYTHONDONTWRITEBYTECODE="1")
+        # Subprocesses do not inherit sys.path from a source test runner. Never
+        # silently validate an unrelated package installed in that interpreter.
+        if env.get('QV_TEST_INSTALLED') == '1':
+            env.pop('PYTHONPATH', None)
+        else:
+            env['PYTHONPATH'] = str(HERE.parent / 'app')
         return env
 
     def script(self, body):

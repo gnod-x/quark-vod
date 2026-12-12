@@ -12,6 +12,9 @@
 记录旧包反例、模型目录别名兼容和验证边界。SQLite 仍为 3，解析器为 2，
 旧解析器版本的人工确认须重新预览确认；真实云写、设备播放和自然周期须另有收据。
 
+当前审计另发现 R01–R10，开发工作树修复和隔离验收见[修复记录](docs/remaining-audit-fixes-20261212.md)。
+这些改动尚未打正式发行版本或切换现役；宿主仍按上述 generation 运行。不得把本地测试或临时验收容器描述为生产验证。
+
 包统一拥有点播协调、影院管理、可选 hometheater jobs、工作台与源码版 Jellyfin wrappers。每项能力只保留一个实现，不导入相邻 hometheater checkout，不恢复旧 `app/jobs` 镜像。旧宿主目录是部署，不是源码依赖。
 
 修改相应契约前读取 `README.md`、`docs/architecture.md`、`docs/unified-cinema.md`、`docs/automation.md`、`docs/unified-migration.md`；前端另读 `web/README.md`、`PRODUCT.md` 与 `DESIGN.md`。源码与真实测试优先于历史验收描述。

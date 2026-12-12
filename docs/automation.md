@@ -13,10 +13,19 @@ worker，也不会自动把旧宿主 cron 迁入新调度器。3.4.0a1 的 WebUI
 - CLI 和手动 API 默认演练。演练只记录 `dry_run`，不启动业务子进程，
   不证明搜源、转存、清理、模型或播放器可用。
 - 总开关只控制按时间表入队。明确提交 `manual_run:true` 可在单项/总计划关闭时只运行一次，不修改计划设置；旧客户端未提交此字段时保留原有禁用拒绝行为。
+- 单次执行授权由持久运行记录核验：固定 task、run ID、running 状态、boot/PID namespace、worker owner 与当前 child 的 PID/start identity 均须匹配。子进程 exec 后再次核验；环境变量不能单独授权暂停任务。`auto_sync` 继续拒绝，业务维护/Jellyfin 开关继续独立生效。
 - `auto_sync` 已退役，始终禁用，不能重新启用或人工执行。夜间任务不会因使用工作台被自动恢复。
 
 任务仍遵守各自的 Jellyfin、维护、会话、身份与云写保护开关。开启任务不会绕过
 这些保护，清理也不会处理夸克回收站。
+
+## 日更报告与增量
+
+日更每个阶段通过 `QV_EVENT_1` 输出运行、终态、固定错误码和计数；任务中心保存这些有界脱敏事件及最终汇总，普通 stdout 和上游原始响应仍不持久化。`daily_update_status.json` 保留最近一次详细报告，并关联 `run_id`；任务中心历史依据各运行的事件，不依赖这个单文件。失败终态优先使用最新有效结构化错误码，避免仅有 exit 1 而无原因。
+
+清理阶段区分失败、保护跳过和配额暂缓。`run_cleanup` 的 `(ok,fail,skip)` 保持兼容；配额的三值结果另带 failed/deferred，错配计数另带 failed/deferred。真实失败使阶段 partial，未达配额目标使阶段 deferred；保护 skip 不伪装成删除失败。任何未确认阶段使整个日更返回 partial/exit 1。配额按精确登记叶文件删除；目录型到期目标只有在完整枚举严格等同于所有有效登记叶、无未知对象且删除前复核身份/大小后才允许删除。
+
+pending 发布返回 created/changed/unchanged/rejected：只有 created 为新增、触发发布通知及追更刷新；相同 payload 不替换文件，合法旧 pending 修正不算新集，live 或身份不符的入口保留。映射登记与新增计数分开，重复运行仍能补齐已存在合法占位的映射。幽灵治理共用 `cat/t/s/e/variant` 解析，严格核对作品、路径、季集和版本；未知身份计 unknown，已激活入口及收藏/观看等明确保护计 protected。只有完整三层无源证据及维护复核通过后才归档。
 
 ## 配置
 

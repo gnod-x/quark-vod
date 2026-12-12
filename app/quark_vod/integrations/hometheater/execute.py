@@ -59,8 +59,13 @@ def main(argv=None):
         return 2
     try:
         from quark_vod.automation_settings import get_settings
+        from quark_vod.automation_child import registered_run
+        from quark_vod.automation_runner import RETIRED
+        if values[0] in RETIRED:
+            return 1
         settings = get_settings()
-        if not settings["tasks"][values[0]]["enabled"]:
+        run = registered_run(values[0])
+        if not settings["tasks"][values[0]]["enabled"] and not (run and run.get('manual_run') is True):
             print("task disabled", file=sys.stderr)
             return 1
         return dispatch(values[0])

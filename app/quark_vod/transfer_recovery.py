@@ -164,7 +164,7 @@ def _inspect(row, transfer):
 def preview(transfer_id, transfer):
     row = _row(transfer_id)
     work = _work(row)
-    with coordination.playback_lease(), coordination.file_lock('work:' + repr(work.key), timeout=2):
+    with coordination.playback_lease(), coordination.file_lock(coordination.work_lock_name(work.cat, work.title, work.season, work.variant), timeout=2):
         frozen, summary = _inspect(_row(transfer_id), transfer)
     preview_id = secrets.token_urlsafe(24)
     expires_at = time.time() + PREVIEW_TTL
@@ -204,7 +204,7 @@ def execute(transfer_id, request, transfer, finish, invalidate):
 
 def _execute_with_service(transfer_id, request, transfer, finish, invalidate, row, row_transfer):
     work = _work(row)
-    with coordination.file_lock('work:' + repr(work.key), timeout=2):
+    with coordination.file_lock(coordination.work_lock_name(work.cat, work.title, work.season, work.variant), timeout=2):
         # The durable journal wins after execution starts, even if the HTTP reply
         # was lost. Repeated execution resumes that candidate rather than saving again.
         state = _state(work)

@@ -25,20 +25,46 @@ def readonly():
     con = sqlite3.connect('file:' + quote(str(path.absolute()), safe='/') + '?mode=ro', uri=True, timeout=2)
     con.row_factory = sqlite3.Row
     con.execute('PRAGMA query_only=ON')
+    con.create_function('work_key', 3, lambda cat, title, variant:
+                        work_key({'cat':cat,'title':title,'variant':variant}), deterministic=True)
+    con.create_function('fold', 1, lambda value: str(value or '').casefold(), deterministic=True)
+    con.create_function('basename', 1, lambda value: Path(value).name, deterministic=True)
+    con.create_function('sort_title', 1, lambda value: split_title(value)[0].casefold(), deterministic=True)
+    con.create_function('sort_year', 1, lambda value: int(split_title(value)[1] or 0), deterministic=True)
     return con
 
 def rows():
+    """Stream a complete read snapshot in bounded batches, without truncation."""
     try:
         con = readonly()
         try:
-            found = con.execute('SELECT cat,title,season,episode,variant,strm_path FROM strm_map ORDER BY cat,title,season,episode,variant LIMIT ?', (MAX_ROWS+1,)).fetchall()
+            cursor = con.execute('SELECT cat,title,season,episode,variant,strm_path FROM strm_map ORDER BY cat,title,season,episode,variant')
+            while batch := cursor.fetchmany(512):
+                yield from (dict(row) for row in batch)
         finally:
             con.close()
     except sqlite3.Error as exc:
         raise WorkbenchError('workbench_library_unavailable', 503) from exc
-    if len(found) > MAX_ROWS:
-        raise WorkbenchError('workbench_library_limit', 409)
-    return [dict(row) for row in found]
+
+
+def work_groups(*, seasons=False, query=''):
+    """Group/filter in SQLite; never materialize all episode mappings in Python."""
+    extra = ',season' if seasons else ''
+    where = 'WHERE season>0 AND episode>0' if seasons else ''
+    sql = (f'SELECT cat,title,variant{extra} FROM strm_map {where} '
+           f'GROUP BY cat,title,variant{extra} '
+           'HAVING MAX(instr(fold(title),?)>0 OR instr(fold(basename(strm_path)),?)>0) '
+           f'ORDER BY sort_title(title),sort_year(title),variant,work_key(cat,title,variant){extra}')
+    try:
+        con = readonly()
+        try:
+            cursor = con.execute(sql, (query.casefold(), query.casefold()))
+            while batch := cursor.fetchmany(256):
+                yield from (dict(row) for row in batch)
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        raise WorkbenchError('workbench_library_unavailable', 503) from exc
 
 def work_key(row):
     data = [row['cat'], row['title'], row['variant']]
@@ -85,7 +111,37 @@ def fingerprint(path):
 def resolve(key):
     if not isinstance(key,str) or len(key)!=32 or any(c not in '0123456789abcdef' for c in key):
         raise WorkbenchError('workbench_invalid_work')
-    found = [row for row in rows() if work_key(row)==key]
+    try:
+        con = readonly()
+        try:
+            groups = con.execute('SELECT cat,title,variant FROM strm_map '
+                                 'GROUP BY cat,title,variant HAVING work_key(cat,title,variant)=? LIMIT 2',
+                                 (key,)).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        raise WorkbenchError('workbench_library_unavailable',503) from exc
+    if not groups:
+        raise WorkbenchError('workbench_work_not_found',404)
+    if len(groups) != 1:
+        raise WorkbenchError('workbench_identity_conflict',409)
+    return _group_rows(groups[0])
+
+
+def _group_rows(group):
+    try:
+        con = readonly()
+        try:
+            found = [dict(row) for row in con.execute(
+                'SELECT cat,title,season,episode,variant,strm_path FROM strm_map '
+                'WHERE cat=? AND title=? AND variant=? ORDER BY season,episode LIMIT ?',
+                (group['cat'],group['title'],group['variant'],MAX_ROWS+1))]
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        raise WorkbenchError('workbench_library_unavailable',503) from exc
+    if len(found)>MAX_ROWS:
+        raise WorkbenchError('workbench_scope_limit',409)
     if not found:
         raise WorkbenchError('workbench_work_not_found',404)
     return _resolve_rows(found)
@@ -129,17 +185,13 @@ def metadata(found):
 def works(query='',limit=40):
     if not isinstance(query,str) or len(query)>200 or type(limit) is not int or not 1<=limit<=200:
         raise WorkbenchError('workbench_invalid_request')
-    grouped, matched = {}, set()
-    search = query.casefold()
-    for row in rows():
-        key = work_key(row)
-        grouped.setdefault(key, []).append(row)
-        if search in row['title'].casefold() or search in Path(row['strm_path']).name.casefold():
-            matched.add(key)
-    items = []
-    for key in matched:
+    items, total = [], 0
+    for group in work_groups(query=query):
+        total += 1
+        if len(items) >= limit:
+            continue
         try:
-            found = _resolve_rows(grouped[key])
+            found = _group_rows(group)
             item = metadata(found)
             episodes = {(row['season'], row['episode']) for row in found if row['episode'] > 0}
             item.update(cat=found[0]['cat'],
@@ -150,7 +202,7 @@ def works(query='',limit=40):
             continue
     items.sort(key=lambda item: (item['title'].casefold(), item['year'] or 0,
                                  item['variant'] or '', item['key']))
-    return {'items': items[:limit], 'total': len(matched)}
+    return {'items': items[:limit], 'total': total}
 
 def selection(scope):
     if type(scope) is not dict or set(scope)-{'work_key','season','episode'} or 'work_key' not in scope:

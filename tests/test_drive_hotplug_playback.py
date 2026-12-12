@@ -436,7 +436,7 @@ class RealLeasePlaybackTests(RealLeaseCase):
 
     def test_actual_publication_lease_survives_drain_and_blocks_remote_unload(self):
         observed = []
-        def ready(url, *, remote_path, transfer):
+        def ready(url, *, remote_path, transfer, expected_size):
             observed.extend(self.change_in_other_process("drain", "unload"))
             # This nested call must keep the original generation after drain.
             self.assertIn("/d/", transfer.playback_url(remote_path))

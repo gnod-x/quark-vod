@@ -765,7 +765,7 @@ def clean_orphan_people():
 def run_vod_canary_test(sample_count=10):
     """Read-only saved-media samples; source discovery is reported separately."""
     import random
-    from quark_vod import download_http
+    from quark_vod import download_http, media_probe
     from quark_vod.drive_plugins import operation
     from quark_vod.drives import driver_for_row
 
@@ -783,15 +783,14 @@ def run_vod_canary_test(sample_count=10):
                 if service.remote_exists(remote) is not True:
                     continue
                 request = urllib.request.Request(
-                    service.playback_url(remote), headers={"Range": "bytes=0-31"})
+                    service.playback_url(remote), headers=media_probe.HEADERS)
                 with download_http.urlopen(request, timeout=10) as response:
-                    body = response.read(32)
-                    if response.status in (200, 206) and body:
+                    if media_probe.read_response(response, row['file_size']):
                         readable += 1
         except Exception:
             pass
     log(f'[Canary] 已转存视频短读取通过 {readable}/{len(selected)}；本检查不触发新转存，不代表完整播放')
-    return {"sampled": len(selected), "readable": readable}
+    return {"sampled": len(selected), "readable": readable, "unknown": len(selected)-readable}
 
 
 def _save_run_report(report):
@@ -810,13 +809,41 @@ def run_inline_cleanup():
     mismatched = clean_mismatched_short_dramas()
     quota = enforce_vod_quota(OpenListClient())
     expiry = run_cleanup()
-    if isinstance(quota, dict) and quota.get('blocked'):
-        raise RuntimeError('quota cleanup blocked')
-    return {'complete': True, 'mismatched': mismatched, 'quota': quota, 'expiry': expiry}
+    failed = expiry[1] + getattr(quota, 'failed', 0) + getattr(mismatched,'failed',0)
+    deferred = getattr(quota, 'deferred', 0) + getattr(mismatched,'deferred',0)
+    return {'complete': not failed and not deferred,
+            'status': 'partial' if failed else 'deferred' if deferred else 'complete',
+            'errors': failed, 'skipped': expiry[2], 'deferred': deferred,
+            'released_bytes':quota[1], 'remaining':quota[2],
+            'mismatched': int(mismatched), 'quota': quota, 'expiry': expiry}
+
+
+def _stage_summary(entry):
+    """Map internal reports to the bounded, credential-free task vocabulary."""
+    result = entry.get('result')
+    summary = {'name':entry['name'], 'status':entry['status']}
+    if entry.get('error_code'):
+        summary['error_code'] = entry['error_code']
+    if isinstance(result, dict):
+        for target, source in (('count','checked'), ('total','sampled'), ('completed','readable'),
+                               ('failed','errors'), ('skipped','skipped'), ('warnings','unknown'),
+                               ('released_bytes','released_bytes'), ('remaining','remaining')):
+            if type(result.get(source)) is int:
+                summary[target] = result[source]
+        summary['changed'] = sum(result.get(k,0) for k in ('added','published','retired','mismatched')
+                                 if type(result.get(k,0)) is int)
+        if isinstance(result.get('error_counts'), dict):
+            summary['items'] = [{'name':code,'failed':count}
+                                for code,count in sorted(result['error_counts'].items())
+                                if isinstance(code,str) and type(count) is int][:12]
+        if type(result.get('deferred')) is int:
+            summary['skipped'] = summary.get('skipped',0) + result['deferred']
+    return summary
 
 
 def main():
     import fcntl
+    from quark_vod.automation_events import emit
     lock_path = os.path.join(DATA_DIR, "vod_maintenance.lock")
     os.makedirs(DATA_DIR, exist_ok=True)
     lock_fp = open(lock_path, "a+")
@@ -827,14 +854,21 @@ def main():
         log('其他影院维护任务尚未结束，跳过本次日更，等待下次调度')
         return 75
 
-    report = {'started_at': datetime.datetime.now().astimezone().isoformat(), 'stages': []}
+    report = {'started_at': datetime.datetime.now().astimezone().isoformat(), 'stages': [],
+              'run_id': os.environ.get('VOD_AUTOMATION_RUN_ID','')}
 
     def stage(name, action):
         entry = {'name': name}
+        emit({'stage':name,'status':'running'})
         try:
             result = action()
             entry.update(status='complete', result=result)
-            if isinstance(result, dict) and result.get('errors'):
+            if isinstance(result, dict) and (result.get('errors') or result.get('partial')
+                    or result.get('complete') is False or result.get('status') in ('partial','deferred')):
+                entry['status'] = 'unconfirmed'
+                if result.get('status') == 'deferred':
+                    entry['status'] = 'deferred'
+            if result is False:
                 entry['status'] = 'unconfirmed'
             if name == 'canary' and (not result['sampled'] or result['readable'] != result['sampled']):
                 entry['status'] = 'unconfirmed'
@@ -844,8 +878,14 @@ def main():
                 entry['status'] = 'unconfirmed'
         except Exception as exc:
             entry.update(status='deferred' if isinstance(exc, Busy) else 'failed', error=type(exc).__name__)
+            entry['error_code'] = ('resource_busy' if isinstance(exc, Busy) else
+                                   'stage_timeout' if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired))
+                                   else 'stage_failed')
             log(f'{name} {entry["status"]}: {type(exc).__name__}')
+        if entry['status'] != 'complete' and 'error_code' not in entry:
+            entry['error_code'] = 'stage_incomplete'
         report['stages'].append(entry)
+        emit({'stage':name, **_stage_summary(entry)})
         return entry['status'] == 'complete'
 
     try:
@@ -864,12 +904,19 @@ def main():
             else:
                 report['stages'].append({'name': 'orphan_metadata', 'status': 'skipped',
                                          'reason': 'scan_not_confirmed'})
+                emit({'stage':'orphan_metadata','status':'skipped','reason':'scan_not_confirmed'})
             if '--prune-only' not in sys.argv:
                 stage('canary', lambda: run_vod_canary_test(sample_count=10))
             stage('cleanup', run_inline_cleanup)
         report['status'] = ('complete' if all(s['status'] == 'complete' for s in report['stages']) else 'partial')
         report['finished_at'] = datetime.datetime.now().astimezone().isoformat()
         _save_run_report(report)
+        emit({'stage':'result', 'error_code':'daily_incomplete' if report['status'] != 'complete' else None,
+              'result':{'status':report['status'], 'total':len(report['stages']),
+                        'completed':sum(s['status']=='complete' for s in report['stages']),
+                        'failed':sum(s['status'] in ('failed','unconfirmed') for s in report['stages']),
+                        'skipped':sum(s['status'] in ('skipped','deferred') for s in report['stages']),
+                        'items':[_stage_summary(s) for s in report['stages']]}})
         from quark_vod.notifier import notify
         if report['status'] != 'complete':
             notify('daily_partial', '影院日更未完成', '请检查宿主日更报告中的失败阶段。', level='P1')

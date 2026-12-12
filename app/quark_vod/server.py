@@ -134,7 +134,8 @@ def _share_drive_id(share_url, default=''):
         return default
 
 
-def _wait_direct_url_ready(direct_url, remote_path=None, max_wait=13, transfer=None):
+def _wait_direct_url_ready(direct_url, remote_path=None, max_wait=13, transfer=None, expected_size=None):
+    from . import media_probe
     deadline=time.monotonic()+max_wait
     delays=iter((.5,1.,2.,3.5,5.))
     while time.monotonic()<deadline:
@@ -148,11 +149,10 @@ def _wait_direct_url_ready(direct_url, remote_path=None, max_wait=13, transfer=N
                     try:ol.refresh_path_tree(config.play_path(remote_path))
                     except Exception:pass
         try:
-            req=urllib.request.Request(direct_url,headers={'Range':'bytes=0-63','User-Agent':'curl/8.5.0'})
+            req=urllib.request.Request(direct_url,headers=media_probe.HEADERS)
             with download_http.urlopen(req,timeout=min(4,max(.1,deadline-time.monotonic()))) as response:
-                head=response.read(64)
-                content_type=response.headers.get('Content-Type','').lower()
-                if response.status in (200,206) and head and not any(value in content_type for value in ('text/html','application/json')):
+                head=media_probe.read_response(response,expected_size)
+                if head:
                     cleaner.remember_probe(direct_url,head)
                     return True
         except Exception:pass
@@ -250,7 +250,7 @@ def _finish(work, tid, remote):
 def _finish_owned(work, tid, remote, row, transfer):
     from . import media_cache
     url = _direct_url(remote, transfer)
-    if not _wait_direct_url_ready(url, remote_path=remote, transfer=transfer):
+    if not _wait_direct_url_ready(url, remote_path=remote, transfer=transfer, expected_size=row['file_size']):
         raise PlaybackUnavailable('文件已转存，播放通道暂未就绪，请稍后重试', 'saved_not_ready')
     url = media_cache.bind_clean_url(row, cleaner.clean_url_if_obfuscated(url))
     # Standalone installs have no pre-generated Jellyfin STRM library. Returning
@@ -299,7 +299,7 @@ def _resolve_once(work):
     # Serialize saves within a season. Episode requests remain separately
     # coalesced above, but concurrent files for one season share mount and
     # registration work that must not overlap.
-    lock_name = 'work:' + repr((work.cat, work.title.casefold(), work.season, work.variant))
+    lock_name = coordination.work_lock_name(work.cat, work.title, work.season, work.variant)
     with coordination.playback_lease(), coordination.file_lock(lock_name, timeout=config.TRANSFER_TIMEOUT):
         row = db.find_done_transfer(*work.args, **work.options)
         if row:

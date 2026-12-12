@@ -24,10 +24,12 @@ MEDIA = b'\x1a\x45\xdf\xa3' + b'synthetic-media' * 20
 class Media(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def do_GET(self):
-        body = MEDIA[:32] if self.headers.get('Range') else MEDIA
+        body = MEDIA[:64] if self.headers.get('Range') else MEDIA
         self.send_response(206 if self.headers.get('Range') else 200)
         self.send_header('Content-Type', 'video/x-matroska')
         self.send_header('Content-Length', str(len(body)))
+        if self.headers.get('Range'):
+            self.send_header('Content-Range', f'bytes 0-{len(body)-1}/{len(MEDIA)}')
         self.end_headers()
         self.wfile.write(body)
 

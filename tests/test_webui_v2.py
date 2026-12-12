@@ -42,9 +42,13 @@ class DisplayMetadata(unittest.TestCase):
             title, year = library.split_title(rows[0]['title'])
             return {'key': key(rows[0]), 'title': title, 'year': int(year),
                     'variant': rows[0]['variant']}
-        with patch.object(library, 'rows', return_value=[r for v in records.values() for r in v]) as source, \
+        def groups(*,query=''):
+            values = [rows[0] for rows in records.values()
+                      if any(query.casefold() in r['title'].casefold() or query.casefold() in Path(r['strm_path']).name.casefold() for r in rows)]
+            return sorted(values,key=lambda row:(library.split_title(row['title'])[0].casefold(),int(library.split_title(row['title'])[1])))
+        with patch.object(library, 'work_groups', side_effect=groups) as source, \
                 patch.object(library, 'work_key', side_effect=key), \
-                patch.object(library, '_resolve_rows', side_effect=lambda rows: rows), \
+                patch.object(library, '_group_rows', side_effect=lambda group:records[key(group)]), \
                 patch.object(library, 'metadata', side_effect=metadata):
             result = library.works(limit=2)
             source.assert_called_once()
@@ -96,7 +100,7 @@ class DisplayMetadata(unittest.TestCase):
             'https://private.invalid/media?token=private (2020)',
             'C:\\private\\media (2020)', 'cookie=private (2020)',
         )]
-        with patch.object(library, 'rows', return_value=records):
+        with patch.object(library, 'work_groups', return_value=records):
             titles = runner._work_titles()
         self.assertEqual(list(titles.values()), ['正常片名'])
         raw = json.dumps(titles, ensure_ascii=False)

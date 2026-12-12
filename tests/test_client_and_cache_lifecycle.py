@@ -50,7 +50,7 @@ class ClientTests(unittest.TestCase):
                             raise urllib.error.HTTPError(request.full_url, 401, "unauthorized", {}, io.BytesIO())
                         return Response({"code": 401})
                     self.assertEqual(request.get_header("Authorization"), "synthetic-new")
-                    return Response({"code": 200, "data": {"content": []}})
+                    return Response({"code": 200, "data": {"total":0, "content": []}})
                 with patch.object(client, "_api_urlopen", side_effect=open_response):
                     with concurrent.futures.ThreadPoolExecutor(4) as pool:
                         results = list(pool.map(lambda _: obj.list("/fixture"), range(4)))

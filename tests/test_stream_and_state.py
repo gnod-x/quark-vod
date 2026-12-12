@@ -217,9 +217,29 @@ class StateTests(unittest.TestCase):
         self.path = Path(config.CINEMA2_DIR)/'电影'/'样例 (2026)'/'样例.strm'
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text('http://127.0.0.1:5244/d/夸克/点播/样例/video.mkv\n')
-        self.tid = db.upsert_transfer('电影', '样例 (2026)', 0, 0, status='done', remote_path='/夸克网盘/点播/样例/video.mkv')
+        self.tid = db.upsert_transfer('电影', '样例 (2026)', 0, 0, status='done', remote_path='/夸克网盘/点播/样例/video.mkv',file_size=1024)
         db.save_strm_map('电影', '样例 (2026)', 0, 0, str(self.path))
         db.enqueue_cleanup(self.tid, '/夸克网盘/点播/样例/video.mkv', 1)
+        def list_remote(path):
+            if path == '/夸克网盘/点播':
+                return [{'name':'样例','size':0,'is_dir':True}]
+            if path == '/夸克网盘/点播/样例':
+                return [{'name':'video.mkv','size':1024,'is_dir':False}]
+            return []
+        listing=patch.object(QuarkTransfer,'list_remote',side_effect=list_remote)
+        listing.start();self.addCleanup(listing.stop)
+
+    def quota_case(self, size, root='/夸克网盘/点播/样例'):
+        """A complete inventory and matching durable size for one owned leaf."""
+        remote=root+'/video.mkv'
+        db._conn().execute('UPDATE transfers SET file_size=? WHERE remote_path=?',(size,remote))
+        db._conn().commit()
+        item={'name':root.rsplit('/',1)[1], 'remote_path':root, 'size':size,
+              'is_dir':True, 'files':[{'remote_path':remote,'size':size}], 'file_count':1}
+        ol=Mock()
+        ol.list.return_value=[{'name':'video.mkv','is_dir':False,'size':size}]
+        ol.remove.return_value=True
+        return item,ol
 
     def test_admin_reset_restore_failure_preserves_done(self):
         with patch.object(strm_manager, 'restore_pending', side_effect=OSError('fixture read-only')):
@@ -450,13 +470,13 @@ class StateTests(unittest.TestCase):
         self.assertEqual(db.get_transfer_by_id(self.tid)['status'],'done')
 
     def test_quota_preserves_directory_with_nonterminal_intent(self):
-        items=[{'name':'样例','remote_path':'/夸克网盘/点播/样例','size':300*1024**3,'is_dir':True,'files':[],'file_count':1}]
+        item,ol=self.quota_case(300*1024**3)
+        items=[item]
         for status in ('failed','saving'):
             other=db.upsert_transfer('电视剧','不同作品 (2025)',1,1,status=status,
                 save_target='/夸克网盘/点播/样例/pending.mkv',save_started_at=1,
                 save_file_fid='fixture-fid')
             with patch.object(cleanup,'get_vod_disk_usage',return_value=(300*1024**3,items)),patch.object(cleanup,'resolve_quotas',return_value=(1,1,0,0)),patch.object(cleanup,'get_protected_titles',return_value=set()):
-                ol=Mock()
                 self.assertEqual(cleanup.enforce_vod_quota(ol=ol,verbose=False)[:2],(0,0))
                 ol.remove.assert_not_called()
             db._conn().execute('DELETE FROM transfers WHERE id=?',(other,))
@@ -493,6 +513,15 @@ class StateTests(unittest.TestCase):
         sibling.write_text('http://127.0.0.1:5244/d/夸克/点播/样例/sibling.mkv')
         tid = db.upsert_transfer('剧集', '另一个作品', 1, 2, status='done', remote_path='/夸克网盘/点播/样例/sibling.mkv')
         db.save_strm_map('剧集', '另一个作品', 1, 2, str(sibling))
+        db._conn().execute('UPDATE transfers SET file_size=1024 WHERE id IN (?,?)',(tid,self.tid))
+        db._conn().commit()
+        def list_remote(path):
+            if path == '/夸克网盘/点播':
+                return [{'name':'样例','size':0,'is_dir':True}]
+            return [{'name':'video.mkv','size':1024,'is_dir':False},
+                    {'name':'sibling.mkv','size':1024,'is_dir':False}]
+        listing=patch.object(QuarkTransfer,'list_remote',side_effect=list_remote)
+        listing.start();self.addCleanup(listing.stop)
         return tid, sibling
 
     def test_expiry_directory_restores_all_siblings(self):
@@ -624,12 +653,9 @@ class StateTests(unittest.TestCase):
         db.upsert_transfer('电影', '从未访问', 0, 0, status='done',
                            remote_path='/夸克网盘/点播/never/video.mkv')
         db.record_access(recent)
-        items = [
-            {'name':'recent', 'remote_path':'/夸克网盘/点播/recent', 'size':300*1024**3,
-             'is_dir':True, 'files':[], 'file_count':1},
-            {'name':'never', 'remote_path':'/夸克网盘/点播/never', 'size':300*1024**3,
-             'is_dir':True, 'files':[], 'file_count':1},
-        ]
+        first,ol=self.quota_case(300*1024**3,'/夸克网盘/点播/recent')
+        second,_=self.quota_case(300*1024**3,'/夸克网盘/点播/never')
+        items=[first,second]
         import contextlib
         import io
         output=io.StringIO()
@@ -638,7 +664,7 @@ class StateTests(unittest.TestCase):
              patch.object(cleanup,'get_protected_titles',return_value=set()), \
              patch.object(cleanup.db,'recently_accessed',return_value=False), \
              contextlib.redirect_stdout(output):
-            cleanup.enforce_vod_quota(ol=Mock(),dry_run=True,verbose=False)
+            cleanup.enforce_vod_quota(ol=ol,dry_run=True,verbose=False)
         text=output.getvalue()
         self.assertLess(text.index('/夸克网盘/点播/never'), text.index('/夸克网盘/点播/recent'))
 
@@ -673,18 +699,17 @@ class StateTests(unittest.TestCase):
 
     def test_quota_failed_delete_does_not_report_freed_bytes(self):
         size=300*1024**3
-        item={'name':'样例','remote_path':'/夸克网盘/点播/样例','size':size}
-        ol=Mock()
+        item,ol=self.quota_case(size)
         ol.remove.side_effect=OpenListError('synthetic delete failure')
         with patch.object(cleanup,'get_vod_disk_usage',return_value=(size,[item])), patch.object(cleanup,'resolve_quotas',return_value=(1,1,0,0)), patch.object(cleanup,'get_protected_titles',return_value=set()):
             self.assertEqual(cleanup.enforce_vod_quota(ol=ol,verbose=False),(0,0,size))
+        ol.remove.assert_called_once()
         self.assertEqual(db.get_transfer_by_id(self.tid)['status'],'done')
 
     def test_quota_remove_false_preserves_state_and_can_retry(self):
         size = 300*1024**3
         remote = db.get_transfer_by_id(self.tid)['remote_path']
-        item = {'name':'样例', 'remote_path':'/夸克网盘/点播/样例', 'size':size}
-        ol = Mock()
+        item,ol=self.quota_case(size)
         ol.remove.side_effect = [False, True]
         with patch.object(cleanup, 'get_vod_disk_usage', return_value=(size,[item])), \
                 patch.object(cleanup, 'resolve_quotas', return_value=(1,1,0,0)), \
@@ -715,14 +740,15 @@ class StateTests(unittest.TestCase):
 
     def test_mismatch_remove_false_keeps_evidence_and_can_retry(self):
         remote = '/夸克网盘/点播/短剧包/video.mkv'
-        db.upsert_transfer('电影', '样例 (2026)', 0, 0, status='done', remote_path=remote)
+        db.upsert_transfer('电影', '样例 (2026)', 0, 0, status='done', remote_path=remote,file_size=1024)
         db._conn().execute('UPDATE cleanup_queue SET remote_path=? WHERE transfer_id=?',
                            (remote, self.tid))
         db._conn().commit()
         self.path.write_text('http://fixture.invalid/d/夸克/点播/短剧包/video.mkv\n')
         ol = Mock()
         ol.remove.side_effect = [False, True]
-        with patch.object(cleanup, 'OpenListClient', return_value=ol), \
+        with patch.object(QuarkTransfer,'list_remote',return_value=[{'name':'video.mkv','size':1024,'is_dir':False}]), \
+                patch.object(cleanup, 'OpenListClient', return_value=ol), \
                 patch.object(cleanup, 'get_protected_titles', return_value=set()):
             self.assertEqual(cleanup.clean_mismatched_short_dramas(verbose=False), 0)
             row = db.get_transfer_by_id(self.tid)
@@ -736,16 +762,15 @@ class StateTests(unittest.TestCase):
     def test_quota_path_boundary_does_not_clean_similar_title(self):
         size=300*1024**3
         other=db.upsert_transfer('电影','另一个作品',0,0,status='done',remote_path='/夸克网盘/点播/样例续集/video.mkv')
-        item={'name':'样例','remote_path':'/夸克网盘/点播/样例','size':size}
+        item,ol=self.quota_case(size)
         with patch.object(cleanup,'get_vod_disk_usage',return_value=(size,[item])), patch.object(cleanup,'resolve_quotas',return_value=(1,1,0,0)), patch.object(cleanup,'get_protected_titles',return_value=set()):
-            self.assertEqual(cleanup.enforce_vod_quota(ol=Mock(),verbose=False)[0],1)
+            self.assertEqual(cleanup.enforce_vod_quota(ol=ol,verbose=False)[0],1)
         self.assertEqual(db.get_transfer_by_id(other)['status'],'done')
         self.assertEqual(db.get_transfer_by_id(self.tid)['status'],'cleaned')
 
     def test_quota_restore_failure_preserves_remote_and_database(self):
         size = 300*1024**3
-        item = {'name':'样例', 'remote_path':'/夸克网盘/点播/样例', 'size':size}
-        ol = Mock()
+        item,ol=self.quota_case(size)
         with patch.object(cleanup, 'get_vod_disk_usage', return_value=(size,[item])), patch.object(cleanup, 'resolve_quotas', return_value=(1,1,0,0)), patch.object(cleanup, 'get_protected_titles', return_value=set()), patch.object(strm_manager, 'restore_pending', side_effect=OSError('synthetic read-only')):
             self.assertEqual(cleanup.enforce_vod_quota(ol=ol, verbose=False), (0,0,size))
         ol.remove.assert_not_called()

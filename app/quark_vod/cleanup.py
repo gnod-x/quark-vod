@@ -131,6 +131,21 @@ def protected_title(title, protected):
 MAX_VOD_DISK_ENTRIES = 10000
 
 
+class QuotaResult(tuple):
+    """Preserve the public three-value result while exposing incomplete work."""
+    def __new__(cls, evicted, freed, remaining, *, failed=0, deferred=0):
+        value = super().__new__(cls, (evicted, freed, remaining))
+        value.failed, value.deferred = failed, deferred
+        return value
+
+
+class CleanupCount(int):
+    def __new__(cls, count, *, failed=0, deferred=0):
+        value = super().__new__(cls,count)
+        value.failed, value.deferred = failed,deferred
+        return value
+
+
 def get_vod_disk_usage(ol, max_depth=4, max_entries=MAX_VOD_DISK_ENTRIES):
     """统计 /夸克/点播 目录下所有影视目录及文件的实际字节占用。
 
@@ -163,7 +178,7 @@ def get_vod_disk_usage(ol, max_depth=4, max_entries=MAX_VOD_DISK_ENTRIES):
                 raise OpenListError("点播目录字段无效，停止配额统计")
         return entries
 
-    def _walk(path, depth):
+    def _walk(path, depth, files):
         """递归统计目录字节数，返回 (总字节, 文件数)。超限深/超条目数即截断。"""
         nonlocal visited_entries, truncated
         if depth > max_depth:
@@ -181,12 +196,13 @@ def get_vod_disk_usage(ol, max_depth=4, max_entries=MAX_VOD_DISK_ENTRIES):
                 truncated = True
                 break
             if it.get("is_dir"):
-                sub_size, sub_n = _walk(f"{path}/{it['name']}", depth + 1)
+                sub_size, sub_n = _walk(f"{path}/{it['name']}", depth + 1, files)
                 total += sub_size
                 nfiles += sub_n
             else:
                 total += (it.get("size") or 0)
                 nfiles += 1
+                files.append({'remote_path':f"{path}/{it['name']}", 'size':it['size']})
         return total, nfiles
 
     for it in validated_entries(vod_root):
@@ -197,13 +213,14 @@ def get_vod_disk_usage(ol, max_depth=4, max_entries=MAX_VOD_DISK_ENTRIES):
         name = it["name"]
         p = f"{vod_root}/{name}"
         if it.get("is_dir"):
-            sub_size, nfiles = _walk(p, 1)
+            files = []
+            sub_size, nfiles = _walk(p, 1, files)
             items.append({
                 "name": name,
                 "remote_path": p,
                 "size": sub_size,
                 "is_dir": True,
-                "files": [],
+                "files": files,
                 "file_count": nfiles,
             })
         else:
@@ -213,7 +230,7 @@ def get_vod_disk_usage(ol, max_depth=4, max_entries=MAX_VOD_DISK_ENTRIES):
                 "remote_path": p,
                 "size": sz,
                 "is_dir": False,
-                "files": [name],
+                "files": [{'remote_path':p, 'size':sz}],
                 "file_count": 1,
             })
         total_bytes += items[-1]["size"]
@@ -292,6 +309,89 @@ def _foreign_overlap(remote, rows, service):
                for row in rows)
 
 
+def _owned_directory(service, remote, rows, *, max_entries=MAX_VOD_DISK_ENTRIES):
+    """A queued directory may only contain the exact registered media leaves.
+
+    Empty directories, auxiliary files, unknown sizes and partial listings are
+    insufficient ownership evidence. They remain available for manual review.
+    """
+    owned = {}
+    for row in rows:
+        path = service.paths.write(row['remote_path'] or '').rstrip('/')
+        size = row['file_size']
+        if not path.startswith(remote + '/') or not size or size < 0:
+            return False
+        if path in owned and owned[path] != size:
+            return False
+        owned[path] = size
+    seen, budget = set(), [0]
+
+    def visit(path, depth):
+        if depth > 4:
+            return False
+        entries = service.list_remote(path)
+        if not isinstance(entries, list) or not entries:
+            return False
+        names = set()
+        for entry in entries:
+            budget[0] += 1
+            if not isinstance(entry, dict) or budget[0] > max_entries:
+                return False
+            name, kind, size = entry.get('name'), entry.get('is_dir'), entry.get('size')
+            if (not isinstance(name,str) or not name or name in ('.','..') or name in names
+                    or any(c in name for c in ('/', '\\', '\x00'))
+                    or type(kind) is not bool or type(size) is not int or size < 0):
+                return False
+            names.add(name)
+            child = path + '/' + name
+            if kind:
+                if not visit(child, depth+1):
+                    return False
+            elif owned.get(child) != size or child in seen:
+                return False
+            else:
+                seen.add(child)
+        return True
+
+    try:
+        return bool(owned) and visit(remote,1) and seen == set(owned)
+    except Exception:
+        return False
+
+
+def _exact_file(service, remote, size, *, listing=None):
+    """Recheck one exact leaf's type/size immediately before destructive I/O."""
+    if type(size) is not int or size <= 0:
+        return False
+    parent, name = remote.rsplit('/',1)
+    try:
+        entries = listing(parent) if listing else service.list_remote(parent)
+        matches = [entry for entry in entries if entry.get('name') == name]
+        return (len(matches) == 1 and matches[0].get('is_dir') is False
+                and matches[0].get('size') == size)
+    except Exception:
+        return False
+
+
+def _exact_cleanup_target(service, remote, affected):
+    """Prove a queued leaf or a fully owned directory at the deletion boundary."""
+    parent,name=remote.rsplit('/',1)
+    try:
+        matches=[entry for entry in service.list_remote(parent) if entry.get('name')==name]
+    except Exception:
+        return False
+    if len(matches)!=1:
+        return False
+    entry=matches[0]
+    if entry.get('is_dir') is False:
+        return (all(service.paths.write(item['remote_path'] or '').rstrip('/')==remote
+                    and item['file_size']==entry.get('size') and entry.get('size',0)>0
+                    for item in affected))
+    if entry.get('is_dir') is True:
+        return _owned_directory(service,remote,affected)
+    return False
+
+
 @maintenance
 def enforce_vod_quota(ol=None, max_bytes=None, target_bytes=None,
                       dry_run=False, verbose=True):
@@ -323,7 +423,7 @@ def enforce_vod_quota(ol=None, max_bytes=None, target_bytes=None,
     if not trigger:
         if verbose:
             print("[quota] 使用率在配额水位内，无需执行淘汰。", flush=True)
-        return 0, 0, total_bytes
+        return QuotaResult(0, 0, total_bytes)
 
     # 安全护栏：点播本身很小时不做任何淘汰。
     # 空间被 /视频、/游戏 等非本系统目录占用时，删点播既救不了空间、又会误伤资源。
@@ -335,7 +435,7 @@ def enforce_vod_quota(ol=None, max_bytes=None, target_bytes=None,
             print(f"[quota] ⚠️ 使用率超水位，但点播仅占 {total_bytes / gb:.2f} GB "
                   f"(低于 {VOD_MIN_EVICT_BYTES / gb:.0f}GB 淘汰底线)，不执行淘汰。"
                   f"请检查 /视频、/游戏 等非点播目录的占用。", flush=True)
-        return 0, 0, total_bytes
+        return QuotaResult(0, 0, total_bytes, deferred=1)
 
     # 淘汰量按「点播自身能释放多少」推导，不能直接拿整盘目标水位相减。
     #
@@ -387,20 +487,33 @@ def enforce_vod_quota(ol=None, max_bytes=None, target_bytes=None,
     for item in items:
         if _foreign_overlap(item["remote_path"], all_transfers, quota_service):
             continue
-        matched_group = []
-        for (cat, title), trs in by_title.items():
-            root = item["remote_path"].rstrip("/")
-            matched_group.extend(tr for tr in trs
-                                 if config.write_path(tr["remote_path"] or "") == root
-                                 or config.write_path(tr["remote_path"] or "").startswith(root + "/"))
-
-        if not matched_group:
-            continue
         if _has_unresolved_overlap(item["remote_path"], unresolved, quota_service):
             continue
+        # Delete only exact registered leaves. A directory prefix, naming
+        # convention or one owned video cannot authorize its unknown siblings.
+        for leaf in item['files']:
+            remote = leaf['remote_path']
+            matched_group = [tr for trs in by_title.values() for tr in trs
+                             if config.write_path(tr['remote_path'] or '') == remote]
+            if not matched_group or any(not tr['file_size'] or tr['file_size'] != leaf['size']
+                                        for tr in matched_group):
+                continue
+            from .drive_owners import require as require_owner
+            try:
+                for tr in matched_group:
+                    require_owner(tr, quota_service)
+            except Exception:
+                continue
+            candidates.append({'item':leaf, 'matched_group':matched_group,
+                               'matched_tr':matched_group[0], 'title':matched_group[0]['title'],
+                               'cat':matched_group[0]['cat'], 'size':leaf['size']})
+
+    eligible = []
+    for candidate in candidates:
+        matched_group = candidate['matched_group']
         matched_tr = matched_group[0]
         cat = matched_tr["cat"] if matched_tr else ""
-        title = matched_tr["title"] if matched_tr else item["name"]
+        title = matched_tr["title"]
 
         # 检查是否受白名单保护（除用户收藏外，其他均不设永久保护）
         is_protected = False
@@ -428,25 +541,19 @@ def enforce_vod_quota(ol=None, max_bytes=None, target_bytes=None,
             transfer_ids).fetchone()
         last_accessed = max(access["at"] or 0, legacy_play["at"] or 0)
 
-        candidates.append({
-            "item": item,
-            "matched_tr": matched_tr,
-            "matched_group": matched_group,
-            "title": title,
-            "cat": cat,
-            "last_accessed": last_accessed,
-            "size": item["size"]
-        })
+        candidate['last_accessed'] = last_accessed
+        eligible.append(candidate)
 
     # Least recently accessed entries go first; completed history is not a hard pin.
-    candidates.sort(key=lambda x: (x["last_accessed"], -x["size"]))
+    eligible.sort(key=lambda x: (x["last_accessed"], -x["size"]))
 
     evicted_cnt = 0
     freed_bytes = 0
+    failed = 0
 
     per_item_cap = max(evict_goal * 2, VOD_MIN_EVICT_BYTES)
 
-    for cand in candidates:
+    for cand in eligible:
         # 按「本次淘汰目标」判断，而不是拿点播体积去比整盘目标水位（见上方推导）
         if freed_bytes >= evict_goal:
             break
@@ -456,45 +563,52 @@ def enforce_vod_quota(ol=None, max_bytes=None, target_bytes=None,
         sz = item["size"]
         title = cand["title"]
 
-        # 淘汰是「整部影片」粒度，无法精确切到 evict_goal。为避免一部超大影片
-        # 独自超出目标数倍（实测：目标 900GB 时若唯一候选是 3000GB 会一次全删），
-        # 限制单部释放量不超过目标的 2 倍；超出则跳过，优先淘汰体积合适的影片。
-        if sz > per_item_cap:
+        # A leaf is indivisible; cap both a single file and the total eviction
+        # budget so even the final file cannot cross the keep-at-least-70% floor.
+        if sz > per_item_cap or (acct_total and sz > max_evict - freed_bytes):
             if verbose:
-                print(f"  [跳过超大影片] {title} ({sz / gb:.1f}GB > 单部上限 {per_item_cap / gb:.1f}GB)",
+                print(f"  [跳过] {title} ({sz / gb:.1f}GB，超过单文件或剩余淘汰预算)",
                       flush=True)
             continue
 
         if dry_run:
-            print(f"  [配额预演] 将淘汰移入回收站: {remote} ({title}, 释放 {sz / gb:.2f} GB)", flush=True)
+            print(f"  [配额预演] 将删除已登记文件: {remote} ({title}, 释放 {sz / gb:.2f} GB)", flush=True)
             total_bytes -= sz
             freed_bytes += sz
             evicted_cnt += 1
             continue
 
         matched_group = cand.get("matched_group") or ([cand["matched_tr"]] if cand["matched_tr"] else [])
-        restored_ids = []
+        restored_ids = [] if config.RESTORE_STRM_AFTER_CLEAN else [tr['id'] for tr in matched_group]
         if config.RESTORE_STRM_AFTER_CLEAN:
             for tr in matched_group:
                 if _restore_all(tr, verbose=verbose):
                     restored_ids.append(tr["id"])
             if len(restored_ids) != len(matched_group):
+                failed += 1
                 if verbose:
                     print("  [跳过] STRM 未全部恢复，保留远端资源和 DB 状态", flush=True)
                 continue
 
+        # STRM restoration may take time. Re-enumerate after it, immediately
+        # before deletion, to catch changed type/size or new siblings.
+        if not _exact_file(quota_service,remote,sz,
+                           listing=lambda parent: ol.list(parent,refresh=True)):
+            continue
+
         removed = True
         try:
-            if not ol.remove(remote):
-                raise OpenListError("存储后端未确认删除")
+            with operation(quota_service):
+                if not quota_service.delete_remote(remote):
+                    raise OpenListError("存储后端未确认删除")
             print(f"  [后端已确认删除] {remote} ({title}, 释放 {sz / gb:.2f} GB)", flush=True)
-        except OpenListError as e:
+        except Exception as e:
             removed = False
+            failed += 1
             print(f"  [删除异常] {remote}: {e}（仍将还原 strm 状态）", flush=True)
 
-        # 还原该影片【全部集数】的 strm 为 pending，并作废全部 done 记录。
-        # 只处理 matched_tr 单条会留下大量 done 记录 + 死链 strm（见上面注释）。
-        if matched_group and config.RESTORE_STRM_AFTER_CLEAN:
+        # Invalidate only the records referencing this confirmed deleted leaf.
+        if matched_group:
             try:
                 if removed and restored_ids:
                     con.execute(
@@ -505,6 +619,7 @@ def enforce_vod_quota(ol=None, max_bytes=None, target_bytes=None,
                     if verbose:
                         print(f"  [状态同步] {title}: {len(restored_ids)} 条记录已作废", flush=True)
             except Exception as e:
+                failed += 1
                 print(f"  [警告] 作废记录失败 {title}: {e}", flush=True)
 
         if removed:
@@ -515,9 +630,10 @@ def enforce_vod_quota(ol=None, max_bytes=None, target_bytes=None,
     if not dry_run and freed_bytes < evict_goal:
         from .operational_events import emit
         emit('quota_cleanup_blocked')
-    print(f"[quota] 配额淘汰完成！共清理 {evicted_cnt} 部冷门影片，释放 {freed_bytes / gb:.2f} GB，当前点播网盘占用: {total_bytes / gb:.2f} GB",
+    print(f"[quota] 配额淘汰完成！共清理 {evicted_cnt} 个已登记文件，释放 {freed_bytes / gb:.2f} GB，当前点播网盘占用: {total_bytes / gb:.2f} GB",
           flush=True)
-    return evicted_cnt, freed_bytes, total_bytes
+    return QuotaResult(evicted_cnt, freed_bytes, total_bytes,
+                       failed=failed, deferred=int(freed_bytes < evict_goal))
 
 
 @maintenance
@@ -576,6 +692,10 @@ def run_cleanup(dry_run=False, verbose=True):
             except Exception:
                 skip += 1
                 continue
+            if any(service.paths.write(item['remote_path'] or '').rstrip('/') != remote for item in affected):
+                if not _owned_directory(service,remote,affected):
+                    skip += 1
+                    continue
             future = db._conn().execute(
                 "SELECT q.remote_path AS queued_path,t.* FROM cleanup_queue q "
                 "LEFT JOIN transfers t ON t.id=q.transfer_id "
@@ -605,6 +725,9 @@ def run_cleanup(dry_run=False, verbose=True):
                 if not all(restored):
                     fail += 1
                     continue
+            if not _exact_cleanup_target(service,remote,affected):
+                skip += 1
+                continue
             try:
                 if not service.delete_remote(remote):
                     raise OpenListError("存储后端未确认删除")
@@ -700,6 +823,7 @@ def clean_mismatched_short_dramas(dry_run=False, verbose=True):
     protected_titles = get_protected_titles()
 
     cleaned_count = 0
+    failed = deferred = 0
     series_pats = [r"[（\(]?\s*\d+\s*集\s*[）\)]?", r"短剧", r"全\s*\d+\s*集"]
 
     for row in done_movies:
@@ -713,6 +837,7 @@ def clean_mismatched_short_dramas(dry_run=False, verbose=True):
                 if not tr_engine.paths.contains(rpath):
                     continue
             except Exception:
+                deferred += 1
                 continue
             # 1. 检查路径是否包含明显短剧特征
             is_bad = any(re.search(p, rpath) for p in series_pats)
@@ -733,6 +858,9 @@ def clean_mismatched_short_dramas(dry_run=False, verbose=True):
                 write_dir = tr_engine.paths.write(target_dir)
                 if not tr_engine.paths.contains(write_dir):
                     continue
+                if rpath == write_dir:
+                    deferred += 1
+                    continue
                 if _has_unresolved_overlap(write_dir, unresolved, tr_engine):
                     continue
                 # A directory also used by a valid series/movie is not disposable
@@ -750,26 +878,33 @@ def clean_mismatched_short_dramas(dry_run=False, verbose=True):
                 # 执行删除与清理
                 restored = _restore_all(dict(row), verbose=verbose)
                 if not restored:
+                    failed += 1
+                    continue
+                if not _exact_file(tr_engine,rpath,row['file_size']):
+                    deferred += 1
                     continue
                 removed = True
                 try:
-                    if not tr_engine.delete_remote(write_dir):
+                    # Do not expand a bad movie's leaf into deletion of its
+                    # package: unregistered personal files may share it.
+                    if not tr_engine.delete_remote(rpath):
                         raise OpenListError("存储后端未确认删除")
-                    print(f"  [已删除短剧大包] {write_dir}", flush=True)
+                    print(f"  [已删除错配文件] {rpath}", flush=True)
                 except Exception as e:
                     removed = False
+                    failed += 1
                     print(f"  [删除短剧失败] {e}", flush=True)
 
                 if not removed or not restored:
                     continue
-                cur.execute("UPDATE transfers SET status='cleaned', remote_path=NULL, error='[自动巡检] 清除错配短剧大包', updated_at=? WHERE id=?",
+                cur.execute("UPDATE transfers SET status='cleaned', remote_path=NULL, error='[自动巡检] 清除错配文件', updated_at=? WHERE id=?",
                             (db.now(), row["id"]))
                 con.commit()
                 cleaned_count += 1
 
     if cleaned_count > 0:
-        print(f"[cleanup] 错配短剧与异常大包治理完成，共清理 {cleaned_count} 个错配短剧目录", flush=True)
-    return cleaned_count
+        print(f"[cleanup] 错配短剧治理完成，共清理 {cleaned_count} 个已登记错配文件", flush=True)
+    return CleanupCount(cleaned_count,failed=failed,deferred=deferred)
 
 
 class MetadataCleanupError(RuntimeError):

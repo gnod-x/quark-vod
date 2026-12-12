@@ -12,6 +12,7 @@ OpenList 客户端
 """
 
 import json
+import re
 import time
 import threading
 import uuid
@@ -27,6 +28,8 @@ class OpenListError(Exception):
 
 
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+MAX_LIST_ENTRIES = 10000
+LIST_PAGE_SIZE = 500
 
 
 class _NoAPIRedirect(urllib.request.HTTPRedirectHandler):
@@ -115,21 +118,59 @@ class OpenListClient:
 
     # ── 读操作 ────────────────────────────────────────
     def list(self, path, password="", refresh=False):
-        payload = {"path": path, "password": password}
-        if refresh:
-            # OpenList 的 fs/list 支持 refresh 参数，但对 admin API 之外的
-            # 调用可能返回 "Refresh without permission"。此时降级为普通列表，
-            # 由调用方用轮询 + 模糊匹配兜底（见 transfer.py）。
-            try:
-                resp = self._request("/api/fs/list",
-                                     dict(payload, refresh=True))
-                data = self._ok(resp, f"list {path}")
-                return (data or {}).get("content") or []
-            except OpenListError:
-                pass
-        resp = self._request("/api/fs/list", payload)
-        data = self._ok(resp, f"list {path}")
-        return (data or {}).get("content") or []
+        # Explicit bounded pages avoid relying on per_page=0 semantics. A
+        # directory snapshot is accepted only when every advertised entry was
+        # returned exactly once and total stayed stable across pages.
+        result, names, expected_total = [], set(), None
+        for page in range(1, MAX_LIST_ENTRIES // LIST_PAGE_SIZE + 1):
+            payload = {"path":path,"password":password,"page":page,"per_page":LIST_PAGE_SIZE}
+            if page == 1 and refresh:
+                try:
+                    resp = self._request("/api/fs/list",dict(payload,refresh=True))
+                except OpenListError as exc:
+                    if not re.fullmatch(r'HTTP (?:400|403|405|501)',str(exc)):
+                        raise
+                    resp = self._request("/api/fs/list",payload)
+                if isinstance(resp,dict) and type(resp.get('code')) is int and resp['code'] != 200:
+                    resp = self._request("/api/fs/list",payload)
+            else:
+                resp = self._request("/api/fs/list",payload)
+            data = self._ok(resp,"list")
+            if not isinstance(data,dict) or type(data.get('total')) is not int:
+                raise OpenListError("list: missing directory inventory")
+            total, entries = data['total'], data.get('content')
+            if total == 0 and 'content' in data and entries is None:
+                entries = []
+            if not isinstance(entries,list) or not 0 <= total <= MAX_LIST_ENTRIES:
+                raise OpenListError("list: incomplete directory inventory")
+            if expected_total is None:
+                expected_total = total
+            if total != expected_total:
+                raise OpenListError("list: directory changed while enumerating")
+            offset = len(result)
+            remaining = total-offset
+            expected_page = min(LIST_PAGE_SIZE,remaining)
+            # Some OpenList builds ignore pagination and return the full list;
+            # accept that only on page one and only when it exactly matches total.
+            full_snapshot = page == 1 and len(entries) == total
+            if len(entries) != expected_page and not full_snapshot:
+                raise OpenListError("list: incomplete directory inventory")
+            for entry in entries:
+                if not isinstance(entry,dict):
+                    raise OpenListError("list: invalid entry")
+                name=entry.get('name')
+                if (not isinstance(name,str) or not name or name in ('.','..')
+                        or any(c in name for c in ('/','\\','\x00')) or name in names
+                        or type(entry.get('is_dir')) is not bool
+                        or type(entry.get('size')) is not int or entry['size']<0):
+                    raise OpenListError("list: invalid entry identity")
+                names.add(name)
+            result.extend(entries)
+            if full_snapshot or len(result) == total:
+                return result
+            if not entries or page == MAX_LIST_ENTRIES // LIST_PAGE_SIZE:
+                raise OpenListError("list: directory exceeds safe enumeration boundary")
+        raise OpenListError("list: incomplete directory inventory")
 
     def get(self, path, password=""):
         resp = self._request("/api/fs/get", {"path": path, "password": password})

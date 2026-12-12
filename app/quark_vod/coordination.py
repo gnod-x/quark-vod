@@ -22,6 +22,17 @@ class Busy(RuntimeError):
     pass
 
 
+def work_lock_name(cat, title, season, variant=''):
+    """One season identity for resolver, transfer, recovery and publishers."""
+    return 'work:' + repr((cat, title.casefold(), season, variant))
+
+
+def strm_write_lock(path):
+    # Short content transactions also protect saved playback, which deliberately
+    # bypasses the potentially slow season lock. Order: library, work, STRM.
+    return file_lock('strm:' + os.path.abspath(path), timeout=2)
+
+
 @contextmanager
 def file_lock(name, *, exclusive=True, timeout=0):
     held = getattr(_local, 'held', {})

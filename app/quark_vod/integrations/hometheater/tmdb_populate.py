@@ -7,6 +7,7 @@ from quark_vod import config as host_config
 
 import argparse
 import datetime
+from enum import Enum
 import json
 import os
 import re
@@ -578,21 +579,50 @@ def gen_episode_nfo(nfo_path, ep_title, s, e, ep_data):
     write_xml(nfo_path, "episodedetails", fields)
 
 
+class PendingWrite(Enum):
+    CREATED = 'created'
+    CHANGED = 'changed'
+    UNCHANGED = 'unchanged'
+    REJECTED = 'rejected'
+
+    def __bool__(self):
+        return self is PendingWrite.CREATED
+
+    def __int__(self):
+        return int(bool(self))
+
+
 def _write_pending_strm(strm_path, cat, show_title, s, e):
     """Lock-owning entry points below may only create/update pending URLs."""
+    from quark_vod.coordination import strm_write_lock
+    with strm_write_lock(strm_path):
+        return _write_pending_strm_locked(strm_path, cat, show_title, s, e)
+
+
+def _write_pending_strm_locked(strm_path, cat, show_title, s, e):
     from quark_vod import config, strm_manager
+    current = None
+    if os.path.islink(strm_path):
+        return PendingWrite.REJECTED
     if os.path.isfile(strm_path):
         try:
             with open(strm_path, encoding='utf-8') as stream:
                 current = stream.read().strip()
         except (OSError, UnicodeError):
-            return False
+            return PendingWrite.REJECTED
         if not strm_manager.is_pending(current) or urllib.parse.urlsplit(current).path != '/pending':
-            return False
+            return PendingWrite.REJECTED
     payload = config.PENDING_BASE_URL + '/pending?' + urllib.parse.urlencode(
         {'cat':cat,'t':show_title,'s':s,'e':e})
+    if current is not None:
+        params = strm_manager.parse_pending_params(current)
+        if params != {'cat':cat,'title':show_title,'season':s,'episode':e,'variant':''}:
+            return PendingWrite.REJECTED
+    if current == payload:
+        return PendingWrite.UNCHANGED
     strm_manager._atomic_write(strm_path, payload)
-    return True
+    # Existing pending URL repairs are updates, not newly published entries.
+    return PendingWrite.CREATED if current is None else PendingWrite.CHANGED
 
 
 def write_pending_strm(strm_path, cat, show_title, s, e):
@@ -610,8 +640,8 @@ def add_pending_strm(strm_path, cat, show_title, s, e):
     exclusive, and other batch callers continue using write_pending_strm.
     """
     from quark_vod import config
-    from quark_vod.coordination import playback_lease, file_lock
-    lock_name = 'work:' + repr((cat, show_title.casefold(), s))
+    from quark_vod.coordination import playback_lease, file_lock, work_lock_name
+    lock_name = work_lock_name(cat, show_title, s)
     with playback_lease(), file_lock(lock_name, timeout=config.TRANSFER_TIMEOUT):
         return _write_pending_strm(strm_path, cat, show_title, s, e)
 
@@ -860,13 +890,14 @@ def main(argv=None):
 
                 if kind == "movie":
                     strm_path = os.path.join(dir_path, f"{folder}.strm")
-                    if write_pending_strm(strm_path, cat, folder, 0, 0):
+                    pending_write = write_pending_strm(strm_path, cat, folder, 0, 0)
+                    if pending_write:
                         ep_cnt += 1
-                        if vod_db:
-                            try:
-                                vod_db.save_strm_map(cat, folder, 0, 0, strm_path)
-                            except Exception as exc:
-                                failure(cat, 'strm_map', exc, tmdb_id=item_id_str)
+                    if vod_db and pending_write is not PendingWrite.REJECTED:
+                        try:
+                            vod_db.save_strm_map(cat, folder, 0, 0, strm_path)
+                        except Exception as exc:
+                            failure(cat, 'strm_map', exc, tmdb_id=item_id_str)
                 else:
                     # 剧集：按 TMDB 实际季集生成（跳过特别篇 season 0）
                     seasons = [s for s in detail.get("seasons", []) if s.get("season_number", 0) >= 1]
@@ -912,13 +943,14 @@ def main(argv=None):
                                 gen_episode_nfo(ep_nfo_path, ep_data.get("name"), s_num, e, ep_data)
 
                             # 3. 写入占位 strm
-                            if write_pending_strm(strm_path, cat, folder, s_num, e):
+                            pending_write = write_pending_strm(strm_path, cat, folder, s_num, e)
+                            if pending_write:
                                 ep_cnt += 1
-                                if vod_db:
-                                    try:
-                                        vod_db.save_strm_map(cat, folder, s_num, e, strm_path)
-                                    except Exception as exc:
-                                        failure(cat, 'strm_map', exc, tmdb_id=item_id_str)
+                            if vod_db and pending_write is not PendingWrite.REJECTED:
+                                try:
+                                    vod_db.save_strm_map(cat, folder, s_num, e, strm_path)
+                                except Exception as exc:
+                                    failure(cat, 'strm_map', exc, tmdb_id=item_id_str)
                 vod_db.update_staging_media(item['id'], 'movie' if kind == 'movie' else 'tv', status='live')
                 # 轻微限速，防 TMDB 429
                 time.sleep(0.08)

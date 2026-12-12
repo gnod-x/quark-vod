@@ -24,6 +24,8 @@
 
 能力发现和作品读取不启动 AI 或云写。服务端作品 key 固定分类、规范片名/年份与版本；只有映射 STRM 及其 sidecar 可进入操作，拒绝任意浏览器路径、媒体 URL 和命令。全库范围精确使用 `{"kind":"global"}`。
 
+工作台作品查询由只读 SQLite 分组与有界读取承担，映射超过两万条不会关闭整套范围操作。精确 key、路径与单操作限额见[作品维护契约](workbench-operations.md)；全库操作到达预算时明确提示，不以截断清单授权修改。
+
 用户选择范围/参数后请求只读预检，服务端将计划私密冻结 15 分钟。页面展示剩余时间、NFO 字段差异、字幕清理行等结构化信息；任一作品、季集、scope 或参数变化立即失效。显式勾选后提交 `preview_id`、设置 revision 和 idempotency key；worker 再检查身份、文件、权限、配置、library/work 锁、Jellyfin 保护和未决写 intent。
 
 远端结果未知时保存收据并阻止盲目重试，只读 reconcile 不重发云写。NFO/字幕使用保持 owner/mode/ACL/xattr 的原子替换；Metadata/People 本地清理使用冻结精确候选与 descriptor-relative unlink，Person API 清理是独立操作。追更日历回填只插入缺行，不改变显式订阅、置顶或预热。见[维护操作](workbench-operations.md)和[阶段协议](workbench-manual-stages.md)。

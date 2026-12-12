@@ -154,7 +154,7 @@ class AutomationTests(unittest.TestCase):
 
     def test_daily_inline_cleanup_does_not_reenter_main(self):
         from quark_vod.integrations.hometheater import daily_update_and_prune as daily
-        with patch('quark_vod.cleanup.main') as main,patch('quark_vod.cleanup.clean_mismatched_short_dramas',return_value=0),patch('quark_vod.cleanup.enforce_vod_quota',return_value=(0,0,0)),patch('quark_vod.cleanup.run_cleanup',return_value=None),patch('quark_vod.openlist_client.OpenListClient'):
+        with patch('quark_vod.cleanup.main') as main,patch('quark_vod.cleanup.clean_mismatched_short_dramas',return_value=0),patch('quark_vod.cleanup.enforce_vod_quota',return_value=(0,0,0)),patch('quark_vod.cleanup.run_cleanup',return_value=(0,0,0)),patch('quark_vod.openlist_client.OpenListClient'):
             self.assertTrue(daily.run_inline_cleanup()['complete'])
         main.assert_not_called()
 

@@ -87,7 +87,7 @@ def _work_titles():
     from . import workbench_library as library
     titles = {}
     try:
-        for item in library.rows():
+        for item in library.work_groups():
             key = library.work_key(item)
             title, _ = library.split_title(item['title'])
             # A malformed title must never turn a display summary into a path,
@@ -339,6 +339,12 @@ def tick(stamp=None, dry_run=True):
 
 def _finish(run_id, status, exit_code=None, error=None, output_bytes=0):
     with settings.locked() as directory:
+        if error is None and status not in ('complete','dry_run','cancelled'):
+            telemetry = events.read(directory,run_id)['events']
+            reported = next((event['error_code'] for event in reversed(telemetry)
+                          if isinstance(event.get('error_code'),str)
+                          and re.fullmatch(r'[a-z][a-z0-9_]{0,79}',event['error_code'])),None)
+            error = reported
         state = _state(directory)
         for row in state['runs']:
             if row['id'] == run_id:

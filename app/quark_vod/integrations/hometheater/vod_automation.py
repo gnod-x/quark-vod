@@ -15,7 +15,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 from quark_vod import api_http, config, db, search, strm_manager
-from quark_vod.coordination import maintenance_window, playback_lease, file_lock, Busy
+from quark_vod.coordination import work_lock_name, maintenance_window, playback_lease, file_lock, Busy
 from quark_vod.openlist_client import OpenListClient
 from quark_vod.identity import Work
 
@@ -230,7 +230,7 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
     with playback_lease(), ExitStack() as locks:
         for season in sorted(proven):
             if proven[season]:
-                locks.enter_context(file_lock('work:' + repr((cat, title.casefold(), season)), timeout=2))
+                locks.enter_context(file_lock(work_lock_name(cat, title, season), timeout=2))
         directory.mkdir(parents=True, exist_ok=True)
         if kind == 'movie':
             tm.gen_movie_nfo(str(directory), item, detail)
@@ -305,22 +305,35 @@ def retire_ghosts(limit=20):
             continue
         targets = {}
         safe = True
+        live = False
+        snapshot = {}
         for path in paths:
-            if path.is_symlink():
+            if any(p.is_symlink() for p in (path, *path.parents) if p != root.parent):
                 safe = False
                 break
             text = path.read_text().strip()
             parsed = urllib.parse.urlsplit(text)
-            query = urllib.parse.parse_qs(parsed.query)
-            if parsed.path != '/pending' or not strm_manager.is_pending(text):
+            params = strm_manager.parse_pending_params(text)
+            if strm_manager.is_live(text):
+                live = True
                 safe = False
                 break
-            if query.get('cat', [''])[0] != folder.parent.name or query.get('title', [''])[0] != folder.name:
+            query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            if (parsed.path != '/pending' or not params
+                    or any(len(v) != 1 for v in query.values())
+                    or not {'cat','t','s','e'} <= query.keys()
+                    or params['cat'] != folder.parent.name or params['title'] != folder.name
+                    or not 0 <= params['season'] <= 10000 or not 0 <= params['episode'] <= 10000
+                    or params['variant'] not in ('', *strm_manager.VARIANT_LABELS)
+                    or params['variant'] != strm_manager.variant_from_path(path)
+                    or path != Path(strm_manager.strm_path_for(params['cat'], params['title'],
+                        params['season'], params['episode'], variant=params['variant']))):
                 safe = False
                 break
-            targets.setdefault(int(query.get('season', ['0'])[0]), []).append(int(query.get('episode', ['0'])[0]))
+            snapshot[path] = text
+            targets.setdefault(params['season'], []).append(params['episode'])
         if not safe:
-            stats['protected'] += 1
+            stats['protected' if live else 'unknown'] += 1
             continue
         nfo = folder / ('movie.nfo' if 0 in targets else 'tvshow.nfo')
         if not nfo.is_file() or nfo.is_symlink():
@@ -347,7 +360,8 @@ def retire_ghosts(limit=20):
                 stats['protected'] += 1
                 continue
             # Recheck STRM contents while no playback/add writer can change the directory.
-            if any(p.is_symlink() or urllib.parse.urlsplit(p.read_text().strip()).path != '/pending' for p in paths):
+            if (set(folder.rglob('*.strm')) != set(paths)
+                    or any(p.is_symlink() or p.read_text().strip() != snapshot[p] for p in paths)):
                 raise Busy('media changed during source audit')
             kind = 'movie' if 0 in targets else 'tv'
             db.upsert_staging_media(tmdb_id, folder.parent.name, folder.name, node.findtext('year') or '',
@@ -394,8 +408,7 @@ def airing_chase(limit=20):
             stage(item, detail, row['cat'], row['title'], 'series')
             staged = {'tmdb_id': row['tmdb_id'], 'cat': row['cat'], 'title': row['title'],
                       'media_type': 'tv', 'metadata': {'item': item, 'detail': detail}}
-            with file_lock('work:' + repr((row['cat'], row['title'].casefold(), 0)), timeout=2):
-                result = publish_staged(staged, only_season=latest)
+            result = publish_staged(staged, only_season=latest)
             stats['added'] += result['published']
             if result['published']:
                 refresh_series(row['tmdb_id'], row['title'])

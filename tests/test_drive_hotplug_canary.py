@@ -108,12 +108,13 @@ class CanaryTests(unittest.TestCase):
 
     def read_range(self, request, timeout):
         self.assertTrue(drive_plugins._held())
-        self.assertEqual(request.get_header("Range"), "bytes=0-31")
+        self.assertEqual(request.get_header("Range"), "bytes=0-63")
         self.assertEqual(timeout, 10)
         expected = config.OPENLIST_PUBLIC + "/d" + quote(self.drive.paths.play(self.remote))
         self.assertEqual(request.full_url, expected)
         self.response = Mock()
         self.response.status = 206
+        self.response.headers = {"Content-Range":"bytes 0-63/1000","Content-Length":"64"}
         self.response.read.side_effect = self.read_bytes
         self.response.__enter__ = Mock(return_value=self.response)
         self.response.__exit__ = Mock(return_value=False)
@@ -122,7 +123,7 @@ class CanaryTests(unittest.TestCase):
     def read_bytes(self, count):
         self.assertTrue(drive_plugins._held())
         self.range_reads.append(count)
-        return b"\x1aE\xdf\xa3synthetic-media"
+        return b"\x1aE\xdf\xa3synthetic-media".ljust(64, b"\0")
 
     def change_in_other_process(self, *actions, drive_id="quark"):
         code = (
@@ -153,11 +154,11 @@ class CanaryTests(unittest.TestCase):
     def test_active_native_uses_owner_and_exact_playback_path_without_business_writes(self):
         tid = self.add_row()
         before = tuple(db._conn().iterdump())
-        self.assertEqual(daily.run_vod_canary_test(10), {"sampled": 1, "readable": 1})
+        self.assertEqual(daily.run_vod_canary_test(10), {"sampled": 1, "readable": 1, "unknown":0})
         self.assertEqual(self.drive.calls, [
             ("exists", self.remote), ("playback", self.remote),
         ])
-        self.assertEqual(self.range_reads, [32])
+        self.assertEqual(self.range_reads, [65])
         self.factory.assert_called_once_with(None)
         self.response.__exit__.assert_called_once()
         drive_owners.require(db.get_transfer_by_id(tid), self.service)
@@ -167,7 +168,7 @@ class CanaryTests(unittest.TestCase):
         self.add_row(pan_type="quark", bind=False)
         self.assertEqual(self.change_in_other_process("drain", "unload"), [200, 200])
         before = tuple(db._conn().iterdump())
-        self.assertEqual(daily.run_vod_canary_test(10), {"sampled": 1, "readable": 0})
+        self.assertEqual(daily.run_vod_canary_test(10), {"sampled": 1, "readable": 0, "unknown":1})
         self.upstream.assert_not_called()
         self.factory.assert_not_called()
         self.assertEqual(self.drive.calls, [])
@@ -177,7 +178,7 @@ class CanaryTests(unittest.TestCase):
         tid = self.add_row(bind=False)
         directory, name = drive_owners._location(tid)
         before = tuple(db._conn().iterdump())
-        self.assertEqual(daily.run_vod_canary_test(10), {"sampled": 1, "readable": 0})
+        self.assertEqual(daily.run_vod_canary_test(10), {"sampled": 1, "readable": 0, "unknown":1})
         self.assertFalse((Path(directory) / name).exists())
         self.upstream.assert_not_called()
         self.assertEqual(self.drive.calls, [])
@@ -188,9 +189,9 @@ class CanaryTests(unittest.TestCase):
         self.add_row("未知网盘记录", pan_type="unregistered-drive", bind=False)
         self.add_row("缺失绑定记录", bind=False)
         before = tuple(db._conn().iterdump())
-        self.assertEqual(daily.run_vod_canary_test(10), {"sampled": 3, "readable": 1})
+        self.assertEqual(daily.run_vod_canary_test(10), {"sampled": 3, "readable": 1, "unknown":2})
         self.upstream.assert_called_once()
-        self.assertEqual(self.range_reads, [32])
+        self.assertEqual(self.range_reads, [65])
         self.assert_read_only(before)
 
     def test_stopped_native_drive_has_no_probe_even_with_valid_owner(self):
@@ -199,7 +200,7 @@ class CanaryTests(unittest.TestCase):
             self.assertEqual(self.change_in_other_process(action, drive_id="p115"), [200])
             before = tuple(db._conn().iterdump())
             with self.subTest(action=action):
-                self.assertEqual(daily.run_vod_canary_test(10), {"sampled": 1, "readable": 0})
+                self.assertEqual(daily.run_vod_canary_test(10), {"sampled": 1, "readable": 0, "unknown":1})
                 self.upstream.assert_not_called()
                 self.assertEqual(self.drive.calls, [])
                 self.assert_read_only(before)
@@ -210,9 +211,9 @@ class CanaryTests(unittest.TestCase):
         self.drive._on_exists = lambda: observed.extend(
             self.change_in_other_process("drain", "unload", drive_id="p115"))
         before = tuple(db._conn().iterdump())
-        self.assertEqual(daily.run_vod_canary_test(10), {"sampled": 1, "readable": 1})
+        self.assertEqual(daily.run_vod_canary_test(10), {"sampled": 1, "readable": 1, "unknown":0})
         self.assertEqual(observed, [200, 409])
-        self.assertEqual(self.range_reads, [32])
+        self.assertEqual(self.range_reads, [65])
         self.assertEqual(self.change_in_other_process("unload", drive_id="p115"), [200])
         self.assert_read_only(before)
 

@@ -186,7 +186,7 @@ def replace(req, transfer, finish, invalidate):
         require_drive(parse_share(req.share_url), "save")
     except DriveError as exc:
         raise ReplacementUnavailable(str(exc), status=422) from None
-    with coordination.file_lock("work:" + repr(work.key), timeout=2):
+    with coordination.file_lock(coordination.work_lock_name(work.cat, work.title, work.season, work.variant), timeout=2):
         return _replace_locked(work, req, transfer, finish, invalidate)
 
 

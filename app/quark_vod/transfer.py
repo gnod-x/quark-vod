@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import config, db, download_http, name_parser, strm_manager
+from . import config, coordination, db, download_http, name_parser, strm_manager
 from .drives import DriveError, parse_share as parse_drive_share, require_drive
 from .transfer_runtime import (
     UA, VIDEO_EXTS, DISGUISE_EXTS, REJECTED_EXTS, SUBTITLE_EXTS,
@@ -333,7 +333,7 @@ class TransferService:
         from .identity import Work
         work = Work(cat, title, season, episode, variant)
         _request_context.last_selected_video = None
-        name = 'work:' + repr(work.key)
+        name = coordination.work_lock_name(work.cat, work.title, work.season, work.variant)
         with playback_lease(), file_lock(name, timeout=config.TRANSFER_TIMEOUT), _transfer_semaphore:
             prior_deadline = getattr(_request_context, 'deadline', None)
             _request_context.deadline = time.monotonic() + config.TRANSFER_TIMEOUT

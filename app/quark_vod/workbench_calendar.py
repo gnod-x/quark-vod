@@ -11,7 +11,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from . import config
 from .coordination import file_lock
-from .workbench_library import WorkbenchError, rows, work_key, resolve, checked, content, fingerprint, readonly
+from .workbench_library import WorkbenchError, work_groups, work_key, resolve, checked, content, fingerprint, readonly
 
 SPECS={'calendar_backfill':{'title':'补齐已入库剧集的追更日历','feature_id':'subscription','scopes':['global'],'cancellable':True,'timeout_seconds':900,'requires_maintenance':False,'parameters':{'type':'object','properties':{'limit':{'title':'本次最多补齐季数','type':'integer','minimum':1,'maximum':20,'default':10}},'required':['limit'],'additionalProperties':False},'reason':'人工只新增缺失日历；is_user_watching=false，不置顶、不预热、不触发追更'}}
 
@@ -90,8 +90,8 @@ def prepare(operation_id,scope,parameters,found):
     try:key=_key()
     except WorkbenchError:return {'snapshot':{},'changes':[],'warnings':['TMDB凭据未配置；没有查询外部API或写日历'],'executable':False,'files_checked':0}
     grouped={}
-    for row in rows():
-        if row['episode']>0 and row['season']>0:grouped.setdefault((work_key(row),row['season']),None)
+    for row in work_groups(seasons=True):
+        grouped.setdefault((work_key(row),row['season']),None)
     con=readonly();sources=[];inserts=[];warnings=[];failures=0;seen=set();checked_count=0
     try:
         # Establish the table contract without creating a missing calendar table.

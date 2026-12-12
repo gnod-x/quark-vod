@@ -410,7 +410,7 @@ class MultiDriveServiceTests(unittest.TestCase):
             result = server._finish(self.work, transfer_id, remote)
         self.assertEqual(result.url, expected)
         self.assertEqual(media_url.call_count, 2)
-        ready.assert_called_once_with(expected, remote_path=remote, transfer=self.service_b)
+        ready.assert_called_once_with(expected, remote_path=remote, transfer=self.service_b, expected_size=row["file_size"])
         self.factory_a.assert_not_called()
         self.assertEqual(self.factory_b.call_count, 2)
 

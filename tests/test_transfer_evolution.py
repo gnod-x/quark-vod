@@ -216,7 +216,7 @@ class EvolutionTests(unittest.TestCase):
     def test_readiness_head_is_reused_for_obfuscation(self):
         url='http://fixture.invalid/d/probe'
         cleaner._probe_cache.clear()
-        with patch.object(server,'get_openlist',return_value=None),patch('quark_vod.download_http.urlopen',return_value=Response(b'\x89PNG\r\n\x1a\n\x1aE\xdf\xa3'+b'0'*64)) as fetch:
+        with patch.object(server,'get_openlist',return_value=None),patch('quark_vod.download_http.urlopen',return_value=Response(b'\x89PNG\r\n\x1a\n\x1aE\xdf\xa3'+b'0'*52)) as fetch:
             self.assertTrue(server._wait_direct_url_ready(url,max_wait=1))
             self.assertEqual(cleaner.detect_stream_obfuscation(url),(True,8,'matroska'))
         self.assertEqual(fetch.call_count,1)
