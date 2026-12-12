@@ -1,7 +1,7 @@
 # 现役剩余审计问题修复记录
 
 修复对象为 [2026-12-12 审计报告](current-audit-20261212.md) 中的 R01–R10。
-部署源提交为 `80be0367e689229420375b81c4a9145f5c1a6496`；部署收尾文档提交 `926fe45` 已推送 `dev`，远端分支指针已核对一致；未创建公开 release/tag。
+部署源提交为 `80be0367e689229420375b81c4a9145f5c1a6496`；部署收尾文档已推送 `dev`，远端分支指针已核对一致；未创建公开 release/tag。
 本机 generation 为 `3.7.0-remaining-audit-20261212`，版本/schema 仍为 3.7.0 / SQLite schema 3。
 生产部署收据、指定回滚和保护快照见[宿主记录](/home/dong/projects/hometheater/docs/quark-deep-audit-deployment.md)。
 
