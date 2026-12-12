@@ -317,11 +317,12 @@ class MediaGenerationTests(unittest.TestCase):
             "file_size": 32,
         }
 
-    def test_unmanaged_builtin_preserves_existing_media_version(self):
-        payload = "quark\0" + "7\0" + self.row["remote_path"] + "\0" + "32"
-        expected = hashlib.sha256(payload.encode()).hexdigest()[:24]
+    def test_unmanaged_builtin_version_is_stable_until_backend_changes(self):
         with patch.object(drive_plugins, "fingerprint", return_value=""):
+            expected = media_cache.version(self.row)
             self.assertEqual(media_cache.version(self.row), expected)
+            with patch.object(config, 'OPENLIST_PUBLIC', 'https://other-backend.invalid'):
+                self.assertNotEqual(media_cache.version(self.row), expected)
 
     def test_state_or_generation_changes_invalidate_the_same_saved_row(self):
         identities = []

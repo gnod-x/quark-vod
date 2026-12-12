@@ -24,6 +24,40 @@ class CalendarTests(base.WorkbenchTests):
         con=sqlite3.connect(self.root/'state.db')
         try:return con.execute('SELECT tmdb_id,title,season,next_air_date,is_user_watching,metadata_json FROM airing_calendar').fetchall()
         finally:con.close()
+    def test_continuation_executes_tail_after_first_500_existing_seasons(self):
+        identities={self.key:123}
+        con=sqlite3.connect(self.root/'state.db')
+        for index in range(500):
+            title=f'Batch {index:03d} (2026)'
+            folder=self.cinema/'剧集'/title
+            path=folder/'Season 01'/(title+' - S01E01.strm')
+            path.parent.mkdir(parents=True)
+            path.write_text('https://fixture.invalid/video')
+            (folder/'tvshow.nfo').write_text(f'<tvshow><tmdbid>{1000+index}</tmdbid></tvshow>')
+            con.execute('INSERT INTO strm_map VALUES(?,?,?,?,?,?)',('剧集',title,1,1,'',str(path)))
+            identities[calendar.work_key({'cat':'剧集','title':title,'variant':''})]=1000+index
+        ordered=sorted(identities)
+        for key in ordered[:500]:
+            con.execute('INSERT INTO airing_calendar VALUES(?,?,?,?,?,?,?,?,?)',
+                (identities[key],'剧集','existing',1,'2099-01-01',18,0,'{}',1))
+        con.commit()
+        con.close()
+        first=calendar.prepare('calendar_backfill',{'kind':'global'},{'limit':10},[])
+        self.assertFalse(first['executable'])
+        self.assertEqual(first['snapshot']['next_index'],500)
+        self.remote.assert_not_called()
+        target=identities[ordered[-1]]
+        detail={**self.detail,'id':target}
+        with patch.object(calendar,'_api',side_effect=lambda path,key:self.season if '/season/' in path else detail):
+            preview=ops.preview('calendar_backfill',{'kind':'global'},{'limit':10,'start_index':500})
+        self.assertTrue(preview['executable'])
+        self.assertEqual(preview['changes'][0]['tmdb_id'],target)
+        result=ops.execute_operation('calendar_backfill',{'kind':'global'},
+            {'_preview_id':preview['preview_id']},emit=lambda _:None,cancelled=lambda:False)
+        self.assertEqual(result['changed'],1)
+        self.assertEqual(len(self.calendar_rows()),501)
+        self.assertFalse(calendar.prepare('calendar_backfill',{'kind':'global'},
+            {'limit':10,'start_index':500},[])['executable'])
     def test_readonly_preview_then_real_insert_without_prewarm(self):
         preview=self.calendar_preview();self.assertTrue(preview['executable']);self.assertFalse(any('维护写入开关关闭' in warning for warning in preview['warnings']));self.assertEqual(preview['changes'][0]['next_air_date'],'2099-01-01');self.assertEqual(self.calendar_rows(),[])
         result=ops.execute_operation('calendar_backfill',{'kind':'global'},{'_preview_id':preview['preview_id']},emit=lambda _:None,cancelled=lambda:False)

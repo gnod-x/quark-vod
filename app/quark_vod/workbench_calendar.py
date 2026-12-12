@@ -13,7 +13,24 @@ from . import config
 from .coordination import file_lock
 from .workbench_library import WorkbenchError, work_groups, work_key, resolve, checked, content, fingerprint, readonly
 
-SPECS={'calendar_backfill':{'title':'补齐已入库剧集的追更日历','feature_id':'subscription','scopes':['global'],'cancellable':True,'timeout_seconds':900,'requires_maintenance':False,'parameters':{'type':'object','properties':{'limit':{'title':'本次最多补齐季数','type':'integer','minimum':1,'maximum':20,'default':10}},'required':['limit'],'additionalProperties':False},'reason':'人工只新增缺失日历；is_user_watching=false，不置顶、不预热、不触发追更'}}
+SPECS = {
+    'calendar_backfill': {
+        'title':'补齐已入库剧集的追更日历', 'feature_id':'subscription',
+        'scopes':['global'], 'cancellable':True, 'timeout_seconds':900,
+        'requires_maintenance':False,
+        'parameters': {
+            'type':'object',
+            'properties': {
+                'limit': {'title':'本次最多补齐季数', 'type':'integer',
+                          'minimum':1, 'maximum':20, 'default':10},
+                'start_index': {'title':'从第几季继续核验（从 0 计）', 'type':'integer',
+                                'minimum':0, 'maximum':10000000, 'default':0},
+            },
+            'required':['limit'], 'additionalProperties':False,
+        },
+        'reason':'人工只新增缺失日历；is_user_watching=false，不置顶、不预热、不触发追更',
+    },
+}
 
 def _key():
     from .integrations.hometheater.tmdb_populate import read_tmdb_key
@@ -79,28 +96,37 @@ def _calendar_row(tmdb_id,first,season,detail,season_detail):
         if episode.get('air_date'):
             date=_date(episode['air_date'])
             if date>=today.isoformat():dates.append(date)
-    next_date='9999-12-31' if detail.get('status') in ('Ended','Canceled') else min(dates) if dates else (today+dt.timedelta(days=1)).isoformat()
+    # Ended is not proof that the last aired episodes exist in this library.
+    next_date=min(dates) if dates else today.isoformat()
     item={key:detail[key] for key in ('id','name','original_name','first_air_date','popularity') if key in detail}
     # Preserve the existing chase engine's required item/detail contract. These
     # official public API objects contain no credential or signed media URL.
     return {'tmdb_id':tmdb_id,'cat':first['cat'],'title':first.get('library_title',first['title']),'season':season,'next_air_date':next_date,'typical_air_hour':18,'is_user_watching':0,'metadata_json':json.dumps({'item':item,'detail':detail,'calendar_backfill':True},ensure_ascii=False,allow_nan=False)}
 
 def prepare(operation_id,scope,parameters,found):
-    if scope!={'kind':'global'} or type(parameters) is not dict or set(parameters)!={'limit'} or type(parameters['limit']) is not int or not 1<=parameters['limit']<=20:raise WorkbenchError('workbench_invalid_parameters')
+    if (scope!={'kind':'global'} or type(parameters) is not dict
+            or not {'limit'} <= set(parameters) <= {'limit','start_index'}
+            or type(parameters['limit']) is not int or not 1<=parameters['limit']<=20
+            or type(parameters.get('start_index',0)) is not int
+            or not 0<=parameters.get('start_index',0)<=10000000):
+        raise WorkbenchError('workbench_invalid_parameters')
     try:key=_key()
     except WorkbenchError:return {'snapshot':{},'changes':[],'warnings':['TMDB凭据未配置；没有查询外部API或写日历'],'executable':False,'files_checked':0}
     grouped={}
     for row in work_groups(seasons=True):
         grouped.setdefault((work_key(row),row['season']),None)
     con=readonly();sources=[];inserts=[];warnings=[];failures=0;seen=set();checked_count=0
+    next_index = None
     try:
         # Establish the table contract without creating a missing calendar table.
         con.execute('SELECT tmdb_id,season,is_user_watching FROM airing_calendar LIMIT 0')
-        for (identity,season) in sorted(grouped):
-            if len(inserts)>=parameters['limit']:break
+        for index,(identity,season) in enumerate(sorted(grouped)):
+            if index < parameters.get('start_index',0):continue
+            if len(inserts)>=parameters['limit'] or checked_count>=500:
+                next_index = index
+                warnings.append(f'本次达到核验或新增预算；下次将起始位置设为 {index} 继续')
+                break
             checked_count+=1
-            if checked_count>500:
-                warnings.append('本次作品核验达到500季预算，请分次处理');break
             try:
                 registered=resolve(identity);tmdb_id,selected,files=_identity(registered,season)
                 calendar_key=(tmdb_id,season)
@@ -119,7 +145,18 @@ def prepare(operation_id,scope,parameters,found):
                 code=exc.code if isinstance(exc,WorkbenchError) else 'workbench_calendar_source_unavailable'
                 warnings.append(f'作品 {identity[:8]} / S{season:02d}: {code}')
     finally:con.close()
-    return {'snapshot':{'db_id':_db_id(),'sources':sources,'inserts':inserts,'failed':failures},'changes':[{'kind':'airing_calendar','action':'insert','title':row['title'],'tmdb_id':row['tmdb_id'],'season':row['season'],'next_air_date':row['next_air_date'],'is_user_watching':False} for row in inserts],'warnings':warnings,'executable':bool(inserts),'files_checked':sum(len(source['files']) for source in sources)}
+    return {
+        'snapshot': {'db_id':_db_id(), 'sources':sources, 'inserts':inserts,
+                     'failed':failures, 'next_index':next_index},
+        'changes': [
+            {'kind':'airing_calendar', 'action':'insert', 'title':row['title'],
+             'tmdb_id':row['tmdb_id'], 'season':row['season'],
+             'next_air_date':row['next_air_date'], 'is_user_watching':False}
+            for row in inserts
+        ],
+        'warnings':warnings, 'executable':bool(inserts),
+        'files_checked':sum(len(source['files']) for source in sources),
+    }
 
 def _validate_sources(snapshot):
     if not snapshot or _db_id()!=snapshot['db_id']:raise WorkbenchError('workbench_calendar_database_changed',409)

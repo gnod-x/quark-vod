@@ -359,16 +359,19 @@ def _owned_directory(service, remote, rows, *, max_entries=MAX_VOD_DISK_ENTRIES)
         return False
 
 
-def _exact_file(service, remote, size, *, listing=None):
+def _exact_file(service, remote, size, *, listing=None, fid=None):
     """Recheck one exact leaf's type/size immediately before destructive I/O."""
     if type(size) is not int or size <= 0:
         return False
     parent, name = remote.rsplit('/',1)
     try:
         entries = listing(parent) if listing else service.list_remote(parent)
+        if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
+            return False
         matches = [entry for entry in entries if entry.get('name') == name]
         return (len(matches) == 1 and matches[0].get('is_dir') is False
-                and matches[0].get('size') == size)
+                and type(matches[0].get('size')) is int and matches[0]['size'] == size
+                and (not fid or str(matches[0].get('fid', '')) == str(fid)))
     except Exception:
         return False
 

@@ -7,7 +7,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import config
+from . import api_http, config
+from .drive_common import safe_name
 from .drives import DriveError, parse_share as parse_drive_share, require_drive
 from .transfer_runtime import (
     UA, TransferNotReady, TransferTaskFailed, TransferFailed,
@@ -37,7 +38,14 @@ class QuarkDrive:
 
     def get_cookie(self):
         from .quark_accounts import pool
-        return pool.main(config.get_quark_cookie())
+        original = config.get_quark_cookie()
+        generation = pool.generation(original)
+        if getattr(self, '_cookie_generation', None) != generation:
+            self._path_fids.clear()
+            self._vod_fid = None
+            self._vod_fid_at = 0
+            self._cookie_generation = generation
+        return pool.main(original)
 
 
     def is_ready(self):
@@ -81,6 +89,10 @@ class QuarkDrive:
 
 
     def _request(self, url, payload=None, method="GET", timeout=60):
+        parsed = urllib.parse.urlsplit(url)
+        if (parsed.scheme != 'https' or parsed.hostname != 'drive.quark.cn'
+                or parsed.username or parsed.password or parsed.port not in (None, 443)):
+            raise TransferFailed('夸克接口地址未通过校验')
         deadline = getattr(_request_context, 'deadline', None)
         if deadline is not None:
             remaining = deadline-time.monotonic()
@@ -89,8 +101,14 @@ class QuarkDrive:
             timeout = min(timeout, remaining)
         from .quark_accounts import pool, bucket
         from .operational_events import emit
+        source_generation = pool.generation(config.get_quark_cookie())
         cookie = self.get_cookie()
+        if source_generation != pool.generation(config.get_quark_cookie()):
+            raise TransferNotReady('夸克凭据已更新，请重新解析分享')
         if '/share/sharepage/token' in url or '/share/sharepage/detail' in url:
+            generation = getattr(_request_context, 'read_generation', None)
+            if generation is not None and generation != pool.generation(config.get_quark_cookie()):
+                raise TransferNotReady('夸克凭据已更新，请重新解析分享')
             cookie = getattr(_request_context, 'read_cookie', None) or cookie
         if not bucket.acquire(timeout):
             raise TransferNotReady('网盘请求限流，请稍后重试')
@@ -107,15 +125,19 @@ class QuarkDrive:
         if cookie:
             req.add_header("Cookie", cookie)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with api_http.urlopen(req, timeout=timeout) as r:
+                if source_generation != pool.generation(config.get_quark_cookie()):
+                    raise TransferNotReady('夸克凭据已更新，请重新解析分享')
                 headers = getattr(r,'headers',None)
                 if headers and hasattr(headers,'get_all'):
-                    updated_cookie=pool.rolling(cookie,headers.get_all('Set-Cookie',[]),self.get_cookie())
+                    updated_cookie=pool.rolling(cookie,headers.get_all('Set-Cookie',[]),config.get_quark_cookie())
                     if getattr(_request_context,'read_cookie',None)==cookie:
                         _request_context.read_cookie=updated_cookie
                 body = r.read(8 * 1024**2 + 1)
                 if len(body) > 8 * 1024**2:
                     raise TransferFailed('上游响应超过大小限制')
+                if source_generation != pool.generation(config.get_quark_cookie()):
+                    raise TransferNotReady('夸克凭据已更新，请重新解析分享')
                 result=json.loads(body.decode('utf-8'))
                 if result.get('code')==14018:
                     emit('quark_risk_control')
@@ -173,7 +195,9 @@ class QuarkDrive:
         pwd_id, pwd = self.parse_share(share_url)
         _request_context.share_scope = (pwd_id, parse_drive_share(share_url).scope_key)
         from .quark_accounts import pool
-        _request_context.read_cookie = self.get_cookie() if account=='main' else pool.scout(self.get_cookie())
+        original = config.get_quark_cookie()
+        _request_context.read_generation = pool.generation(original)
+        _request_context.read_cookie = self.get_cookie() if account=='main' else pool.scout(original)
 
         # 1. 取 stoken
         resp = self._request(
@@ -188,7 +212,8 @@ class QuarkDrive:
         if not stoken:
             raise TransferFailed("分享解析未返回 stoken")
 
-        pool.remember_token(stoken,_request_context.read_cookie)
+        pool.remember_token(stoken,_request_context.read_cookie,
+                            generation=_request_context.read_generation)
         items = self._share_page_all(stoken, pwd_id, '0')
         if not items:
             raise TransferFailed('分享链接内没有文件')
@@ -273,6 +298,7 @@ class QuarkDrive:
 
     def ensure_vod_dir(self):
         """确保点播根目录存在，并返回夸克侧 fid（带内存缓存，消除重复查询延迟）。"""
+        self.get_cookie()
         if getattr(self, "_vod_fid", None) and time.monotonic()-getattr(self,"_vod_fid_at",0)<300:
             return self._vod_fid
         if not self.storage:
@@ -289,6 +315,7 @@ class QuarkDrive:
 
     def _get_quark_fid(self, path):
         """通过夸克 API 获取目录的 fid；挂载名来自显式配置。"""
+        self.get_cookie()
         normalized = config.write_path(path or "")
         mount = config.QUARK_MOUNT.rstrip("/")
         if normalized != mount and not normalized.startswith(mount + "/"):
@@ -306,8 +333,11 @@ class QuarkDrive:
                 continue
             # Exhaust pages before declaring absence. Network/authentication
             # failures must propagate; treating them as missing deletes state.
-            found = next((f.get("fid") for f in self._quark_list_fid(current_fid)
-                          if f.get("name") == part), None)
+            entries = [entry for entry in self._quark_list_fid(current_fid)
+                       if entry.get('name') == part]
+            if len(entries) > 1 or entries and entries[0].get('is_dir') is not True:
+                raise TransferFailed('夸克目录身份无法确认')
+            found = entries[0]['fid'] if entries else None
             if not found:
                 for key in list(cache):
                     if key == prefix or key.startswith(prefix+'/'):
@@ -325,7 +355,8 @@ class QuarkDrive:
         返回 [{"name", "is_dir", "size", "fid"}]，字段已归一化，
         与 OpenList 的 fs/list 返回结构保持一致的语义。
         """
-        out = []
+        out, names, fids = [], set(), set()
+        expected_total = None
         page = 1
         while True:
             url = (f"{self.QUARK_FILE_SORT}&pdir_fid={fid}"
@@ -340,27 +371,58 @@ class QuarkDrive:
                         if str(record[1])==str(fid):self._path_fids.pop(path,None)
                     if str(self._vod_fid)==str(fid):self._vod_fid=None
                 raise
-            if resp.get("code") != 0:
-                raise TransferFailed(
-                    f"夸克列目录失败: code={resp.get('code')} {resp.get('message')}")
-            data = resp.get("data") or {}
-            lst = data.get("list") or []
+            lst, total = self._inventory_page(resp, expected_total, names, fids)
+            expected_total = total
             for f in lst:
                 out.append({
                     "name": f.get("file_name", ""),
-                    "is_dir": bool(f.get("dir")),
+                    "is_dir": bool(f['dir']),
                     "size": f.get("size", 0) or 0,
                     "fid": f.get("fid", ""),
                 })
-            total = data.get('_total', data.get('total'))
-            if total is not None and len(out) >= int(total):
-                break
-            if total is None and len(lst) < size:
+            if len(out) > total:
+                raise TransferFailed('夸克目录总数与分页不一致')
+            if len(out) == total:
                 break
             if not lst or page >= 50:
                 raise TransferFailed('夸克目录分页未完整返回，无法判定文件缺失')
             page += 1
         return out
+
+
+    @staticmethod
+    def _inventory_page(response, expected_total, names, fids):
+        """Accept only explicit, stable inventories; malformed is never absent."""
+        if (not isinstance(response, dict) or type(response.get('code')) is not int
+                or response['code'] != 0 or not isinstance(response.get('data'), dict)):
+            raise TransferFailed('夸克目录响应无法确认')
+        data = response['data']
+        entries = data.get('list')
+        totals = [data[key] for key in ('_total', 'total') if key in data]
+        normalized = []
+        for value in totals:
+            if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 8:
+                value = int(value)
+            if type(value) is not int or not 0 <= value <= 10000:
+                raise TransferFailed('夸克目录总数无法确认')
+            normalized.append(value)
+        if (not isinstance(entries, list) or not normalized or len(set(normalized)) != 1
+                or expected_total is not None and normalized[0] != expected_total):
+            raise TransferFailed('夸克目录分页不完整或已变化')
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise TransferFailed('夸克目录条目无法确认')
+            name, fid, kind = entry.get('file_name'), entry.get('fid'), entry.get('dir')
+            valid_fid = (isinstance(fid, str) and bool(fid.strip())
+                         or type(fid) is int and fid > 0)
+            if (not safe_name(name) or not valid_fid or str(fid) in fids or name in names
+                    or not (type(kind) is bool or type(kind) is int and kind in (0, 1))
+                    or type(entry.get('size', 0)) is not int or entry.get('size', 0) < 0
+                    or not kind and 'size' not in entry):
+                raise TransferFailed('夸克目录对象身份不完整或重复')
+            names.add(name)
+            fids.add(str(fid))
+        return entries, normalized[0]
 
 
     def _quark_list(self, remote_path):
@@ -429,19 +491,24 @@ class QuarkDrive:
 
     def _share_page_all(self, stoken, pwd_id, parent):
         from .quark_accounts import pool
+        original = config.get_quark_cookie()
+        generation = pool.generation(original)
         _request_context.read_cookie=pool.token_cookie(stoken,self.get_cookie())
-        items = []
+        if generation != pool.generation(config.get_quark_cookie()):
+            raise TransferNotReady('夸克凭据已更新，请重新解析分享')
+        _request_context.read_generation=generation
+        items, names, fids = [], set(), set()
+        expected_total = None
         for page in range(1, 51):
             query = urllib.parse.urlencode({'pwd_id':pwd_id,'stoken':stoken,'pdir_fid':parent,
                                            '_page':page,'_size':100,'_fetch_total':1})
             response = self._request(QUARK_SHARE_DETAIL + '&' + query, timeout=20)
-            if response.get('code') != 0:
-                raise TransferFailed('分享目录读取失败: ' + str(response.get('code')))
-            data = response.get('data') or {}
-            part = data.get('list') or []
+            part, total = self._inventory_page(response, expected_total, names, fids)
+            expected_total = total
             items.extend(part)
-            total = data.get('_total', data.get('total'))
-            if (total is not None and len(items) >= int(total)) or (total is None and len(part) < 100):
+            if len(items) > total:
+                raise TransferFailed('分享目录总数与分页不一致')
+            if len(items) == total:
                 return items
             if not part:
                 break

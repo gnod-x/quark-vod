@@ -142,9 +142,8 @@ def _retire_old(state, transfer):
         entries = _list_remote(old_service, parent)
     except Exception:
         return False
-    exact = [entry for entry in entries
-             if not entry.get("is_dir") and entry.get("name") == parts[1]]
-    if len(exact) != 1:
+    from .cleanup import _exact_file
+    if not _exact_file(old_service, target, old['file_size'], listing=lambda _:entries):
         return False
     for other in db._conn().execute(
             "SELECT * FROM transfers WHERE id<>? AND status<>'cleaned'", (old["id"],)):
@@ -164,6 +163,8 @@ def _retire_old(state, transfer):
         if not current or _write_path(old_service, current) != candidate_target:
             return False
     try:
+        if not _exact_file(old_service, target, old['file_size']):
+            return False
         if not old_service.delete_remote(target):
             return False
     except Exception:

@@ -22,8 +22,8 @@ class AuditPortabilityAndRepairTests(unittest.TestCase):
     def test_quark_fid_uses_configured_mount_root(self):
         transfer = QuarkTransfer(None)
         transfer._quark_list_fid = Mock(side_effect=[
-            [{"name": "vod", "fid": "vod-id"}],
-            [{"name": "work", "fid": "work-id"}],
+            [{"name": "vod", "fid": "vod-id", "is_dir": True}],
+            [{"name": "work", "fid": "work-id", "is_dir": True}],
         ])
         with patch.object(config, "QUARK_MOUNT", "/cloud-drive"), \
              patch.object(config, "QUARK_VOD_ROOT", "/cloud-drive/vod"):

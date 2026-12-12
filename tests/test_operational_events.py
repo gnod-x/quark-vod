@@ -41,12 +41,12 @@ class OperationalEventTests(unittest.TestCase):
         tr=QuarkTransfer()
         tr.get_cookie=Mock(return_value='main=secret')
         with patch.object(operational_events,'emit') as emit,patch.object(
-                bucket,'acquire',return_value=True),patch('urllib.request.urlopen',return_value=Response()):
+                bucket,'acquire',return_value=True),patch('quark_vod.api_http.urlopen',return_value=Response()):
             self.assertEqual(tr._request('https://drive.quark.cn/fixture')['code'],14018)
             emit.assert_called_once_with('quark_risk_control')
         error=urllib.error.HTTPError('https://private.invalid/token',401,'secret-cookie',{},io.BytesIO())
         with patch.object(operational_events,'emit') as emit,patch.object(
-                bucket,'acquire',return_value=True),patch('urllib.request.urlopen',side_effect=error):
+                bucket,'acquire',return_value=True),patch('quark_vod.api_http.urlopen',side_effect=error):
             with self.assertRaises(TransferFailed):tr._request('https://drive.quark.cn/fixture')
             self.assertEqual(emit.call_args.args[0],'main_cookie_invalid')
 

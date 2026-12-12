@@ -162,7 +162,10 @@ class TestDailyPruneAndPopulate(unittest.TestCase):
             ))
 
             with patch.object(tmdb_populate, 'read_tmdb_key', return_value='fixture'), \
-                 patch.object(tmdb_populate, 'tmdb_object', return_value={'status': 'Ended'}) as upstream, \
+                 patch.object(tmdb_populate, 'tmdb_object', return_value={
+                     'status':'Ended','seasons':[{'season_number':1}]}) as upstream, \
+                 patch.object(vod_automation, 'publish_staged', return_value={
+                     'published':0,'partial':False,'season_complete':True}) as publish, \
                  patch.object(vod_automation, 'notify'):
                 stats = vod_automation.airing_chase(limit=20)
 
@@ -171,6 +174,7 @@ class TestDailyPruneAndPopulate(unittest.TestCase):
             self.assertEqual(stats['error_counts'], {'metadata_invalid': 19})
             self.assertTrue(stats['partial'])
             upstream.assert_called_once()
+            publish.assert_called_once()
             self.assertIn('/tv/932001?', upstream.call_args.args[0])
             self.assertEqual(vod_db._conn().execute(
                 'SELECT next_air_date FROM airing_calendar WHERE tmdb_id=932001'
@@ -197,13 +201,17 @@ class TestDailyPruneAndPopulate(unittest.TestCase):
 
             with patch.object(vod_db, 'list_airing_calendar', side_effect=change_after_selection), \
                  patch.object(tmdb_populate, 'read_tmdb_key', return_value='fixture'), \
-                 patch.object(tmdb_populate, 'tmdb_object', return_value={'status': 'Ended'}) as upstream, \
+                 patch.object(tmdb_populate, 'tmdb_object', return_value={
+                     'status':'Ended','seasons':[{'season_number':1}]}) as upstream, \
+                 patch.object(vod_automation, 'publish_staged', return_value={
+                     'published':0,'partial':False,'season_complete':True}) as publish, \
                  patch.object(vod_automation, 'notify'):
                 stats = vod_automation.airing_chase(limit=20)
 
             self.assertEqual(stats['checked'], 2)
             self.assertEqual(stats['error_counts'], {'metadata_invalid': 1})
             upstream.assert_called_once()
+            publish.assert_called_once()
             self.assertIn('/tv/933002?', upstream.call_args.args[0])
             self.assertEqual(vod_db._conn().execute(
                 'SELECT metadata_json FROM airing_calendar WHERE tmdb_id=933001'

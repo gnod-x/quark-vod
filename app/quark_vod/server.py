@@ -6,6 +6,7 @@ STRM must also be activated; standalone playback does not write a media library.
 A timeout never starts a second save while the original job is still running.
 """
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout, as_completed
+from contextlib import contextmanager
 from collections import OrderedDict
 from dataclasses import dataclass
 import json
@@ -65,9 +66,23 @@ class PlaybackResult:
     drive_fingerprint: str = ""
 
 
+@contextmanager
+def _bounded_client_lock():
+    from .transfer_runtime import _request_context
+    deadline = getattr(_request_context, 'deadline', None)
+    acquired = (_client_lock.acquire() if deadline is None else
+                _client_lock.acquire(timeout=max(0,deadline-time.monotonic())))
+    if not acquired:
+        raise PlaybackUnavailable('播放后端检查预算耗尽')
+    try:
+        yield
+    finally:
+        _client_lock.release()
+
+
 def get_openlist():
     global _ol, _ol_err, _ol_retry_at
-    with _client_lock:
+    with _bounded_client_lock():
         if _ol is not None:
             return _ol
         if time.monotonic() < _ol_retry_at:
@@ -85,7 +100,7 @@ def get_openlist():
 
 def get_transfer():
     global _transfer
-    with _client_lock:
+    with _bounded_client_lock():
         if _transfer is None:
             ol = get_openlist()
             if ol is None:
@@ -109,6 +124,8 @@ def reset_clients():
         _transfer = None
     with _ready_lock:
         _ready_results.clear()
+    from .media_cache import cache
+    cache.invalidate()
 
 
 def _direct_url(remote_path, transfer=None):
@@ -135,8 +152,20 @@ def _share_drive_id(share_url, default=''):
 
 
 def _wait_direct_url_ready(direct_url, remote_path=None, max_wait=13, transfer=None, expected_size=None):
+    from .transfer_runtime import _request_context
+    prior = getattr(_request_context, 'deadline', None)
+    deadline = time.monotonic()+max_wait
+    if prior is not None:
+        deadline = min(deadline, prior)
+    _request_context.deadline = deadline
+    try:
+        return _probe_direct_url_ready(direct_url, remote_path, deadline, transfer, expected_size)
+    finally:
+        _request_context.deadline = prior
+
+
+def _probe_direct_url_ready(direct_url, remote_path, deadline, transfer, expected_size):
     from . import media_probe
-    deadline=time.monotonic()+max_wait
     delays=iter((.5,1.,2.,3.5,5.))
     while time.monotonic()<deadline:
         if remote_path:
@@ -144,15 +173,19 @@ def _wait_direct_url_ready(direct_url, remote_path=None, max_wait=13, transfer=N
                 try:transfer.drive.refresh_playback(transfer.drive.paths.play(remote_path))
                 except Exception:pass
             else:
-                ol=get_openlist()
+                try:ol=get_openlist()
+                except PlaybackUnavailable:ol=None
                 if ol:
                     try:ol.refresh_path_tree(config.play_path(remote_path))
                     except Exception:pass
         try:
+            remaining = deadline-time.monotonic()
+            if remaining <= 0:
+                break
             req=urllib.request.Request(direct_url,headers=media_probe.HEADERS)
-            with download_http.urlopen(req,timeout=min(4,max(.1,deadline-time.monotonic()))) as response:
+            with download_http.urlopen(req,timeout=min(4,remaining)) as response:
                 head=media_probe.read_response(response,expected_size)
-                if head:
+                if head and time.monotonic() < deadline:
                     cleaner.remember_probe(direct_url,head)
                     return True
         except Exception:pass

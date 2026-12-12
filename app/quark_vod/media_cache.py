@@ -8,6 +8,7 @@ The HTTP adapter accepts a saved transfer ID and version, never an arbitrary URL
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import json
 import re
 import threading
 import time
@@ -29,6 +30,19 @@ def version(row):
     generation = fingerprint(drive_id)
     if generation:
         identity += "\0" + generation
+    settings = config._saved_runtime_doc()
+    if settings == 'unavailable':
+        raise cleaner.CleanStreamError(503,'playback configuration unavailable')
+    backend = (config.OPENLIST_API, config.OPENLIST_PUBLIC,
+               config.OPENLIST_ADMIN_USER, config.OPENLIST_ADMIN_PASS,
+               config.QUARK_MOUNT, config.QUARK_VOD_ROOT,
+               config.QUARK_PLAY_MOUNT, config.QUARK_PLAY_ROOT)
+    if isinstance(settings, dict):
+        fields = ('openlist_api', 'openlist_public', 'openlist_admin_user',
+                  'openlist_admin_pass', 'quark_mount', 'quark_vod_root',
+                  'quark_play_mount', 'quark_play_root')
+        backend += tuple(settings.get(key) for key in fields)
+    identity += '\0backend:' + hashlib.sha256(json.dumps(backend).encode()).hexdigest()
     return hashlib.sha256(identity.encode()).hexdigest()[:24]
 
 
@@ -49,6 +63,14 @@ class RangeCache:
         self._prefetching=set()
         self._prefetch_pool=None
         self._closed=False
+        self._epoch=0
+
+    def invalidate(self):
+        """An old in-flight fetch cannot repopulate the current cache epoch."""
+        with self._lock:
+            self._epoch += 1
+            self._entries.clear()
+            self._bytes=0
 
     def _prefetch_ahead(self):
         if self.prefetch_blocks<=0 or self.block_size<=0:
@@ -91,8 +113,13 @@ class RangeCache:
 
         return KeyLock()
 
-    def block(self,identity,url,skip,index):
-        key=(identity,skip,index)
+    def block(self,identity,url,skip,index,*,epoch=None):
+        with self._lock:
+            if epoch is None:
+                epoch=self._epoch
+            elif epoch != self._epoch:
+                raise cleaner.CleanStreamError(409,'playback configuration changed')
+        key=(epoch,identity,url,skip,index)
         cached=self._lookup(key)
         if cached is not None:return cached
         with self._block_lock(key):
@@ -114,6 +141,8 @@ class RangeCache:
                     total=int(match[3])
                 finally:stream.close()
             with self._lock:
+                if epoch != self._epoch:
+                    return data,total
                 now=time.monotonic()
                 for old in list(self._entries):
                     if self._entries[old][0]<=now:
@@ -124,30 +153,30 @@ class RangeCache:
                     self._entries[key]=(now+self.ttl,data,total);self._bytes+=len(data)
             return data,total
 
-    def _prefetch_one(self,identity,url,skip,index):
-        key=(identity,skip,index)
+    def _prefetch_one(self,identity,url,skip,index,epoch):
+        key=(epoch,identity,url,skip,index)
         try:
-            self.block(identity,url,skip,index)
+            self.block(identity,url,skip,index,epoch=epoch)
         except Exception:
             pass
         finally:
             with self._lock:
                 self._prefetching.discard(key)
 
-    def _schedule_prefetch(self,identity,url,skip,start_index,end_index):
+    def _schedule_prefetch(self,identity,url,skip,start_index,end_index,epoch):
         ahead=self._prefetch_ahead()
         if ahead<=0 or start_index>end_index:
             return
         max_inflight=self.prefetch_workers*2
         to_submit=[]
         with self._lock:
-            if self._closed:
+            if self._closed or epoch != self._epoch:
                 return
             now=time.monotonic()
             for idx in range(start_index,min(start_index+ahead,end_index+1)):
                 if len(self._prefetching)>=max_inflight:
                     break
-                key=(identity,skip,idx)
+                key=(epoch,identity,url,skip,idx)
                 entry=self._entries.get(key)
                 if entry and entry[0]>now:
                     continue
@@ -165,10 +194,10 @@ class RangeCache:
             return
         for idx in to_submit:
             try:
-                pool.submit(self._prefetch_one,identity,url,skip,idx)
+                pool.submit(self._prefetch_one,identity,url,skip,idx,epoch)
             except Exception:
                 with self._lock:
-                    self._prefetching.discard((identity,skip,idx))
+                    self._prefetching.discard((epoch,identity,url,skip,idx))
 
     def start(self):
         with self._lock:
@@ -183,11 +212,13 @@ class RangeCache:
             pool.shutdown(wait=False,cancel_futures=True)
 
     def open(self,identity,url,skip,range_header=''):
+        with self._lock:
+            epoch=self._epoch
         selected=cleaner.parse_range_header(range_header)
         # Fetch the requested block first when possible. A suffix/whole request
         # needs the total size; block zero supplies it without a separate HEAD.
         index=selected[0]//self.block_size if selected and selected[0] is not None else 0
-        first,total=self.block(identity,url,skip,index)
+        first,total=self.block(identity,url,skip,index,epoch=epoch)
         if selected is None:start,end=0,total-1
         elif selected[0] is None:start,end=max(0,total-selected[1]),total-1
         else:start,end=selected[0],min(selected[1],total-1) if selected[1] is not None else total-1
@@ -202,9 +233,9 @@ class RangeCache:
             while position<=end:
                 current=position//self.block_size
                 if current!=prefetched_for:
-                    self._schedule_prefetch(identity,url,skip,current+1,end_block)
+                    self._schedule_prefetch(identity,url,skip,current+1,end_block,epoch)
                     prefetched_for=current
-                data,size=(first,total) if current==index else self.block(identity,url,skip,current)
+                data,size=(first,total) if current==index else self.block(identity,url,skip,current,epoch=epoch)
                 if size!=total:raise OSError('media size changed during playback')
                 offset=position%self.block_size
                 count=min(len(data)-offset,end-position+1,128*1024)

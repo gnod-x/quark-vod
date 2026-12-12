@@ -361,8 +361,8 @@ class StateTests(unittest.TestCase):
     def test_path_lookup_pages_and_propagates_errors(self):
         tr = QuarkTransfer(None)
         with patch.object(tr, '_request', side_effect=[
-            {'code':0,'data':{'_total':2,'list':[{'file_name':'other','fid':'1'}]}},
-            {'code':0,'data':{'_total':2,'list':[{'file_name':'点播','fid':'2'}]}},
+            {'code':0,'data':{'_total':2,'list':[{'file_name':'other','fid':'1','dir':True}]}},
+            {'code':0,'data':{'_total':2,'list':[{'file_name':'点播','fid':'2','dir':True}]}},
         ]) as called:
             self.assertEqual(tr._get_quark_fid('/夸克网盘/点播'), '2')
             self.assertEqual(called.call_count, 2)
@@ -376,7 +376,7 @@ class StateTests(unittest.TestCase):
     def test_path_root_fid_cache_reuses_result_within_five_minutes(self):
         tr = QuarkTransfer(None)
         response = {'code': 0, 'data': {'_total': 1, 'list': [
-            {'file_name': '点播', 'fid': 'cached-root'}
+            {'file_name': '点播', 'fid': 'cached-root', 'dir': True}
         ]}}
         with patch('quark_vod.transfer.time.monotonic', return_value=100), \
              patch.object(tr, '_request', return_value=response) as called:
@@ -397,10 +397,10 @@ class StateTests(unittest.TestCase):
     def test_path_root_fid_404_invalidates_cache_and_requeries_official_directory(self):
         tr = QuarkTransfer(None)
         old_root = {'code': 0, 'data': {'_total': 1, 'list': [
-            {'file_name': '点播', 'fid': 'old-root'}
+            {'file_name': '点播', 'fid': 'old-root', 'dir': True}
         ]}}
         new_root = {'code': 0, 'data': {'_total': 1, 'list': [
-            {'file_name': '点播', 'fid': 'new-root'}
+            {'file_name': '点播', 'fid': 'new-root', 'dir': True}
         ]}}
         empty_directory = {'code': 0, 'data': {'_total': 0, 'list': []}}
         with patch('quark_vod.transfer.time.monotonic', return_value=100), \

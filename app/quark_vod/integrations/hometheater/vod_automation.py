@@ -212,6 +212,7 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
         raise ValueError('unsafe media identity')
     key = tm.read_tmdb_key() if kind != 'movie' else None
     maps = {}
+    finished_seasons = set()
     targets = {0: [0]} if kind == 'movie' else {}
     for season in detail.get('seasons', []) if kind != 'movie' else []:
         number = int(season.get('season_number') or 0)
@@ -221,11 +222,42 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
         maps[number] = {int(ep['episode_number']): ep for ep in body['episodes']
                         if ep.get('episode_number') and tm.is_episode_aired(ep, number, int(ep['episode_number']), detail)}
         targets[number] = sorted(maps[number])
+        all_numbers = [ep.get('episode_number') for ep in body['episodes']]
+        declared = season.get('episode_count')
+        if (all_numbers and all(type(ep) is int and ep > 0 for ep in all_numbers)
+                and len(set(all_numbers)) == len(all_numbers)
+                and set(all_numbers) == set(maps[number])
+                and type(declared) is int and declared > 0 and declared == len(all_numbers)):
+            finished_seasons.add(number)
     if sum(len(x) for x in targets.values()) > max_episodes:
         raise ValueError('episode budget exceeded')
     proven, complete = gate_media(item, detail, cat, title, kind, targets)
+    def season_complete():
+        if only_season not in finished_seasons:
+            return False
+        for ep in targets[only_season]:
+            path = Path(tm.episode_strm_path(
+                str(directory / f'Season {only_season:02d}'), tm.sanitize(tm.fmt_title(item)), only_season, ep))
+            if path.is_symlink() or not path.is_file():
+                return False
+            current = strm_manager.read_strm(str(path))
+            if strm_manager.is_pending(current):
+                parsed = urllib.parse.urlsplit(current)
+                query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+                expected = {'cat':cat, 'title':title, 'season':only_season,
+                            'episode':ep, 'variant':''}
+                if (parsed.path != '/pending' or not {'cat','t','s','e'} <= query.keys()
+                        or any(len(values) != 1 for values in query.values())
+                        or strm_manager.parse_pending_params(current) != expected):
+                    return False
+            elif strm_manager.is_live(current):
+                if db.get_strm_path(cat,title,only_season,ep) != str(path):
+                    return False
+            else:
+                return False
+        return bool(targets[only_season])
     if not any(proven.values()):
-        return {'published': 0, 'partial': not complete}
+        return {'published': 0, 'partial': not complete, 'season_complete': season_complete()}
     added = 0
     with playback_lease(), ExitStack() as locks:
         for season in sorted(proven):
@@ -259,7 +291,7 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
     db.update_staging_media(row['tmdb_id'], row['media_type'], status='live')
     if added:
         notify('media_published', '新片已入库', title, 'P2')
-    return {'published': added, 'partial': not complete}
+    return {'published': added, 'partial': not complete, 'season_complete': season_complete()}
 
 
 def run_staging(limit=20):
@@ -396,19 +428,14 @@ def airing_chase(limit=20):
             metadata = row.get('metadata') or {}
             key = tm.read_tmdb_key()
             detail = tm.tmdb_object(f"https://api.themoviedb.org/3/tv/{row['tmdb_id']}?api_key={key}&language=zh-CN&append_to_response=alternative_titles,translations", 'seasons')
-            if detail.get('status') in {'Ended', 'Canceled'}:
-                db.update_airing_calendar(row['tmdb_id'], row['season'], next_air_date='9999-12-31')
-                continue
             latest = max(int(s.get('season_number') or 0) for s in detail['seasons'])
-            if latest != row['season']:
-                seed_calendar(metadata['item'], detail, row['cat'], row['title'])
-                db.update_airing_calendar(row['tmdb_id'], row['season'], next_air_date='9999-12-31')
-                continue
+            if not any(s.get('season_number') == row['season'] for s in detail['seasons']):
+                raise ValueError('current season missing from metadata')
             item = metadata['item']
             stage(item, detail, row['cat'], row['title'], 'series')
             staged = {'tmdb_id': row['tmdb_id'], 'cat': row['cat'], 'title': row['title'],
                       'media_type': 'tv', 'metadata': {'item': item, 'detail': detail}}
-            result = publish_staged(staged, only_season=latest)
+            result = publish_staged(staged, only_season=row['season'])
             stats['added'] += result['published']
             if result['published']:
                 refresh_series(row['tmdb_id'], row['title'])
@@ -422,6 +449,17 @@ def airing_chase(limit=20):
                 stats['errors'] += 1
                 stats['error_counts']['source_incomplete'] = stats['error_counts'].get('source_incomplete', 0) + 1
                 # Keep this due row retryable; an incomplete source/save result is not completion.
+                continue
+            terminal = detail.get('status') in {'Ended','Canceled'} or latest > row['season']
+            if terminal:
+                if result.get('season_complete') is not True:
+                    stats['errors'] += 1
+                    stats['error_counts']['season_incomplete'] = stats['error_counts'].get('season_incomplete',0)+1
+                    continue
+                if latest > row['season']:
+                    seed_calendar(item, detail, row['cat'], row['title'])
+                db.update_airing_calendar(row['tmdb_id'],row['season'],next_air_date='9999-12-31',
+                    metadata={'item':item,'detail':detail,'last_attempt_at':attempted_at})
                 continue
             next_ep = detail.get('next_episode_to_air') or {}
             db.update_airing_calendar(row['tmdb_id'], row['season'],

@@ -21,6 +21,7 @@ import urllib.parse
 import urllib.request
 
 from . import config
+from .transfer_runtime import _request_context
 
 
 class OpenListError(Exception):
@@ -63,6 +64,11 @@ class OpenListClient:
 
     # ── 基础请求 ──────────────────────────────────────
     def _request(self, path, data=None, method="POST", timeout=60, retry=True):
+        deadline = getattr(_request_context, 'deadline', None)
+        if deadline is not None:
+            timeout = min(timeout, deadline-time.monotonic())
+            if timeout <= 0:
+                raise OpenListError('OpenList request budget exhausted')
         url = self.base + path
         body = json.dumps(data).encode() if data is not None else None
         headers = {"Content-Type": "application/json"}
@@ -92,9 +98,16 @@ class OpenListClient:
             raise OpenListError(f"OpenList request failed: {type(e).__name__}") from None
 
     def _refresh_login(self, rejected_token):
-        with self._login_lock:
+        deadline = getattr(_request_context, 'deadline', None)
+        acquired = (self._login_lock.acquire() if deadline is None else
+                    self._login_lock.acquire(timeout=max(0, deadline-time.monotonic())))
+        if not acquired:
+            raise OpenListError('OpenList request budget exhausted')
+        try:
             if self.token == rejected_token:
                 self._login()
+        finally:
+            self._login_lock.release()
 
     def _ok(self, resp, action):
         """统一校验：HTTP 200 不代表成功，必须看 code。"""
@@ -193,6 +206,9 @@ class OpenListClient:
 
         cur = ""
         for p in parts:
+            deadline = getattr(_request_context, 'deadline', None)
+            if deadline is not None and time.monotonic() >= deadline:
+                raise OpenListError('OpenList refresh budget exhausted')
             cur += "/" + p
             try:
                 self.list(cur, refresh=True)

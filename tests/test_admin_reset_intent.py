@@ -18,23 +18,28 @@ os.environ.update(VOD_BASE_DIR=TMP.name, VOD_DATA_DIR=str(Path(TMP.name) / "data
                   VOD_JELLYFIN_ENABLED="1", AI_PARSE_ENABLED="0", SELFHEAL_ENABLED="0")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import main
-from quark_vod import config, coordination, db, strm_manager
+from quark_vod import cleanup, config, coordination, db, strm_manager
 
 
 class AdminResetIntentTests(unittest.TestCase):
     def setUp(self):
+        protection = patch.object(cleanup, 'get_protected_titles', return_value=set())
+        protection.start()
+        self.addCleanup(protection.stop)
         for table in ("transfers", "strm_map", "cleanup_queue", "plays", "playback_access", "user_pinned", "source_audits"):
             db._conn().execute("DELETE FROM " + table)
         db._conn().commit()
         self.strm = Path(config.CINEMA2_DIR) / "电影" / "样例 (2026)" / "样例.strm"
         self.strm.parent.mkdir(parents=True, exist_ok=True)
-        self.live = "http://fixture.invalid/play?transfer=1\n"
+        self.live = config.OPENLIST_PUBLIC + '/d' + config.play_path('/夸克网盘/点播/vod_fixture/video.mkv') + '\n'
         self.strm.write_text(self.live)
         main.legacy_srv._ready_results.clear()
         self.tid = db.upsert_transfer("电影", "样例 (2026)", 0, 0, status="saving",
                                       remote_path=None, save_target="/夸克网盘/点播/vod_fixture/video.mkv",
                                       save_started_at=db.now(), save_task_id=None,
                                       share_url="https://fixture.invalid/share")
+        with db._conn() as con:
+            con.execute('UPDATE transfers SET file_size=1024 WHERE id=?', (self.tid,))
         db.save_strm_map("电影", "样例 (2026)", 0, 0, str(self.strm))
 
     def reset(self):
@@ -60,6 +65,7 @@ class AdminResetIntentTests(unittest.TestCase):
         self.seed_force_state()
         before = self.force_state()
         backend = main.QuarkTransfer(None)
+        backend.list_remote = Mock(return_value=[{'name':'video.mkv','is_dir':False,'size':1024}])
         backend._wait_saved_task = Mock()
         backend.delete_remote = Mock(return_value=True)
         with patch.object(coordination, "ensure_idle"), \
@@ -114,6 +120,7 @@ class AdminResetIntentTests(unittest.TestCase):
         other_queue = [tuple(row) for row in db._conn().execute("SELECT * FROM cleanup_queue WHERE transfer_id=?", (other_id,))]
         events = []
         backend = main.QuarkTransfer(None)
+        backend.list_remote = Mock(return_value=[{'name':'video.mkv','is_dir':False,'size':1024}])
         backend._wait_saved_task = Mock()
         backend.delete_remote = Mock(return_value=True)
         backend._wait_saved_task.side_effect = lambda task_id: events.append(("terminal", task_id))
@@ -144,6 +151,7 @@ class AdminResetIntentTests(unittest.TestCase):
         db.upsert_transfer("电影", "样例 (2026)", 0, 0, save_task_id="fixture-task")
         before = self.force_state()
         backend = main.QuarkTransfer(None)
+        backend.list_remote = Mock(return_value=[{'name':'video.mkv','is_dir':False,'size':1024}])
         backend._wait_saved_task = Mock()
         backend.delete_remote = Mock(return_value=True)
         backend._wait_saved_task.side_effect = TimeoutError("fixture task still unknown")
@@ -160,6 +168,7 @@ class AdminResetIntentTests(unittest.TestCase):
                            remote_path="/夸克网盘/点播/vod_fixture/video.mkv",
                            save_target=None, save_started_at=None, save_task_id=None)
         backend = main.QuarkTransfer(None)
+        backend.list_remote = Mock(return_value=[{'name':'video.mkv','is_dir':False,'size':1024}])
         backend._wait_saved_task = Mock()
         backend.delete_remote = Mock(return_value=True)
         with patch.object(coordination, "ensure_idle"), patch.object(main.legacy_srv, "get_transfer", return_value=backend):
@@ -188,6 +197,7 @@ class AdminResetIntentTests(unittest.TestCase):
                            save_target=None, save_started_at=None, save_task_id=None)
         before = dict(db.get_transfer_by_id(self.tid))
         backend = main.QuarkTransfer(None)
+        backend.list_remote = Mock(return_value=[{'name':'video.mkv','is_dir':False,'size':1024}])
         backend.delete_remote = Mock(return_value=False)
         with patch.object(coordination, "ensure_idle"), \
                 patch.object(main.legacy_srv, "get_transfer", return_value=backend):

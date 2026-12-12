@@ -807,7 +807,7 @@ def admin_update_cookie(req: CookieUpdateReq):
     except OSError:
         return JSONResponse(status_code=503, content={"error": "cookie_persistence_failed"})
     # 重置转存器缓存以应用新 Cookie
-    legacy_srv._transfer = None
+    legacy_srv.reset_clients()
     alive, status_msg = runtime_settings.check_quark_cookie()
     return {
         "ok": alive,
@@ -857,12 +857,73 @@ def admin_check_quota():
 @coordination.maintenance
 def admin_reset_transfer(transfer_id: int, force: int = 0):
     """重置可确认的记录；未决保存意图必须先核对，避免重复提交。"""
+    row = db.get_transfer_by_id(transfer_id)
+    if row is None:
+        return JSONResponse(status_code=404, content={"error":"记录不存在", "code":"transfer_not_found"})
+    with coordination.file_lock(coordination.work_lock_name(
+            row['cat'], row['title'], row['season'], row['variant'] or ''), timeout=2):
+        return _reset_transfer_locked(transfer_id, force)
+
+
+def _reset_protection(row):
+    from quark_vod import cleanup
+    try:
+        if db.is_pinned(row['title'], row['cat']) or db.recently_accessed(row['id']):
+            return JSONResponse(status_code=409, content={"error":"条目已置顶或近期访问，已保留", "code":"transfer_protected"})
+        if config.VOD_JELLYFIN_ENABLED:
+            protected = cleanup.get_protected_titles()
+            if cleanup.protected_title(row['title'], protected):
+                return JSONResponse(status_code=409, content={"error":"条目受观看或收藏保护，已保留", "code":"transfer_protected"})
+    except Exception:
+        return JSONResponse(status_code=409, content={"error":"条目保护状态无法确认，已保留", "code":"transfer_protection_unknown"})
+    return None
+
+
+def _reset_entry(row, transfer=None):
+    """A historical transfer never owns its successor's shared entry or audit."""
+    options = {'variant': row['variant']} if row['variant'] else {}
+    others = db._conn().execute(
+        "SELECT id FROM transfers WHERE cat=? AND title=? AND season=? AND episode=? "
+        "AND variant=? AND id<>? AND status='done' AND remote_path IS NOT NULL",
+        (row['cat'],row['title'],row['season'],row['episode'],row['variant'] or '',row['id']),
+    ).fetchone()
+    latest = db.get_transfer(row['cat'], row['title'], row['season'], row['episode'], **options)
+    historical = row['status'] == 'cleaned' or others or latest and latest['id'] != row['id']
+    if row['status'] == 'cleaned':
+        return False, False
+    audit = db.get_source_audit(row['cat'],row['title'],row['season'],row['episode'],**options)
+    owns_audit = bool(audit and row['share_url'] and audit['best_share_url'] == row['share_url'])
+    sp = db.get_strm_path(row['cat'],row['title'],row['season'],row['episode'],**options)
+    if sp and os.path.isfile(sp):
+        with coordination.strm_write_lock(sp):
+            current = strm_manager.read_strm(sp)
+            if strm_manager.is_pending(current):
+                return False, owns_audit and not historical
+            remote = strm_manager.parse_live_remote_path(current)
+            target = row['remote_path'] or row['save_target']
+            canonical = transfer.paths.write if transfer is not None else config.write_path
+            if not remote or not target or canonical(remote) != canonical(target):
+                if historical:
+                    return False, False
+                raise RuntimeError('entry is not owned by this transfer')
+            restored = strm_manager.restore_pending(
+                sp,row['cat'],row['title'],row['season'],row['episode'],**options)
+            if not strm_manager.is_pending(strm_manager.read_strm(sp)):
+                raise RuntimeError('STRM is still live')
+            return restored, owns_audit and not historical
+    if historical and transfer is None:
+        return False, False
+    if config.VOD_JELLYFIN_ENABLED:
+        raise RuntimeError('mapped STRM missing')
+    return False, owns_audit
+
+
+def _reset_transfer_locked(transfer_id, force=0):
     if force:
         return _force_reset(transfer_id)
     con = db._conn()
     row = con.execute(
-        "SELECT id, cat, title, season, episode, variant, remote_path, status, "
-        "save_target, save_task_id, save_started_at, save_file_fid FROM transfers WHERE id=?", (transfer_id,)
+        "SELECT * FROM transfers WHERE id=?", (transfer_id,)
     ).fetchone()
     if not row:
         return JSONResponse(status_code=404, content={"error": "记录不存在", "code": "transfer_not_found"})
@@ -873,22 +934,21 @@ def admin_reset_transfer(transfer_id: int, force: int = 0):
             "code": "save_intent_unconfirmed",
         })
     cat, title, s, e = row["cat"], row["title"], row["season"], row["episode"]
-    sp = db.get_strm_path(cat, title, s, e, **({"variant":row["variant"]} if row["variant"] else {}))
-    restored = False
-    if sp and os.path.isfile(sp):
-        try:
-            restored = strm_manager.restore_pending(sp, cat, title, s, e, **({"variant":row["variant"]} if row["variant"] else {}))
-            if not strm_manager.is_pending(strm_manager.read_strm(sp)):
-                raise OSError("STRM is still live")
-        except Exception as exc:
-            return JSONResponse(status_code=409, content={"error": "STRM 还原失败，数据库未修改", "type": type(exc).__name__, "code": "strm_restore_failed"})
+    denied = _reset_protection(row)
+    if denied is not None:
+        return denied
+    try:
+        restored, clear_audit = _reset_entry(row)
+    except Exception:
+        return JSONResponse(status_code=409, content={"error":"无法确认或还原本任务入口，数据库未修改", "code":"strm_restore_failed"})
     con.execute(
         "UPDATE transfers SET status='cleaned', remote_path=NULL, save_target=NULL, "
         "save_task_id=NULL, save_started_at=NULL, save_file_fid=NULL, error='[管理台手动重置]', updated_at=? WHERE id=?",
         (int(time.time()), transfer_id),
     )
     con.commit()
-    db.clear_source_audit(cat,title,s,e,**({"variant":row["variant"]} if row["variant"] else {}))
+    if clear_audit:
+        db.clear_source_audit(cat,title,s,e,**({"variant":row["variant"]} if row["variant"] else {}))
     legacy_srv.invalidate_transfer_cache(transfer_id)
     return {"ok": True, "id": transfer_id, "strm_restored": restored}
 
@@ -918,6 +978,9 @@ def _force_reset(transfer_id):
     # that a submitted save cannot create an object after this reset returns.
     if (row.get("save_started_at") or row["status"]=="saving") and not row.get("save_task_id"):
         return JSONResponse(status_code=409,content={"error":"保存提交结果未知且缺少可确认终态的任务标识；已保留原任务和播放入口","code":"save_intent_unconfirmed"})
+    denied = _reset_protection(row)
+    if denied is not None:
+        return denied
     try:
         drive_id = row.get("pan_type") or "quark"
         require_drive_id(drive_id, "remove")
@@ -952,19 +1015,17 @@ def _force_reset_owned(transfer_id, row, options, transfer):
         others=db._conn().execute("SELECT * FROM transfers WHERE id<>? AND status<>'cleaned'",(transfer_id,))
         if any(overlap(other["remote_path"]) or overlap(other["save_target"]) for other in others):
             return JSONResponse(status_code=409,content={"error":"目标仍被其他转存记录引用，已保留", "code": "transfer_target_in_use"})
-    sp=db.get_strm_path(row["cat"],row["title"],row["season"],row["episode"],**options)
-    restored=False
-    if sp:
-        try:
-            if not os.path.isfile(sp): raise OSError("mapped STRM missing")
-            restored=strm_manager.restore_pending(sp,row["cat"],row["title"],row["season"],row["episode"],**options)
-            if not strm_manager.is_pending(strm_manager.read_strm(sp)): raise OSError("restore failed")
-        except Exception:
-            return JSONResponse(status_code=409,content={"error":"STRM 还原失败；保留远端对象与保存状态", "code": "strm_restore_failed"})
-    elif config.VOD_JELLYFIN_ENABLED:
-        return JSONResponse(status_code=409,content={"error":"无法确认媒体库入口，已停止远端删除", "code": "transfer_library_unconfirmed"})
+        from quark_vod.cleanup import _exact_file
+        if not _exact_file(transfer, target, row['file_size'], fid=row.get('save_file_fid')):
+            return JSONResponse(status_code=409,content={"error":"远端文件类型或大小已变化或无法确认，已保留", "code":"transfer_target_unconfirmed"})
+    try:
+        restored, clear_audit = _reset_entry(row, transfer)
+    except Exception:
+        return JSONResponse(status_code=409,content={"error":"无法确认或还原本任务入口，已停止远端删除", "code":"strm_restore_failed"})
     if target:
         try:
+            if not _exact_file(transfer, target, row['file_size'], fid=row.get('save_file_fid')):
+                raise RuntimeError('remote identity changed')
             if transfer.delete_remote(target) is not True:
                 raise RuntimeError("remote deletion unconfirmed")
         except Exception:
@@ -972,7 +1033,8 @@ def _force_reset_owned(transfer_id, row, options, transfer):
     with db._conn() as con:
         con.execute("UPDATE transfers SET status='cleaned',remote_path=NULL,save_target=NULL,save_task_id=NULL,save_started_at=NULL,save_file_fid=NULL,error='管理员确认清理',updated_at=? WHERE id=?",(db.now(),transfer_id))
         con.execute("UPDATE cleanup_queue SET cleaned=1 WHERE transfer_id=?",(transfer_id,))
-    db.clear_source_audit(row["cat"],row["title"],row["season"],row["episode"],**options)
+    if clear_audit:
+        db.clear_source_audit(row["cat"],row["title"],row["season"],row["episode"],**options)
     legacy_srv.invalidate_transfer_cache(transfer_id)
     return {"ok":True,"id":transfer_id,"strm_restored":restored}
 

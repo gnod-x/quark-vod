@@ -16,6 +16,10 @@
 R01–R10 的实现、发行包验收和生产切换证据见[修复记录](docs/remaining-audit-fixes-20261212.md)。
 Python 全量回归有一项前端构建检查因本机未安装 Node/Vite 而跳过；生产浏览器、云写、设备播放和自然周期仍须按各自边界另行验收。
 
+现役部署后的[第二轮缺陷分析](docs/post-fix-audit-20261212.md)确认 N01–N10，
+现已在工作区修复；实现、回归与发行包验证见[修复记录](docs/post-fix-audit-fixes-20261212.md)。
+本轮尚未部署，现役 generation 与公开发行保持上述记录。
+
 包统一拥有点播协调、影院管理、可选 hometheater jobs、工作台与源码版 Jellyfin wrappers。每项能力只保留一个实现，不导入相邻 hometheater checkout，不恢复旧 `app/jobs` 镜像。旧宿主目录是部署，不是源码依赖。
 
 修改相应契约前读取 `README.md`、`docs/architecture.md`、`docs/unified-cinema.md`、`docs/automation.md`、`docs/unified-migration.md`；前端另读 `web/README.md`、`PRODUCT.md` 与 `DESIGN.md`。源码与真实测试优先于历史验收描述。

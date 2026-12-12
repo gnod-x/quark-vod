@@ -26,6 +26,11 @@
 
 工作台作品查询由只读 SQLite 分组与有界读取承担，映射超过两万条不会关闭整套范围操作。精确 key、路径与单操作限额见[作品维护契约](workbench-operations.md)；全库操作到达预算时明确提示，不以截断清单授权修改。
 
+日历回填每次最多核验 500 季、插入 1–20 季。预览达到核验或新增预算时返回下一起始位置，
+可在同一操作的 `start_index` 参数中继续；默认 0，按作品 key/季号稳定排序。
+这不是冻结全库快照，期间片库变化时应重新从 0 核验；已存在的日历不会被覆盖。
+Ended/Canceled 回填记录仍等待追更核对当前季补齐，不能仅凭元数据直接退休。
+
 用户选择范围/参数后请求只读预检，服务端将计划私密冻结 15 分钟。页面展示剩余时间、NFO 字段差异、字幕清理行等结构化信息；任一作品、季集、scope 或参数变化立即失效。显式勾选后提交 `preview_id`、设置 revision 和 idempotency key；worker 再检查身份、文件、权限、配置、library/work 锁、Jellyfin 保护和未决写 intent。
 
 远端结果未知时保存收据并阻止盲目重试，只读 reconcile 不重发云写。NFO/字幕使用保持 owner/mode/ACL/xattr 的原子替换；Metadata/People 本地清理使用冻结精确候选与 descriptor-relative unlink，Person API 清理是独立操作。追更日历回填只插入缺行，不改变显式订阅、置顶或预热。见[维护操作](workbench-operations.md)和[阶段协议](workbench-manual-stages.md)。
