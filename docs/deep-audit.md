@@ -10,7 +10,7 @@
 源码与固定 worker 安装的 113 个 Python 文件一致；容器中审计涉及的 9 个模块另行核验。
 不能用公开 3.7.0 的 CI 成绩替代这份本地源码的结论。
 
-证据固定保存在 [/home/dong/.agent-context/verification/quark-vod-workbench/deep-audit-latest](/home/dong/.agent-context/verification/quark-vod-workbench/deep-audit-latest/README.md)。
+历史证据已完整校验归入[当前故障槽的历史审计材料](/home/dong/.agent-context/verification/quark-vod-workbench/inventory-metadata-incident-latest/prior-resolved-audit/README.md)。
 其中只保留合成复现、脱敏运行摘要和测试记录，不包含生产凭据、私有分享链接或数据库副本。
 
 ## 结论与优先级

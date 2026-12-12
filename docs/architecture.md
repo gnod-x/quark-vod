@@ -38,8 +38,9 @@ flowchart LR
 
 夸克写入后端保留旧 Cookie 接口和官方 Skill 使用的 OAuth/Open API：`QUARK_SAVE_BACKEND=auto`（默认）仅在显式配置 `QUARK_OFFICIAL_ACCESS_TOKEN` 时选官方接口，否则保留旧链路；`official` 模式缺少 OAuth token 会 Fail-Closed。两套凭据相互独立，Cookie 仍用于当前分享读取和写入后的目录核验。
 
-Cookie 控制请求限定 `https://drive.quark.cn:443` 并拒绝所有重定向。原生和分享目录必须有
-明确合法 total、稳定分页、唯一名称/FID、有效类型与尺寸；异常响应不能证明对象缺失。
+Cookie 控制请求限定 `https://drive.quark.cn:443` 并拒绝所有重定向。原生和分享目录的分页总数
+读取响应顶层 `metadata._total`，兼容 `data` 内的 `_total/total`；所有已提供总数必须合法且一致。
+目录仍须稳定分页、唯一名称/FID、有效类型与尺寸；缺少总数或异常响应不能证明对象缺失。
 显式主账号/侦察账号来源的摘要绑定滚动 Cookie，替换或清除来源会作废旧 token 和目录缓存，
 拒绝迟到旧响应。可选私密 Cookie state 文件升级为 schema 2；无来源绑定的旧平面状态不恢复登录，
 SQLite 与 drive-runtime schema 不变。

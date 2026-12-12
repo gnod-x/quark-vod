@@ -2,7 +2,11 @@
 
 本次修复 [N01–N10](post-fix-audit-20261212.md)，代码位于正式工作区
 `quark-vod-workbench`，部署源提交 `4b452a9098152489f370c83c842d40185436e0af` 已推送 `dev`。
-现役 generation `3.7.0-post-fix-audit-20261212`；应用版本 3.7.0、SQLite schema 3、drive-runtime schema 2；未创建新公开发行。
+该记录是上一代 generation `3.7.0-post-fix-audit-20261212` 的历史记录；当前修复版为 `3.7.0-quark-inventory-20261212`。 文中的回滚代次仅对应当时批次，当前目标与预检见宿主[部署记录](/home/dong/projects/hometheater/docs/quark-inventory-deployment.md)。
+
+2026-12-12 随后确认 N01 的真实分页响应兼容回归：总数位于顶层 `metadata._total`，
+原实现只读 `data`，导致有效分享与自有目录被拒绝。修正已部署为 `3.7.0-quark-inventory-20261212`；
+根因、真实只读对照与新增回归见[分页响应兼容修复](quark-inventory-metadata-fix.md)。
 
 ## 最终行为
 

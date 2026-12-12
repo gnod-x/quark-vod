@@ -84,4 +84,4 @@ urllib，修复时应一并审查，不能只改检测按钮。
 
 没有真实网盘写入/删除、全片解码、终端播放或浏览器验收；没有生产修复和发布。
 完整补充证据位于
-[/home/dong/.agent-context/verification/quark-vod-workbench/deep-audit-latest/independent-review](/home/dong/.agent-context/verification/quark-vod-workbench/deep-audit-latest/independent-review/REPORT.md)。
+[当前故障槽保留的历史独立复核](/home/dong/.agent-context/verification/quark-vod-workbench/inventory-metadata-incident-latest/prior-resolved-audit/independent-review/REPORT.md)。

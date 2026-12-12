@@ -398,7 +398,13 @@ class QuarkDrive:
             raise TransferFailed('夸克目录响应无法确认')
         data = response['data']
         entries = data.get('list')
-        totals = [data[key] for key in ('_total', 'total') if key in data]
+        metadata = response.get('metadata', {})
+        if not isinstance(metadata, dict):
+            raise TransferFailed('夸克目录分页元数据无法确认')
+        # Quark returns pagination beside data, while older transports/fixtures
+        # may put it inside data. Every supplied total must still agree.
+        totals = [container[key] for container in (data, metadata)
+                  for key in ('_total', 'total') if key in container]
         normalized = []
         for value in totals:
             if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 8:

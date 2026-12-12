@@ -4,11 +4,13 @@
 
 ## 职责与事实来源
 
-本机现役为 `3.7.0-post-fix-audit-20261212`，部署源提交为 `4b452a9098152489f370c83c842d40185436e0af`，已推送 `dev`；
-[精确提交 CI](https://github.com/gnod-x/quark-vod/actions/runs/48963081838) 五项成功。
-N01–N10 已部署；API、唯一 worker、直连/Hub 双入口和 8 组只读浏览器验收通过。
+本机现役为 `3.7.0-quark-inventory-20261212`。API 与唯一 worker 使用同一固定 wheel；
+基于已推送的 `4b452a9098152489f370c83c842d40185436e0af` 加本地分页兼容修复，未自动提交或推送。
+原提交的[五项 CI](https://github.com/gnod-x/quark-vod/actions/runs/48963081838) 为历史基线；本地修复另通过源码、安装包与固定镜像验收。
+修复 N01 总数读取位置错误，线上《午夜规则》第 8 集本季锁源已检查通过，目录有完整 8 集。
+回滚目标为 `3.7.0-post-fix-audit-20261212`，标准只读预检通过，实际回滚未执行；目标会重新引入已修复的分页故障。详见宿主部署记录。
+部署及边界见[宿主记录](/home/dong/projects/hometheater/docs/quark-inventory-deployment.md)与[排查回归](docs/quark-inventory-metadata-fix.md)。
 固定包与公开 3.7.0 release 分开维护，未创建新公开 release/tag。
-部署及指定应用回滚 `3.7.0-remaining-audit-20261212` 见[宿主记录](/home/dong/projects/hometheater/docs/quark-post-fix-audit-deployment.md)。
 
 深度审计 F01–F11 及 OAuth 会话/续期隔离已部署；[再复核](docs/audit-recheck-20261212.md)
 记录旧包反例、模型目录别名兼容和验证边界。SQLite 仍为 3，解析器为 2，
