@@ -4,10 +4,11 @@
 
 ## 职责与事实来源
 
-本机现役为 `3.7.0-remaining-audit-20261212`，部署源提交为 `80be0367e689229420375b81c4a9145f5c1a6496`；
-部署收尾文档已推送 `dev`，远端指针已核对一致。R01–R10 已部署；生产 API、唯一 worker 和直连/Hub 双入口验收通过。
+本机现役为 `3.7.0-post-fix-audit-20261212`，部署源提交为 `4b452a9098152489f370c83c842d40185436e0af`，已推送 `dev`；
+[精确提交 CI](https://github.com/gnod-x/quark-vod/actions/runs/48963081838) 五项成功。
+N01–N10 已部署；API、唯一 worker、直连/Hub 双入口和 8 组只读浏览器验收通过。
 固定包与公开 3.7.0 release 分开维护，未创建新公开 release/tag。
-部署及指定应用回滚见[宿主记录](/home/dong/projects/hometheater/docs/quark-deep-audit-deployment.md)。
+部署及指定应用回滚 `3.7.0-remaining-audit-20261212` 见[宿主记录](/home/dong/projects/hometheater/docs/quark-post-fix-audit-deployment.md)。
 
 深度审计 F01–F11 及 OAuth 会话/续期隔离已部署；[再复核](docs/audit-recheck-20261212.md)
 记录旧包反例、模型目录别名兼容和验证边界。SQLite 仍为 3，解析器为 2，
@@ -17,8 +18,7 @@ R01–R10 的实现、发行包验收和生产切换证据见[修复记录](docs
 Python 全量回归有一项前端构建检查因本机未安装 Node/Vite 而跳过；生产浏览器、云写、设备播放和自然周期仍须按各自边界另行验收。
 
 现役部署后的[第二轮缺陷分析](docs/post-fix-audit-20261212.md)确认 N01–N10，
-现已在工作区修复；实现、回归与发行包验证见[修复记录](docs/post-fix-audit-fixes-20261212.md)。
-本轮尚未部署，现役 generation 与公开发行保持上述记录。
+现已修复、推送并部署；实现、回归、生产验收与已知边界见[修复记录](docs/post-fix-audit-fixes-20261212.md)。
 
 包统一拥有点播协调、影院管理、可选 hometheater jobs、工作台与源码版 Jellyfin wrappers。每项能力只保留一个实现，不导入相邻 hometheater checkout，不恢复旧 `app/jobs` 镜像。旧宿主目录是部署，不是源码依赖。
 

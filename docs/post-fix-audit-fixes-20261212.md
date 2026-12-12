@@ -1,8 +1,8 @@
 # 部署后第二轮缺陷修复记录
 
 本次修复 [N01–N10](post-fix-audit-20261212.md)，代码位于正式工作区
-`quark-vod-workbench`，基于 `948d4e2` 加本地未提交改动。应用版本仍为 3.7.0，
-SQLite schema 3、drive-runtime schema 2；没有切换现役服务或创建公开发行。
+`quark-vod-workbench`，部署源提交 `4b452a9098152489f370c83c842d40185436e0af` 已推送 `dev`。
+现役 generation `3.7.0-post-fix-audit-20261212`；应用版本 3.7.0、SQLite schema 3、drive-runtime schema 2；未创建新公开发行。
 
 ## 最终行为
 
@@ -44,8 +44,12 @@ SQLite schema 3、drive-runtime schema 2；没有切换现役服务或创建公�
 测试使用合成凭据、临时状态、模拟或本地 HTTP 后端；真实生产云写/删除、用户设备整片播放、
 通知送达、完整浏览器视觉矩阵与自然调度均不属于本次通过结论。
 
-未修改生产配置、计划、业务数据库、未决 intent 或现役 API/worker，也未 commit/push。
-本轮独立包与容器用于验证，不替代生产部署及切换验收。
+后续已按用户授权推送并部署，同一 wheel 用于 API 和唯一 worker。
+精确提交 CI 五项成功；生产 API/worker、双入口 10 资源、Bearer 和 8 组只读 Chromium 通过。
+切换前后 14 表、配置、搜索和邻居身份一致，停写备份完整；未恢复数据库或改任务计划。
+等待期间旧 18:30 任务按原计划自然运行，其活动归于旧版本。
+指定应用回滚 `3.7.0-remaining-audit-20261212` 仅做预检。完整收据与边界见
+[部署记录](/home/dong/projects/hometheater/docs/quark-post-fix-audit-deployment.md)。
 
 ## 已知边界
 
