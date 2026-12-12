@@ -4,16 +4,17 @@
 
 ## 职责与事实来源
 
-本机现役为 `3.7.0-audit-final-20261212`，源提交 `012f403e4b4a6cf18bab94057040f11a1696d10d` 已推送 dev，
-五项 CI 与生产 API/唯一 worker、双入口验收通过；固定包与公开 3.7.0 release 分开维护。
+本机现役为 `3.7.0-remaining-audit-20261212`，源提交 `80be0367e689229420375b81c4a9145f5c1a6496` 已推送 `dev`，
+远端 `dev` 指针已核对一致。R01–R10 已部署；生产 API、唯一 worker 和直连/Hub 双入口验收通过。
+固定包与公开 3.7.0 release 分开维护，未创建新公开 release/tag。
 部署及指定应用回滚见[宿主记录](/home/dong/projects/hometheater/docs/quark-deep-audit-deployment.md)。
 
 深度审计 F01–F11 及 OAuth 会话/续期隔离已部署；[再复核](docs/audit-recheck-20261212.md)
 记录旧包反例、模型目录别名兼容和验证边界。SQLite 仍为 3，解析器为 2，
 旧解析器版本的人工确认须重新预览确认；真实云写、设备播放和自然周期须另有收据。
 
-当前审计另发现 R01–R10，开发工作树修复和隔离验收见[修复记录](docs/remaining-audit-fixes-20261212.md)。
-这些改动尚未打正式发行版本或切换现役；宿主仍按上述 generation 运行。不得把本地测试或临时验收容器描述为生产验证。
+R01–R10 的实现、发行包验收和生产切换证据见[修复记录](docs/remaining-audit-fixes-20261212.md)。
+Python 全量回归有一项前端构建检查因本机未安装 Node/Vite 而跳过；生产浏览器、云写、设备播放和自然周期仍须按各自边界另行验收。
 
 包统一拥有点播协调、影院管理、可选 hometheater jobs、工作台与源码版 Jellyfin wrappers。每项能力只保留一个实现，不导入相邻 hometheater checkout，不恢复旧 `app/jobs` 镜像。旧宿主目录是部署，不是源码依赖。
 
