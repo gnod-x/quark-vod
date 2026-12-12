@@ -4,8 +4,8 @@
 
 ## 职责与事实来源
 
-本机现役为 `3.7.0-remaining-audit-20261212`，源提交 `80be0367e689229420375b81c4a9145f5c1a6496` 已推送 `dev`，
-远端 `dev` 指针已核对一致。R01–R10 已部署；生产 API、唯一 worker 和直连/Hub 双入口验收通过。
+本机现役为 `3.7.0-remaining-audit-20261212`，部署源提交为 `80be0367e689229420375b81c4a9145f5c1a6496`；
+部署收尾文档提交 `926fe45` 已推送 `dev`，远端指针已核对一致。R01–R10 已部署；生产 API、唯一 worker 和直连/Hub 双入口验收通过。
 固定包与公开 3.7.0 release 分开维护，未创建新公开 release/tag。
 部署及指定应用回滚见[宿主记录](/home/dong/projects/hometheater/docs/quark-deep-audit-deployment.md)。
 
