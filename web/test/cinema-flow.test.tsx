@@ -8,13 +8,17 @@ import { ConfirmDialog } from '../src/components/ConfirmDialog';
 import { cancelDialogs, confirmDialog as mockedConfirm } from '../src/state/dialog';
 import { clearNotifications, notices } from '../src/state/feedback';
 import { backgroundJob, session } from '../src/state/session';
+import { adminAttentionCount, cinemaSearchRequested, cinemaSection } from '../src/state/workspace';
 
 const { request, confirm } = vi.hoisted(() => ({ request: vi.fn(), confirm: vi.fn() }));
 vi.mock('../src/core/http', () => ({ api: request }));
 vi.mock('../src/state/dialog', async importOriginal => ({
   ...await importOriginal<typeof import('../src/state/dialog')>(), confirmDialog: confirm,
 }));
-vi.mock('../src/state/workspace', () => ({ maintainWork: vi.fn() }));
+vi.mock('../src/state/workspace', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/state/workspace')>(),
+  maintainWork: vi.fn(),
+}));
 const item = { id: 42, title: '流程验证剧集', media_type: 'tv' };
 const source = { token: 'synthetic-source', name: '流程验证剧集 S01E01' };
 const catalogue = { item, season: 1, seasons: [{ number: 1 }], episodes: [
@@ -73,9 +77,55 @@ beforeEach(() => {
   confirm.mockResolvedValue(true);
   session.disconnect();
   backgroundJob.value = null;
+  cinemaSection.value = 'today';
+  cinemaSearchRequested.value = 0;
+  adminAttentionCount.value = 0;
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
   vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+});
+
+describe('variety programming', () => {
+  it('keeps verified season, groups parts by issue and submits only the correct action fields', async () => {
+    const variety = { ...item, title: '旅行节目', variety: true, season: 2 };
+    const received: Record<string, unknown>[] = [];
+    request.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path.endsWith('/discovery')) return { saved: [variety], watching: [], trending: [] };
+      received.push(JSON.parse(String(options?.body)));
+      if (path.endsWith('/catalogue')) return {
+        item: variety, season: 2, seasons: [{ number: 2 }],
+        programme: { subscribed: false, follow: 'main', status: 'ok', pending: [
+          { kind: 'main', issue: 10, part: '上', air_date: '2025-12-16' },
+          { kind: 'behind', label: '拍摄日记', air_date: '2025-12-15' },
+        ] },
+        episodes: [
+          { number: 17, issue: 9, kind: 'main', part: '上', aired: true, local: true, saved: true },
+          { number: 18, issue: 9, kind: 'main', part: '下', aired: true },
+          { number: 19, issue: 9, kind: 'bonus', aired: true },
+        ],
+      };
+      if (path.endsWith('/subscribe')) return { code: 0, msg: '已追更' };
+      return { candidates: [], partial: false };
+    });
+    render(<CinemaPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '旅行节目 第 2 季' }));
+    const upper = await screen.findByRole('button', { name: /第9期上/ });
+    expect(received[0]).toMatchObject({ id: 42, season: 2, episode: 0 });
+    expect(screen.getByRole('button', { name: /第9期下/ }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByRole('button', { name: /第10期/ })).toBeNull();
+    expect(screen.getByText(/网盘已发现/)).toBeTruthy();
+    expect(document.querySelectorAll('#cinemaEpisodes details')).toHaveLength(1);
+    fireEvent.click(upper);
+    fireEvent.change(screen.getByLabelText('追更范围'), { target: { value: 'bonus' } });
+    click('cinemaSubscribe');
+    await screen.findByText('已追更');
+    expect(received[1]).toMatchObject({ episode: 17, season: 2, follow: 'bonus' });
+    fireEvent.click(screen.getByText('检查新一期'));
+    await waitFor(() => expect(received[2]).toMatchObject({ season: 2, episode: 0, refresh_variety: true }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /第9期上/ }).getAttribute('aria-pressed')).toBe('true'));
+    click('cinemaSourcesButton');
+    await waitFor(() => expect(received[3]).toEqual({ id: 42, media_type: 'tv', season: 2, episode: 17, variant: '' }));
+  });
 });
 
 describe('cinema quality badges', () => {

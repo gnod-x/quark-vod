@@ -9,7 +9,8 @@ MAX_EVENTS = 96
 MAX_LINE = 8192
 SAFE_KEYS = {'status','stage','message','count','total','completed','skipped','failed','changed','progress','result','error','error_code','operation_id','cancelled','warnings','items','work_key','title','revision','available','enabled','reason','checks','name','ok','released_bytes','remaining','truncated'}
 def clean(value, depth=0):
-    if depth > 4: return None
+    # Result -> stages -> stage -> reasons -> reason -> scalar.
+    if depth > 6: return None
     if value is None or type(value) is bool: return value
     if type(value) is int: return value if abs(value) < 2**53 else None
     if type(value) is float: return value if math.isfinite(value) and abs(value) < 2**53 else None

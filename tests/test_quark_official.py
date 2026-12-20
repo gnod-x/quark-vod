@@ -21,7 +21,8 @@ from quark_vod.quark_official import (
     OfficialQuarkApi,
     OfficialQuarkError,
 )
-from quark_vod.transfer import QuarkTransfer, TransferNotReady
+from quark_vod.quark_drive import QuarkDrive
+from quark_vod.transfer import TransferService, TransferNotReady
 
 
 class _Response:
@@ -39,6 +40,20 @@ class _Response:
 
 
 class OfficialQuarkTests(unittest.TestCase):
+    def test_http_200_without_clear_save_acceptance_is_uncertain(self):
+        for body in ({}, {"data": {"task_id": "task-without-status"}},
+                     {"status": 0, "data": {}},
+                     {"status": False, "data": {"task_id": True}},
+                     {"status": 0, "task_id": "different", "data": {"task_id": "saved"}},
+                     {"status": -1, "errno": 41020, "data": {"task_id": "saved"}},
+                     {"status": 1, "errno": 99999}):
+            with self.subTest(body=body):
+                api = OfficialQuarkApi(
+                    "synthetic-oauth", opener=lambda *_args, **_kwargs: _Response(body))
+                with self.assertRaises(OfficialQuarkError) as caught:
+                    api.save_as(pwd_id="p", stoken="synthetic-stoken", fid="source-fid")
+                self.assertTrue(caught.exception.uncertain)
+
     def test_structured_11001_refreshes_once_persists_and_retries_save(self):
         calls = []
         def opener(request, timeout):
@@ -246,16 +261,16 @@ class OfficialQuarkTests(unittest.TestCase):
     def test_official_task_id_is_kept_separate_from_legacy_cookie_tasks(self):
         api = Mock()
         api.wait_task.return_value = {"status": 2}
-        transfer = QuarkTransfer(None)
-        transfer._official_writer = Mock(return_value=api)
-        transfer._request = Mock(side_effect=AssertionError("legacy endpoint used"))
-        transfer._wait_saved_task("official:task-1")
+        transfer = TransferService(QuarkDrive(None))
+        transfer.drive._official_writer = Mock(return_value=api)
+        transfer.drive._request = Mock(side_effect=AssertionError("legacy endpoint used"))
+        transfer.drive.wait_task("official:task-1")
         api.wait_task.assert_called_once()
         self.assertEqual(api.wait_task.call_args.args, ("task-1",))
 
-        transfer._official_writer = Mock(return_value=None)
+        transfer.drive._official_writer = Mock(return_value=None)
         try:
-            transfer._wait_saved_task("official:task-2")
+            transfer.drive.wait_task("official:task-2")
         except TransferNotReady as exc:
             self.assertIn("OAuth", str(exc))
         else:

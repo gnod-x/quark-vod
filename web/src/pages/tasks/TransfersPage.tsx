@@ -11,6 +11,22 @@ import { DialogDisclosure } from '../../components/DialogDisclosure';
 import { MoreActions } from '../../components/MoreActions';
 import { taskError } from './types';
 
+const phaseLabels: Record<string, string> = {
+  inspect_source: '核对分享文件',
+  prepare_target: '准备保存目录',
+  submit_save: '提交保存',
+  query_task: '查询保存进度',
+  verify_target: '核对目标文件'
+};
+
+const outcomeLabels: Record<string, string> = {
+  started: '已开始',
+  accepted: '网盘已受理',
+  saved: '已核对保存结果',
+  failed: '未完成',
+  unknown: '结果待确认'
+};
+
 interface Transfer {
   id: number | string;
   title: string;
@@ -22,9 +38,10 @@ interface Transfer {
   file_size?: number;
   play_count?: number;
   updated_at?: string;
-  error?: string;
+  audit?: { phase: string; outcome: string; at: number } | null;
   protected?: boolean;
   protection_reason?: string;
+  manual_review?: boolean;
   recovery_available?: boolean;
   recovery_origin_id?: number;
 }
@@ -93,7 +110,7 @@ export default function TransfersPage() {
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => { void load(filters, true); }, [filters, load]);
   async function recover(item: Transfer) {
-    if (busyId) return;
+    if (busyId || item.manual_review) return;
     setBusyId(String(item.id)); setFailed(false);
     try {
       const originId = item.recovery_origin_id ?? item.id;
@@ -132,7 +149,7 @@ export default function TransfersPage() {
     } finally { if (mounted.current) setBusyId(null); }
   }
   async function action(item: Transfer, kind: 'preheat' | 'pin' | 'reset' | 'force') {
-    if (busyId) return;
+    if (busyId || (item.manual_review && kind !== 'pin')) return;
     const force = kind === 'force';
     if (kind === 'reset' || force) {
 if (!await confirmDialog({ title: force ? '核查并强制重置这条转存？' : '重置这条转存记录？', body: force ? '服务端会核对播放与保护状态，核查并清理此任务的精确云端槽位后恢复待处理入口。正在播放、共享引用或结果不明时会拒绝；不会清理回收站。' : '服务端会先检查保护与保存状态，将此精确记录恢复为待处理。此操作不承诺撤销已完成的云端写入。', details: [{ label: '作品',
@@ -169,10 +186,12 @@ if (!await confirmDialog({ title: force ? '核查并强制重置这条转存？'
     { key: 'size', label: '文件大小', render: (item: Transfer) => item.file_size ? bytes(item.file_size) : '未报告' },
     { key: 'updated', label: '更新时间', render: (item: Transfer) => date(item.updated_at) },
     { key: 'actions', label: '操作', render: (item: Transfer) => <div class="row-actions">
-      {item.recovery_available && <button type="button" class="button-secondary recovery-action"
+      {item.manual_review && <span class="chip warning">需人工核验</span>}
+      {!item.manual_review && item.recovery_available && <button type="button" class="button-secondary recovery-action"
         disabled={busyId !== null} onClick={() => void recover(item)}>
         {busyId === String(item.id) ? '正在核验或恢复…' : '核验并恢复'}</button>}
-      <button type="button" class="button-ghost" disabled={busyId !== null} onClick={() => void action(item, 'preheat')}>预热</button>
+      <button type="button" class="button-ghost" disabled={busyId !== null || item.manual_review}
+          onClick={() => void action(item, 'preheat')}>预热</button>
       <DialogDisclosure id={`transferDetail-${item.id}`} title={`转存 #${item.id} · ${item.title}`}
         className="transfer-details" label="详情">
         <dl class="structured-report">
@@ -183,21 +202,31 @@ if (!await confirmDialog({ title: force ? '核查并强制重置这条转存？'
           <div><dt>更新时间</dt><dd>{date(item.updated_at)}</dd></div>
           <div><dt>播放次数</dt><dd>{number(item.play_count || 0, 0)}</dd></div>
           <div><dt>保护</dt><dd>{item.protection_reason || (item.protected ? '执行前复核' : '服务端执行前核验')}</dd></div>
-          {item.error && <div><dt>异常原因</dt><dd class="cell-error">{item.error}</dd></div>}
+          <div><dt>最近记录</dt><dd>{item.audit
+            ? `${phaseLabels[item.audit.phase] || '核验'} · ${outcomeLabels[item.audit.outcome] || '待确认'}`
+            : '暂无可用的阶段记录'}</dd></div>
+          {item.audit && <div><dt>记录时间</dt><dd>{date(item.audit.at)}</dd></div>}
+          {item.manual_review
+            ? <div><dt>处理建议</dt><dd>缺少保存开始时间，请人工核对原网盘的任务和文件。核实前已暂停预热和重置。</dd></div>
+            : item.recovery_available
+              ? <div><dt>处理建议</dt><dd>先核验原任务，确认网盘结果后再决定是否恢复。请勿重复提交。</dd></div>
+            : item.status === 'failed' && <div><dt>处理建议</dt><dd>检查片源是否可读、网盘是否可用，再重新预热。</dd></div>}
           {item.recovery_origin_id && <div><dt>原任务</dt><dd>#{item.recovery_origin_id}</dd></div>}
         </dl>
       </DialogDisclosure>
       <MoreActions label={`转存 #${item.id} 的更多操作`}>
         <button type="button" class="button-ghost" disabled={busyId !== null} onClick={() => void action(item, 'pin')}>置顶</button>
-        <button type="button" class="button-ghost" disabled={busyId !== null} onClick={() => void action(item, 'reset')}>重置</button>
-        <button type="button" class="button-danger" disabled={busyId !== null} onClick={() => void action(item, 'force')}>核查并强制重置</button>
+        <button type="button" class="button-ghost" disabled={busyId !== null || item.manual_review}
+          onClick={() => void action(item, 'reset')}>重置</button>
+        <button type="button" class="button-danger" disabled={busyId !== null || item.manual_review}
+          onClick={() => void action(item, 'force')}>核查并强制重置</button>
       </MoreActions>
     </div> },
   ];
   const loaded = data?.items || [];
   const ready = loaded.filter(item => ['done', 'ready'].includes(item.status)).length;
   const processing = loaded.filter(item => ['pending', 'queued', 'searching', 'found', 'saving', 'preparing'].includes(item.status)).length;
-  const attention = loaded.filter(item => ['failed', 'unknown', 'no_source'].includes(item.status) || item.recovery_available).length;
+  const attention = loaded.filter(item => ['failed', 'unknown', 'no_source'].includes(item.status) || item.recovery_available || item.manual_review).length;
   const page = data?.page || filters.page;
   const size = data?.size || 30;
   const total = data?.total || 0;
@@ -214,7 +243,7 @@ if (!await confirmDialog({ title: force ? '核查并强制重置这条转存？'
 <div class="transfer-toolbar list-filter-bar"><div id="transferStatusFilters" class="pill-list" aria-label="转存状态快捷筛选">{presets.map(([value, title]) => <button key={value} type="button" class="pill" data-status={value} aria-pressed={filters.status === value} onClick={
       () => { setStatus(value); applyFilters({ status: value, query: query.trim(), page: 1 }); }}>{title}</button>)}</div>
 <form id="transferFilters" class="toolbar" onSubmit={event => { event.preventDefault(); applyFilters({ status, query: query.trim(), page: 1 }); }}><label class="field">任务状态<select id="taskStatus" value={status} onChange={
-        event => setStatus(event.currentTarget.value)}><option value="">全部状态</option>{[['pending', '待处理'], ['searching', '搜索中'], ['found', '已找到'], ['saving', '保存中'], ['done', '已保存'], ['failed', '失败'], ['no_source', '暂未出源'], ['cleaned', '已清理']].map(([value,
+        event => setStatus(event.currentTarget.value)}><option value="">全部状态</option>{[['pending', '待处理'], ['searching', '搜索中'], ['found', '已找到'], ['saving', '保存中'], ['done', '已保存'], ['failed', '失败'], ['cleaned', '已清理']].map(([value,
         label]) => <option key={value} value={value}>{label}</option>)}</select></label><label class="field">片名<input id="taskQuery" type="search" value={query} onInput={event => setQuery(event.currentTarget.value)} /></label>
         <button type="submit" class="button-secondary" disabled={loading}>筛选任务</button></form></div>
       <ResponsiveTable id="transfers" rowClass={() => 'transfer-record'} columns={columns} rows={data?.items || []} rowKey={item => String(item.id)} loading={loading && !data} empty="当前筛选下没有任务，试试其他状态或片名。" />

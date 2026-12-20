@@ -58,7 +58,7 @@ class DriveAdminAPITests(Case):
         super().setUp()
         self.stack.enter_context(patch.object(
             config, "get_admin_token", return_value="synthetic-drive-admin-only"))
-        self.stack.enter_context(patch.object(main.legacy_srv, "get_openlist", return_value=Mock()))
+        self.stack.enter_context(patch.object(main.playback, "get_openlist", return_value=Mock()))
         self.client = TestClient(main.app)
         self.addCleanup(self.client.close)
 
@@ -75,7 +75,7 @@ class DriveAdminAPITests(Case):
         with patch.object(drive_settings, "public_view") as read, \
                 patch.object(drive_settings, "update") as update, \
                 patch("quark_vod.drives.driver_for_row") as factory, \
-                patch.object(main.legacy_srv, "get_openlist") as openlist:
+                patch.object(main.playback, "get_openlist") as openlist:
             for method, path, extra in (
                 ("GET", "/api/admin/drives", {}),
                 ("PUT", "/api/admin/drives/p115", {"content": b"{bad"}),
@@ -185,12 +185,12 @@ class DriveAdminAPITests(Case):
     def test_connect_test_verifies_account_and_root_without_cloud_file_mutation(self):
         service = Mock()
         with patch("quark_vod.drives.driver_for_row", return_value=service) as factory, \
-                patch.object(main.legacy_srv, "get_openlist", return_value=Mock()):
+                patch.object(main.playback, "get_openlist", return_value=Mock()):
             response = self.client.post("/api/admin/drives/p115/test", headers=AUTH)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(factory.call_args.args[0], {"pan_type": "p115"})
-        service.check_write_ready.assert_called_once_with()
-        service.ensure_root.assert_called_once_with()
+        service.drive.check_write_ready.assert_called_once_with()
+        service.drive.ensure_root.assert_called_once_with()
         for operation in (service.transfer, service.mkdir, service.delete_remote, service.submit_save):
             operation.assert_not_called()
 

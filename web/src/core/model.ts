@@ -1,13 +1,7 @@
 export const groups: Array<[string, string, string[]]> = [
-  ['cinema', '影视', ['cinema', 'staging']],
-  ['enhance', '增强维护', ['enhance']],
-  ['tasks', '任务中心', ['automation', 'transfers']],
-  ['storage', '空间与保护', ['overview', 'lifecycle']],
-  [
-    'settings',
-    '设置与诊断',
-    ['configuration', 'sources', 'notifications', 'tools'],
-  ],
+  ['desk', '工作台', ['admin', 'staging', 'enhance']],
+  ['ops', '任务与资源', ['automation', 'transfers', 'overview', 'lifecycle']],
+  ['access', '接入与偏好', ['configuration', 'sources', 'notifications', 'tools']],
 ];
 export function routeTab(hash: string = '') {
   const value = hash.replace(/^#/, '').split('/')[0];
@@ -15,12 +9,14 @@ export function routeTab(hash: string = '') {
     tasks: 'automation',
     storage: 'overview',
     settings: 'configuration',
+    today: 'cinema',
+    library: 'cinema',
+    discover: 'cinema',
+    following: 'cinema',
   };
-  return (
-    aliases[value] ||
-    groups.flatMap((g) => g[2]).find((x) => x === value) ||
-    'cinema'
-  );
+  if (aliases[value]) return aliases[value];
+  if (value === 'cinema') return 'cinema';
+  return groups.flatMap((g) => g[2]).find((x) => x === value) || 'cinema';
 }
 export const groupFor = (tab: string) =>
   groups.find((g) => g[2].includes(tab))?.[0] || 'cinema';
@@ -107,6 +103,19 @@ export const taskErrorNames: Record<string, string> = {
   resource_busy: '点播或维护资源正忙',
   metadata_invalid: '剧集元数据无效',
   source_incomplete: '片源检查或保存未完成',
+  source_search_partial: '部分搜索节点未完成',
+  source_not_configured: '未配置可用搜索节点',
+  source_candidate_limit: '已达到候选核查上限',
+  source_budget: '本轮核查已超时',
+  source_unavailable: '暂时无法读取分享',
+  source_drive_unavailable: '网盘暂不可用',
+  source_inventory_partial: '分享目录未完整读取',
+  source_identity_pending: '文件身份需确认',
+  source_inspection_failed: '分享核查失败',
+  source_missing: '本轮未找到匹配文件',
+  source_partial_coverage: '片源只覆盖部分分集',
+  season_incomplete: '本季仍有缺集',
+  entry_conflict: '播放入口与当前作品不一致',
   operation_failed: '条目处理未完成',
   airing_execution_failed: '追更任务未完成，请核对任务配置与日历状态',
 };
@@ -138,14 +147,15 @@ export const state = (value: unknown) =>
 
 export const pageInfo: Record<string, [string, string]> = {
   cinema: ['作品点播', '从片库找到作品，核对季集，再选择片源。'],
-  staging: ['待上架与追更', '查看待验源作品与追更日历。'],
+  admin: ['总览', '把需要处理的事放在前面，其余工作可以随时查看。'],
+  staging: ['待上架与追更', '已找到的候选、等待播出的剧集和缺集状态集中管理。'],
   enhance: ['作品维护', '选择已登记范围，核对冻结预检后执行。'],
-  automation: ['任务中心', '查看执行进度与报告，按需管理计划。'],
-  transfers: ['转存任务', '按状态查找保存记录，处理需要关注的任务。'],
+  automation: ['任务中心', '任务状态、执行报告和计划分开查看。'],
+  transfers: ['转存任务', '每条记录都有明确的作品、季集和恢复入口。'],
   overview: ['运行与空间', '核对服务能力、最近动态与存储水位。'],
   lifecycle: ['到期与保护', '管理到期队列、保护作品与坏源黑名单。'],
-  configuration: ['集成配置', '管理订阅与同源服务入口。'],
+  configuration: ['集成与网盘', '按用途接入服务，保存后可以单独检查连接。'],
   sources: ['搜索源', '配置可信节点，检查搜索表现。'],
-  notifications: ['通知设置', '管理接收方、通知渠道与发送状态。'],
+  notifications: ['通知', '管理接收方、通知渠道与发送状态。'],
   tools: ['账号与诊断', '按需更新凭据，验证连接与检查片源。'],
 };

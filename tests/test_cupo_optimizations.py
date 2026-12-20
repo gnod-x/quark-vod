@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 from quark_vod import panshare_matrix as matrix, search_plugins as plugins
 from quark_vod import search_providers as providers, search_spiders as spiders
-from quark_vod.integrations.hometheater import vod_search_and_add as portal
+from quark_vod.integrations.hometheater.cinema import catalog as portal
 
 
 ORIGIN = "https://fixture.example.invalid"

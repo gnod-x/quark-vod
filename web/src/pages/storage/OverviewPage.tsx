@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { usePageScope } from '../../core/hooks';
 import { navigate } from '../../state/router';
+import { adminAttentionCount } from '../../state/workspace';
 import { notify } from '../../state/feedback';
 import { ObiStrip } from '../../components/ObiStrip';
 import { CalibratedGauge } from '../../components/CalibratedGauge';
 import { ResponsiveTable } from '../../components/ResponsiveTable';
 import { BusinessDialog } from '../../components/BusinessDialog';
+import { Icon } from '../../components/Icons';
 import { LocalNotice, PageHeading, date, errorMessage, isAbort, number, state, type NoticeState } from '../settings/pageSupport';
 interface Capability {
   cookie_alive?: boolean;
@@ -55,6 +57,7 @@ interface Overview {
   playback_metric?: string;
   server_time?: number
 }
+const quietAuditStates = new Set(['ok', 'matched', 'done', 'verified', 'preserved', 'healthy', 'complete', 'completed']);
 interface Folder {
   name: string;
   size_gb: number;
@@ -184,6 +187,21 @@ export default function OverviewPage() {
   const percent = total > 0 ? Math.min(100,
     Math.max(0,
       used / total * 100)) : 0;
+  const auditAttention = Object.entries(data.audit_summary || {})
+    .filter(([key]) => !quietAuditStates.has(key.toLowerCase()))
+    .reduce((total, [, value]) => total + Number(value || 0), 0);
+  const transferAttention = (data.recent_transfers || []).filter(item =>
+    ['pending', 'searching', 'found', 'saving', 'failed', 'error'].includes(String(item.status || '').toLowerCase())).length;
+  const capabilityAttention = Number(cap.cookie_alive === false) + Number(cap.openlist_writable === false && cap.openlist_write !== true);
+  const attentionCount = auditAttention + transferAttention + capabilityAttention;
+  useEffect(() => {
+    adminAttentionCount.value = attentionCount;
+  }, [attentionCount]);
+  const attentionItems = [
+    auditAttention ? `锁源巡检 ${auditAttention} 项需复核` : '',
+    transferAttention ? `转存队列 ${transferAttention} 项待处理` : '',
+    capabilityAttention ? '账号或存储能力待核验' : '',
+  ].filter(Boolean);
   return <div class="stack overview-page">
   <PageHeading title="运行与空间" actions={
     <button id="refreshOverview" disabled={
@@ -207,6 +225,14 @@ export default function OverviewPage() {
     notice
   }
   />
+  <section id="overviewAttention" class={'overview-attention ' + (attentionCount ? 'has-attention' : 'is-clear')} aria-label="需要你处理">
+    <div class="overview-attention-mark" aria-hidden="true"><Icon name={attentionCount ? 'warning' : 'check'} /></div>
+    <div><span class="overview-attention-kicker">需要你处理</span>
+      <h2>{attentionCount ? `${attentionCount} 项状态需要留意` : '当前无需人工干预'}</h2>
+      <p>{attentionItems.length ? attentionItems.join(' · ') : '点播、巡检和存储能力都在安静运行。'}</p>
+    </div>
+    {attentionCount > 0 && <button type="button" class="button-secondary" onClick={() => void navigate('#transfers')}>查看处理入口</button>}
+  </section>
   <dl id="metrics" class="metrics-strip metrics-grid">{
     [['已保存',
         data.stats?.done || 0],

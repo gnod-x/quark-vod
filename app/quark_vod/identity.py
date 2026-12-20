@@ -22,6 +22,39 @@ def same_title(a, b):
     return bool(an) and an.casefold() == bn.casefold() and ay == by
 
 
+def aliases_from_detail(detail):
+    names = [detail.get('original_title'), detail.get('original_name')]
+    alt = detail.get('alternative_titles') or {}
+    names.extend(x.get('title') for x in alt.get('titles', alt.get('results', [])) if isinstance(x, dict))
+    for row in (detail.get('translations') or {}).get('translations', []):
+        if row.get('iso_639_1') in {'en', 'zh', 'ja', 'ko'}:
+            data = row.get('data') or {}
+            names.extend([data.get('title'), data.get('name')])
+    names.extend(s.get('name') for s in detail.get('seasons', [])
+                 if s.get('name') and not re.fullmatch(r'(?i)season\s*\d+|第.+季', s['name']))
+    return list(dict.fromkeys(str(n).strip() for n in names if str(n or '').strip()))[:24]
+
+
+def confirmation_aliases(detail, title, original, season):
+    """Match the alias selection used by existing cinema confirmation snapshots."""
+    values = [original]
+    alternative = detail.get('alternative_titles') or {}
+    for row in alternative.get('titles', alternative.get('results', [])):
+        if row.get('iso_3166_1') in ('CN', 'HK', 'TW', 'US', 'GB', 'JP', 'KR'):
+            values.append(row.get('title', ''))
+    for row in (detail.get('translations') or {}).get('translations', []):
+        if row.get('iso_639_1') in ('en', 'zh', 'ja', 'ko'):
+            data = row.get('data') or {}
+            values.append(data.get('name') or data.get('title') or '')
+    for row in detail.get('seasons', []):
+        name = row.get('name') or ''
+        if row.get('season_number') == season and name and not re.fullmatch(
+                r'Season\s*\d+|第\s*[零〇一二三四五六七八九十百\d]+\s*季|Specials|特别篇', name, re.I):
+            values.append(name)
+    return tuple(dict.fromkeys(value.strip() for value in values
+                               if value and value.strip().casefold() != title.casefold()))[:20]
+
+
 def media_kind(cat, season=0):
     if '动漫' in cat or '动画' in cat:
         return 'anime'

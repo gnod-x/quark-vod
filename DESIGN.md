@@ -1,56 +1,56 @@
 ---
-name: "Quark VOD 影视工作台"
-description: "以清楚的作品范围和真实状态串联找片、选集、转存与播放"
+name: "Quark VOD 客厅影院（方案 A）"
+description: "全幅客厅影院点播舞台与极简无框管理工作台"
 colors:
-  bg-canvas: "#ffffff"
+  bg-canvas: "#f6f7fa"
   bg-surface: "#ffffff"
-  bg-subtle: "#f1f5f9"
-  bg-field: "#f1f5f9"
-  bg-rail: "#f8fafc"
-  bg-player: "#0a1612"
-  rail-text: "#475569"
-  rail-active: "#e6f4f2"
-  ink: "#0f172a"
-  ink-muted: "#475569"
-  ink-subtle: "#526175"
-  line: "rgb(15 23 42 / .06)"
-  line-strong: "rgb(15 23 42 / .14)"
-  control-border: "rgb(15 23 42 / .08)"
-  accent: "#0f766e"
-  accent-hover: "#115e59"
-  accent-soft: "#eaf6f3"
-  accent-ink: "#ffffff"
-  good: "#166534"
-  good-soft: "#dcfce7"
-  warn: "#854d0e"
-  warn-soft: "#fef3c7"
-  danger: "#b91c1c"
-  danger-soft: "#fee2e2"
-  focus: "#0f766e"
-  dark-bg-canvas: "#0c1015"
-  dark-bg-surface: "#0c1015"
-  dark-bg-subtle: "#141a22"
-  dark-bg-field: "#141a22"
-  dark-bg-rail: "#090c10"
-  dark-rail-text: "#94a3b8"
-  dark-rail-active: "#15302f"
-  dark-ink: "#f1f5f9"
-  dark-ink-muted: "#a8b5c5"
-  dark-ink-subtle: "#a8b5c5"
-  dark-line: "rgb(255 255 255 / .07)"
-  dark-line-strong: "rgb(255 255 255 / .16)"
-  dark-control-border: "rgb(255 255 255 / .09)"
-  dark-accent: "#2dd4bf"
-  dark-accent-hover: "#5eead4"
-  dark-accent-soft: "#15302f"
-  dark-accent-ink: "#062925"
-  dark-good: "#86efac"
-  dark-good-soft: "#12301f"
-  dark-warn: "#fbbf24"
-  dark-warn-soft: "#352a12"
-  dark-danger: "#fca5a5"
-  dark-danger-soft: "#3a1d22"
-  dark-focus: "#5eead4"
+  bg-subtle: "#edf1f6"
+  bg-field: "#f1f4f8"
+  bg-rail: "#f6f7fa"
+  bg-player: "#101925"
+  rail-text: "#526175"
+  rail-active: "#ffffff"
+  ink: "#101925"
+  ink-muted: "#526175"
+  ink-subtle: "#64748b"
+  line: "rgb(16 25 37 / .12)"
+  line-strong: "rgb(16 25 37 / .22)"
+  control-border: "rgb(16 25 37 / .16)"
+  accent: "#8e5e19"
+  accent-hover: "#714a13"
+  accent-soft: "rgb(180 122 38 / .14)"
+  accent-ink: "#1d2230"
+  good: "#167450"
+  good-soft: "rgb(22 116 80 / .12)"
+  warn: "#9a5a1a"
+  warn-soft: "rgb(154 90 26 / .14)"
+  danger: "#b33d46"
+  danger-soft: "rgb(179 61 70 / .12)"
+  focus: "#8e5e19"
+  dark-bg-canvas: "#101925"
+  dark-bg-surface: "#192639"
+  dark-bg-subtle: "#26364b"
+  dark-bg-field: "#162233"
+  dark-bg-rail: "#101925"
+  dark-rail-text: "#b9cadd"
+  dark-rail-active: "#192639"
+  dark-ink: "#f7f8fb"
+  dark-ink-muted: "#b9cadd"
+  dark-ink-subtle: "#8fa6bf"
+  dark-line: "#35475b"
+  dark-line-strong: "rgb(185 202 221 / .28)"
+  dark-control-border: "rgb(185 202 221 / .2)"
+  dark-accent: "#ffe1a9"
+  dark-accent-hover: "#ffebbf"
+  dark-accent-soft: "rgb(255 225 169 / .14)"
+  dark-accent-ink: "#202434"
+  dark-good: "#7ee2b8"
+  dark-good-soft: "rgb(126 226 184 / .14)"
+  dark-warn: "#ffc08b"
+  dark-warn-soft: "rgb(255 192 139 / .16)"
+  dark-danger: "#ff9c9c"
+  dark-danger-soft: "rgb(255 156 156 / .16)"
+  dark-focus: "#ffe1a9"
 typography:
   headline:
     fontFamily: "-apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif"
@@ -147,9 +147,19 @@ components:
 
 ## Color and surfaces
 
-浅色主内容 `#FFFFFF`，侧栏 `#F8FAFC`，控件与轻面 `#F1F5F9`；主文字 `#0F172A`，辅助文字 `#475569`，强调 `#0F766E`。分隔线是 `rgb(15 23 42 / .06)`，仅在章节与列表间提供轻边界。输入使用柔底或极轻发丝边，聚焦显示清晰品牌色环。
+方案 A 默认使用客厅影院的深海午夜蓝。Token 与配套浅色主题如下：
 
-深色主区 `#0C1015`，侧栏 `#090C10`，柔面 `#141A22`；主文字 `#F1F5F9`，辅助文字 `#A8B5C5`，薄荷青强调 `#2DD4BF`，分隔线 `rgb(255 255 255 / .07)`。影院海报是暗色页面的视觉重心，避免把主区再套成灰色大卡片。
+| Token | 深色方案 A | 浅色主题 |
+| --- | --- | --- |
+| 主区 `--bg-canvas` | `#101925` | `#F6F7FA` |
+| 柔面 `--bg-surface` | `#192639` | `#FFFFFF` |
+| 轻面 `--bg-subtle` | `#1E2D42` | `#EDF0F5` |
+| 主文字 `--ink` | `#F7F8FB` | `#101925` |
+| 辅助文字 `--ink-muted` | `#B9CADD` | `#526175` |
+| 强调 `--accent` | `#FFE1A9` | `#8E5E19` |
+| 强调文字 `--accent-ink` | `#202434` | `#202434` |
+
+深色影院保持海报作为视觉重心，管理面与影院共用这组表面、文字和状态语义。浅色主题使用白色主面、浅灰柔面与暖金强调，分隔线按主题降低对比度；输入使用柔底或极轻发丝边，聚焦显示清晰品牌色环。
 
 成功、警告、危险各有成对语义前景与底色，同时保留状态文字与图标。正文与 placeholder 对比度至少 4.5:1，大字至少 3:1。默认焦点环 2px；文字选择与 caret 跟随主题。
 
@@ -165,9 +175,13 @@ components:
 
 960px 及以下使用 56px 顶栏和遮罩抽屉，正文展示轻巧同组页签。抽屉不推动正文，Escape 关闭、焦点受约束，关闭回到菜单按钮，背景 inert。保留路由 tab/panel 角色、稳定 ID、别名、深链与 dirty 提示；桌面隐藏的页签仍作为稳定语义关联存在。
 
+影院使用 `#cinema` 全宽沉浸式壳层：顶栏提供“今日 / 片库 / 追更 / 搜索 / 管理”，导航与影院内容保持同一深海午夜蓝表面。管理路由切换为双模式工作台，宽于 960px 展示 236px 左侧栏，并在顶栏提供“回到点播”入口；窄屏改用遮罩抽屉，所有触控目标保持至少 44px。
+
 ## Cinema home
 
 一体化搜索栏使用柔和浅底、大圆角、放大镜与清楚输入；搜索主按钮实心，直搜网盘与 AI 扩搜为轻动作。手机输入独占一行，动作下一行舒展排列。
+
+Hero 是客厅影院首屏：精选作品以单张海报、片名、简介和“立即点播 / 选集 / 详情”动作进入内容。页面底部的活动任务浮动条持续显示后台点播状态，并提供回到任务的入口，不遮挡片架标题和列表操作。
 
 分类为热门发现、正在追更、已保存片库、搜索结果，带小数量。作品库与作品搜索是 `cinema-poster-grid`：桌面 `repeat(auto-fill, minmax(175px, 1fr))`，1440px 约 5–6 列；375–720px 三列以在首屏露出 4–6 部作品，320px 保持两列且零溢出。封面 2:3、12px 圆角，下方仅片名单行截断与年份/类型。整张海报按钮可点击并有清晰键盘焦点。评分在右上小磨砂胶囊，已保存为左下翡翠小徽章。
 

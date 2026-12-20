@@ -1,8 +1,8 @@
 # 搜索插件与存储边界
 
 搜索配置可选择内置 provider、内置 Spider 适配器，或显式安装的可信扩展及其 HTTP 端点。JSON 不包含可执行代码；使用内置 Spider 无需另行安装站点插件。
-所有结果只是候选，作品、年份、类型、季集、相对目录和画质仍由公共 `TransferService` 核验，精确保存不由搜索插件执行。3.7.0 支持夸克及阿里、115、天翼、百度原生驱动，四个新盘默认关闭；核心只保留已启用且支持分享检查的网盘候选，搜索 JSON 不会安装或授权网盘。
-无配置、网络不完整、当前节点无结果都不能描述为全网无源。SQLite schema 保持 3，当前新盘验证仍为合成 fixture，未宣称真实保存和播放通过。
+所有结果只是候选，作品、年份、类型、季集、相对目录和画质仍由公共 `TransferService` 核验，精确保存不由搜索插件执行。4.0.0 支持夸克及阿里、115、天翼、百度原生驱动，四个新盘默认关闭；核心只保留已启用且支持分享检查的网盘候选，搜索 JSON 不会安装或授权网盘。
+无配置、网络不完整、当前节点无结果都不能描述为全网无源。SQLite schema 为 4，当前新盘验证仍为合成 fixture，未宣称真实保存和播放通过。
 
 ## 配置与快照热重载
 
@@ -266,14 +266,14 @@ errors/pages/details/truncated/partial。node 包含配置及内部截止提示�
 
 - 搜索内置 provider、Spider 和可信 `quark_vod.search` entry point 只提供候选，不能通过搜索 JSON 安装驱动、授予账号权限、执行保存或返回客户端可执行的转存 payload。
 - `Drive` 协议承接分享检查、原生授权、目录与精确文件操作；`DrivePaths` 描述账号对应的写入与播放命名空间。夸克接口位于 `quark_drive.py`，四个新盘由各自适配器实现，均默认关闭。
-- 公共 `TransferService` 统一负责查包、作品与季集核验、精确文件选择、锁、保存意图、恢复、完成状态，以及播放和清理协调。`QuarkTransfer` 是继续使用同一公共服务的兼容入口，不再承载另一套网盘业务状态机。
+- 公共 `TransferService` 统一负责查包、作品与季集核验、精确文件选择、锁、保存意图、恢复、完成状态，以及播放和清理协调。各盘统一使用 `TransferService(drive)`，原生操作显式经 `service.drive` 调用。
 - 新任务按分享所属盘选驱动；恢复、播放和删除按持久 `pan_type` 与新盘不可变 owner 选择账号、原生根目录和读写映射。仅历史空 `pan_type` 兼容夸克，未知或禁用驱动不回退，跨盘换源明确拒绝。
 
-`RemoteStore` / `OpenListStore` 仍是窄的挂载存储口，由 Python 构造注入，没有存储 entry point 发现或热加载。它们提供 `mkdir(write_path)`、`remove(write_path)`、`direct_url(playback_path)` 和 `refresh_path_tree(playback_path)`；实际路径由对应驱动的命名空间转换。刷新只是最佳努力提示，不能证明对象存在；删除未确认时保留远端路径与待清理状态。
+`QuarkDrive` 接收注入的 OpenList 客户端，调用 `mkdir(write_path)`、`remove(write_path)`、`direct_url(playback_path)` 和 `refresh_path_tree(playback_path)`；实际路径由对应驱动的命名空间转换。刷新只是最佳努力提示，不能证明对象存在；删除未确认时保留远端路径与待清理状态。
 
 OpenList 的可用挂载不能替代原生账号授权或分享保存协议。新盘设置使用 `DATA_DIR/drive-settings.json`，任务归属保存在 `DATA_DIR/drive-owners/` 整树；这两者与 SQLite 和实际状态库绝对路径共同构成恢复边界，详见[安装与备份](quickstart.md)和[迁移指南](unified-migration.md)。
 
-实现入口见 `app/quark_vod/drive_protocol.py`、`drives.py`、`transfer.py`、`drive_common.py` 与 `backends.py`；各盘授权和限制见[阿里](providers/alipan.md)、[115](providers/p115.md)、[天翼](providers/cloud189.md)、[百度](providers/baidu.md)。
+实现入口见 `app/quark_vod/drive_protocol.py`、`drives.py`、`transfer.py`、`drive_common.py` 与 `openlist_client.py`；各盘授权和限制见[阿里](providers/alipan.md)、[115](providers/p115.md)、[天翼](providers/cloud189.md)、[百度](providers/baidu.md)。
 
 ## 验证
 
@@ -281,4 +281,4 @@ OpenList 的可用挂载不能替代原生账号授权或分享保存协议。�
 
 源码验证按 Makefile 的独立子进程门禁执行 `make test-offline`，前端改动另执行类型、测试、构建和资源检查；包改动需 wheel/sdist 的仓库外非 editable 安装及受限容器核验。验证结果必须对应当前候选源码，不能用旧发行包证据代替。
 
-本分支维持 3.7.0、SQLite schema 3，四个新盘默认关闭。当前合成 fixture 不能证明真实账号的保存、删除、OpenList 字节读取或设备播放已验收；真实 30 作品召回率、P95、外挂字幕落盘与生产 TG/PanSou 连通也须独立实测，未达目标时报告实测值。
+当前版本为 4.0.0、SQLite schema 4，四个新盘默认关闭。当前合成 fixture 不能证明真实账号的保存、删除、OpenList 字节读取或设备播放已验收；真实 30 作品召回率、P95、外挂字幕落盘与生产 TG/PanSou 连通也须独立实测，未达目标时报告实测值。

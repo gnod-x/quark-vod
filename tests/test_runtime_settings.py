@@ -227,7 +227,7 @@ class RuntimeSettingsTests(unittest.TestCase):
         auth = {"Authorization": "Bearer probe-admin-token-1234"}
 
         with patch("quark_vod.openlist_client.OpenListClient") as ol_cls, \
-             patch("quark_vod.transfer.QuarkTransfer.check_cookie_alive", return_value=(True, "ok")), \
+             patch("quark_vod.quark_drive.QuarkDrive.check_cookie_alive", return_value=(True, "ok")), \
              patch.object(config, "get_quark_cookie", return_value="synthetic-cookie"), \
              patch.object(config, "OPENLIST_ADMIN_PASS", "synthetic-secret-pass"):
             ol_cls.return_value.list.return_value = [{"name": "电影"}]

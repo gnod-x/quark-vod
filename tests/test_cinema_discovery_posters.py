@@ -12,7 +12,7 @@ _TMP = tempfile.TemporaryDirectory(prefix="vod-discovery-posters-")
 os.environ.update(VOD_BASE_DIR=_TMP.name, VOD_DATA_DIR=_TMP.name + "/data")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
-from quark_vod.integrations.hometheater import vod_search_and_add as portal
+from quark_vod.integrations.hometheater.cinema import catalog as portal
 
 
 class DiscoveryPosterTests(unittest.TestCase):

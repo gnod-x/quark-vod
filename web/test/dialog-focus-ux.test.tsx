@@ -248,24 +248,23 @@ describe('shell keyboard navigation', () => {
     expect((element('draft') as HTMLInputElement).value).toBe('保留这份输入');
   });
 
-  it('supports roving group tabs, directional wrap and Home/End with a labelled tabpanel', async () => {
+  it('supports roving group tabs, directional wrap and Home/End with a labelled panel', async () => {
     await shell();
     element('tab-configuration').focus();
     expect(element('tab-configuration').tabIndex).toBe(0);
     expect(element('tab-sources').tabIndex).toBe(-1);
     fireEvent.keyDown(element('tab-configuration'), { key: 'ArrowRight' });
     await waitFor(() => expect(document.activeElement?.id).toBe('tab-sources'));
-    expect(element('tab-sources').getAttribute('aria-selected')).toBe('true');
+    expect(element('tab-sources').getAttribute('aria-current')).toBe('page');
     expect(element('panel-sources').getAttribute('role')).toBe('tabpanel');
-    expect(element('panel-sources').getAttribute('aria-labelledby')).toBe('tab-sources');
     fireEvent.keyDown(element('tab-sources'), { key: 'End' });
     await waitFor(() => expect(document.activeElement?.id).toBe('tab-tools'));
     fireEvent.keyDown(element('tab-tools'), { key: 'ArrowRight' });
-    await waitFor(() => expect(document.activeElement?.id).toBe('tab-configuration'));
-    fireEvent.keyDown(element('tab-configuration'), { key: 'End' });
+    await waitFor(() => expect(document.activeElement?.id).toBe('tab-admin'));
+    fireEvent.keyDown(element('tab-admin'), { key: 'End' });
     await waitFor(() => expect(document.activeElement?.id).toBe('tab-tools'));
     fireEvent.keyDown(element('tab-tools'), { key: 'Home' });
-    await waitFor(() => expect(document.activeElement?.id).toBe('tab-configuration'));
+    await waitFor(() => expect(document.activeElement?.id).toBe('tab-admin'));
   });
 
   it('retains the selected tab and its focus when the dirty navigation guard is cancelled', async () => {
@@ -275,7 +274,7 @@ describe('shell keyboard navigation', () => {
     fireEvent.keyDown(current, { key: 'ArrowRight' });
     await settle();
     expect(element('confirmDialogTitle').textContent).toBe('尚有未保存的修改');
-    expect(current.getAttribute('aria-selected')).toBe('true');
+    expect(current.getAttribute('aria-current')).toBe('page');
     fireEvent.click(element('confirmDialogCancel'));
     await settle(); await paint(2);
     expect(location.hash).toBe('#configuration');
@@ -283,7 +282,7 @@ describe('shell keyboard navigation', () => {
     expect(current.tabIndex).toBe(0);
     expect(element('tab-sources').tabIndex).toBe(-1);
     element('tab-sources').focus();
-    fireEvent.click(element('tab-sources'));
+    fireEvent.click(document.querySelector<HTMLElement>('#tab-sources')!);
     await settle();
     fireEvent.click(element('confirmDialogCancel'));
     await settle(); await paint(2);

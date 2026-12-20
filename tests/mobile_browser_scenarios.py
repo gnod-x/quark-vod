@@ -215,7 +215,10 @@ def run_scenarios(playwright, url, fixture, catalogue, checks, out, capture):
                                     full_page=state in ('详情', '文字封面详情'))
 
                         for label, state in [('已保存片库', '片库'), ('正在追更', '追更'), ('热门发现', '发现')]:
-                            page.get_by_role('tab', name=label).click()
+                            tab = page.get_by_role('tab', name=label)
+                            if not tab.is_visible():
+                                page.locator('header.topbar .cinema-nav button', has_text='片库').first.click()
+                            tab.click()
                             inspect(state)
                         page.locator('.cinema-item[data-id="42"]:visible').click()
                         page.locator('#cinemaEpisodes button').first.wait_for()

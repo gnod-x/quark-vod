@@ -3,15 +3,12 @@
 All secrets (admin token, OpenList password, TMDB API key, Jellyfin API key) are
 stored only in 0600 files under DATA_DIR and are never returned in public views.
 """
-from contextlib import contextmanager, closing
+from contextlib import contextmanager
 import fcntl
 import json
-import math
 import os
 from pathlib import Path
-import re
 import secrets
-import sqlite3
 import stat
 import time
 import urllib.error
@@ -682,7 +679,7 @@ def validate_update_payload(value):
 def update_settings(value):
     """Compare-and-swap update for core/cinema runtime settings, hot-applied immediately."""
     cleaned = validate_update_payload(value)
-    from . import config, server as legacy_srv
+    from . import config, server
 
     with _locked() as directory:
         current = _load(directory)
@@ -730,7 +727,7 @@ def update_settings(value):
             _invalid("runtime_settings_invalid")
         _write_atomic(directory, _SETTINGS_FILE, raw_bytes)
     config.apply_runtime_settings()
-    legacy_srv.reset_clients()
+    server.reset_clients()
     return _project_public({**saved, "source": "server"})
 
 
@@ -789,7 +786,7 @@ def check_quark_cookie():
     try:
         transfer = driver_for_row({"pan_type": "quark"})
         with operation(transfer):
-            return transfer.check_cookie_alive()
+            return transfer.drive.check_cookie_alive()
     except (DriveError, DrivePluginError):
         return False, "夸克驱动未接单，请先恢复接单再检测"
 
@@ -827,7 +824,7 @@ def _test_quark_connections(transfer):
         quark_result = {"ok": False, "detail": "尚未配置夸克 Cookie"}
     else:
         try:
-            alive, status_msg = transfer.check_cookie_alive()
+            alive, status_msg = transfer.drive.check_cookie_alive()
             quark_result = {"ok": bool(alive), "detail": "有效" if alive else (str(status_msg)[:60] or "Cookie 已失效")}
         except Exception as exc:
             quark_result = {"ok": False, "detail": f"夸克校验异常（{type(exc).__name__}）"}
@@ -838,7 +835,6 @@ def _test_quark_connections(transfer):
 def test_connections():
     """Explicit read-only connectivity check for OpenList, Quark Cookie, search and Jellyfin."""
     from . import config, search_plugins
-    from .openlist_client import OpenListClient, OpenListError
     from .drives import DriveError, driver_for_row
     from .drive_plugins import DrivePluginError, operation
 

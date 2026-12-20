@@ -126,7 +126,10 @@ def main():
                 page.locator('#connect button').click()
                 page.locator('#workspace').wait_for(state='visible')
                 for label, state in [('已保存片库', '片库'), ('热门发现', '发现')]:
-                    page.get_by_role('tab', name=label).click()
+                    tab = page.get_by_role('tab', name=label)
+                    if not tab.is_visible():
+                        page.locator('header.topbar .cinema-nav button', has_text='片库').first.click()
+                    tab.click()
                     page.locator('#cinemaLibraryTable .cinema-item').first.wait_for()
                     inspect(state)
                 page.locator('#cinemaKeyword').fill('星际')

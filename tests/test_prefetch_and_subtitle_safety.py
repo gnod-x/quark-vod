@@ -13,7 +13,8 @@ os.environ.update(VOD_BASE_DIR=TMP.name,VOD_DATA_DIR=TMP.name+'/data',
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from quark_vod import config,db,strm_manager,subtitles,prefetch
 from quark_vod.identity import Work
-from quark_vod.transfer import QuarkTransfer
+from quark_vod.quark_drive import QuarkDrive
+from quark_vod.transfer import TransferService
 
 class Response:
     def __init__(self,value):self.data=json.dumps(value).encode()
@@ -74,7 +75,7 @@ class PrefetchSubtitleSafetyTests(unittest.TestCase):
         lower=item('精确剧.S01E01.双语.ass')
         english=item('精确剧.S01E01.ENG.srt')
         cht=item('精确剧.S01E01.CHT.ass')
-        chosen=subtitles.matching_subtitles(QuarkTransfer(),[lower,chs,english,cht],selected,1,1)
+        chosen=subtitles.matching_subtitles(TransferService(QuarkDrive()),[lower,chs,english,cht],selected,1,1)
         self.assertEqual(chosen,[chs,cht])
 
     def test_prefetch_rejects_dirty_mapping_even_when_session_matches_it(self):
@@ -119,8 +120,8 @@ class PrefetchSubtitleSafetyTests(unittest.TestCase):
                 'size':1024,'fid':'sub-outside'}
         transfer=Mock()
         transfer.extract_episode_num.return_value=1
-        transfer._get_quark_fid.return_value='slot'
-        transfer._quark_list_fid.return_value=[{'name':source['file_name'],'size':1024,'fid':'saved','is_dir':False}]
+        transfer.drive.folder_id.return_value='slot'
+        transfer.drive.list_folder.return_value=[{'name':source['file_name'],'size':1024,'fid':'saved','is_dir':False}]
         with patch('quark_vod.download_http.urlopen') as download:
             with self.assertRaises(RuntimeError):
                 subtitles.save_companions(transfer,self.work,99,[source],selected,

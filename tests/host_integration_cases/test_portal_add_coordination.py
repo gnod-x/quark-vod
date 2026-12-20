@@ -25,7 +25,7 @@ if os.environ.get('QV_TEST_INSTALLED') != '1':
     sys.path.insert(0, str(SCRIPTS.parent / 'app'))
 
 from quark_vod import config, coordination, db
-from quark_vod.integrations.hometheater import vod_search_and_add as portal
+from quark_vod.integrations.hometheater.cinema import jobs as portal, library, state
 class PortalAddCoordinationTests(unittest.TestCase):
     def setUp(self):
         if hasattr(db._local, 'conn'):
@@ -52,8 +52,8 @@ class PortalAddCoordinationTests(unittest.TestCase):
         for table in ('source_audits', 'strm_map', 'transfers', 'user_pinned'):
             con.execute('DELETE FROM ' + table)
         con.commit()
-        portal._details.clear()
-        portal._candidates.clear()
+        state._details.clear()
+        state._candidates.clear()
         portal._jobs.clear()
 
     def tearDown(self):
@@ -74,7 +74,7 @@ class PortalAddCoordinationTests(unittest.TestCase):
         portal._slots.acquire()
         with patch.object(portal, '_inspect', return_value={'quality': {'level': 'hd'}}), \
              patch.object(portal, '_ensure_metadata'), \
-             patch.object(portal, '_refresh', return_value=True), \
+             patch.object(portal, '_refresh_work', return_value=True), \
              patch.object(portal, '_queue_preheat'), \
              patch.object(portal, '_core_resolve', return_value={'ok':True,'state':'ready'}), \
              patch.object(config, 'get_admin_token', return_value='fixture-token'), \
@@ -96,7 +96,7 @@ class PortalAddCoordinationTests(unittest.TestCase):
     def test_repeat_add_reuses_pending_and_repairs_missing_mapping(self):
         path = self.cinema/'movies'/'sample'/'sample.strm'
         path.parent.mkdir(parents=True)
-        self.assertTrue(portal.tmdb_populate.add_pending_strm(str(path),'movies','sample',0,0))
+        self.assertTrue(library.tmdb_populate.add_pending_strm(str(path),'movies','sample',0,0))
         before = path.stat()
         content = path.read_text()
         work={'variant':''}
@@ -110,7 +110,7 @@ class PortalAddCoordinationTests(unittest.TestCase):
         with patch.object(coordination, 'maintenance_window',
                           side_effect=coordination.Busy('synthetic active playback')):
             with self.assertRaisesRegex(coordination.Busy, 'active playback'):
-                portal.tmdb_populate.write_pending_strm(str(path), 'movies', 'sample', 0, 0)
+                library.tmdb_populate.write_pending_strm(str(path), 'movies', 'sample', 0, 0)
         self.assertFalse(path.exists())
 
     def test_add_pending_writer_preserves_every_activated_source(self):
@@ -125,7 +125,7 @@ class PortalAddCoordinationTests(unittest.TestCase):
                 path.write_text(content)
                 with patch.object(coordination, 'ensure_idle',
                                   side_effect=AssertionError('non-destructive add')):
-                    self.assertFalse(portal.tmdb_populate.add_pending_strm(
+                    self.assertFalse(library.tmdb_populate.add_pending_strm(
                         str(path), 'movies', 'sample', 0, 0))
                 self.assertEqual(path.read_text(), content)
 

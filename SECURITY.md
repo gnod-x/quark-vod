@@ -1,6 +1,6 @@
 # 安全边界
 
-Quark-VOD 3.7.0 是单进程点播服务，可按需接入夸克、阿里、115、天翼、百度网盘及 OpenList、Jellyfin、搜索源。四个新盘默认关闭，升级、挂载 OpenList 或安装搜索插件都不会自动启用；当前适配验证使用合成 fixture，尚未完成真实账号的云端保存与播放验收。SQLite schema 保持 3。
+Quark-VOD 4.0.0 是单进程点播服务，可按需接入夸克、阿里、115、天翼、百度网盘及 OpenList、Jellyfin、搜索源。四个新盘默认关闭，升级、挂载 OpenList 或安装搜索插件都不会自动启用；当前适配验证使用合成 fixture，尚未完成真实账号的云端保存与播放验收。SQLite schema 为 4。
 
 服务面向受信任的家庭内网、防火墙/VPN 之后或带认证的反向代理网关运行。管理员令牌用于保护运维管理接口，不构成多用户播放认证体系。
 
@@ -95,4 +95,4 @@ owner 的状态库路径指纹为 `sha256(os.path.abspath(STATE_DB).encode()).he
 
 驱动运行状态的恢复还须保留 `DATA_DIR/.drive-runtime-initialized` 私密初始化标记。已初始化后若 `drive-runtime/plugins.json` 或运行目录缺失，服务停止接单；不要删除标记来恢复默认状态。参见 `docs/drive-plugins.md`。
 
-运行锁身份保护使用独立的 drive-runtime schema 2（SQLite 仍为 3）。普通复制恢复或旧 schema 1 状态须在全部 API/Worker/旧写者停止后，先用 `quark-vod drives rebind-locks` 只读预检，再以冻结摘要、`--apply --writers-stopped` 显式重绑锁并轮换全部运行代次；保留驱动状态、账号和 owner。不得删标记或在线重建锁。完整步骤见[驱动离线恢复](docs/drive-plugins.md#离线重建锁绑定)。
+运行锁身份保护使用独立的 drive-runtime schema 2（SQLite 主库为 schema 4）。普通复制恢复或旧 schema 1 状态须在全部 API/Worker/旧写者停止后，先用 `quark-vod drives rebind-locks` 只读预检，再以冻结摘要、`--apply --writers-stopped` 显式重绑锁并轮换全部运行代次；保留驱动状态、账号和 owner。不得删标记或在线重建锁。完整步骤见[驱动离线恢复](docs/drive-plugins.md#离线重建锁绑定)。

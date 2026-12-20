@@ -3,6 +3,7 @@
 All HTTP is intercepted locally. No screenshots, external services or credentials.
 """
 import json
+import os
 from time import monotonic
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -30,7 +31,7 @@ def memory(name):
 
 
 with sync_playwright() as playwright:
-    browser = playwright.chromium.launch(executable_path='/usr/bin/chromium', headless=True, args=['--no-sandbox'])
+    browser = playwright.chromium.launch(executable_path=os.environ.get('VOD_BROWSER_EXECUTABLE'), headless=True, args=['--no-sandbox'])
     for case in ('memory-search-order', 'memory-search-stale-error', 'memory-edit-revision', 'memory-select-list-revision', 'memory-disconnect', 'session-late-success', 'session-late-401', 'show-run-disconnect-reconnect', 'work-selection-order', 'mixed-scope'):
         context = browser.new_context(viewport={'width': 1440, 'height': 950}, reduced_motion='reduce')
         page = context.new_page()

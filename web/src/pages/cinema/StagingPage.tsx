@@ -3,7 +3,11 @@ import { usePageScope } from '../../core/hooks';
 import { ResponsiveTable } from '../../components/ResponsiveTable';
 import { DialogDisclosure } from '../../components/DialogDisclosure';
 import { LocalNotice, PageHeading, date, errorMessage, isAbort, number, state, type NoticeState } from '../settings/pageSupport';
+import { taskErrorNames } from '../../core/model';
+
 interface StagingItem {
+  tmdb_id?: number;
+  media_type?: string;
   id?: number;
   title: string;
   cat?: string;
@@ -14,24 +18,52 @@ interface StagingItem {
 }
 interface CalendarItem {
   id?: number;
+  tmdb_id?: number;
   title: string;
+  cat?: string;
+  season?: number;
   next_air_date?: string;
   typical_air_hour?: number | null;
-  is_user_watching?: boolean
+  is_user_watching?: boolean;
+  lane?: string;
+  retry_at?: number;
+  attempted?: number;
+  last_issue?: string | null
+}
+interface ScheduleSummary {
+  watching: number;
+  delivery: number;
+  series: number;
+  discovery: number;
+  retired: number;
+  eligible: number;
+  waiting: number;
+  pending: number
 }
 interface StagingResponse {
   items: StagingItem[];
-  calendar: CalendarItem[]
+  calendar: CalendarItem[];
+  schedule?: ScheduleSummary
 }
+function queueLabel(row: CalendarItem) {
+  if (row.lane === 'delivery') return '待刷新或预热';
+  if (row.lane === 'discovery') return '由孵化池检查';
+  if (row.retry_at && row.retry_at * 1000 > Date.now()) return '失败退避';
+  if (row.lane === 'watching') return '在看优先';
+  return row.lane ? '按日历检查' : '待确认';
+}
+
 export default function StagingPage() {
   const { request } = usePageScope();
   const [view, setView] = useState<'pool' | 'calendar'>('pool');
   const tabs = useRef<HTMLDivElement>(null);
   const panels = useRef<HTMLDivElement>(null);
-  const [data, setData] = useState<StagingResponse>({
-      items: [],
-      calendar: []
-    });
+  const [data, setData] = useState<StagingResponse>({ items: [], calendar: [] });
+  const [loaded, setLoaded] = useState(false);
+  const summary = data.schedule;
+  const calendarCount = summary
+    ? summary.watching + summary.delivery + summary.series + summary.discovery
+    : data.calendar.length;
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<NoticeState>({
       text: ''
@@ -50,6 +82,7 @@ export default function StagingPage() {
           {
             sequenceKey: 'staging'
           }));
+      setLoaded(true);
       setNotice({
           text: '孵化池与追更日历已更新。',
           tone: 'success'
@@ -85,11 +118,13 @@ export default function StagingPage() {
   }
   />
   <dl class="metrics-strip metrics-grid" aria-label="孵化与追更摘要">
-    <div><dt>等待复核</dt><dd>{data.items.length}</dd></div>
-    <div><dt>追更作品</dt><dd>{data.calendar.length}</dd></div>
-    <div><dt>正在追看</dt><dd>{data.calendar.filter(item => item.is_user_watching).length}</dd></div>
-    <div><dt>已排播出日</dt><dd>{data.calendar.filter(item => item.next_air_date).length}</dd></div>
+    <div><dt>本轮可检查</dt><dd>{number(summary?.eligible, 0)}</dd></div>
+    <div><dt>失败退避</dt><dd>{number(summary?.waiting, 0)}</dd></div>
+    <div><dt>由孵化池检查的季</dt><dd>{number(summary?.discovery, 0)}</dd></div>
+    <div><dt>待上架作品</dt><dd>{number(summary?.pending, 0)}</dd></div>
   </dl>
+  {!loaded && <p class="muted">{busy ? '正在读取追更安排…' : '尚未取得追更安排。'}</p>}
+  {loaded && <>
   <div ref={tabs} class="staging-tabs" role="tablist" aria-label="待上架与追更列表"
     onKeyDown={event => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
@@ -100,25 +135,24 @@ export default function StagingPage() {
     }}>
     <button id="stagingPoolTab" type="button" role="tab" aria-selected={view === 'pool'}
       aria-controls="stagingPoolPanel" tabIndex={view === 'pool' ? 0 : -1} onClick={() => selectView('pool')}>
-      待上架<span class="staging-tab-count">{data.items.length}</span>
+      待上架<span class="staging-tab-count">{summary?.pending ?? data.items.length}</span>
     </button>
     <button id="stagingCalendarTab" type="button" role="tab" aria-selected={view === 'calendar'}
       aria-controls="stagingCalendarPanel" tabIndex={view === 'calendar' ? 0 : -1} onClick={() => selectView('calendar')}>
-      追更日历<span class="staging-tab-count">{data.calendar.length}</span>
+      追更日历<span class="staging-tab-count">{calendarCount}</span>
     </button>
   </div>
   <div ref={panels} class="staging-grid">
   <section id="stagingPoolPanel" class="section" role="tabpanel" aria-labelledby="stagingPoolTab" hidden={view !== 'pool'}>
-  <div class="section-head"><div><h2>孵化池</h2><p>等待新源，按下次检查时间复核。</p></div><span class="chip pending">{data.items.length} 项</span></div>
+  <div class="section-head"><div><h2>孵化池</h2><p>等待新源，按下次检查时间复核。
+    {summary && summary.pending > data.items.length && `仅列出前 ${data.items.length} 项。`}</p></div><span class="chip pending">{data.items.length} 项</span></div>
   <ResponsiveTable<StagingItem> id="stagingRows" rows={
     data.items
   }
   loading={
     busy
   }
-  rowKey={
-    row => String(row.id ?? `${row.title}`)
-  }
+  rowKey={row => String(row.id ?? `${row.media_type}:${row.tmdb_id ?? row.title}`)}
   empty="孵化池为空。暂未出源的新片将进入这里等待复核。" columns={
     [
       {
@@ -173,22 +207,20 @@ export default function StagingPage() {
   />
   </section>
   <section id="stagingCalendarPanel" class="section" role="tabpanel" aria-labelledby="stagingCalendarTab" hidden={view !== 'calendar'}>
-  <div class="section-head"><div><h2>追更日历</h2><p>已订阅作品的播出安排。</p></div><span class="chip watching">{data.calendar.length} 部</span></div>
+  <div class="section-head"><div><h2>追更日历</h2><p>在看作品优先。已写入的分集先完成刷新或预热，其余按播出日核查。
+    {calendarCount > data.calendar.length && `仅列出前 ${data.calendar.length} 季。`}</p></div><span class="chip watching">{calendarCount} 季</span></div>
   <ResponsiveTable<CalendarItem> id="calendarRows" rows={
     data.calendar
   }
   rowKey={
-    row => String(row.id ?? `${row.title}`)
+    row => String(row.id ?? `${row.tmdb_id}:${row.season}:${row.title}`)
   }
   empty="目前没有追更计划，订阅在更作品后查看。" columns={
     [
       {
         key: 'title',
         label: '作品',
-        render: row => <strong>{
-          row.title
-        }
-        </strong>
+        render: row => <strong>{row.title}{row.season ? ` · 第 ${row.season} 季` : ''}</strong>
       },
       {
         key: 'date',
@@ -206,6 +238,10 @@ export default function StagingPage() {
         render: row => <span class={'chip ' + (row.is_user_watching ? 'watching' : 'disabled')}>{row.is_user_watching ? '正在追看' : '常规追更'}</span>
       },
       {
+        key: 'queue', label: '调度状态',
+        render: row => <span class="chip pending">{queueLabel(row)}</span>
+      },
+      {
         key: 'actions', label: '操作',
         render: row => <DialogDisclosure id={`calendarDetail-${data.calendar.indexOf(row)}`}
           title={`${row.title} · 追更安排`} label="查看安排">
@@ -214,6 +250,14 @@ export default function StagingPage() {
             <div><dt>下一播出日</dt><dd>{row.next_air_date || '待确认'}</dd></div>
             <div><dt>常见时段</dt><dd>{row.typical_air_hour == null ? '待确认' : `${String(row.typical_air_hour).padStart(2, '0')}:00`}</dd></div>
             <div><dt>观看状态</dt><dd>{row.is_user_watching ? '正在追看' : '常规追更'}</dd></div>
+            <div><dt>调度队列</dt><dd>{queueLabel(row)}</dd></div>
+            <div><dt>上次检查</dt><dd>{row.attempted ? date(row.attempted) : '暂无记录'}</dd></div>
+            <div><dt>下次可检查</dt><dd>{row.lane === 'delivery' ? '下一轮重试交付'
+              : row.lane === 'discovery' ? '以孵化池安排为准'
+              : row.retry_at && row.retry_at * 1000 > Date.now()
+                ? `${date(row.retry_at)} 后按播出日核查` : '按播出日轮候'}</dd></div>
+            {row.last_issue && <div><dt>上次未完成</dt>
+              <dd>{taskErrorNames[row.last_issue] || '检查未完成'}</dd></div>}
           </dl>
           <p class="muted">播出安排来自已订阅作品。实际有源情况以每次检查结果为准。</p>
         </DialogDisclosure>,
@@ -223,5 +267,6 @@ export default function StagingPage() {
   />
   </section>
   </div>
+  </>}
   </div>;
 }

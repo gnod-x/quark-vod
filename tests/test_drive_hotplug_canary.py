@@ -83,7 +83,7 @@ class CanaryTests(unittest.TestCase):
             drives.DRIVES, "_driver_factories",
             dict(drives.DRIVES._driver_factories, p115=self.factory)))
         self.quark = self.stack.enter_context(patch(
-            "quark_vod.transfer.QuarkTransfer",
+            "quark_vod.quark_drive.QuarkDrive.__init__",
             side_effect=AssertionError("the default Quark service must not be used"),
         ))
         self.stack.enter_context(patch(

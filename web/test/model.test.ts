@@ -3,12 +3,14 @@ import { groups, operationNames, routeTab, runIdFromHash, stageNames, taskErrorN
 import { bytes, describeCron, redactText, validateCron } from '../src/core/format';
 
 describe('fixed public model', () => {
-  it('preserves five groups, eleven routes, aliases and bounded deep links', () => {
-    expect(groups).toHaveLength(5);
+  it('preserves three Plan A groups, eleven management routes, aliases and bounded deep links', () => {
+    expect(groups).toHaveLength(3);
     expect(groups.flatMap((group) => group[2])).toHaveLength(11);
+    expect(routeTab('#admin')).toBe('admin');
     expect(routeTab('#tasks')).toBe('automation');
     expect(routeTab('#storage')).toBe('overview');
     expect(routeTab('#settings')).toBe('configuration');
+    expect(routeTab('#discover')).toBe('cinema');
     expect(runIdFromHash('#tasks/run-1')).toBe('run-1');
     expect(runIdFromHash('#tasks/id?token=secret')).toBe('');
     expect(Object.keys(operationNames)).toHaveLength(21);

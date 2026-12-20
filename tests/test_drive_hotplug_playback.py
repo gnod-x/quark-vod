@@ -6,7 +6,6 @@ fixture checks host integration; the plugin manager tests own real flock races.
 from concurrent.futures import Future
 from contextlib import ExitStack, contextmanager
 import asyncio
-import hashlib
 import io
 import json
 import os
@@ -72,8 +71,8 @@ class PlaybackAdmissionTests(unittest.TestCase):
         db.close()
         db.init_db()
         self.addCleanup(db.close)
-        server._ready_results.clear()
-        self.addCleanup(server._ready_results.clear)
+        server._ready_cache.values.clear()
+        self.addCleanup(server._ready_cache.values.clear)
         self.work = Work("电影", "合成热插拔影片 (2026)")
         self.remote = "/fixture-write/vod/vod_fixture/合成影片.mkv"
         self.tid = db.upsert_transfer(
@@ -128,8 +127,9 @@ class PlaybackAdmissionTests(unittest.TestCase):
         result = server.PlaybackResult(
             "http://fixture.invalid/old-media", self.tid, self.remote,
             drive_id, self.fingerprint("p115") if generation is None else generation,
+            media_cache.version(self.row()),
         )
-        server._ready_results[self.work.key] = (time.monotonic() + 300, result)
+        server._ready_cache.values[self.work.key] = (time.monotonic() + 300, result)
         return result
 
     def test_ready_hit_checks_local_owner_without_cloud_or_openlist_login(self):
@@ -155,14 +155,14 @@ class PlaybackAdmissionTests(unittest.TestCase):
                         server.resolve_playback(self.work)
                 self.assertEqual(caught.exception.code, "unsupported_drive")
                 submit.assert_not_called()
-                self.assertNotIn(self.work.key, server._ready_results)
+                self.assertNotIn(self.work.key, server._ready_cache.values)
 
     def test_changed_generation_discards_ready_url_and_reenters_resolution(self):
         original = self.cache()
         self.generation = "second-generation"
         replacement = server.PlaybackResult(
             "http://fixture.invalid/new-media", self.tid, self.remote,
-            "p115", self.fingerprint("p115"),
+            "p115", self.fingerprint("p115"), media_cache.version(self.row()),
         )
         future = Future()
         future.set_result(replacement)
@@ -176,13 +176,54 @@ class PlaybackAdmissionTests(unittest.TestCase):
         self.cache(drive_id="quark")
         replacement = server.PlaybackResult(
             "http://fixture.invalid/verified-native", self.tid, self.remote,
-            "p115", self.fingerprint("p115"),
+            "p115", self.fingerprint("p115"), media_cache.version(self.row()),
         )
         future = Future()
         future.set_result(replacement)
         with patch.object(server, "_submit", return_value=(future, True)) as submit:
             self.assertIs(server.resolve_playback(self.work), replacement)
         submit.assert_called_once()
+
+    def test_joined_future_rechecks_lease_generation_and_file_before_return(self):
+        result = self.cache()
+        server._ready_cache.clear()
+        future = Future()
+        future.set_result(result)
+        for changed in ("generation", "size", "draining"):
+            with self.subTest(changed=changed):
+                self.generation = "changed" if changed == "generation" else "first-generation"
+                self.state = "draining" if changed == "draining" else "active"
+                db.upsert_transfer(*self.work.args, file_size=4096 if changed == "size" else 1024)
+                with patch.object(server, "_submit", return_value=(future, False)) as submit:
+                    with self.assertRaises(server.PlaybackUnavailable) as caught:
+                        server.resolve_playback(self.work)
+                self.assertEqual(caught.exception.code, "unsupported_drive" if changed == "draining"
+                                 else "transfer_result_changed")
+                submit.assert_called_once_with(self.work)
+                self.assertNotIn(self.work.key, server._ready_cache.values)
+        self.openlist.assert_not_called()
+        self.probe.assert_not_called()
+
+    def test_joined_success_populates_cache_after_lease_validation(self):
+        result = self.cache()
+        server._ready_cache.clear()
+        future = Future()
+        future.set_result(result)
+        observed = []
+        version = media_cache.version
+
+        def verify(row):
+            observed.append(self.local.depth)
+            return version(row)
+
+        with patch.object(server, "_submit", return_value=(future, False)) as submit, \
+                patch.object(media_cache, "version", side_effect=verify):
+            self.assertIs(server.resolve_playback(self.work), result)
+            self.assertIs(server.resolve_playback(self.work), result)
+        self.assertEqual(observed, [1, 1])
+        submit.assert_called_once()
+        self.openlist.assert_not_called()
+        self.probe.assert_not_called()
 
     def test_missing_owner_blocks_a_durable_cached_record_without_repair(self):
         self.cache()
@@ -302,10 +343,11 @@ class PlaybackAdmissionTests(unittest.TestCase):
         self.assertNotIn("synthetic-private-cookie", str(caught.exception))
 
     def test_saved_url_is_computed_inside_plugin_operation(self):
-        def direct(path, transfer):
+        def direct(path):
+            self.assertEqual(path, self.remote)
             self.assertGreater(getattr(self.local, "depth", 0), 0)
             return "http://fixture.invalid/guarded"
-        with patch.object(server, "_direct_url", side_effect=direct):
+        with patch.object(self.service, "playback_url", side_effect=direct):
             self.assertEqual(server.saved_url(self.row()), "http://fixture.invalid/guarded")
         self.assertEqual(getattr(self.local, "depth", 0), 0)
 
@@ -374,8 +416,8 @@ class RealLeaseCase(unittest.TestCase):
         db.close()
         db.init_db()
         self.addCleanup(db.close)
-        server._ready_results.clear()
-        self.addCleanup(server._ready_results.clear)
+        server._ready_cache.values.clear()
+        self.addCleanup(server._ready_cache.values.clear)
         self.work = Work("电影", "真实租约合成影片 (2026)")
         self.remote = config.QUARK_VOD_ROOT.rstrip("/") + "/vod_fixture/file.mkv"
         self.tid = db.upsert_transfer(
@@ -417,16 +459,16 @@ class RealLeaseCase(unittest.TestCase):
     def cache(self):
         result = server.PlaybackResult(
             "http://fixture.invalid/cached", self.tid, self.remote,
-            "quark", drive_plugins.fingerprint("quark"),
+            "quark", drive_plugins.fingerprint("quark"), media_cache.version(db.get_transfer_by_id(self.tid)),
         )
-        server._ready_results[self.work.key] = (time.monotonic() + 300, result)
+        server._ready_cache.values[self.work.key] = (time.monotonic() + 300, result)
         return result
 
 class RealLeasePlaybackTests(RealLeaseCase):
     def test_another_process_draining_blocks_a_still_resident_ready_cache(self):
         self.cache()
         self.assertEqual(self.change_in_other_process("drain"), [200])
-        self.assertIn(self.work.key, server._ready_results)
+        self.assertIn(self.work.key, server._ready_cache.values)
         with patch.object(server, "_submit") as submit:
             with self.assertRaises(server.PlaybackUnavailable) as caught:
                 server.resolve_playback(self.work)
@@ -460,7 +502,7 @@ class RealLeasePlaybackTests(RealLeaseCase):
         self.assertNotEqual(media_cache.version(row), original_media)
         replacement = server.PlaybackResult(
             "http://fixture.invalid/new-generation", self.tid, self.remote,
-            "quark", drive_plugins.fingerprint("quark"),
+            "quark", drive_plugins.fingerprint("quark"), media_cache.version(db.get_transfer_by_id(self.tid)),
         )
         future = Future()
         future.set_result(replacement)
@@ -485,15 +527,15 @@ class RealRangeAdmissionTests(RealLeaseCase):
 
     def setUp(self):
         super().setUp()
-        import main
-        self.main = main
+        from quark_vod import media_api
+        self.main = media_api
         self.stack.enter_context(patch.object(
             config, "OPENLIST_PUBLIC", "http://fixture.invalid"))
         self.stack.enter_context(patch(
             "quark_vod.drive_common.DriveHttp.request",
             side_effect=AssertionError("native HTTP is forbidden in route fixtures"),
         ))
-        self.stack.enter_context(patch.object(main, "_record_access_throttled"))
+        self.stack.enter_context(patch.object(media_api, "_record_access_throttled"))
 
     def request(self, path="/media/fixture", method="GET"):
         from starlette.requests import Request
@@ -838,13 +880,13 @@ class IndependentProviderPlaybackTests(RealLeaseCase):
         self.assert_saved_native_playback(result.transfer_id)
 
     def test_explicit_native_source_and_saved_url_survive_quark_unload(self):
-        import main
+        from quark_vod import transfer_admin_api
         self.prepare_active_native_source_with_quark_unloaded()
-        request = main.ResolveRequest(
+        request = transfer_admin_api.ResolveRequest(
             cat=self.work.cat, title=self.work.title, season=0, episode=0,
             share_url=self.share_url, selected_fid="synthetic-selected-file",
         )
-        result = main._resolve_selected(request)
+        result = transfer_admin_api.admin_resolve(request)
         self.assertIsInstance(result, dict)
         self.assertTrue(result["ok"])
         self.assertEqual(result["state"], "ready")

@@ -30,9 +30,9 @@
 
   .btn-primary, .primary, .button, .button-primary {
     border: 0;
-    background: var(--accent);
+    background: var(--accent-action);
     color: var(--accent-ink);
-    box-shadow: 0 2px 5px rgb(15 118 110 / .13);
+    box-shadow: 0 2px 8px rgb(0 0 0 / .16);
     font-weight: 600;
   }
 
@@ -40,6 +40,7 @@
     border: 0;
     background: var(--bg-subtle);
     color: var(--ink);
+    border: 1px solid var(--control-border);
     box-shadow: none;
   }
 
@@ -60,6 +61,32 @@
 
   .button-subtle {
     color: var(--accent);
+  }
+
+  .topbar .theme-toggle {
+    border-color: var(--glass-border);
+    background: var(--glass-bg);
+  }
+
+  .topbar #disconnect {
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .btn-primary:hover:not(:disabled), .primary:hover:not(:disabled),
+  .button-primary:hover:not(:disabled), .button:hover:not(:disabled) {
+    background: var(--accent-action-hover);
+  }
+
+  .btn-secondary:hover:not(:disabled), .secondary:hover:not(:disabled),
+  .button-secondary:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--line-strong);
+  }
+
+  .button-ghost:hover:not(:disabled), .button-subtle:hover:not(:disabled) {
+    background: var(--accent-soft);
+    color: var(--ink);
   }
 
   .icon-button {
@@ -85,8 +112,12 @@
 
   .section-head, .page-heading {
     justify-content: space-between;
-    align-items: flex-start;
-    margin-bottom: 18px;
+    align-items: center;
+    margin-bottom: 16px;
+  }
+
+  .stack > .section-head {
+    margin-bottom: 0;
   }
 
   .section-head > div, .page-heading > div {
@@ -188,13 +219,13 @@
     align-items: center;
     gap: 6px;
     min-height: 24px;
-    padding: 3px 9px;
+    padding: 4px 10px;
     background: var(--bg-subtle);
     color: var(--ink-muted);
     border-radius: var(--radius-pill);
     font-size: 12px;
     font-weight: 550;
-    line-height: 1.4;
+    line-height: 1.2;
     white-space: nowrap;
   }
 
@@ -220,6 +251,7 @@
   }
 
   .chip svg {
+    display: block;
     width: 14px;
     height: 14px;
     flex: 0 0 auto;
@@ -650,10 +682,22 @@
 
   .row-actions details summary {
     min-height: 44px;
-    padding: 8px;
+    padding: 8px 10px;
+    gap: 6px;
     border-radius: var(--radius-control);
     font-size: 13px;
     font-weight: 500;
+    line-height: 1.25;
+  }
+
+  .row-actions details summary::after {
+    margin-left: 2px;
+    margin-right: 0;
+    transform: translateY(-0.5px) rotate(-45deg);
+  }
+
+  .row-actions details[open] > summary::after {
+    transform: translateY(-1.5px) rotate(45deg);
   }
 
   details[open] > summary {
@@ -683,6 +727,10 @@
     color: var(--ink);
     pointer-events: none;
     box-shadow: var(--shadow-float);
+  }
+
+  body:has(.activity-dock) .toast-region {
+    bottom: calc(76px + env(safe-area-inset-bottom, 0px));
   }
 
   .toast.error {
@@ -717,6 +765,7 @@
 
   dialog::backdrop {
     background: var(--backdrop);
+    backdrop-filter: blur(5px);
   }
 
   .dialog-content {
@@ -796,8 +845,8 @@
     }
 
     .row-actions details summary {
-      min-height: 36px;
-      padding: 7px 8px;
+      min-height: 38px;
+      padding: 7px 10px;
     }
 
   }

@@ -1,11 +1,12 @@
-"""Isolated counterexamples against the installed production package."""
+"""Replay isolated audit fixtures against the installed package or --source checkout."""
 
-from contextlib import ExitStack, nullcontext, redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from io import StringIO
 import argparse
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 import tempfile
 import threading
@@ -13,6 +14,7 @@ from unittest.mock import Mock, patch
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--work-dir", required=True, type=Path)
+parser.add_argument("--source", action="store_true")
 args = parser.parse_args()
 task_dir = args.work_dir.resolve(strict=True)
 if not task_dir.is_relative_to(Path("/tmp/ai-work")):
@@ -31,6 +33,14 @@ os.environ.update(
     VOD_JELLYFIN_ENABLED="0",
     VOD_MAINTENANCE_ENABLED="0",
 )
+
+def forbid_network(*args, **kwargs):
+    raise AssertionError("network access is forbidden in offline fixtures")
+
+
+socket.socket.connect = socket.socket.connect_ex = socket.create_connection = forbid_network
+if args.source:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
 
 from quark_vod import automation_runner as runner, automation_settings as settings
 from quark_vod import config, coordination, db, strm_manager
@@ -61,24 +71,21 @@ def manual_disabled():
 
 def lock_names():
     work = Work("series", "Fixture (2026)", 1, 1)
-    names = {
-        "resolver": "work:" + repr((work.cat, work.title.casefold(), work.season, work.variant)),
-        "transfer": "work:" + repr(work.key),
-        "publisher": "work:" + repr((work.cat, work.title.casefold(), work.season)),
-    }
+    name = coordination.work_lock_name(work.cat, work.title, work.season, work.variant)
     entered = threading.Event()
 
     def other_writer():
-        with coordination.file_lock(names["publisher"]):
+        with coordination.file_lock(name, timeout=4):
             entered.set()
 
-    with coordination.file_lock(names["resolver"]), coordination.file_lock(names["transfer"]):
+    with coordination.file_lock(name, timeout=4):
         thread = threading.Thread(target=other_writer)
         thread.start()
         simultaneous = entered.wait(1)
-        thread.join(1)
-    report("same_season_lock_names", {"three_distinct_locks": len(set(names.values())) == 3,
-                                      "publisher_entered_during_resolver_and_transfer": simultaneous})
+    thread.join(2)
+    if simultaneous or not entered.is_set():
+        raise AssertionError("same-season writers must take turns on the work lock")
+    report("same_season_lock_names", {"overlap": simultaneous, "completed": entered.is_set()})
 
 
 def publisher_activation_race():
@@ -107,8 +114,9 @@ def publisher_activation_race():
             errors.append(type(exc).__name__)
 
     with patch.object(strm_manager, "_atomic_write", side_effect=delayed_atomic):
-        with coordination.file_lock("work:" + repr((work.cat, work.title.casefold(), work.season, work.variant))), \
-             coordination.file_lock("work:" + repr(work.key)), coordination.playback_lease():
+        with coordination.playback_lease(), coordination.file_lock(
+            coordination.work_lock_name(work.cat, work.title, work.season, work.variant)
+        ):
             thread = threading.Thread(target=publisher, name="publisher-fixture")
             thread.start()
             reached = checked_pending.wait(1)
@@ -116,7 +124,9 @@ def publisher_activation_race():
             strm_manager.write_live(str(path), active_url)
             activated = path.read_text().strip() == active_url
             release_write.set()
-            thread.join(2)
+        thread.join(3)
+        if thread.is_alive() or errors:
+            raise AssertionError("publisher failed to complete")
     report("publisher_overwrites_new_activation", {
         "publisher_checked_while_resolver_holds_locks": reached,
         "activation_written": activated,
@@ -150,7 +160,10 @@ def ghost_pending_roundtrip():
     path = folder / "Fixture (2026).strm"
     (folder / "movie.nfo").write_text("<movie><tmdbid>123</tmdbid><year>2026</year></movie>")
     params = urllib.parse.parse_qs(urllib.parse.urlsplit(path.read_text().strip()).query)
-    with patch.object(va, "source_evidence", return_value={"no_source": True}) as inspect:
+    from quark_vod.integrations.hometheater import daily_update_and_prune as daily
+    with patch.object(coordination, "ensure_idle"), patch.object(daily, "get_protected_titles", return_value=set()), patch.object(
+        va, "source_evidence", return_value={"no_source": True, "complete": True}
+    ) as inspect:
         result = va.retire_ghosts(limit=10)
     report("generated_pending_ghost_roundtrip", {
         "generated_query_keys": sorted(params), "protected": result["protected"],
@@ -175,9 +188,9 @@ def incomplete_openlist():
 
 
 def quota_unknown_sibling():
-    from types import SimpleNamespace
     from quark_vod import cleanup
-    from quark_vod.drive_protocol import DrivePaths
+    from quark_vod.quark_drive import QuarkDrive
+    from quark_vod.transfer import TransferService
 
     gib = 1024**3
     slot = config.QUARK_VOD_ROOT + "/vod_synthetic"
@@ -205,20 +218,19 @@ def quota_unknown_sibling():
     }
     ol.list.side_effect = inventories.__getitem__
     ol.remove.return_value = True
-    paths = DrivePaths(config.QUARK_VOD_ROOT, config.QUARK_MOUNT,
-                       config.QUARK_PLAY_MOUNT, config.QUARK_PLAY_ROOT)
+    service = TransferService(QuarkDrive(ol))
+    service.drive.list_path = Mock(side_effect=inventories.__getitem__)
     with ExitStack() as stack:
         stack.enter_context(patch.object(coordination, "ensure_idle"))
         stack.enter_context(patch.object(cleanup, "resolve_quotas", return_value=(
             1700 * gib, 1400 * gib, 2000 * gib, 1900 * gib)))
         stack.enter_context(patch.object(cleanup, "get_protected_titles", return_value=set()))
-        stack.enter_context(patch.object(cleanup, "driver_for_row", return_value=SimpleNamespace(
-            drive_id="quark", paths=paths)))
+        stack.enter_context(patch.object(cleanup, "driver_for_row", return_value=service))
         stack.enter_context(patch("quark_vod.operational_events.emit"))
         stack.enter_context(redirect_stdout(StringIO()))
         result = cleanup.enforce_vod_quota(ol=ol, verbose=False)
     report("quota_directory_with_unregistered_sibling", {
-        "removed_entire_slot": ol.remove.call_args.args[0] == slot,
+        "removed_entire_slot": any(call.args[0] == slot for call in ol.remove.call_args_list),
         "remove_calls": ol.remove.call_count,
         "files_in_slot": len(inventories[slot]),
         "registered_files_in_slot": 1,

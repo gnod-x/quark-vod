@@ -1,5 +1,6 @@
 """Low-level drive operations consumed by the shared transfer lifecycle."""
 from dataclasses import dataclass
+from types import FunctionType, MethodType
 from typing import Protocol
 
 
@@ -51,6 +52,7 @@ class Drive(Protocol):
 
     drive_id: str
     paths: DrivePaths
+    ol: object | None
 
     def is_ready(self) -> bool: ...
     def ensure_ready(self): ...
@@ -74,3 +76,41 @@ class Drive(Protocol):
     def media_url(self, path) -> str: ...
     def refresh_playback(self, playback_path): ...
     def remove(self, path) -> bool: ...
+
+
+class LeasedOperations:
+    """Guard public operations without changing the adapter class or its data."""
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        from .drive_plugins import protect_service
+
+        # Prepare each wrapper once. Keep the original class descriptors for
+        # plugin signature checks, including async/generator rejection.
+        cls._leased_methods = {
+            name: protect_service(method)
+            for base in reversed(cls.__mro__)
+            for name, method in vars(base).items()
+            if not name.startswith("_") and type(method) is FunctionType
+        }
+
+    def __getattribute__(self, name):
+        value = object.__getattribute__(self, name)
+        if name.startswith("_") or not callable(value):
+            return value
+        method = type(self)._leased_methods.get(name)
+        if (method is not None and type(value) is MethodType
+                and value.__self__ is self and value.__func__ is method.__wrapped__):
+            return method.__get__(self)
+        # Cover protocol operations supplied on the instance, including
+        # providers which implement create/remove by native object ID.
+        if method is not None or name in _DRIVE_OPERATIONS:
+            from .drive_plugins import guard_callable
+            return guard_callable(self, value)
+        return value
+
+
+_DRIVE_OPERATIONS = frozenset(
+    name for name, method in vars(Drive).items()
+    if not name.startswith("_") and type(method) is FunctionType
+) | {"create_folder", "remove_file"}

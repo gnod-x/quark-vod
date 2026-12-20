@@ -1793,3 +1793,146 @@
   }
 
 }
+
+@layer pages {
+  .panel {
+    color: var(--ink);
+  }
+
+  .page-heading h1, .section-head h2 {
+    letter-spacing: -.02em;
+  }
+
+  .metrics-strip {
+    gap: clamp(18px, 3vw, 36px);
+  }
+
+  .metrics-strip dd {
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .metrics-strip .needs-attention dd {
+    color: var(--warn);
+  }
+
+  .cinema-page #cinemaSearch,
+  #workScopeCard,
+  .feature-filter-bar,
+  .transfer-toolbar {
+    border: 1px solid var(--line);
+    border-radius: var(--radius-surface);
+    background: var(--glass-bg);
+    box-shadow: 0 10px 28px rgb(0 0 0 / .08);
+  }
+
+  .cinema-page #cinemaSearch {
+    padding: 14px 16px;
+  }
+
+  .cinema-library-tabs {
+    background: var(--bg-field);
+  }
+
+  .cinema-library-tabs button[aria-selected="true"] {
+    background: var(--accent-soft);
+    color: var(--accent);
+    box-shadow: none;
+  }
+
+  .cinema-item-title, .feature-entry-title, .transfer-identity strong {
+    color: var(--ink);
+  }
+
+  .table-wrap {
+    border: 1px solid var(--line);
+    border-radius: var(--radius-surface);
+    background: var(--bg-surface);
+  }
+
+  table thead th {
+    background: var(--bg-subtle);
+    color: var(--ink-muted);
+  }
+
+  table tbody tr + tr {
+    border-top-color: var(--line);
+  }
+
+  .status-good, .state-good {
+    color: var(--good);
+  }
+
+  .status-warning, .state-warning {
+    color: var(--warn);
+  }
+
+  .status-danger, .state-danger {
+    color: var(--danger);
+  }
+
+  .cinema-dialog, #confirmDialog {
+    border: 1px solid var(--glass-border);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-float);
+  }
+
+  .overview-attention {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 18px 20px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-surface);
+    background: linear-gradient(110deg, var(--accent-soft), transparent 72%);
+  }
+
+  .overview-attention.has-attention {
+    border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+    background: linear-gradient(110deg, var(--warn-soft), transparent 72%);
+  }
+
+  .overview-attention-mark {
+    display: grid;
+    flex: 0 0 38px;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent-ink);
+  }
+
+  .overview-attention.has-attention .overview-attention-mark {
+    background: var(--warn);
+  }
+
+  .overview-attention-mark svg {
+    width: 19px;
+    height: 19px;
+  }
+
+  .overview-attention > div:nth-child(2) {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .overview-attention-kicker {
+    display: block;
+    color: var(--ink-subtle);
+    font-size: 11px;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+  }
+
+  .overview-attention h2 {
+    margin: 4px 0 3px;
+    font-size: 18px;
+  }
+
+  .overview-attention p {
+    margin: 0;
+    color: var(--ink-muted);
+    font-size: 13px;
+  }
+}

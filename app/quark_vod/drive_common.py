@@ -9,7 +9,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from . import config
-from .drive_protocol import DrivePaths
+from .drive_protocol import DrivePaths, LeasedOperations
 from .transfer_runtime import TransferFailed, TransferNotReady, _request_context
 
 
@@ -89,20 +89,13 @@ def complete_page(items, total, offset):
     return offset+len(items) == total
 
 
-class MountedDrive:
+class MountedDrive(LeasedOperations):
     """One account/root per configured provider; inventories use native IDs."""
 
     drive_id = ""
     hosts = ()
     credential_fields = ()
     default_mount = ""
-
-    def __getattribute__(self, name):
-        value = object.__getattribute__(self, name)
-        if not name.startswith("_") and callable(value):
-            from .drive_plugins import guard_callable
-            return guard_callable(self, name, value)
-        return value
 
     def __init__(self, settings=None, openlist_client=None, *, transport=None):
         self._config_bound = settings is None
@@ -229,9 +222,11 @@ class MountedDrive:
         if ident is None:
             return False
         matches = [item for item in self.list_folder(ident) if item["name"] == name]
-        if len(matches) > 1:
-            raise TransferNotReady("同名文件不唯一")
-        return bool(matches and not matches[0]["is_dir"])
+        if not matches:
+            return False
+        if len(matches) != 1 or matches[0]["is_dir"] is not False:
+            raise TransferNotReady("同名对象无法确认为唯一文件")
+        return True
 
     def media_url(self, path):
         if not self.paths.contains(path):
@@ -265,7 +260,7 @@ class MountedDrive:
             return result
         return False
 
-    def remove(self, path):
+    def remove(self, path, *, expected_fid=None, expected_size=None, destination=None):
         self.ensure_ready()
         normalized = self.paths.write(path)
         if not self.paths.leaf_parts(normalized):
@@ -275,8 +270,17 @@ class MountedDrive:
         if parent_id is None:
             raise TransferNotReady("删除目录身份不存在")
         exact = [item for item in self.list_folder(parent_id) if item["name"] == name]
-        if len(exact) != 1 or exact[0]["is_dir"] or not exact[0].get("fid"):
+        if len(exact) != 1 or exact[0]["is_dir"] is not False or not exact[0].get("fid"):
             raise TransferNotReady("删除文件身份不唯一")
+        if expected_fid is not None and str(exact[0]["fid"]) != str(expected_fid):
+            raise TransferNotReady("删除目标标识已变化，停止清理")
+        if expected_size is not None and (type(exact[0].get("size")) is not int
+                                          or exact[0]["size"] != expected_size):
+            raise TransferNotReady("删除目标大小已变化，停止清理")
+        if destination is not None:
+            from .drive_owners import folder_identity, verify_destination
+            verify_destination({"destination": destination}, parent, folder_identity(self, parent_id))
+        self._check_settings_snapshot()
         if self.remove_file(str(exact[0]["fid"]), parent_id) is not True:
             raise TransferNotReady("网盘未确认文件删除")
         return True

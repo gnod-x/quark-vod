@@ -318,7 +318,7 @@ class NativeDriveLifecycleTests(unittest.TestCase):
         self.assertTrue(restored.remote_exists(remote))
         expected = config.OPENLIST_PUBLIC + "/d" + quote(restored.paths.play(remote))
         self.assertEqual(server.saved_url(row), expected)
-        self.assertEqual(restored.direct_url(restored.paths.play(remote)),
+        self.assertEqual(restored.drive.direct_url(restored.paths.play(remote)),
                          "https://fixture-media.invalid" + quote(restored.paths.play(remote)))
         self.assertEqual(self.openlist.reads[-1], restored.paths.play(remote))
         self.assertIn(restored.paths.play(remote), self.openlist.refreshes)
@@ -399,6 +399,32 @@ class NativeDriveLifecycleTests(unittest.TestCase):
 
     def test_cloud189_lost_reply_recovers_original_target_without_batch(self):
         self.assert_saved_lifecycle("cloud189", lost_reply=True)
+
+    def test_baidu_recreated_folder_at_same_path_blocks_reconciliation(self):
+        service, transport, url = self.configure("baidu")
+        transport.mode = "lost_reply"
+        with self.assertRaises(TransferNotReady):
+            service.transfer(*self.work.args, url)
+        before = dict(db.get_transfer(*self.work.args))
+        transport.folders["/Films"][0]["fs_id"] += 1
+        with self.assertRaises(TransferNotReady):
+            service.transfer(*self.work.args, url)
+        self.assertEqual(dict(db.get_transfer(*self.work.args)), before)
+        self.assertEqual(transport.save_count, 1)
+
+    def test_native_delete_rechecks_last_fid_and_size_before_removal(self):
+        from quark_vod import cleanup
+        service, transport, url = self.configure("baidu")
+        tid, remote = service.transfer(*self.work.args, url)
+        row = dict(db.get_transfer_by_id(tid))
+        for key, value in (("fs_id", 404), ("size", SIZE + 1)):
+            with self.subTest(key=key):
+                self.assertTrue(cleanup._registered_leaf(service, remote, [row]))
+                leaf = next(rows[0] for path, rows in transport.folders.items() if path != "/Films")
+                with patch.dict(leaf, {key: value}), self.assertRaises(TransferNotReady):
+                    cleanup.delete_verified(service, remote, [row])
+        self.assertTrue(service.remote_exists(remote))
+        self.assertFalse(transport.writes("/api/filemanager"))
 
     def test_baidu_lost_reply_recovers_original_target_without_transfer(self):
         self.assert_saved_lifecycle("baidu", lost_reply=True)

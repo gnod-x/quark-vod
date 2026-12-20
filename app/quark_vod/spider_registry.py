@@ -58,9 +58,6 @@ class StaticRuleRegistry:
             entries[key] = (ref, payload)
         self._entries = MappingProxyType(entries)
 
-    def names(self):
-        return tuple(sorted({name for name, _ in self._entries}))
-
     def references(self):
         return tuple(self._entries[key][0] for key in sorted(self._entries))
 
@@ -239,10 +236,6 @@ def audit_registry(definitions):
 from .spider_rules import STATIC_RULE_DEFINITIONS
 
 REGISTRY = StaticRuleRegistry(STATIC_RULE_DEFINITIONS)
-
-
-def rule_names():
-    return REGISTRY.names()
 
 
 def get_rule(name, version, *, adapter=None, base=None):

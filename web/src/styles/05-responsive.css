@@ -168,15 +168,11 @@
   }
 
   @media (max-width: 960px) {
-    :root {
-      --topbar-height: calc(56px + env(safe-area-inset-top, 0px));
-    }
-
     .workspace {
       display: block;
     }
 
-    .workspace-content {
+    .workspace:not(.is-cinema-mode):not(.is-admin-mode) .workspace-content {
       max-width: none;
       padding: 20px 20px 28px;
     }
@@ -289,7 +285,7 @@
   }
 
   @media (max-width: 720px) {
-    .topbar {
+    .topbar:not(.mast) {
       padding: 5px 12px;
       gap: 8px;
     }
@@ -315,7 +311,7 @@
       font-size: 12px;
     }
 
-    .workspace-content {
+    .workspace:not(.is-cinema-mode):not(.is-admin-mode) .workspace-content {
       padding: 20px 16px 28px;
     }
 
@@ -945,4 +941,42 @@
 
   }
 
+}
+
+@layer responsive {
+  @media (max-width: 960px) {
+    .workspace:not(.is-cinema-mode):not(.is-admin-mode) .workspace-content {
+      max-width: none;
+      padding-inline: 20px;
+    }
+
+    .subtabs {
+      border-bottom: 1px solid var(--line);
+      background: var(--bg-canvas);
+    }
+
+    .subtabs button[aria-current="page"] {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+  }
+
+  @media (max-width: 720px), (pointer: coarse) {
+    .workspace:not(.is-cinema-mode):not(.is-admin-mode) .workspace-content {
+      padding-inline: 16px;
+    }
+
+    .toolbar, .actions, .section-head, .page-heading, .dialog-actions, .form-actions {
+      gap: 8px;
+    }
+
+    .table-wrap {
+      border: 0;
+      border-radius: 0;
+    }
+
+    .list-filter-bar, .dialog-filter-bar {
+      background: var(--bg-canvas);
+    }
+  }
 }

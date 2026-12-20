@@ -291,6 +291,8 @@ runner 已支持普通任务的 `QV_EVENT_1` 脱敏事件；独立 airing_chase 
 
 ## 本轮验证与复现
 
+当前脚本已适配 4.0 并支持 `--source`，下列命令和现象记录的是历史版本。
+
 固定包反例工具：[current_audit_20261212.py](audit_repros/current_audit_20261212.py)。
 它清除业务环境继承，在指定任务目录下创建并自动回收临时 SQLite/本地文件；
 云操作及 HTTP 响应使用合成对象，不读取生产凭据或生产数据库。

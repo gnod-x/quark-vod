@@ -2,26 +2,16 @@
 # -*- coding: utf-8 -*-
 """Subtitle advertisement cleanup. Definite patterns are local; ambiguous dialogue is reviewed only when the shared AI settings explicitly enable a model."""
 
-from quark_vod.integrations.hometheater import paths
-from quark_vod import config as host_config
 
 import os
 import re
 import sys
 import json
-import urllib.request
 from typing import List, Dict, Tuple
 
 
-from quark_vod.integrations.hometheater.ai import SNAPSHOT as AI_CONFIG, models, effort, request_chat
-OPENAI_BASE_URL = AI_CONFIG['base_url']
-def _load_cliproxy_token():
-    from quark_vod.config import load_cliproxy_token
-    return load_cliproxy_token()
+from quark_vod.integrations.hometheater.ai import models, request_chat
 
-
-OPENAI_API_KEY = _load_cliproxy_token()
-CLEANER_MODEL = next(iter(models()), '')
 
 # 高置信度直接判定为广告的正则模式（绝对不会出现在影视正片对白中的导流特征）
 DEFINITE_AD_PATTERNS = [
@@ -55,7 +45,6 @@ SUSPICIOUS_PATTERNS = [
 
 def request_ai_ad_judgment(dialogues_to_check: List[Dict]) -> Dict[int, bool]:
     """通过本地 AI 批量仲裁疑似广告台词，返回 {idx: is_ad} 映射"""
-    api_key = _load_cliproxy_token()
     if not dialogues_to_check or not models():
         return {}
 
@@ -89,21 +78,6 @@ def request_ai_ad_judgment(dialogues_to_check: List[Dict]) -> Dict[int, bool]:
     except (ValueError, KeyError, TypeError):
         return {}
 
-
-def is_ad_text(text: str, check_ai: bool = True) -> bool:
-    """快速单句判定"""
-    clean = text.strip()
-    if not clean:
-        return False
-    for pat in DEFINITE_AD_PATTERNS:
-        if re.search(pat, clean):
-            return True
-    if check_ai:
-        for pat in SUSPICIOUS_PATTERNS:
-            if re.search(pat, clean):
-                res = request_ai_ad_judgment([{"id": 1, "text": clean}])
-                return res.get(1, False)
-    return False
 
 def clean_srt_dialogues(dialogues: List[Dict], enable_ai: bool = True) -> Tuple[List[Dict], int]:
     """清洗 SRT 对白列表，输入为 [{'start': ..., 'end': ..., 'text': ...}]"""

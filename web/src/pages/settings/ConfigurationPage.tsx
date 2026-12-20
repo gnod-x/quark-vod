@@ -341,6 +341,13 @@ export default function ConfigurationPage() {
   </div>
   </fieldset>
   </form>
+  <aside class="inset configuration-accounts-note" aria-label="账号凭据说明">
+    <div>
+      <strong>账号凭据单独维护</strong>
+      <p class="quiet">夸克及其他网盘的授权、目录和只读检测位于网盘账号。</p>
+    </div>
+    <button type="button" class="button button-primary" onClick={() => jumpTo('driveAccounts')}>管理网盘账号</button>
+  </aside>
   </section>
   </div>;
 }

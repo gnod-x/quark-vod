@@ -84,9 +84,11 @@ def main():
     checks.append("desktop-single-navigation-eleven-direct-pages")
     navigate(page, "configuration")
     page.wait_for_function("!document.getElementById('configurationFields').disabled")
+    page.locator("#integrationSubscriptionsTrigger").click()
     page.locator("#config-rss_url").fill("https://example.invalid/unsaved")
+    page.locator("#integrationSubscriptionsClose").click()
     page.evaluate("history.back()")
-    page.get_by_role("dialog").wait_for()
+    page.locator("#confirmDialog[open]").wait_for()
     page.wait_for_timeout(180)
     page.get_by_role("button", name="继续编辑", exact=True).click()
     page.wait_for_timeout(250)
@@ -95,7 +97,7 @@ def main():
     assert page.evaluate("location.hash") == "#configuration"
     checks.append("dirty-back-cancel-preserves-input")
     page.evaluate("history.back()")
-    page.get_by_role("dialog").wait_for()
+    page.locator("#confirmDialog[open]").wait_for()
     page.get_by_role("button", name="放弃更改并离开", exact=True).click()
     wait_route(page, "#cinema")
     assert page.locator("dialog[open]").count() == 0
@@ -109,14 +111,16 @@ def main():
     page.evaluate("history.back()")
     wait_route(page, "#configuration")
     page.wait_for_function("!document.getElementById('configurationFields').disabled")
+    page.locator("#integrationSubscriptionsTrigger").click()
     page.locator("#config-rss_url").fill("https://example.invalid/forward-unsaved")
+    page.locator("#integrationSubscriptionsClose").click()
     page.evaluate("history.forward()")
-    page.get_by_role("dialog").wait_for()
+    page.locator("#confirmDialog[open]").wait_for()
     page.get_by_role("button", name="继续编辑", exact=True).click()
     wait_route(page, "#configuration")
     assert page.locator("#config-rss_url").input_value().endswith("/forward-unsaved")
     page.evaluate("history.forward()")
-    page.get_by_role("dialog").wait_for()
+    page.locator("#confirmDialog[open]").wait_for()
     page.get_by_role("button", name="放弃更改并离开", exact=True).click()
     wait_route(page, "#automation")
     page.evaluate("history.back()")
@@ -149,13 +153,15 @@ def main():
 
     navigate(page, "configuration")
     page.wait_for_function("!document.getElementById('configurationFields').disabled")
+    page.locator("#integrationSubscriptionsTrigger").click()
     page.locator("#config-wecom_corp_id").fill("unsaved-corp")
-    page.locator('[data-group="cinema"]').click()
-    page.get_by_role("dialog").wait_for()
+    page.locator("#integrationSubscriptionsClose").click()
+    page.locator('[data-page="cinema"]').click()
+    page.locator("#confirmDialog[open]").wait_for()
     page.get_by_role("button", name="继续编辑", exact=True).click()
     assert page.locator("#config-wecom_corp_id").input_value() == "unsaved-corp"
     assert page.evaluate("location.hash") == "#configuration"
-    page.locator('[data-group="cinema"]').click()
+    page.locator('[data-page="cinema"]').click()
     page.get_by_role("button", name="放弃更改并离开", exact=True).click()
     wait_route(page, "#cinema")
     navigate(page, "configuration")
@@ -226,9 +232,12 @@ def main():
     cancel_trigger = page.get_by_role("button", name="请求安全取消", exact=True)
     cancel_trigger.focus()
     cancel_trigger.click()
-    page.get_by_role("dialog").wait_for()
+    page.locator("#confirmDialog[open]").wait_for()
     page.get_by_role("button", name="取消", exact=True).click()
+    page.wait_for_function("document.activeElement?.dataset.action === 'cancel'")
     assert cancel_trigger.evaluate("element => element === document.activeElement")
+    page.locator("#runDetailClose").click()
+    wait_route(page, "#automation")
     checks.append("integrated-busy-action-dialog-restores-trigger-focus")
     navigate(page, "configuration")
     counts = {
@@ -250,7 +259,7 @@ def main():
     page.wait_for_timeout(5400)
     assert held, "active task poll was not held"
     page.get_by_role("button", name="请求安全取消", exact=True).click()
-    page.get_by_role("dialog").wait_for()
+    page.locator("#confirmDialog[open]").wait_for()
     interception["hold"] = ""
     held.pop(0).fulfill(status=401, json={"error": "unauthorized"})
     page.locator("#connection").wait_for(state="visible")
@@ -260,6 +269,9 @@ def main():
     interception["running"] = False
 
     login(page)
+    # Reconnecting restores the task route, including its modal.
+    page.locator("#runDetailClose").click()
+    wait_route(page, "#automation")
     navigate(page, "configuration")
     page.wait_for_function("!document.getElementById('configurationFields').disabled")
     page.evaluate("window.holdOldSettings = true; window.oldResponseReleased = false")

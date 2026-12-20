@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { Shell } from '../src/components/Shell';
 import { ConfirmDialog } from '../src/components/ConfirmDialog';
 import { confirmDialog, cancelDialogs } from '../src/state/dialog';
 import { ObiStrip } from '../src/components/ObiStrip';
@@ -7,10 +8,93 @@ import { CalibratedGauge } from '../src/components/CalibratedGauge';
 import { ReportViewer } from '../src/components/ReportViewer';
 import { ResponsiveTable } from '../src/components/ResponsiveTable';
 import { notify, notices, clearNotifications } from '../src/state/feedback';
-import { connectSession, disconnect } from '../src/state/session';
+import { authenticated, connectSession, disconnect, theme } from '../src/state/session';
 import { BusinessDialog } from '../src/components/BusinessDialog';
+import { dirtyRegistry } from '../src/state/dirty';
+import { route, startRouter, stopRouter } from '../src/state/router';
+import {
+  adminAttentionCount,
+  cinemaSearchRequested,
+  cinemaSection,
+  launcherOpenRequested,
+} from '../src/state/workspace';
 
-afterEach(() => { cancelDialogs(); clearNotifications(); vi.useRealTimers(); });
+afterEach(() => {
+  stopRouter();
+  dirtyRegistry.clear();
+  disconnect();
+  cinemaSearchRequested.value = 0;
+  theme.value = 'dark';
+  cancelDialogs();
+  clearNotifications();
+  vi.useRealTimers();
+});
+
+async function mountShell(hash = '#cinema') {
+  window.history.replaceState(null, '', hash);
+  theme.value = 'dark';
+  cinemaSection.value = 'today';
+  cinemaSearchRequested.value = 0;
+  launcherOpenRequested.value = 0;
+  adminAttentionCount.value = 0;
+  await act(async () => {
+    await startRouter();
+    authenticated.value = true;
+  });
+  return render(<><Shell /><ConfirmDialog /></>);
+}
+
+describe('方案 A shell navigation', () => {
+  it('starts in the dark theme and toggles light and dark from the top bar', async () => {
+    const { container } = await mountShell();
+    const toggle = container.querySelector<HTMLButtonElement>('#themeToggle')!;
+
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(toggle.getAttribute('aria-label')).toBe('切换浅色主题');
+    fireEvent.click(toggle);
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe('light'));
+    expect(toggle.getAttribute('aria-label')).toBe('切换深色主题');
+    fireEvent.click(toggle);
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe('dark'));
+  });
+
+  it('switches cinema sections, opens management, and guards a dirty return to cinema', async () => {
+    const { container } = await mountShell();
+    const workspace = container.querySelector<HTMLElement>('#workspace')!;
+    const cinemaButtons = Array.from(container.querySelectorAll<HTMLButtonElement>('.cinema-nav button'));
+
+    expect(location.hash).toBe('#cinema');
+    expect(workspace.classList.contains('is-cinema-mode')).toBe(true);
+    for (const [label, section] of [
+      ['今日', 'today'],
+      ['片库', 'library'],
+      ['发现', 'discover'],
+      ['追更', 'following'],
+    ] as const) {
+      const button = cinemaButtons.find((item) => item.textContent === label)!;
+      fireEvent.click(button);
+      await waitFor(() => expect(cinemaSection.value).toBe(section));
+      expect(button.getAttribute('aria-current')).toBe('page');
+    }
+
+    fireEvent.click(container.querySelector('.search-tool')!);
+    await waitFor(() => expect(cinemaSearchRequested.value).toBe(1));
+    fireEvent.click(container.querySelector('.admin-tool')!);
+    await waitFor(() => expect(route.value.tab).toBe('admin'));
+    expect(workspace.classList.contains('is-admin-mode')).toBe(true);
+    expect(screen.getByRole('button', { name: '回到点播' })).toBeTruthy();
+
+    dirtyRegistry.set('admin', true);
+    fireEvent.click(screen.getByRole('button', { name: '回到点播' }));
+    await waitFor(() => expect(screen.getByText('尚有未保存的修改')).toBeTruthy());
+    expect(location.hash).toBe('#admin');
+    expect(workspace.classList.contains('is-admin-mode')).toBe(true);
+    fireEvent.click(container.querySelector<HTMLButtonElement>('#confirmDialogCancel')!);
+    await waitFor(() => expect(container.querySelector('#confirmDialog')?.hasAttribute('open')).toBe(false));
+    expect(route.value.tab).toBe('admin');
+  });
+});
+
 describe('shared native components', () => {
   it('renders independent Obi state slots and a bounded calibrated gauge without inline styles', () => {
     const { container } = render(<><ObiStrip items={[{ label: '代码支持', value: '支持' }, { label: '依赖配置', value: '待配置' }]} />
@@ -94,3 +178,20 @@ describe('dialog and feedback lifecycle', () => {
     await waitFor(() => expect(document.activeElement).toBe(origin));
   });
 });
+
+describe('Plan A launcher and mobile bottom navigation', () => {
+  it('opens desktop launcher popover via ⊞ and switches routes via bottom bar without inline styles', async () => {
+    const { container } = await mountShell('#cinema');
+    fireEvent.click(container.querySelector('#mobileNavToggle')!);
+    await waitFor(() => expect(container.querySelector('#launcherPanel')).toBeTruthy());
+    expect(container.querySelector('#launcherPanel')?.textContent).toContain('全部功能');
+
+    const bottomBtns = Array.from(container.querySelectorAll<HTMLButtonElement>('.mobile-bottom button'));
+    expect(bottomBtns.map((b) => b.textContent)).toEqual(['首页', '片库', '追更', '管理']);
+    fireEvent.click(bottomBtns[3]);
+    await waitFor(() => expect(route.value.tab).toBe('admin'));
+    expect(container.querySelector('#launcherPanel')).toBeNull();
+    expect(container.querySelector('[style]')).toBeNull();
+  });
+});
+

@@ -16,7 +16,7 @@ os.environ.update(VOD_BASE_DIR=TMP.name, VOD_DATA_DIR=TMP.name + "/data", AI_PAR
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 from quark_vod import cinema_api, config, panshare_matrix as matrix, runtime_settings, search, search_ai
-from quark_vod.integrations.hometheater import vod_search_and_add as portal
+from quark_vod.integrations.hometheater.cinema import catalog as portal
 
 
 def candidate(name, url="https://pan.quark.cn/s/abc123", **kw):

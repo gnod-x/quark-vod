@@ -102,8 +102,6 @@ FEATURE_DEPENDENCIES={
     'iptv':('iptv_service','host_link'),
     'auto_sync':('legacy_jellyfin',),
     'operation_metadata_orphan_cleanup':('jellyfin_metadata','scan_state','maintenance_gate'),
-    'subtitle_extract':('mapped_library','openlist_source_mount','mkv_adapter'),
-    'subtitle_clean':('mapped_library',),
 }
 
 OPERATION_DEPENDENCIES={

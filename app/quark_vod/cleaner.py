@@ -218,39 +218,6 @@ def clean_url_if_obfuscated(direct_url):
     return direct_url
 
 
-def handle_clean_request(handler, q, is_head=False):
-    """兼容旧 HTTPServer，复用 FastAPI 相同的区间转换。"""
-    raw_url = (q.get("url") or [""])[0]
-    stream = None
-    sent = False
-    try:
-        try:
-            skip = int((q.get("skip") or ["8"])[0])
-        except ValueError:
-            return handler._json(400, {"error": "invalid skip"})
-        stream = open_clean_stream(raw_url, skip, handler.headers.get("Range", ""), handler.headers)
-        handler.send_response(stream.status)
-        for key, value in stream.headers.items():
-            handler.send_header(key, value)
-        handler.end_headers()
-        sent = True
-        if not is_head:
-            for chunk in stream.chunks():
-                handler.wfile.write(chunk)
-    except CleanStreamError as exc:
-        if not sent:
-            handler._json(exc.status, {"error": str(exc)}, headers=exc.headers)
-    except (BrokenPipeError, ConnectionResetError):
-        pass
-    except Exception as exc:
-        if not sent:
-            handler._json(502, {"error": "clean proxy stream error", "type": type(exc).__name__})
-    finally:
-        if stream:
-            stream.close()
-
-
-# ── 上游失效主动自愈（2026-10-25）────────────────────────────
 # 节流：同一 remote_path 10 分钟内只触发一次，避免播放器反复重连风暴
 _heal_lock = threading.Lock()
 _heal_recent = {}

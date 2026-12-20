@@ -118,7 +118,7 @@ class BaiduDrive(MountedDrive):
                     "native_path": native_path}
         # Native absolute directory paths are the opaque folder IDs used by Web
         # list/create/transfer. Exact file identity remains its fs_id.
-        return {"fid": native_path if folder else ident, "name": name,
+        return {"fid": native_path if folder else ident, "fs_id": ident, "name": name,
                 "size": size, "is_dir": bool(folder), "native_path": native_path}
 
     def _pages(self, endpoint, params, *, share=False, session=None):
@@ -295,6 +295,15 @@ class BaiduDrive(MountedDrive):
                 self._owned_files[item["fid"]] = item["native_path"]
         return items
 
+    def folder_identity(self, folder):
+        if not folder or not self._native_path(folder):
+            raise TransferNotReady("百度原生目录身份无法确认")
+        parent = folder.rsplit("/", 1)[0] or "/"
+        entries = [item for item in self.list_folder(parent) if item["native_path"] == folder]
+        if len(entries) != 1 or not entries[0]["is_dir"]:
+            raise TransferNotReady("百度原生目录身份已变化")
+        return json.dumps([folder, entries[0]["fs_id"]])
+
     def create_folder(self, parent_id, name):
         self._authenticate()
         if not safe_name(name):
@@ -396,9 +405,10 @@ class BaiduDrive(MountedDrive):
         return len(changed) == 1
 
     def remove_file(self, object_id, parent_id):
+        expected = self._owned_files.get(str(object_id))
         entries = [item for item in self.list_folder(parent_id)
                    if item["fid"] == str(object_id) and not item["is_dir"]]
-        if len(entries) != 1:
+        if len(entries) != 1 or (expected and entries[0]["native_path"] != expected):
             raise TransferNotReady("百度删除文件身份未确认")
         self._filemanager("delete", [entries[0]["native_path"]])
         if any(item["fid"] == str(object_id) for item in self.list_folder(parent_id)):

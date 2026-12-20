@@ -12,7 +12,8 @@ sys.path.insert(0, str(ROOT / "app"))
 from quark_vod.drives import (DRIVES, DriveCapabilities, DriveDescriptor, DriveError,
                               DriveRegistry, UnsupportedDriveError, driver_for_row,
                               driver_for_share, parse_share, share_scope)
-from quark_vod.transfer import QuarkTransfer, TransferFailed
+from quark_vod.quark_drive import QuarkDrive
+from quark_vod.transfer import TransferService, TransferFailed
 
 
 class DriveRegistryTests(unittest.TestCase):
@@ -37,10 +38,10 @@ class DriveRegistryTests(unittest.TestCase):
         with self.assertRaises(UnsupportedDriveError):
             DRIVES.require_id("alipan", "save")
         with self.assertRaises(TransferFailed):
-            QuarkTransfer.parse_share(ref.canonical_url)
+            QuarkDrive.parse_share(ref.canonical_url)
 
     def test_driver_factory_selects_quark_and_rejects_alipan(self):
-        self.assertIsInstance(driver_for_share("https://pan.quark.cn/s/abc123"), QuarkTransfer)
+        self.assertIsInstance(driver_for_share("https://pan.quark.cn/s/abc123"), TransferService)
         with self.assertRaises(UnsupportedDriveError):
             driver_for_share("https://www.alipan.com/s/abc123")
         with self.assertRaises(UnsupportedDriveError):
@@ -51,8 +52,8 @@ class DriveRegistryTests(unittest.TestCase):
             driver_for_row({"pan_type": "future-drive"})
 
     def test_quark_transfer_rejects_unsupported_share_before_creating_intent(self):
-        transfer = QuarkTransfer(storage=Mock())
-        with patch.object(transfer, "ensure_ready") as ready, \
+        transfer = TransferService(QuarkDrive(Mock()))
+        with patch.object(transfer.drive, 'ensure_ready') as ready, \
                 patch("quark_vod.db.upsert_transfer") as upsert:
             with self.assertRaises(TransferFailed):
                 transfer._do_transfer("电影", "阿里测试 (2026)", 0, 0,

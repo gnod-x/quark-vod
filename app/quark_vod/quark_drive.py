@@ -14,8 +14,7 @@ from .transfer_runtime import (
     UA, TransferNotReady, TransferTaskFailed, TransferFailed,
     SaveRejected, _request_context,
 )
-from .backends import RemoteStore, openlist_store
-from .drive_protocol import DrivePaths
+from .drive_protocol import DrivePaths, LeasedOperations
 
 QUARK_SHARE_TOKEN = "https://drive.quark.cn/1/clouddrive/share/sharepage/token?pr=ucpro&fr=pc"
 QUARK_SHARE_DETAIL = "https://drive.quark.cn/1/clouddrive/share/sharepage/detail?pr=ucpro&fr=pc"
@@ -24,13 +23,12 @@ QUARK_TASK = "https://drive.quark.cn/1/clouddrive/task?pr=ucpro&fr=pc"
 QUARK_FILE_RENAME = "https://drive.quark.cn/1/clouddrive/file/rename?pr=ucpro&fr=pc"
 
 
-class QuarkDrive:
+class QuarkDrive(LeasedOperations):
     drive_id = "quark"
     QUARK_FILE_SORT = "https://drive.quark.cn/1/clouddrive/file/sort?pr=ucpro&fr=pc"
 
-    def __init__(self, openlist_client=None, *, storage: RemoteStore | None = None):
+    def __init__(self, openlist_client=None):
         self.ol = openlist_client
-        self.storage = storage if storage is not None else (openlist_store(openlist_client) if openlist_client else None)
         self._vod_fid = None
         self._vod_fid_at = 0
         self._path_fids = {}
@@ -156,7 +154,7 @@ class QuarkDrive:
                 pass
             e.close()
             attempt=getattr(_request_context,'rate_attempt',0)
-            if code==429 and attempt<3:
+            if code == 429 and attempt < 3 and (method == "GET" or url == QUARK_SHARE_TOKEN):
                 delay = min(8, 2**attempt)
                 if deadline is None or deadline - time.monotonic() > delay:
                     time.sleep(delay)
@@ -214,98 +212,23 @@ class QuarkDrive:
 
         pool.remember_token(stoken,_request_context.read_cookie,
                             generation=_request_context.read_generation)
-        items = self._share_page_all(stoken, pwd_id, '0')
+        items = self.list_share_children(stoken, pwd_id, '0')
         if not items:
             raise TransferFailed('分享链接内没有文件')
 
         return stoken, pwd_id, items
 
 
-    def save_share(self, share_url, to_pdir_fid="0"):
-        """提交转存任务并等待完成，返回转存成功的文件列表。"""
-        stoken, pwd_id, items = self.resolve_share(share_url,account="main")
-
-        fid_list = [it["fid"] for it in items]
-        fid_token_list = [it.get("share_fid_token", "") for it in items]
-
-        official = self._official_writer()
-        if official:
-            # The official API accepts the same exact share identity, including
-            # a multi-file list for this broad helper; playback submits only its
-            # selected item below.
-            try:
-                task_id, _ = official.save_as_files(
-                    pwd_id=pwd_id,
-                    stoken=stoken,
-                    fids=fid_list,
-                    fid_tokens=fid_token_list,
-                    to_pdir_fid=str(to_pdir_fid or "0"),
-                )
-                official.wait_task(task_id, timeout=config.TRANSFER_TIMEOUT)
-            except Exception as exc:
-                from .quark_official import OfficialQuarkError
-                if isinstance(exc, OfficialQuarkError) and exc.uncertain:
-                    raise TransferNotReady("官方转存结果尚未确认，稍后核对原任务") from exc
-                raise TransferFailed("官方转存失败: " + str(exc)[:180]) from exc
-            return items
-
-        save_payload = {
-            "pwd_id": pwd_id,
-            "stoken": stoken,
-            "to_pdir_fid": str(to_pdir_fid or "0"),
-            "fid_list": fid_list,
-            "fid_token_list": fid_token_list,
-            "pdir_fid": "0",
-            "scene": "link"
-        }
-
-        save_resp = self._request(
-            QUARK_SHARE_SAVE,
-            payload=save_payload,
-            method="POST",
-            timeout=config.TRANSFER_TIMEOUT
-        )
-        if save_resp.get("code") != 0:
-            raise TransferFailed(f"转存请求失败: {save_resp.get('message')}")
-
-        task_id = (save_resp.get("data") or {}).get("task_id")
-        if not task_id:
-            return items
-
-        # 轮询等待任务完成 (首轮立即查，次轮间隔 1s，减少无效盲等)
-        start_t = time.time()
-        first_poll = True
-        while time.time() - start_t < config.TRANSFER_TIMEOUT:
-            if not first_poll:
-                time.sleep(1)
-            first_poll = False
-            t_url = f"{QUARK_TASK}&task_id={task_id}"
-            t_resp = self._request(t_url, method="GET", timeout=15)
-            t_data = t_resp.get("data") or {}
-            st = t_data.get("status")
-            if st == 2:
-                break
-            elif st == 3:
-                raise TransferFailed(f"网盘转存后台任务失败: {t_data}")
-        else:
-            raise TransferFailed("网盘转存任务未在超时内完成")
-
-        # 2026-10-15 重构：不再验证根目录出现（已改为直接转存到 /点播）
-        # 转存到子目录的延迟更短，由 transfer() 负责验证目标路径
-
-        return items
-
-
-    def ensure_vod_dir(self):
+    def ensure_root(self):
         """确保点播根目录存在，并返回夸克侧 fid（带内存缓存，消除重复查询延迟）。"""
         self.get_cookie()
         if getattr(self, "_vod_fid", None) and time.monotonic()-getattr(self,"_vod_fid_at",0)<300:
             return self._vod_fid
-        if not self.storage:
+        if not self.ol:
             raise TransferNotReady("未注入远程存储后端，无法创建点播目录")
-        if not self.storage.mkdir(config.QUARK_VOD_ROOT):
+        if self.mkdir(config.QUARK_VOD_ROOT) is not True:
             raise TransferFailed("远程存储后端未确认创建点播目录")
-        vod_fid = self._get_quark_fid(config.QUARK_VOD_ROOT)
+        vod_fid = self.folder_id(config.QUARK_VOD_ROOT)
         if not vod_fid:
             raise TransferFailed(f"无法获取 {config.QUARK_VOD_ROOT} 的夸克 fid")
         self._vod_fid = vod_fid
@@ -313,7 +236,7 @@ class QuarkDrive:
         return vod_fid
 
 
-    def _get_quark_fid(self, path):
+    def folder_id(self, path):
         """通过夸克 API 获取目录的 fid；挂载名来自显式配置。"""
         self.get_cookie()
         normalized = config.write_path(path or "")
@@ -333,7 +256,7 @@ class QuarkDrive:
                 continue
             # Exhaust pages before declaring absence. Network/authentication
             # failures must propagate; treating them as missing deletes state.
-            entries = [entry for entry in self._quark_list_fid(current_fid)
+            entries = [entry for entry in self.list_folder(current_fid)
                        if entry.get('name') == part]
             if len(entries) > 1 or entries and entries[0].get('is_dir') is not True:
                 raise TransferFailed('夸克目录身份无法确认')
@@ -349,7 +272,7 @@ class QuarkDrive:
         return current_fid
 
 
-    def _quark_list_fid(self, fid, size=200):
+    def list_folder(self, fid, size=200):
         """列出夸克目录内容（权威、实时）。fid="0" 为根目录。
 
         返回 [{"name", "is_dir", "size", "fid"}]，字段已归一化，
@@ -431,58 +354,67 @@ class QuarkDrive:
         return entries, normalized[0]
 
 
-    def _quark_list(self, remote_path):
+    def list_path(self, remote_path):
         """按 /夸克网盘/... 路径列目录（权威、实时）。
 
         目录不存在时抛 TransferFailed，调用方可据此判定"确实没有"。
         """
-        fid = self._get_quark_fid(remote_path)
+        fid = self.folder_id(remote_path)
         if not fid:
             raise TransferFailed(f"夸克侧不存在该目录: {remote_path}")
-        return self._quark_list_fid(fid)
+        return self.list_folder(fid)
 
 
     def exists(self, remote_path):
-        """Check an exact saved leaf; API/read failures remain unknown errors."""
-        normalized = config.write_path(remote_path or "").rstrip("/")
-        root = config.write_path(config.QUARK_VOD_ROOT).rstrip("/")
-        if (not normalized.startswith(root + "/") or ".." in normalized.split("/")
-                or not normalized.rsplit("/", 1)[-1]):
+        return self._exists(remote_path, {})
+
+    def _exists(self, remote_path, listings):
+        normalized = self.paths.write(remote_path)
+        if not self.paths.contains(normalized):
             raise TransferFailed("远端文件路径超出夸克点播根目录")
         parent, leaf = normalized.rsplit("/", 1)
-        parent_fid = self._get_quark_fid(parent)
-        if not parent_fid:
+        if parent not in listings:
+            parent_id = self.folder_id(parent)
+            listings[parent] = self.list_folder(parent_id) if parent_id else []
+        matches = [entry for entry in listings[parent] if entry["name"] == leaf]
+        if not matches:
             return False
-        entries = [item for item in self._quark_list_fid(parent_fid)
-                   if item.get("name") == leaf and not item.get("is_dir")]
-        if len(entries) > 1:
-            raise TransferFailed("夸克远端叶子名称不唯一")
-        return bool(entries)
+        if len(matches) != 1 or matches[0]["is_dir"] is not False:
+            raise TransferNotReady("夸克远端文件身份无法确认")
+        return True
 
+    def exists_many(self, paths):
+        """One native listing per parent per pass. Unknown paths stay protected."""
+        listings = {}
+        presence = {}
+        for path in paths:
+            try:
+                presence[path] = self._exists(path, listings)
+            except Exception:
+                presence[path] = True
+        return presence
 
-    def rename_quark_file(self, fid, new_name):
+    def rename_file(self, fid, new_name):
         """调用夸克官方接口重命名文件。"""
         payload = {"fid": fid, "file_name": new_name}
         try:
             resp = self._request(QUARK_FILE_RENAME, payload=payload, method="POST")
             return resp.get("status") == 200 or resp.get("code") == 0
         except Exception as e:
-            print(f"[QuarkTransfer] 重命名失败 fid={fid} -> {new_name}: {e}", flush=True)
+            print(f"[QuarkDrive] 重命名失败 {type(e).__name__}", flush=True)
             return False
 
 
-    def _check_capacity(self, need_bytes=0):
-        """容量预检：返回 (是否可转存, 剩余字节数)。
+    def capacity(self):
+        data = self._request(
+            "https://drive.quark.cn/1/clouddrive/member?pr=ucpro&fr=pc", method="GET"
+        ).get("data", {})
+        return int(data.get("total_capacity") or 0), int(data.get("use_capacity") or 0)
 
-        2026-10-20 新增：全库实测发现网盘 100% 爆满时，转存不会立即报错，
-        而是走到 save_share → task 轮询阶段才以 `remain_capacity: -154444449` 失败，
-        导致 22 部电影级联失败且每次白耗 3~8 秒。此处提前拦截并要求至少留 500MB 余量。
-        """
+    def check_capacity(self, need_bytes=0):
+        """Reserve space before submitting a save."""
         try:
-            d = self._request("https://drive.quark.cn/1/clouddrive/member?pr=ucpro&fr=pc",
-                              method="GET").get("data", {})
-            total = d.get("total_capacity", 0) or 0
-            used = d.get("use_capacity", 0) or 0
+            total, used = self.capacity()
             free = total - used
             SAFETY = 500 * 1024 * 1024
             enough=free >= SAFETY and free >= need_bytes
@@ -495,7 +427,7 @@ class QuarkDrive:
             return True, 0
 
 
-    def _share_page_all(self, stoken, pwd_id, parent):
+    def list_share_children(self, stoken, pwd_id, parent):
         from .quark_accounts import pool
         original = config.get_quark_cookie()
         generation = pool.generation(original)
@@ -523,7 +455,7 @@ class QuarkDrive:
         raise failure
 
 
-    def _wait_saved_task(self, task_id):
+    def wait_task(self, task_id):
         if str(task_id).startswith("official:"):
             from .quark_official import OfficialQuarkError
             official = self._official_writer()
@@ -536,12 +468,17 @@ class QuarkDrive:
                 if exc.terminal:
                     raise TransferTaskFailed(str(exc)) from exc
                 raise TransferNotReady("官方转存任务状态尚未确认，请勿重复提交") from exc
+        from .quark_official import _task_identifier
         deadline = time.monotonic() + config.TRANSFER_TIMEOUT
         while time.monotonic() < deadline:
             response = self._request(QUARK_TASK + '&task_id=' + urllib.parse.quote(task_id), timeout=15)
-            if response.get('code') != 0:
-                raise TransferFailed('转存任务查询失败')
-            status = (response.get('data') or {}).get('status')
+            data = response.get('data')
+            if (type(response.get('code')) is not int or response['code'] != 0
+                    or not isinstance(data, dict) or type(data.get('status')) is not int
+                    or any('task_id' in source and _task_identifier(source['task_id']) != str(task_id)
+                           for source in (response, data))):
+                raise TransferNotReady('转存任务查询结果无法确认，保留原任务')
+            status = data['status']
             if status == 2:
                 return
             if status == 3:
@@ -557,10 +494,8 @@ class QuarkDrive:
                           config.QUARK_PLAY_MOUNT, config.QUARK_PLAY_ROOT)
 
     def account_scope(self):
-        import re
-        cookie = self.get_cookie() or ""
-        uid = re.search(r"(?:^|;\s*)__uid=([^;]+)", cookie)
-        identity = "uid:"+uid.group(1) if uid else "cookie:"+cookie
+        from .quark_accounts import account_identity
+        identity = account_identity(self.get_cookie(), fallback=config.get_quark_cookie())
         return hashlib.sha256(identity.encode()).hexdigest()
 
     def inventory_scope(self, share_id):
@@ -572,66 +507,60 @@ class QuarkDrive:
         scope = (scope, epoch) if epoch else scope
         return (self.drive_id, scope), hashlib.sha256(account.encode()).digest()
 
-    def list_share_children(self, token, share_id, parent):
-        return self._share_page_all(token, share_id, parent)
-
-    def folder_id(self, path):
-        return self._get_quark_fid(path)
-
-    def list_folder(self, object_id):
-        return self._quark_list_fid(object_id)
-
-    def list_path(self, path):
-        return self._quark_list(path)
-
-    def rename_file(self, object_id, name):
-        return self.rename_quark_file(object_id, name)
-
-    def ensure_root(self):
-        return self.ensure_vod_dir()
-
-    def check_capacity(self, need_bytes=0):
-        return self._check_capacity(need_bytes)
-
     def check_write_ready(self):
         self._official_writer()
 
     def mkdir(self, path):
-        if not self.storage:
+        if not self.ol:
             raise TransferNotReady("未注入远程存储后端")
-        return self.storage.mkdir(path)
+        return self.ol.mkdir(path) is True
 
     def direct_url(self, playback_path):
-        return self.storage.direct_url(playback_path)
+        return self.ol.direct_url(playback_path)
 
     def media_url(self, path):
         return config.OPENLIST_PUBLIC + "/d" + urllib.parse.quote(self.paths.play(path))
 
     def refresh_playback(self, playback_path):
-        if self.storage:
-            return self.storage.refresh_path_tree(playback_path)
+        if self.ol:
+            return self.ol.refresh_path_tree(playback_path)
         return False
 
     def remove(self, path):
-        if not self.storage:
+        if not self.ol:
             raise TransferNotReady("未注入远程存储后端")
-        if not self.storage.remove(path):
+        if (not self.paths.contains(path) or self.paths.write(path) != path
+                or not all(safe_name(part) for part in path.split("/")[1:])):
+            raise TransferNotReady("删除路径不属于夸克点播写入目录")
+        for field, expected in (("base", config.OPENLIST_API), ("user", config.OPENLIST_ADMIN_USER)):
+            current = getattr(self.ol, field, None)
+            if isinstance(current, str) and current != expected:
+                raise TransferNotReady("删除客户端与当前服务不一致")
+        if self.ol.remove(path) is not True:
             raise TransferFailed("远程存储后端未确认删除")
         return True
 
     def prepare_save(self, share_url, token, share_id, selected):
-        if not config.QUARK_SCOUT_COOKIES:
-            return token, share_id, selected
-        main_token, main_id, roots = self.resolve_share(share_url, account="main")
+        # Selection can come from a cached tree. Only the current main account
+        # inventory can confirm the exact file and supply its fresh save token.
         parent = str(selected.get("parent_fid", "0"))
-        entries = roots if parent == "0" else self._share_page_all(main_token, main_id, parent)
-        matches = [item for item in entries if str(item.get("fid")) == str(selected.get("fid"))
-                   and item.get("file_name") == selected.get("file_name")
-                   and int(item.get("size") or 0) == int(selected.get("size") or 0)]
+        if config.QUARK_SCOUT_COOKIES:
+            token, share_id, roots = self.resolve_share(share_url, account="main")
+            entries = roots if parent == "0" else self.list_share_children(token, share_id, parent)
+        else:
+            entries = self.list_share_children(token, share_id, parent)
+        matches = [
+            item for item in entries
+            if not item.get("dir") and item.get("fid")
+            and str(item["fid"]) == str(selected.get("fid"))
+            and item.get("file_name") == selected.get("file_name")
+            and item.get("size") == selected.get("size")
+        ]
         if len(matches) != 1:
             raise TransferFailed("主号无法确认已验源文件，停止保存")
-        return main_token, main_id, dict(matches[0], parent_fid=parent,
-                                        relative_path=selected.get("relative_path", ""))
+        return token, share_id, dict(
+            matches[0], parent_fid=parent, relative_path=selected.get("relative_path", "")
+        )
 
     def submit_save(self, token, share_id, selected, destination_id):
         official = self._official_writer()
@@ -652,10 +581,19 @@ class QuarkDrive:
                    "fid_token_list": [selected.get("share_fid_token", "")],
                    "pdir_fid": str(selected.get("parent_fid", "0")), "scene": "link"}
         result = self._request(QUARK_SHARE_SAVE, payload=payload, method="POST", timeout=30)
-        if result.get("code") != 0:
-            raise SaveRejected("转存请求被拒绝: " + str(result.get("code")))
-        task_id = (result.get("data") or {}).get("task_id")
-        return str(task_id) if task_id else None
-
-    def wait_task(self, task_id):
-        return self._wait_saved_task(task_id)
+        from .quark_official import _task_identifier
+        code = result.get("code")
+        if (type(code) is int and code in (400, 41020)
+                and result.get("data") in (None, {}) and "task_id" not in result):
+            raise SaveRejected("转存请求被拒绝: " + str(code))
+        if type(code) is not int or code != 0 or not isinstance(result.get("data"), dict):
+            raise TransferNotReady("夸克转存响应无法确认，保留原提交")
+        # Some successful Cookie saves have no asynchronous task. The caller
+        # keeps the intent and confirms the exact destination by listing it.
+        if "task_id" not in result["data"] and "task_id" not in result:
+            return None
+        task_id = _task_identifier(result["data"].get("task_id"))
+        if (not task_id or task_id.startswith("official:")
+                or "task_id" in result and _task_identifier(result["task_id"]) != task_id):
+            raise TransferNotReady("夸克转存任务标识无法确认，保留原提交")
+        return task_id

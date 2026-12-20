@@ -1,7 +1,5 @@
 """Unverified Intro Skipper installations must never receive implicit writes."""
 import os
-from pathlib import Path
-import sys
 import unittest
 from unittest.mock import patch
 
@@ -20,7 +18,7 @@ class SkipWriteGateTests(unittest.TestCase):
                 patch.object(skip, '_segments', side_effect=AssertionError('read forbidden')), \
                 patch('urllib.request.urlopen', side_effect=AssertionError('network forbidden')):
             with self.assertRaises(PermissionError):
-                skip.write_episode_timestamps(None, None, 'fixture', op=(0, 90))
+                skip.write_episode_timestamps('fixture', op=(0, 90))
             with self.assertRaises(PermissionError):
                 skip._api('POST', '/MediaSegmentsApi/fixture', {})
 

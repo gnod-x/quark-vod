@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 import stat
 from urllib.parse import quote
-from . import config, cleanup
+from . import config, metadata_cleanup
 from .coordination import maintenance_window, file_lock
 from .workbench_library import WorkbenchError
 
@@ -42,7 +42,7 @@ def _connection():
 
 def _references(root):
     con=_connection()
-    try:return cleanup._metadata_references(con,str(root))
+    try:return metadata_cleanup._metadata_references(con,str(root))
     finally:con.close()
 
 def _digest(references):return hashlib.sha256(json.dumps(sorted(references),ensure_ascii=False).encode()).hexdigest()
@@ -72,9 +72,9 @@ def _audit():
     try:
         # The authority also verifies explicit People/non-library roots, the
         # complete >=100 reference sample, missing files and unsafe tree entries.
-        candidates=cleanup._plan_orphan_metadata(str(root))
+        candidates=metadata_cleanup._plan_orphan_metadata(str(root))
         references=_references(root)
-    except cleanup.MetadataCleanupError as exc:raise WorkbenchError('workbench_metadata_'+exc.code,409) from exc
+    except metadata_cleanup.MetadataCleanupError as exc:raise WorkbenchError('workbench_metadata_'+exc.code,409) from exc
     if len(candidates)>10000 or sum(size for _,size in candidates)>1024**3:raise WorkbenchError('workbench_metadata_plan_limit',409)
     return root,state,references,{name:_snapshot(name,root) for name,_ in candidates}
 

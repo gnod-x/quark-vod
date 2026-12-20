@@ -14,7 +14,8 @@ os.environ.update(VOD_BASE_DIR=TMP.name, VOD_DATA_DIR=TMP.name + "/data",
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from quark_vod import config, db, strm_manager
 from quark_vod.identity import Work
-from quark_vod.transfer import QuarkTransfer, TransferNotReady
+from quark_vod.quark_drive import QuarkDrive
+from quark_vod.transfer import TransferService, TransferNotReady
 
 
 class AuditRecoveryAndRegistrationTests(unittest.TestCase):
@@ -34,9 +35,9 @@ class AuditRecoveryAndRegistrationTests(unittest.TestCase):
                       "fid": "exact-saved-id", "size": 80 * 1024**2}
         unrelated = {"name": "Unrelated.mkv", "is_dir": False,
                      "fid": "another-file-id", "size": 80 * 1024**2}
-        transfer = QuarkTransfer(Mock())
-        transfer._get_quark_fid = Mock(return_value="slot-id")
-        transfer._quark_list_fid = Mock(side_effect=lambda _: [dict(cloud_file), unrelated])
+        transfer = TransferService(QuarkDrive(Mock()))
+        transfer.drive.folder_id = Mock(return_value="slot-id")
+        transfer.drive.list_folder = Mock(side_effect=lambda _: [dict(cloud_file), unrelated])
         def rename(*_):
             cloud_file["name"] = "Fixture.mkv"
             return {"path": repaired, **cloud_file}
@@ -92,9 +93,9 @@ class AuditRecoveryAndRegistrationTests(unittest.TestCase):
         target = config.QUARK_VOD_ROOT + "/vod_unknown/Unknown.mp3"
         tid = db.upsert_transfer(*work.args, status="saving", save_target=target,
                                  save_started_at=db.now(), file_size=80 * 1024**2)
-        transfer = QuarkTransfer(Mock())
-        transfer._get_quark_fid = Mock(return_value="slot-id")
-        transfer._quark_list_fid = Mock(return_value=[{
+        transfer = TransferService(QuarkDrive(Mock()))
+        transfer.drive.folder_id = Mock(return_value="slot-id")
+        transfer.drive.list_folder = Mock(return_value=[{
             "name": "Unknown.mp3", "is_dir": False, "fid": "unknown-id", "size": 80 * 1024**2,
         }])
         transfer.sniff_and_fix_file = Mock(return_value=None)
@@ -149,7 +150,7 @@ class AuditRecoveryAndRegistrationTests(unittest.TestCase):
             self.assertIsNone(db.get_strm_path("剧集", "Fixture", 1, 1))
 
     def test_release_group_suffixes_inherit_exact_parent_without_allowing_variants(self):
-        transfer = QuarkTransfer(Mock())
+        transfer = TransferService(QuarkDrive(Mock()))
         parent = "午夜规则 (2026) 泰剧 1080p"
         for group in ("LeagueWEB", "NTb", "FLUX", "HHWEB", "ADWeb", "FRDS", "CMCT", "WiKi"):
             name = f"The.Rules.S01E01.1080p.WEB-DL.AAC.H.264-{group}.mp4"
@@ -163,7 +164,7 @@ class AuditRecoveryAndRegistrationTests(unittest.TestCase):
                 self.assertIsNone(transfer.select_share_video([item], "午夜规则 (2026)", 1, 1))
 
     def test_explicit_cut_labels_are_not_stripped_as_release_groups(self):
-        transfer = QuarkTransfer(Mock())
+        transfer = TransferService(QuarkDrive(Mock()))
         variants = (
             "-DirectorsCut", "-DirectorCut", "-Director's.Cut", "-Director’s_Cut",
             ".DIRECTOR.S.CUT-NTb", ".[Director's Cut]-FLUX",
@@ -180,7 +181,7 @@ class AuditRecoveryAndRegistrationTests(unittest.TestCase):
                     self.assertIsNone(transfer.select_share_video([item], "午夜规则 (2026)", 1, 1))
 
     def test_release_group_boundaries_do_not_reject_unrelated_group_names(self):
-        transfer = QuarkTransfer(Mock())
+        transfer = TransferService(QuarkDrive(Mock()))
         for group in ("NTb", "FLUX", "SPARKS", "DirectorCutWEB", "TheatricalWEB", "VERSION2WEB"):
             name = f"The.Rules.S01E01.1080p.WEB-DL.AAC.H.264-{group}.mp4"
             item = {"file_name": name, "relative_path": "午夜规则 (2026) 泰剧 1080p/" + name,
@@ -192,7 +193,7 @@ class AuditRecoveryAndRegistrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="vod-v1-upgrade-") as temporary:
             state = str(Path(temporary) / "state.db")
             with sqlite3.connect(state) as connection:
-                db._migration_1(connection)
+                db.state_schema._migration_1(connection)
                 connection.execute("PRAGMA user_version=1")
                 connection.execute("INSERT INTO transfers (cat,title,season,episode,status,created_at,updated_at) "
                                    "VALUES ('电影','legacy',0,0,'saving',1,1)")

@@ -9,7 +9,7 @@ import { getQualityBadge, qualityTiers } from './quality';
 import type {
   Activity, BatchInspectResultItem, CandidateInspection, Catalogue, CinemaItem, Discovery, Envelope, Episode, InspectionState, IdentityOption,
   Job, JobData, QualityHint, RawInspection, RawPanItem, RawPanResponse, RetainedTask, SearchMeta, ShareSummary,
-  Source, SourceInspection, SourceLookupState, TreeDirGroup, Work,
+  Source, SourceInspection, SourceLookupState, TreeDirGroup, Work, FollowScope,
 } from './types';
 
 let retainedTask: RetainedTask | null = null;
@@ -43,6 +43,7 @@ export function useCinema() {
   const [keyword, setKeyword] = useState('');
   const [work, setWork] = useState<Work | null>(initial?.work || null);
   const [catalogue, setCatalogue] = useState<Catalogue | null>(initial?.catalogue || null);
+  const [follow, setFollow] = useState<FollowScope>(initial?.catalogue.programme?.follow || 'main');
   const [selectedItem, setSelectedItem] = useState<CinemaItem | null>(initial?.catalogue.item || null);
   const [variant, setVariant] = useState(initial?.work.variant || '');
   const [sources, setSources] = useState<Source[]>([]);
@@ -307,7 +308,7 @@ export function useCinema() {
     }
   }
   async function loadCatalogue(next: Work,
-    item?: CinemaItem) {
+    item?: CinemaItem, refreshProgramme = false) {
     detachTask();
     clearSources();
     const version = generation.current;
@@ -322,19 +323,23 @@ export function useCinema() {
       const data = await cinemaRequest<Catalogue>('catalogue',
         {
           ...next,
+          ...(refreshProgramme ? { refresh_variety: true } : {}),
           episode: 0
         },
         'catalogue');
       if (version !== generation.current) return;
       setCatalogue(data);
       setSelectedItem(data.item);
+      if (!refreshProgramme) setFollow(data.programme?.follow || 'main');
+      const main = data.programme ? data.episodes.filter(ep => ep.aired && ep.kind === 'main') : [];
+      const keep = refreshProgramme && data.episodes.find(ep => ep.aired && ep.number === next.episode);
       setWork({
           ...next,
           season: data.season,
-          episode: data.episodes?.find(episode => episode.aired)?.number || 0
+          episode: (keep && keep.number) || main?.at(-1)?.number || data.episodes?.find(episode => episode.aired)?.number || 0
         });
       setNotice({
-          text: '已选定作品。确认季集后，点击智能择源并点播。'
+          text: data.programme ? '已选定节目，选择期数和分段后即可点播。' : '已选定作品。确认季集后，点击智能择源并点播。'
         });
     }
     catch (error) {
@@ -368,6 +373,7 @@ export function useCinema() {
     void loadCatalogue({
         id: item.id,
         media_type: item.media_type,
+        ...(item.season !== undefined ? { season: item.season } : {}),
         variant
       },
       item);
@@ -623,8 +629,13 @@ export function useCinema() {
     if (!active) return;
     try {
       setSourceNotice({ text: '正在提交本季追更订阅…' });
-      const data = await cinemaRequest<Envelope>('subscribe', work, 'subscribe');
+      const payload = catalogue?.programme ? { ...work, follow } : work;
+      const data = await cinemaRequest<Envelope>('subscribe', payload, 'subscribe');
       if (!owns(active)) return;
+      if (catalogue?.programme) setCatalogue({
+        ...catalogue,
+        programme: { ...catalogue.programme, subscribed: true, follow },
+      });
       setSourceNotice({ text: data.msg || '本季已提交追更订阅。', tone: 'success' });
       setDiscovery(null);
     }
@@ -705,6 +716,7 @@ export function useCinema() {
     clearSources();
     setWork(parked.work);
     setCatalogue(parked.catalogue);
+    setFollow(parked.catalogue.programme?.follow || 'main');
     setSelectedItem(parked.catalogue.item);
     setVariant(parked.work.variant);
     current.current.job = parked.job;
@@ -875,7 +887,7 @@ export function useCinema() {
     discovery, libraryTab, setLibraryTab, searchResults, searchMeta, rawPan, keyword, setKeyword,
     inspections, activeInspectionToken, batchInspectAvailable, batchBusy, onlyMatched, setOnlyMatched, inspectMoreSources, sortSourcesByQuality,
     inspectRaw, rawInspection, rawFilesDialogOpen, setRawFilesDialogOpen,
-    work, catalogue, selectedItem, variant, setVariant, sources, files, sourceLookup, sourceInspection, replacement, setReplacement, filesDialogOpen, setFilesDialogOpen,
+    work, catalogue, selectedItem, variant, setVariant, follow, setFollow, sources, files, sourceLookup, sourceInspection, replacement, setReplacement, filesDialogOpen, setFilesDialogOpen,
     reason, setReason, applySeason, setApplySeason, job, parked, playerUrl, player, loading, catalogueBusy, sourceBusy, actionBusy,
     notice, sourceNotice, playerNotice, setPlayerNotice, activity, generation, browse, loadDiscovery, search, rawSearch, runCinemaSearch,
     loadCatalogue, choose, chooseEpisode, findSources, smartPlay, start, expand, subscribe, populateSeason, poll, restoreTask, preview, copyShare,

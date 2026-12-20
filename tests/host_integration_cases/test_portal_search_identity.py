@@ -6,7 +6,7 @@ import threading
 import unittest
 from unittest.mock import Mock
 
-from quark_vod.integrations.hometheater import vod_search_and_add as _packaged_portal
+from quark_vod.integrations.hometheater.cinema import catalog as _packaged_portal
 SOURCE = Path(_packaged_portal.__file__)
 TREE = ast.parse(SOURCE.read_text())
 
@@ -20,7 +20,8 @@ class PortalSearchIdentityTests(unittest.TestCase):
         self.is_ai_content = Mock(return_value=False)
         self.summary = Mock(side_effect=lambda item: {'cat': self.ns['guess_category'](item),
             'in_library': self.ns['guess_category'](item) == '国产电影'})
-        self.ns = {'_details': self.cache, '_recall': lambda cache,key: cache.get(key),
+        self.ns = {'variety': _packaged_portal.variety,
+            '_details': self.cache, '_recall': lambda cache,key: cache.get(key),
             '_remember': lambda cache,key,value: cache.__setitem__(key,value),
             '_tmdb': self.tmdb, '_summary': self.summary,
             'tmdb_populate': SimpleNamespace(is_ai_content=self.is_ai_content,
@@ -28,7 +29,8 @@ class PortalSearchIdentityTests(unittest.TestCase):
             '_metadata_slots': threading.BoundedSemaphore(2),
             '_metadata_pool': SimpleNamespace(map=lambda fn,items: map(fn,items))}
         nodes = [x for x in TREE.body if isinstance(x, ast.FunctionDef)
-                 and x.name in ('guess_category', '_search_summary', 'search_all')]
+                 and x.name in ('guess_category', '_search_summary', '_season_matches',
+                                '_dedup_cinema_items', 'search_all')]
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), self.ns)
 
     def test_movie_search_enriches_country_before_category_and_library_lookup(self):

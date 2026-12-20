@@ -2,6 +2,7 @@
 
 import re
 import threading
+import unicodedata
 from collections import OrderedDict
 from . import config
 
@@ -17,14 +18,30 @@ SUBTITLE_EXTS = {".ass", ".ssa", ".srt"}
 DISGUISE_MIN_SIZE = 200 * 1024 * 1024
 
 
-def is_candidate_video(name, size=0):
-    """验票/预检阶段判定分享包内条目是否为候选视频。
+def pending_save(record):
+    """A completed object's standalone fid is evidence, not an outstanding write."""
+    if not record:
+        return False
+    row = dict(record)
+    return bool(
+        row.get("status") == "saving"
+        or row.get("save_started_at")
+        or row.get("save_target")
+        or row.get("save_task_id")
+        or (row.get("status") not in {"done", "cleaned"} and row.get("save_file_fid"))
+    )
 
-    2026-11-04 修复：原实现只认 VIDEO_EXTS，分享包把正片伪装成 E28.mp3 (1.5GB) 时，
-    验票直接判「未找到 S01E28」拒绝转存，转存后的 sniff_and_fix_file 扶正逻辑根本没机会执行
-    （实测《嫁金钗》E27~E30 必现 503）。伪装后缀且体积 > 200MB 一律视为候选视频放行，
-    真实格式由转存后的魔数嗅探扶正。
-    """
+
+def incomplete_save(record):
+    """A save trace without a start time cannot be safely replayed."""
+    if not pending_save(record):
+        return False
+    started = dict(record).get("save_started_at")
+    return type(started) is not int or started <= 0
+
+
+def is_candidate_video(name, size=0):
+    """Allow known containers and large disguised candidates, excluding archives and audio."""
     ext = ("." + name.rsplit(".", 1)[1].lower()) if "." in name else ""
     if ext in REJECTED_EXTS:
         return False
@@ -82,16 +99,40 @@ _SHARE_TREE_CACHE_LIMIT = 128
 _EXTRAS_RE = re.compile(r'番外|花絮|预告|特辑|幕后|采访|纯享|原声带|(?i:\b(?:Extras?|SPs?|OST|Fonts?)\b)')
 
 
+_STRUCTURAL_GROUP_RE = re.compile(
+    r'(?i)(?:\[|\【)[^\]】]{1,40}?(?:字幕组|字幕組|压制组|壓制組|译制组|譯制組|fansub|sub)'
+    r'[^\]】]*(?:\]|\】)|\[(?:ANi|LoliHouse|Sakurato|KitaujiSub|Kitauji|Moozzi2?|Nekomoe|VCB-Studio|NC-Raws|SweetSub|MMSUB)\]'
+)
+_STRUCTURAL_TECH_RE = re.compile(
+    r'(?i)'
+    r'4k|2k|2160[pi]?|1440[pi]?|1080[pi]?|720[pi]?|576[pi]?|480[pi]?|'
+    r'uhd|fhd|hdr\s*vivid|hdr10\+?|hdr|vivid|cuva|edr|dovi|dv|sdr|hq|hfr|max|'
+    r'remux|web[- .]?dl|web[- .]?rip|blu[- .]?ray|bluray|bdrip|hdrip|'
+    r'h\.?26[45]|x26[45]|hevc|avc|10bit|8bit|12bit|(?:\d{2,3})\s*(?:fps|帧(?:率版?)?)|'
+    r'dts(?:[- .]?hd)?(?:[- .]?ma)?(?:\s*\d(?:\.\d)?)?|'
+    r'truehd(?:\s*\d(?:\.\d)?)?|ddp?(?:\s*\d(?:\.\d)?)?|eac3|ac3|aac(?:\s*\d(?:\.\d)?)?|flac(?:\s*\d(?:\.\d)?)?|av3a(?:\s*\d(?:\.\d)?)?|atmos|'
+    r'高码率|高码版|高码|臻彩|超清|高清完整版|高清|蓝光|原盘|源码|无损|纯净版|完整版|最新|'
+    r'杜比视界|杜比全景声|杜比音效|杜比|'
+    r'官方中字|官方|官中|繁转简|简体内嵌|繁体内嵌|简繁内封字幕|简繁内嵌字幕|简日内嵌|简日双语|'
+    r'中文字幕|国英双音轨|国粤双语|中英双字|中英字幕|中英|简繁|繁简|简中|繁中|简日|繁日|'
+    r'中字|中文|国语|粤语|日语|英语|韩语|泰语|双语|内封|内嵌|外挂|生肉|熟肉|正片|'
+    r'\d+\s*集全集?|全\s*\d+\s*集|共\s*\d+\s*集|全集|合集|完结|(?:同步)?更新中|更(?:新)?至?\s*\d+\s*集?|'
+    r'\b\d{2,3}\s*[-~～—至到]\s*\d{2,3}\s*集?\b|'
+    r'(?:^|[/\s【\[])(?:资源|视频|Fin)(?=$|[/\s\]】])'
+)
+
+
 def _is_structural_subdir(parent, season):
     """Only a fully consumed structural label may inherit a work identity."""
     from .search import _extract_season_coverage
-    if season != 0 and _EXTRAS_RE.search(parent):
+    cleaned_parent = re.sub(r'[\u200b-\u200f\ufeff]+', '', unicodedata.normalize('NFKC', parent or ''))
+    if season != 0 and _EXTRAS_RE.search(cleaned_parent):
         return False
-    coverage = _extract_season_coverage(parent)
+    coverage = _extract_season_coverage(cleaned_parent)
     if coverage is not None and season not in coverage:
         return False
-    text = parent
-    note = re.fullmatch(r'(?i)((?:S\d{1,2}|Season\s*\d{1,2}|第\s*[0-9一二两三四五六七八九十]{1,3}\s*季)\s*)[（(]([^（）()]*)[）)]', parent)
+    text = cleaned_parent
+    note = re.fullmatch(r'(?i)((?:S\d{1,2}|Season\s*\d{1,2}|第\s*[0-9一二两三四五六七八九十]{1,3}\s*季)\s*)[（(]([^（）()]*)[）)]', cleaned_parent)
     if note and _extract_season_coverage(note.group(1)) == {season}:
         contents = note.group(2)
         conflict = re.search(r'(?i)番外|花絮|预告|特辑|幕后|电影|剧场版|真人版|OVA|OAD|SP|Movie|Anime', contents)
@@ -99,11 +140,20 @@ def _is_structural_subdir(parent, season):
         if conflict or covered is not None and covered != {season}:
             return False
         text = note.group(1)
+    has_group = bool(_STRUCTURAL_GROUP_RE.search(text))
+    if has_group:
+        text = _STRUCTURAL_GROUP_RE.sub('', text)
+        text = re.sub(r'(?i)\b[a-z0-9-]{2,20}\.(?:fun|top|xyz|club|org|cc)\b', '', text)
     number = r'[0-9一二两三四五六七八九十]{1,3}'
     text = re.sub(r'(?i)(?<![a-z0-9])S\d{1,2}(?:\s*[-~～—至到]\s*S?\d{1,2})?|Season\s*\d{1,2}', '', text)
     text = re.sub(r'第?\s*' + number + r'\s*季?\s*[-~～—至到]\s*第?\s*' + number + r'\s*季|第\s*' + number + r'\s*季|全\s*' + number + r'\s*季|' + number + r'\s*季合集', '', text)
-    text = re.sub(r'(?i)4K|2160[PI]?|2K|1440[PI]?|1080[PI]?|720[PI]?|576[PI]|480[PI]|UHD|FHD|HDR\d*|SDR|REMUX|WEB[- .]?DL|HEVC|AAC|高码率|高码|臻彩|高清|超清|蓝光|原盘|杜比视界|官方中字|官中|繁转简|简繁|中字|国语|粤语|双语|内封|生肉|熟肉|正片|全集|合集|完结|更新至\s*\d+\s*集?', '', text)
-    return not text.strip(' ._-()[]（）【】「」：')
+    text = _STRUCTURAL_TECH_RE.sub('', text)
+    text = re.sub(
+        r'(?<![0-9.])(\d{1,3})\s*[-~～—至到]\s*(\d{1,4})(?:\s*集)?(?![0-9.])',
+        lambda m: ' ' if int(m.group(2)) >= 10 and int(m.group(2)) > int(m.group(1)) else m.group(0),
+        text,
+    )
+    return not text.strip(' ._-()[]（）【】「」：&+/')
 
 
 class TransferNotReady(Exception):

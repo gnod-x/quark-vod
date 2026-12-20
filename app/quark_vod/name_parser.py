@@ -31,8 +31,6 @@ AI 文件名语义解析兜底（Name Parser with AI Fallback）
 """
 
 import os
-import re
-import sys
 import json
 import time
 import hashlib
@@ -65,8 +63,7 @@ def _log(msg):
 
 # 规格词清洗：与 transfer.extract_episode_num 第一步保持完全一致。
 # 注意：两处必须同步修改，否则「规则分级」与「规则结果」会出现口径漂移。
-from .episode_rules import (_NOISE_RE, _RESIDUE_RE, _WEAK_PATTERNS,
-                            _clean_stem, classify_by_rules)
+from .episode_rules import (classify_by_rules)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -390,9 +387,3 @@ def parse_one(name_or_path, season=1):
 def stats():
     with _lock:
         return dict(_stats)
-
-
-def reset_stats():
-    with _lock:
-        for k in _stats:
-            _stats[k] = 0

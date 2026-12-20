@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOT = tempfile.TemporaryDirectory(prefix='vod-season-suite-')
@@ -18,10 +18,11 @@ sys.path.insert(0, str(ROOT / 'app'))
 
 from quark_vod import config, db, replacement, season_preferences, server, share_profile, strm_manager
 from quark_vod.identity import Work
-from quark_vod.integrations.hometheater import vod_search_and_add as portal
+from quark_vod.integrations.hometheater.cinema import library as portal, catalog, sources
 from quark_vod.quality import video_quality_hint
 from quark_vod.search import SearchResult
-from quark_vod.transfer import QuarkTransfer
+from quark_vod.quark_drive import QuarkDrive
+from quark_vod.transfer import TransferService
 
 
 class SeasonConsistencyTests(unittest.TestCase):
@@ -37,7 +38,7 @@ class SeasonConsistencyTests(unittest.TestCase):
         self.cinema = Path(self.temp.name) / 'cinema2'
         self.patches = [patch.object(config, 'DATA_DIR', str(self.data)),
                         patch.object(config, 'CINEMA2_DIR', str(self.cinema)),
-                        patch.object(portal, 'CINEMA2', str(self.cinema))]
+                        patch.object(portal, 'CINEMA2', str(self.cinema)), patch.object(catalog, 'CINEMA2', str(self.cinema))]
         for item in self.patches:
             item.start()
             self.addCleanup(item.stop)
@@ -52,7 +53,7 @@ class SeasonConsistencyTests(unittest.TestCase):
         pref_file.unlink(missing_ok=True)
         (self.data / '.season_preferences.lock').unlink(missing_ok=True)
         self.addCleanup(db.close)
-        self.tr = QuarkTransfer(None)
+        self.tr = TransferService(QuarkDrive(None))
 
     def file(self, path, fid=None, width=3840, height=2160):
         name = path.rsplit('/', 1)[-1]
@@ -76,10 +77,10 @@ class SeasonConsistencyTests(unittest.TestCase):
                 'episode': 1, 'variant': '', 'seasons': [{'number': 1}], 'episode_data': episodes[0]}, episodes
 
     def catalogue_for(self, work, episodes):
-        with patch.object(portal, '_tmdb', side_effect=[work['detail'], {'episodes': episodes}]), \
-             patch.object(portal, '_summary', return_value=work['item']), \
-             patch.object(portal, '_library_folder', return_value=self.cinema / '韩国综艺' / self.TITLE):
-            return portal.catalogue({'id': 88, 'media_type': 'tv', 'season': 1})
+        with patch.object(catalog, '_tmdb', side_effect=[work['detail'], {'episodes': episodes}]), \
+             patch.object(catalog, '_summary', return_value=work['item']), \
+             patch.object(catalog, '_library_folder', return_value=self.cinema / '韩国综艺' / self.TITLE):
+            return catalog.catalogue({'id': 88, 'media_type': 'tv', 'season': 1})
 
     def test_mixed_pack_manual_hd_selection_and_equivalent_saved_url(self):
         work, episodes = self.portal_work()
@@ -167,14 +168,14 @@ class SeasonConsistencyTests(unittest.TestCase):
         def evidence(row, _work):
             return {'inspection_state': 'missing' if row.share_url == self.URL_A else 'matched',
                     'summary': {'truncated': False}, 'quality': {'tier': '4k'}}
-        with patch.object(portal, '_work', return_value=work), \
-             patch.object(portal, '_cached_evidence', side_effect=evidence), \
-             patch.object(portal.search, 'search_report', return_value={'results': [candidate], 'queries': [],
+        with patch.object(sources, '_work', return_value=work), \
+             patch.object(sources, '_cached_evidence', side_effect=evidence), \
+             patch.object(sources.search, 'search_report', return_value={'results': [candidate], 'queries': [],
                  'nodes': [], 'partial': False, 'cached': False}), \
-             patch.object(portal.search, 'matches_kind', return_value=True), \
-             patch.object(portal.search, 'score_search_result', return_value=90), \
-             patch.object(portal.search_ai, 'is_available', return_value=False):
-            rows = portal.source_search({})['candidates']
+             patch.object(sources.search, 'matches_kind', return_value=True), \
+             patch.object(sources.search, 'score_search_result', return_value=90), \
+             patch.object(sources.search_ai, 'is_available', return_value=False):
+            rows = sources.source_search({})['candidates']
         self.assertEqual([row['share_url'] for row in rows], [self.URL_B, self.URL_A])
         self.assertTrue(rows[1]['season_locked'])
 
@@ -265,6 +266,8 @@ class SeasonConsistencyTests(unittest.TestCase):
             preferred_tier='4k', source='manual', locked_episodes=[1])
         calls = []
         class FakeTransfer:
+            drive_id = "quark"
+
             def is_ready(self): return True
             def inspect_share_video(self, *args, **kwargs):
                 raise AssertionError('cached inventory should avoid another preview')
@@ -293,6 +296,8 @@ class SeasonConsistencyTests(unittest.TestCase):
         profile_c = {'status': 'ok', 'truncated': False, 'files': self.episodes('单身即地狱', 1, [7], '1080P')}
         attempted = []
         class FakeTransfer:
+            drive_id = "quark"
+
             def is_ready(self): return True
             def inspect_share_video(self, *args, **kwargs):
                 raise AssertionError('cached inventory should avoid another preview')
@@ -399,7 +404,7 @@ class SeasonConsistencyTests(unittest.TestCase):
                 season_preferences.save_season_preference(cat=work.cat, title=work.title, season=1,
                     share_url=self.URL_A, preferred_tier='1080p', source='manual')
                 calls = []
-                transfer = QuarkTransfer(None)
+                transfer = TransferService(QuarkDrive(None))
                 transfer.is_ready = lambda: True
                 def save(*args, **kwargs):
                     calls.append((args[-1], kwargs))
@@ -484,13 +489,13 @@ class SeasonConsistencyTests(unittest.TestCase):
             source='manual', locked_episodes=[1, 2])
         detail = {'id': 88, 'media_type': 'tv', 'name': title, 'first_air_date': '2021-01-01',
                   'seasons': [{'season_number': 1, 'name': 'Season 1', 'episode_count': 2}]}
-        with patch.object(portal, '_tmdb', side_effect=[detail, {'episodes': [
+        with patch.object(catalog, '_tmdb', side_effect=[detail, {'episodes': [
                 {'episode_number': 1, 'name': 'One', 'air_date': '2021-01-01'},
                 {'episode_number': 2, 'name': 'Two', 'air_date': '2021-01-01'}]}]), \
-             patch.object(portal, '_summary', return_value={'id': 88, 'media_type': 'tv', 'title': title,
+             patch.object(catalog, '_summary', return_value={'id': 88, 'media_type': 'tv', 'title': title,
                 'cat': '韩国综艺', 'year': '2021'}), \
-             patch.object(portal, '_library_folder', return_value=Path(self.cinema/'韩国综艺'/work_title)):
-            data = portal.catalogue({'id': 88, 'media_type': 'tv', 'season': 1})
+             patch.object(catalog, '_library_folder', return_value=Path(self.cinema/'韩国综艺'/work_title)):
+            data = catalog.catalogue({'id': 88, 'media_type': 'tv', 'season': 1})
         row = data['episodes'][1]
         self.assertTrue(row['in_library'])
         self.assertEqual(row['strm_state'], 'pending')
@@ -522,8 +527,8 @@ class SeasonConsistencyTests(unittest.TestCase):
         refresh.assert_not_called()
 
     def test_source_audit_batch_preserves_manual_lock_and_schema_three(self):
-        self.assertEqual(db.SCHEMA_VERSION, 3)
-        self.assertEqual(db._conn().execute('PRAGMA user_version').fetchone()[0], 3)
+        self.assertEqual(db.SCHEMA_VERSION, 4)
+        self.assertEqual(db._conn().execute('PRAGMA user_version').fetchone()[0], 4)
         db.save_source_audit('综艺', self.TITLE, 1, 2, 1, 1, self.URL_A, 'manual', 'selected_file')
         changed = db.save_source_audit_batch('综艺', self.TITLE, 1, [
             {'episode': 2, 'has_quark_source': 1, 'is_4k': 0,

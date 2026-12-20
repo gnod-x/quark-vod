@@ -74,6 +74,31 @@
     min-height: 44px;
     line-height: 1.5;
   }
+
+  .list-filter-bar, .dialog-filter-bar {
+    border-bottom-color: var(--line-strong);
+    background: color-mix(in srgb, var(--bg-canvas) 92%, transparent);
+    backdrop-filter: blur(12px);
+  }
+
+  .cinema-dialog, dialog {
+    border: 1px solid var(--glass-border);
+    background: var(--bg-surface);
+  }
+
+  .dialog-content {
+    padding: 28px;
+  }
+
+  .dialog-actions {
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+  }
+
+  .toast {
+    border: 1px solid var(--line);
+    background: var(--bg-surface);
+  }
 }
 
 @layer pages {
@@ -224,7 +249,7 @@
     --header-gutter: 24px;
   }
 
-  .topbar {
+  .topbar:not(.mast) {
     padding-top: env(safe-area-inset-top, 0px);
     padding-left: max(var(--header-gutter), env(safe-area-inset-left, 0px));
     padding-right: max(var(--header-gutter), env(safe-area-inset-right, 0px));
@@ -234,12 +259,12 @@
     right: max(24px, env(safe-area-inset-right, 0px));
   }
 
-  .workspace-content {
+  .workspace:not(.is-cinema-mode):not(.is-admin-mode) .workspace-content {
     padding-left: max(var(--content-gutter), env(safe-area-inset-left, 0px));
     padding-right: max(var(--content-gutter), env(safe-area-inset-right, 0px));
   }
 
-  .workspace-rail {
+  .workspace:not(.is-admin-mode) .workspace-rail {
     padding-top: max(25px, env(safe-area-inset-top, 0px));
     padding-bottom: max(24px, env(safe-area-inset-bottom, 0px));
     padding-left: max(16px, env(safe-area-inset-left, 0px));
@@ -272,7 +297,7 @@
       --header-gutter: 12px;
     }
 
-    .topbar {
+    .topbar:not(.mast) {
       padding-top: calc(5px + env(safe-area-inset-top, 0px));
     }
 
@@ -438,6 +463,22 @@
   @media (max-height: 500px) {
     .list-filter-bar, #memorySearch.dialog-filter-bar {
       position: static;
+    }
+  }
+}
+
+@layer responsive {
+  @media (max-width: 720px) {
+    dialog, dialog.cinema-dialog {
+      width: 100%;
+      max-width: none;
+      max-height: min(88dvh, 720px);
+      margin: auto 0 0;
+      border-radius: var(--radius-dialog) var(--radius-dialog) 0 0;
+    }
+
+    dialog .dialog-content {
+      padding: 22px 20px max(22px, env(safe-area-inset-bottom));
     }
   }
 }

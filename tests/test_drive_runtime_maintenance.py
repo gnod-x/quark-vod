@@ -1,7 +1,6 @@
 """Offline runtime repair uses synthetic state, frozen digests and stopped locks."""
 from copy import deepcopy
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -10,7 +9,7 @@ import subprocess
 import sys
 import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "app"), str(ROOT / "tests")]
@@ -186,7 +185,7 @@ with lease(token(sys.argv[1])):
                 with runtime.lease(handle):
                     self.fail("old token was admitted")
         with self.assertRaises(runtime.DrivePluginError):
-            service.check_write_ready()
+            service.drive.check_write_ready()
 
     def test_missing_state_or_marker_never_reinitializes_runtime(self):
         marker = self.data / runtime.MARKER

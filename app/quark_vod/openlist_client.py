@@ -255,7 +255,9 @@ class OpenListClient:
         """
         parent = path.rsplit("/", 1)[0] or "/"
         name = path.rsplit("/", 1)[1]
-        resp = self._request("/api/fs/remove", {"dir": parent, "names": [name]})
+        # Never replay a path deletion after re-authentication. Re-enter the
+        # ownership and inventory checks on the next explicit cleanup pass.
+        resp = self._request("/api/fs/remove", {"dir": parent, "names": [name]}, retry=False)
         self._ok(resp, f"remove {path}")
         return True
 
@@ -305,13 +307,7 @@ class OpenListClient:
 
     # ── 直链 ──────────────────────────────────────────
     def direct_url(self, path):
-        """生成 OpenList 直链（播放器最终地址）。
-
-        2026-10-16 读写分离：入参若是转存写入路径（/夸克网盘/...），
-        先经 config.play_path() 换成播放挂载（/夸克，QuarkTV，不限速）。
-        注意播放重定向优先走 server._direct_url()（不依赖本实例，
-        避免 OpenList 瞬时不可用阻塞已转存影片）。
-        """
+        """Use the configured playback mount for OpenList downloads."""
         enc = urllib.parse.quote(config.play_path(path))
         return f"{config.OPENLIST_PUBLIC}/d{enc}"
 

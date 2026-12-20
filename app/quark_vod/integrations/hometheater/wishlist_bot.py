@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Authorized Telegram polling and authenticated WeCom encrypted callbacks."""
 
-from quark_vod.integrations.hometheater import paths
-from quark_vod import config as host_config
 import base64
 import hashlib
 import hmac
@@ -20,7 +18,7 @@ from quark_vod.coordination import file_lock
 def ingest_message(text, source='bot'):
     if not isinstance(text, str) or not text.strip() or len(text) > 2000:
         raise ValueError('wishlist message must contain 1..2000 characters')
-    from quark_vod.integrations.hometheater.vod_search_and_add import submit_wishlist
+    from quark_vod.integrations.hometheater.cinema.wishlist import submit_wishlist
     result = submit_wishlist(text.strip(), source=source)
     if result.get('status') not in {'ambiguous', 'not_found', 'failed'}:
         from quark_vod.integrations.hometheater.vod_automation import run_staging
@@ -146,9 +144,6 @@ class WecomCallback:
         if not hmac.compare_digest(recipient, self.corp_id):
             raise PermissionError('wrong WeCom recipient')
         return content
-
-    def verify_echo(self, msg_signature, timestamp, nonce, echostr):
-        return self.decrypt(msg_signature, timestamp, nonce, echostr).decode('utf-8')
 
     def receive(self, msg_signature, timestamp, nonce, body):
         if len(body) > 65536:

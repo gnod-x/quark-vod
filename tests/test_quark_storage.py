@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
-_TEST_BASE = tempfile.TemporaryDirectory(prefix="vod-backends-")
+_TEST_BASE = tempfile.TemporaryDirectory(prefix="vod-quark-storage-")
 atexit.register(_TEST_BASE.cleanup)
 for key in tuple(os.environ):
     if key.startswith(("VOD_", "QUARK_", "OPENLIST_", "JELLYFIN_", "AI_PARSE_", "SELFHEAL_")):
@@ -23,8 +23,8 @@ os.environ.update(
 sys.path.insert(0, str(ROOT / "app"))
 
 from quark_vod import config, db
-from quark_vod.backends import OpenListStore
-from quark_vod.transfer import QuarkTransfer, TransferFailed, TransferNotReady
+from quark_vod.quark_drive import QuarkDrive
+from quark_vod.transfer import TransferService, TransferFailed, TransferNotReady
 
 
 class FakeStore:
@@ -49,57 +49,60 @@ class FakeStore:
 
 
 class StorageContractTests(unittest.TestCase):
-    def test_openlist_adapter_forwards_narrow_contract(self):
-        class Client:
-            def mkdir(self, path):
-                return path
+    def test_ambiguous_root_receipt_cannot_authorize_a_slot(self):
+        store = FakeStore()
+        store.mkdir = Mock(return_value={"accepted": False})
+        drive = QuarkDrive(store)
+        with patch.object(drive, "folder_id") as lookup, self.assertRaises(TransferFailed):
+            drive.ensure_root()
+        lookup.assert_not_called()
+        self.assertFalse(drive.mkdir(config.QUARK_VOD_ROOT + "/vod_example"))
 
-            def direct_url(self, path):
-                return "url:" + path
+    def test_ambiguous_readiness_is_not_authorization(self):
+        drive = QuarkDrive()
+        service = TransferService(drive)
+        for response in (None, 1, "yes", {"ready": False}):
+            with self.subTest(response=response), patch.object(drive, "is_ready", return_value=response):
+                self.assertFalse(service.is_ready())
 
-            def refresh_path_tree(self, path):
-                return path
-
-            def remove(self, path):
-                return path
-
-        store = OpenListStore(Client())
-        self.assertEqual(store.mkdir("/x"), True)
-        self.assertEqual(store.direct_url("/x"), "url:/x")
-        self.assertEqual(store.refresh_path_tree("/x"), True)
-        self.assertEqual(store.remove("/x"), True)
+    def test_quark_adapter_rejects_ambiguous_delete_receipts(self):
+        store = FakeStore()
+        store.remove = Mock(return_value={"accepted": False})
+        service = TransferService(QuarkDrive(store))
+        with self.assertRaises(TransferFailed):
+            service.delete_remote(config.QUARK_VOD_ROOT + "/slot/video.mp4")
 
     def test_transfer_uses_injected_store_for_lifecycle_operations(self):
         store = FakeStore()
-        transfer = QuarkTransfer(storage=store)
-        with patch.object(transfer, "_get_quark_fid", return_value="fid"):
-            self.assertEqual(transfer.ensure_vod_dir(), "fid")
+        transfer = TransferService(QuarkDrive(store))
+        with patch.object(transfer.drive, 'folder_id', return_value="fid"):
+            self.assertEqual(transfer.drive.ensure_root(), "fid")
         self.assertIn(("mkdir", "/夸克网盘/点播"), store.calls)
         self.assertTrue(transfer.delete_remote("/夸克网盘/点播/episode.mp4"))
         self.assertIn(("remove", "/夸克网盘/点播/episode.mp4"), store.calls)
 
     def test_missing_backend_fails_closed_for_mutations(self):
-        transfer = QuarkTransfer(None)
+        transfer = TransferService(QuarkDrive(None))
         with self.assertRaises(TransferNotReady):
-            transfer.ensure_vod_dir()
+            transfer.drive.ensure_root()
         with self.assertRaises(TransferNotReady):
             transfer.delete_remote("/夸克网盘/点播/episode.mp4")
 
     def test_root_mkdir_false_stops_before_lookup_and_allows_retry(self):
         store = FakeStore()
         store.mkdir = Mock(side_effect=[False, True])
-        transfer = QuarkTransfer(storage=store)
-        with patch.object(transfer, "_get_quark_fid", return_value="fid") as lookup:
+        transfer = TransferService(QuarkDrive(store))
+        with patch.object(transfer.drive, 'folder_id', return_value="fid") as lookup:
             with self.assertRaises(TransferFailed):
-                transfer.ensure_vod_dir()
+                transfer.drive.ensure_root()
             lookup.assert_not_called()
-            self.assertIsNone(transfer._vod_fid)
-            self.assertEqual(transfer.ensure_vod_dir(), "fid")
+            self.assertIsNone(transfer.drive._vod_fid)
+            self.assertEqual(transfer.drive.ensure_root(), "fid")
 
     def test_remove_false_raises_and_allows_retry(self):
         store = FakeStore()
         store.remove = Mock(side_effect=[False, True])
-        transfer = QuarkTransfer(storage=store)
+        transfer = TransferService(QuarkDrive(store))
         with self.assertRaises(TransferFailed):
             transfer.delete_remote("/夸克网盘/点播/episode.mp4")
         self.assertTrue(transfer.delete_remote("/夸克网盘/点播/episode.mp4"))
@@ -107,21 +110,24 @@ class StorageContractTests(unittest.TestCase):
     def test_slot_mkdir_false_cannot_submit_save_intent_or_request(self):
         store = FakeStore()
         store.mkdir = Mock(side_effect=[True, False])
-        transfer = QuarkTransfer(storage=store)
-        transfer.ensure_ready = Mock()
-        transfer._get_quark_fid = Mock(return_value="root-fid")
-        transfer.resolve_share = Mock(return_value=("token", "share-id", []))
+        transfer = TransferService(QuarkDrive(store))
+        transfer.drive.ensure_ready = Mock()
+        transfer.drive.folder_id = Mock(return_value="root-fid")
+        transfer.drive.resolve_share = Mock(return_value=("token", "share-id", []))
         transfer.share_files = Mock(return_value=[])
         transfer.select_share_video = Mock(return_value={
             "size": 400 * 1024**2,
-            "share": {"fid": "source-fid", "file_name": "Fixture.mkv"},
+            "share": {"fid": "source-fid", "file_name": "Fixture.mkv", "size": 400 * 1024**2},
         })
-        transfer._request = Mock()
+        transfer.drive.list_share_children = Mock(
+            return_value=[transfer.select_share_video.return_value["share"]]
+        )
+        transfer.drive._request = Mock()
         with self.assertRaises(TransferFailed):
             transfer._do_transfer("电影", "Rejected slot (2026)", 0, 0,
                                   "https://pan.quark.cn/s/fixture")
-        transfer._get_quark_fid.assert_called_once_with(config.QUARK_VOD_ROOT)
-        transfer._request.assert_not_called()
+        transfer.drive.folder_id.assert_called_once_with(config.QUARK_VOD_ROOT)
+        transfer.drive._request.assert_not_called()
         row = db.get_transfer("电影", "Rejected slot (2026)", 0, 0)
         self.assertEqual(row["status"], "failed")
         self.assertIsNone(row["save_started_at"])
@@ -130,10 +136,10 @@ class StorageContractTests(unittest.TestCase):
 
     def test_selected_transfer_uses_injected_storage_for_create_and_refresh(self):
         store = FakeStore()
-        transfer = QuarkTransfer(storage=store)
-        transfer.ensure_ready = Mock()
-        transfer._get_quark_fid = Mock(return_value="target-fid")
-        transfer.resolve_share = Mock(return_value=("token", "share-id", []))
+        transfer = TransferService(QuarkDrive(store))
+        transfer.drive.ensure_ready = Mock()
+        transfer.drive.folder_id = Mock(return_value="target-fid")
+        transfer.drive.resolve_share = Mock(return_value=("token", "share-id", []))
         transfer.share_files = Mock(return_value=[])
         transfer.select_share_video = Mock(return_value={
             "size": 400 * 1024**2,
@@ -141,13 +147,16 @@ class StorageContractTests(unittest.TestCase):
                       "file_name": "Fixture.mkv", "size": 400 * 1024**2,
                       "parent_fid": "0"},
         })
-        transfer._quark_list_fid = Mock(side_effect=[[], [{
+        transfer.drive.list_share_children = Mock(
+            return_value=[transfer.select_share_video.return_value["share"]]
+        )
+        transfer.drive.list_folder = Mock(side_effect=[[], [{
             "name": "Fixture.mkv", "size": 400 * 1024**2,
             "is_dir": False, "fid": "saved-fid",
         }]])
-        transfer._check_capacity = Mock(return_value=(True, 10**12))
-        transfer._request = Mock(return_value={"code": 0, "data": {"task_id": "task"}})
-        transfer._wait_saved_task = Mock()
+        transfer.drive.check_capacity = Mock(return_value=(True, 10**12))
+        transfer.drive._request = Mock(return_value={"code": 0, "data": {"task_id": "task"}})
+        transfer.drive.wait_task = Mock()
 
         transfer_id, remote = transfer._do_transfer(
             "电影", "Fixture (2026)", 0, 0, "https://pan.quark.cn/s/fixture")
@@ -178,22 +187,23 @@ class StorageContractTests(unittest.TestCase):
                 return (b"\x1a\x45\xdf\xa3" + b"0" * 60)[:size]
 
         store = FakeStore()
-        transfer = QuarkTransfer(storage=store)
+        transfer = TransferService(QuarkDrive(store))
         item = {"fid": "file-id", "name": "disguised.mp3", "size": 60 * 1024**2}
         with patch("quark_vod.download_http.urlopen", return_value=Response()), \
-                patch.object(transfer, "rename_quark_file", return_value=True):
+                patch.object(transfer.drive, 'rename_file', return_value=True):
             fixed = transfer.sniff_and_fix_file(item, config.QUARK_VOD_ROOT + "/slot")
         self.assertTrue(fixed["path"].endswith("disguised.mkv"))
         self.assertTrue(any(call[0] == "direct_url" for call in store.calls))
         self.assertTrue(any(call[0] == "refresh" for call in store.calls))
 
-    def test_existing_openlist_constructor_keeps_default_adapter(self):
-        from unittest.mock import Mock
+    def test_quark_uses_single_composed_drive(self):
         client = Mock()
-        transfer = QuarkTransfer(client)
-        self.assertIs(transfer.ol, client)
-        self.assertIsInstance(transfer.storage, OpenListStore)
-        self.assertIs(transfer.storage.client, client)
+        service = TransferService(QuarkDrive(client))
+        self.assertIsInstance(service.drive, QuarkDrive)
+        self.assertIsNot(service, service.drive)
+        self.assertIs(service.drive.ol, client)
+        self.assertFalse(hasattr(service, "_request"))
+        self.assertFalse(hasattr(service.drive, "save_share"))
 
 
 if __name__ == "__main__":

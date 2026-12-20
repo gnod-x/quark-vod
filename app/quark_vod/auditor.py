@@ -17,7 +17,7 @@ from . import config
 from . import db
 from . import search as search_mod
 from . import strm_manager
-from .transfer import QuarkTransfer, TransferFailed
+from .transfer_runtime import TransferFailed
 from .openlist_client import OpenListClient
 
 # Compatibility function: a name hint, never inferred from size/HDR/REMUX.
@@ -35,7 +35,7 @@ def _confirmed_dead(message):
     if any(word in text for word in ('cookie', 'token', '登录', '身份', '鉴权', '权限')):
         return False
     return ('分享链接内没有文件' in text or
-            any(code in text for code in ('41011', '41012')) or
+            any(code in text for code in ('41010', '41011', '41012', '41031')) or
             (any(word in text for word in ('分享', '链接')) and
              any(word in text for word in ('已取消', '已失效', '已过期'))))
 
@@ -88,7 +88,7 @@ def _locked_share_key(row):
 class VodAuditor:
     def __init__(self, transfer=None):
         self.ol = transfer.ol if transfer is not None else OpenListClient()
-        self.tr = transfer or QuarkTransfer(self.ol)
+        self.tr = transfer
 
     def _audit_targets(self, cat, title, season, episodes, force):
         """Use the same recursive file/identity selection as actual transfer."""
@@ -112,11 +112,8 @@ class VodAuditor:
                 and hint_available(row) for row in cached.values()):
             return True, all(bool(row['is_4k']) for row in cached.values()), '', 'cached hints'
         search_title, aliases = strm_manager.library_search_identity(cat, title, season)
-        try:
-            from . import season_preferences
-            preference = season_preferences.get_season_preference(cat, title, season)
-        except Exception:
-            preference = None
+        from . import source_selection
+        preference = source_selection.preference(cat,title,season)
         best = {}
         missing = set()
         attempted = set()
@@ -128,60 +125,41 @@ class VodAuditor:
 
         def inspect_source(url, label):
             if url in attempted or db.is_dead_source(url):
-                return
+                return 'skipped'
             attempted.add(url)
             try:
                 from .drives import driver_for_share
                 transfer = driver_for_share(url, self.ol, preferred=self.tr)
                 with operation(transfer):
-                    token, pwd_id, roots = transfer.resolve_share(url)
-                    files = transfer.share_files(token, pwd_id, roots)
-                    options = {}
-                    if preference and preference.get('share_url') == url:
-                        options = {'preferred_dir': preference.get('dir_prefix', ''),
-                                   'preferred_tier': preference.get('preferred_tier', '')}
+                    files = source_selection.share_inventory(transfer, url, season)
+                    matched_here = False
                     for ep in targets:
-                        try:
-                            import inspect
-                            params = inspect.signature(transfer.select_share_video).parameters.values()
-                            supports = (any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
-                                        or {'preferred_dir', 'preferred_tier'} <=
-                                        set(inspect.signature(transfer.select_share_video).parameters))
-                        except (TypeError, ValueError):
-                            supports = False
                         if ep not in episode_contexts:
-                            episode_contexts[ep] = strm_manager.episode_metadata(cat, title, season, ep) if ep else {}
-                        episode_options = dict(episode_contexts[ep], share_url=url,
-                            work_context=strm_manager.library_work_context(cat, title, season, ep))
-                        try:
-                            parameters = inspect.signature(transfer.select_share_video).parameters
-                            if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
-                                episode_options = {key: value for key, value in episode_options.items() if key in parameters}
-                        except (TypeError, ValueError):
-                            episode_options = {}
-                        from .transfer import _request_context
-                        _request_context.last_match_resolution = None
-                        video = transfer.select_share_video(files, search_title, season, ep, aliases=aliases,
-                                                           **(options if supports else {}), **episode_options)
+                            episode_contexts[ep] = strm_manager.library_work_context(cat,title,season,ep)
+                        video, state = source_selection.select_file(
+                            transfer, files, episode_contexts[ep], url, pref=preference, label=label)
                         if not video:
-                            from .transfer import _request_context
-                            resolution = getattr(_request_context, 'last_match_resolution', None)
-                            if resolution is not None and resolution.state == 'needs_resolution':
+                            if state in ('needs_resolution', 'incomplete'):
                                 inspection_errors.append('source_identity_unresolved')
                                 continue
                             row = cached[ep]
                             if row and row['best_share_url'] == url:
                                 missing.add(ep)
                             continue
+                        matched_here = True
                         hint = video_quality_hint(video.get('share') or video['name'],
                                                   relative_path=video.get('path', ''), share_title=label)
                         is4k = hint['level'] == '4k'
                         if ep not in best or (is4k and not best[ep][0]):
                             best[ep] = (is4k, url, label)
-            except Exception:
+                    return 'viable' if (files or matched_here) else 'empty'
+            except Exception as exc:
+                if _confirmed_dead(exc):
+                    db.mark_dead_source(url, 'panshare', str(exc)[:200])
+                    return 'dead'
                 # A timeout or incomplete traversal does not prove a dead source.
                 inspection_errors.append(True)
-                return
+                return 'error'
 
         # Existing file evidence is independent of search coverage. Recheck up
         # to two locked shares, even when the current search cannot find them.
@@ -198,20 +176,32 @@ class VodAuditor:
             try:
                 report = search_mod.search_report(search_title, season=season,
                     episode=targets[0] if targets else 0, aliases=aliases)
-                search_complete = bool(report.get('configured')) and not report.get('partial') and not report.get('configuration_error')
-                candidates = search_mod.rank_candidates(
-                    report['results'], search_title, season, targets[0] if targets else 0, cat, aliases=aliases)
-                if len(candidates) > 6:
-                    search_complete = False
+                search_complete = source_selection.complete_search(report)
+                candidates = source_selection.ranked(
+                    report, search_title, season, targets[0] if targets else 0, cat, aliases)
+                candidates = [entry for entry in candidates if entry.share_url not in attempted]
             except Exception:
+                search_complete = False
                 candidates = []
-            for candidate in candidates[:6]:
-                inspect_source(candidate.share_url, candidate.name)
+            viable_checked = 0
+            raw_checked = 0
+            checked_idx = 0
+            for idx, candidate in enumerate(candidates):
+                if viable_checked >= 6 or raw_checked >= 12:
+                    break
+                status = inspect_source(candidate.share_url, candidate.name)
+                checked_idx = idx + 1
+                if status != 'skipped':
+                    raw_checked += 1
+                if status in ('viable', 'error'):
+                    viable_checked += 1
                 if all(ep in best and best[ep][0] for ep in targets):
                     break
+            if checked_idx < len(candidates) and not all(ep in best and best[ep][0] for ep in targets):
+                search_complete = False
         batch_entries = []
         if search_complete and not inspection_errors:
-            for ep in set(targets) - best.keys():
+            for ep in set(targets) - best.keys() - missing:
                 # Complete configured search plus successful enumerations is scoped absence evidence.
                 batch_entries.append({'episode': ep, 'has_quark_source': 0, 'is_4k': 0,
                                       'check_status': 'no_source'})
@@ -390,8 +380,25 @@ class VodAuditor:
         if cursor:
             split = next((i for i, row in enumerate(targets) if (row[1], row[2], row[3]) > cursor), len(targets))
             targets = targets[split:] + targets[:split]
+        stale_batch = set()
         if limit is not None:
-            targets = targets[:max(0, limit)]
+            # Keep the normal cursor moving while reserving half the daily budget
+            # for older file-level evidence. Inconclusive checks also yield their turn.
+            stale = set()
+            if limit >= 2:
+                stale = {tuple(r) for r in db._conn().execute("""
+                    SELECT DISTINCT cat,title,season FROM source_audits
+                    WHERE variant='' AND checked_at<? AND has_quark_source=1
+                    """, (db.now() - 7 * 86400,))}
+            stale_targets = sorted((row for row in targets if row[1:4] in stale), key=lambda r: r[1:4])
+            after = _load_cursor('source_stale_cursor.json')
+            if after:
+                split = next((i for i, row in enumerate(stale_targets) if row[1:4] > after), len(stale_targets))
+                stale_targets = stale_targets[split:] + stale_targets[:split]
+            priority = stale_targets[:max(0, limit // 2)]
+            stale_batch = {row[1:4] for row in priority}
+            normal = [row for row in targets if row[1:4] not in stale_batch]
+            targets = priority + normal[:max(0, limit - len(priority))]
 
         stats = {"total_shows": len(targets), "checked": 0, "valid_4k": 0, "valid_hd": 0, "no_source": 0, "errors": 0}
         print(f"[{config.SERVICE_NAME}] 本轮核验 {len(targets)} 组作品/季的目标文件与 4K 名称提示；不转存媒体。")
@@ -428,7 +435,10 @@ class VodAuditor:
             finally:
                 # Failed/empty targets also yield their turn; budget expiry
                 # before a request leaves that target eligible for next run.
-                _advance_audit_cursor(cat, title, s_num)
+                if (cat, title, s_num) in stale_batch:
+                    _save_cursor('source_stale_cursor.json', (cat, title, s_num))
+                else:
+                    _advance_audit_cursor(cat, title, s_num)
 
             time.sleep(1.2) # 轻量防频控
 

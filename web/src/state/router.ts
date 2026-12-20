@@ -3,6 +3,7 @@ import { signal } from '@preact/signals';
 import { dirtyRegistry as defaultDirty } from './dirty';
 import { confirmDialog } from './dialog';
 import { clearNotifications } from './feedback';
+import { cinemaSection } from './workspace';
 
 const historyKey = '__quarkVodRoute';
 export function parseRoute(hash: string = '') {
@@ -155,7 +156,14 @@ const router = createRouter({
     title: '尚有未保存的修改', body: '本页还有未保存的输入或待核对的操作结果。离开将丢失这些本地状态。是否继续？',
     confirmText: '放弃更改并离开', cancelText: '继续编辑', tone: 'danger',
   }),
-  onRoute(next) { clearNotifications(); route.value = { tab: next.tab, runId: next.runId }; },
+  onRoute(next) {
+    clearNotifications();
+    const raw = (next.hash || '').replace(/^#/, '').split('/')[0];
+    if (raw === 'today' || raw === 'library' || raw === 'discover' || raw === 'following') {
+      cinemaSection.value = raw;
+    }
+    route.value = { tab: next.tab, runId: next.runId };
+  },
 });
 export const navigate = (hash: string): Promise<boolean> => router.navigate(hash);
 export const startRouter = () => router.start();

@@ -16,6 +16,8 @@ os.environ.update(VOD_BASE_DIR=TMP.name, VOD_SEARCH_CONFIG=str(SEARCH),
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from fastapi.testclient import TestClient
 import main
+from quark_vod.quark_drive import QuarkDrive
+from quark_vod.transfer import TransferService
 
 AUTH = {"Authorization": "Bearer synthetic-api-test-only"}
 
@@ -29,8 +31,8 @@ class PublicAPI(unittest.TestCase):
         self.addCleanup(self.client.close)
 
     def test_cold_start_and_status_do_not_probe_external_services(self):
-        with patch.object(main.legacy_srv, "get_openlist", side_effect=AssertionError("external probe")), \
-             patch.object(main.QuarkTransfer, "check_cookie_alive", side_effect=AssertionError("cloud request")):
+        with patch.object(main.playback, "get_openlist", side_effect=AssertionError("external probe")), \
+             patch.object(QuarkDrive, "check_cookie_alive", side_effect=AssertionError("cloud request")):
             with TestClient(main.app) as client:
                 self.assertEqual(client.get("/health").status_code, 200)
                 self.assertEqual(client.get("/admin").status_code, 200)
@@ -79,7 +81,7 @@ class PublicAPI(unittest.TestCase):
             self.client.post("/api/admin/plugins/reload", headers=AUTH)
 
     def test_probe_is_explicit_and_authenticated(self):
-        with patch.object(main, "_probe_capability", return_value={"ready": True}) as probe:
+        with patch.object(main.operations_api, "probe_capability", return_value={"ready": True}) as probe:
             self.assertEqual(self.client.get("/capability", headers=AUTH).status_code, 200)
             probe.assert_not_called()
             self.assertEqual(self.client.post("/api/admin/capability/probe").status_code, 401)
@@ -91,9 +93,9 @@ class PublicAPI(unittest.TestCase):
         store = Mock()
         store.check_write_capable.return_value = (True, "synthetic ready")
         transfer = Mock()
-        transfer.check_cookie_alive.return_value = (True, "synthetic ready")
-        with patch.object(main.legacy_srv, "get_openlist", return_value=store), \
-             patch.object(main.legacy_srv, "get_transfer", return_value=transfer):
+        transfer.drive.check_cookie_alive.return_value = (True, "synthetic ready")
+        with patch.object(main.playback, "get_openlist", return_value=store), \
+             patch.object(main.playback, "get_transfer", return_value=transfer):
             response = self.client.post("/api/admin/capability/probe", headers=AUTH)
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()["panshare_ready"])
@@ -101,7 +103,7 @@ class PublicAPI(unittest.TestCase):
         self.assertFalse(self.client.get("/capability", headers=AUTH).json()["ready"])
 
     def test_preheat_pin_uses_the_resolved_library_title(self):
-        server = main.legacy_srv
+        server = main.playback
         with patch.object(server, "_resolve_strm_row", return_value=("电影", 0, 0, None)), \
              patch.object(server.db, "library_title", return_value="Fixture (2026)"), \
              patch.object(server, "_submit", return_value=(Mock(), True)), \
@@ -110,7 +112,7 @@ class PublicAPI(unittest.TestCase):
         pin.assert_called_once_with("电影", "Fixture (2026)", reason="preheated")
 
     def test_rejected_cookie_does_not_disclose_value_or_probe_account(self):
-        with patch.object(main.QuarkTransfer, "check_cookie_alive") as probe:
+        with patch.object(QuarkDrive, "check_cookie_alive") as probe:
             for cookie in ["synthetic-private-value\nHeader: value", "synthetic-private-value\x00"]:
                 response = self.client.post("/api/admin/cookie", headers=AUTH, json={"cookie": cookie})
                 self.assertEqual(response.status_code, 422)
@@ -129,7 +131,7 @@ class PublicAPI(unittest.TestCase):
             self.assertEqual(self.client.delete("/api/admin/transfer/1", headers=AUTH).status_code, 409)
 
     def test_public_clean_proxy_rejects_unconfigured_origins(self):
-        with patch.object(main.cleaner, "open_clean_stream") as opened:
+        with patch.object(main.media_api.cleaner, "open_clean_stream") as opened:
             for url in ["http://127.0.0.1:8123/api/", "file:///etc/passwd",
                         "http://example.invalid/d/video", "http://user:pass@localhost:5244/d/video"]:
                 response = self.client.get("/clean", params={"url": url})
@@ -139,11 +141,11 @@ class PublicAPI(unittest.TestCase):
     def test_media_origin_is_configurable_and_download_scoped(self):
         with patch.object(main.config, "OPENLIST_PUBLIC", "https://media.example.invalid/list"), \
              patch.object(main.config, "OPENLIST_API", "http://localhost:5244"):
-            self.assertTrue(main.media_url_allowed("https://media.example.invalid/list/d/video.mkv"))
-            self.assertTrue(main.media_url_allowed("http://localhost:5244/d/%E7%94%B2.mkv"))
+            self.assertTrue(main.media_api.media_url_allowed("https://media.example.invalid/list/d/video.mkv"))
+            self.assertTrue(main.media_api.media_url_allowed("http://localhost:5244/d/%E7%94%B2.mkv"))
             for bad in ["https://media.example.invalid/list/api/admin", "https://media.example.invalid/list/d/../api",
                         "https://media.example.invalid/list/d/%2e%2e/api", "https://media.example.invalid:444/list/d/video"]:
-                self.assertFalse(main.media_url_allowed(bad))
+                self.assertFalse(main.media_api.media_url_allowed(bad))
 
 
 if __name__ == "__main__":

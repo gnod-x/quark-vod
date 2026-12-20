@@ -4,7 +4,6 @@
 
 import math
 import re
-import sys
 import time
 from concurrent.futures import wait, FIRST_COMPLETED
 import unicodedata
@@ -13,7 +12,7 @@ import unicodedata
 class SearchResult:
     """统一的搜索结果。"""
 
-    def __init__(self, engine, source, name, year, poster, episodes, play_url=None,
+    def __init__(self, engine, source, name, year, poster, episodes,
                  share_url=None, pan_type=None, media_type="", names=None, sources=None):
         self.engine = engine          # cms / panshare
         self.source = source          # 源站 key
@@ -21,45 +20,11 @@ class SearchResult:
         self.year = year or ""
         self.poster = poster or ""
         self.episodes = episodes or []  # [(集号, 直链或分享链接)]
-        self.play_url = play_url        # 电影直链
         self.share_url = share_url      # 网盘分享链接（panshare）
         self.names = names or [name]
         self.sources = sources or [source]
         self.pan_type = pan_type
         self.media_type = media_type or ""   # CMS type_name（国产剧/动作片/日韩动漫…）
-
-    def url_for(self, episode=0):
-        """取指定集的地址。电影传 0。
-
-        【严禁回落铁律】请求剧集（episode > 0）时，若候选没有该集，
-        绝不允许回落到 play_url——那会把同名的「电影/正片」当成剧集某一集
-        （2026-10-20《爱你》事故：剧情片「正片」被当成国产剧第 1 集）。
-        """
-        if episode and episode > 0:
-            for ep, url in self.episodes:
-                if ep == episode:
-                    return url
-            return None
-        return self.play_url
-
-    def to_dict(self):
-        return {
-            "engine": self.engine, "source": self.source,
-            "name": self.name, "year": self.year,
-            "poster": self.poster, "episode_count": len(self.episodes),
-            "pan_type": self.pan_type,
-        }
-
-
-def search_panshare(keyword):
-    """PanShare 引擎：委托给终极多源网盘并发搜索矩阵 (PanshareMatrix)，聚合快映、虎斑、蜡笔、多多等全部主流节点。"""
-    try:
-        from .panshare_matrix import PanshareMatrix
-        return PanshareMatrix.search(keyword)
-    except Exception as e:
-        print(f"PanshareMatrix 调用异常: {e}", file=sys.stderr)
-        return []
-
 
 ROMAN_NUM_MAP = {
     'Ⅰ': '1', 'Ⅱ': '2', 'Ⅲ': '3', 'Ⅳ': '4', 'Ⅴ': '5',
@@ -124,6 +89,8 @@ def query_variants(title, aliases=(), season=0):
         variants.extend((f"{core} 第{_chinese_number(season)}季",
                          f"{core}第{_chinese_number(season)}季",
                          f"{core} 第{season}季", f"{core} S{season:02d}"))
+        if core and not core[-1].isdigit():
+            variants.append(f"{core}{season}")
     year = re.search(r"[(（](\d{4})[)）]\s*$", title)
     if year:
         variants.append(core + year.group(1))
@@ -169,8 +136,16 @@ SEARCH_DEADLINE_SECONDS = 7.5
 SEARCH_DEEP_DEADLINE_SECONDS = 22.0
 
 
+def query_order(queries, retry_round):
+    """Keep the canonical title. Give each alternate term a turn before early stop."""
+    if len(queries) <= 2 or not retry_round:
+        return queries
+    index = 1 + retry_round % (len(queries) - 1)
+    return queries[:1] + queries[index:] + queries[1:index]
+
+
 def search_report(title, *, aliases=(), season=0, episode=0, use_cache=True, category=None,
-                  deadline_seconds=None):
+                  deadline_seconds=None, retry_round=0):
     from .panshare_matrix import PanshareMatrix, merge_items, source_snapshot, _start_task
     from .quality import quality_hint
     budget = SEARCH_DEADLINE_SECONDS if deadline_seconds is None else deadline_seconds
@@ -182,7 +157,7 @@ def search_report(title, *, aliases=(), season=0, episode=0, use_cache=True, cat
     snapshot, configuration_error = source_snapshot()
     node_ids = {node.id for node in snapshot.enabled_nodes
                 if not category or not node.categories or category in node.categories}
-    queries = query_variants(title, aliases, season)
+    queries = query_order(query_variants(title, aliases, season), retry_round)
     reports, executed, query_reports = [], [], []
     early_stopped = False
     deadline_exhausted = False
@@ -385,7 +360,10 @@ _LEADING_BRACKET_RE = re.compile(
     re.IGNORECASE,
 )
 _NON_VIDEO_SPAM_RE = re.compile(
-    r"(?:^\s*(?:头像|壁纸|电子书|有声书|剧本杀|漫画|小说)\s*[:：]|幕后纪录片|系列头像|周边图片)",
+    r"(?:^\s*(?:头像|壁纸|电子书|有声书|剧本杀|漫画|小说)\s*[:：]|"
+    r"幕后纪录片|系列头像|周边图片|"
+    r"\.(?:txt|epub|pdf|mobi|azw3)\b|"
+    r"有声剧|有声书|有声小说|多人有声|电子书|全本小说|原著小说|广播剧|TXT全集|txt小说|漫画全集)",
     re.IGNORECASE,
 )
 
@@ -425,6 +403,7 @@ LEGAL_SUFFIX_TOKENS = [
     # 发行形态
     "剧版", "影版", "电影版", "电视剧版", "网络版", "电视版", "完整版", "未删减版",
     "导演剪辑版", "加长版", "精华版", "纯享版", "60帧", "120帧",
+    "中配版", "英配版", "国配版", "日配版", "粤配版", "配音版", "原声版", "双语版",
     # 篇章 / 续作标识
     "篇", "部", "季", "章", "卷", "篇终章", "合集",
     # 画质/音轨/字幕规格（常见于盘搜/TG标题）

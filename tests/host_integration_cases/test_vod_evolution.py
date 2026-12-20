@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import struct
-import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -81,15 +80,16 @@ class AutomationTests(unittest.TestCase):
             self.assertTrue(path.startswith('/MediaSegmentsApi/'))
             stored.append(payload);return {}
         with patch.object(skip,'_api',side_effect=api) as request:
-            self.assertEqual(skip.write_episode_timestamps(None,None,'episode',op=(0,90)),1)
-            self.assertEqual(skip.write_episode_timestamps(None,None,'episode',op=(0,90)),0)
-            with self.assertRaises(RuntimeError):skip.write_episode_timestamps(None,None,'episode',op=(0,80))
+            self.assertEqual(skip.write_episode_timestamps('episode',op=(0,90)),1)
+            self.assertEqual(skip.write_episode_timestamps('episode',op=(0,90)),0)
+            with self.assertRaises(RuntimeError):skip.write_episode_timestamps('episode',op=(0,80))
         self.assertEqual(sum(x.args[0]=='POST' for x in request.call_args_list),1)
 
     def test_skip_unknown_runtime_has_no_guessed_outro(self):
         with patch.object(skip,'episode_items',return_value=[{'Id':'ep'}]),patch.object(skip,'write_episode_timestamps') as write:
             skip.apply_series_rule('fixture',probe_duration=False)
-        self.assertIsNone(write.call_args.args[4])
+        self.assertEqual(write.call_args.args[0], "ep")
+        self.assertIsNone(write.call_args.args[2])
 
     def test_telegram_whitelist_and_retry_offset(self):
         updates=[{'update_id':1,'message':{'chat':{'id':8},'text':'bad'}},{'update_id':2,'message':{'chat':{'id':7},'text':'/watch fixture'}}]

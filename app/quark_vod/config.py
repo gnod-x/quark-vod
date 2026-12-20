@@ -87,11 +87,6 @@ def _secret(name, default=""):
         raise ValueError(f"{name}_FILE cannot be read as a bounded UTF-8 secret") from None
 
 
-def _get_env_or_dot_env(key, default=""):
-    """Compatibility helper: no implicit .env discovery."""
-    return _secret(key, default)
-
-
 def _boolean(name, default=False):
     raw = _value(name, "true" if default else "false").lower()
     if raw in ("1", "true", "yes", "on"):
@@ -130,7 +125,7 @@ def _url(name, default="", optional=False):
         return ""
     parsed = urlsplit(value)
     try:
-        port = parsed.port
+        parsed.port  # Access validates the numeric range.
     except ValueError:
         raise ValueError(f"{name} must have a valid port") from None
     if (parsed.scheme not in ("http", "https") or not parsed.hostname

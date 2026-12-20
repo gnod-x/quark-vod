@@ -1,34 +1,26 @@
 """Search availability is explicit; internal failures never leak provider secrets."""
-import ast
-from pathlib import Path
-from types import SimpleNamespace
-import logging
 import unittest
-from unittest.mock import Mock
+from unittest.mock import patch
 
-from quark_vod.integrations.hometheater import vod_search_and_add as _packaged_portal
-SOURCE = Path(_packaged_portal.__file__)
-NODE = next(x for x in ast.parse(SOURCE.read_text()).body
-            if isinstance(x, ast.FunctionDef) and x.name == 'source_search')
+from quark_vod.integrations.hometheater.cinema import sources
 
 
 class PortalSearchDiagnosticsTests(unittest.TestCase):
     def setUp(self):
-        self.search = SimpleNamespace(search_report=Mock())
         work = {'item': {'cat': '国产剧集', 'original_title': 'Sample'},
-                'season': 1, 'episode': 1, 'folder': '样例 (2026)', 'seasons': [1]}
-        self.ns = {'__name__': 'portal_search_diagnostics', 'logging': logging,
-                   'QuarkTransfer': lambda _: SimpleNamespace(is_ready=lambda: False),
-                   '_work': lambda _: work, '_aliases': lambda _: (), '_options': lambda _: {},
-                   'search': self.search, 'db': SimpleNamespace(
-                       get_locked_4k_share=Mock(return_value=(None, False, '')),
-                       find_done_transfer=Mock(return_value=None))}
-        exec(compile(ast.Module(body=[NODE], type_ignores=[]), str(SOURCE), 'exec'), self.ns)
+                'season': 1, 'episode': 1, 'folder': '样例 (2026)', 'seasons': [1], 'variant': ''}
+        self.enterContext(patch.object(sources, '_work', return_value=work))
+        self.enterContext(patch.object(sources, '_aliases', return_value=()))
+        self.enterContext(patch.object(sources.source_selection, 'preference', return_value=None))
+        self.enterContext(patch.object(sources.source_selection, 'season_candidates', return_value=[]))
+        self.enterContext(patch.object(sources.db,'get_locked_4k_share',return_value=(None,False,'')))
+        self.enterContext(patch.object(sources.db, 'find_done_transfer', return_value=None))
+        self.search = self.enterContext(patch.object(sources.search, 'search_report'))
 
     def report(self, **extra):
-        self.search.search_report.return_value = {'results': [], 'queries': ['样例'],
+        self.search.return_value = {'results': [], 'queries': ['样例'],
             'nodes': [], 'partial': True, 'cached': False, **extra}
-        return self.ns['source_search']({})
+        return sources.source_search({})
 
     def test_unconfigured_is_distinct_from_a_completed_empty_search(self):
         result = self.report(configured=False, configuration_error='invalid_configuration')
@@ -40,9 +32,9 @@ class PortalSearchDiagnosticsTests(unittest.TestCase):
         self.assertIsNone(complete['configuration_error'])
 
     def test_unexpected_failure_is_unknown_and_logs_only_exception_type(self):
-        self.search.search_report.side_effect = RuntimeError('private-cookie-and-signed-url')
-        with self.assertLogs('portal_search_diagnostics', level='WARNING') as logs:
-            result = self.ns['source_search']({})
+        self.search.side_effect = RuntimeError('private-cookie-and-signed-url')
+        with self.assertLogs(sources.__name__, level='WARNING') as logs:
+            result = sources.source_search({})
         self.assertIsNone(result['configured'])
         self.assertTrue(result['partial'])
         self.assertEqual(result['configuration_error'], 'source_search_failed')

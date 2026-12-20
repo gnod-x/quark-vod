@@ -153,19 +153,38 @@ class MultiDriveSelfhealTests(unittest.TestCase):
         self.assertEqual(result, (0, 0, 0, 1))
         self.services["quark"].remote_exists.assert_not_called()
 
-    def test_legacy_mock_listing_interface_keeps_shared_directory_reads(self):
-        service = Mock()
-        service._quark_list.return_value = [
-            {"name": "vod_same", "is_dir": True, "fid": "same"}]
-        service._quark_list_fid.return_value = [
-            {"name": "present.mkv", "is_dir": False, "fid": "file"}]
+    def test_same_name_directory_is_not_proof_of_missing_media(self):
+        from quark_vod.drive_common import MountedDrive
+        from quark_vod.quark_drive import QuarkDrive
+        from quark_vod.transfer import TransferService
+        from quark_vod.transfer_runtime import TransferNotReady
+
+        for drive in (QuarkDrive(), MountedDrive({"write_mount": "/demo"})):
+            with self.subTest(adapter=type(drive).__name__):
+                service = TransferService(drive)
+                path = service.paths.root + "/vod_same/video.mkv"
+                drive.folder_id = Mock(return_value="parent")
+                drive.list_folder = Mock(return_value=[
+                    {"name": "video.mkv", "is_dir": True, "fid": "unknown-directory"}
+                ])
+                with self.assertRaises(TransferNotReady):
+                    service.remote_exists(path)
+                self.assertEqual(selfheal._remote_exists_batch(service, [path]), {path: True})
+
+    def test_quark_reuses_shared_directory_reads(self):
+        from quark_vod.quark_drive import QuarkDrive
+        from quark_vod.transfer import TransferService
+        service = TransferService(QuarkDrive())
+        service.drive.folder_id = Mock(return_value="same")
+        service.drive.list_folder = Mock(return_value=[
+            {"name": "present.mkv", "is_dir": False, "fid": "file"}])
         root = config.QUARK_VOD_ROOT + "/vod_same/"
         result = selfheal._remote_exists_batch(
             service, [root + "present.mkv", root + "missing.mkv"])
         self.assertEqual(result, {
             root + "present.mkv": True, root + "missing.mkv": False})
-        service._quark_list.assert_called_once_with(config.QUARK_VOD_ROOT)
-        service._quark_list_fid.assert_called_once_with("same")
+        service.drive.folder_id.assert_called_once_with(root.rstrip("/"))
+        service.drive.list_folder.assert_called_once_with("same")
 
 
 if __name__ == "__main__":

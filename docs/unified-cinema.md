@@ -1,6 +1,6 @@
 # 统一影院与 WebUI V4 架构
 
-当前源码版本 **3.7.0**，SQLite schema **3**。Quark-VOD 统一拥有点播协调、影院管理、受控维护、共享任务执行与同源前端资源；Jellyfin2、OpenList、FFmpeg、TMDB、Quark 和搜索服务仍为独立组件。Hub 负责家庭服务入口。WebUI V4 完成固定侧栏、浅深设计系统、影院主从双栏/四步进度、KPI 与全站交互重构，保持原队列、认证和数据保护协议。
+当前本机版本 **4.0.0**，SQLite schema **4**。Quark-VOD 统一拥有点播协调、影院管理、受控维护、共享任务执行与同源前端资源；Jellyfin2、OpenList、FFmpeg、TMDB、Quark 和搜索服务仍为独立组件。Hub 负责家庭服务入口。WebUI V4 完成固定侧栏、浅深设计系统、影院主从双栏/四步进度、KPI 与全站交互重构，保持原队列、认证和数据保护协议。
 
 ## 源码与运行边界
 
@@ -9,7 +9,14 @@
 | `web/src/`、`web/vite.config.ts` | Vite 8 + Preact + TypeScript strict；5 组 11 页与共享状态/组件 |
 | `web/scripts/build.mjs` | 相对依赖拓扑重写、最终字节 SHA-256、确定性 manifest 与只读 check |
 | `app/quark_vod/static/admin*`、`admin_assets.py` | 已打包同源资源、白名单/hash/MIME/文件身份校验与安全响应头 |
-| `app/main.py`、`cinema_api.py` | 单 ASGI worker HTTP API、发现、精确文件选择、任务与播放入口 |
+| `app/main.py` | 启动入口、生命周期、统一认证、异常处理和路由装配 |
+| `media_api.py`、`settings_api.py` | 媒体访问、预热、初始化与运行设置 |
+| `operations_api.py`、`transfer_admin_api.py` | 能力、追更、管理页面、转存恢复与生命周期 |
+| `cinema_api.py` | 固定请求白名单，按需加载影院业务模块 |
+| `season_queue.py`、`source_selection.py` | 追更调度、分集上下文和候选核验 |
+| `server.py`、`playback_jobs.py`、`playback_ready.py`、`playback_candidates.py` | 点播协调、在途任务、就绪缓存和预览排序 |
+| `storage_status.py`、`transfer_audit.py` | 归属与未决意图的本地核对，转存诊断的限定字段读取 |
+| `cleanup.py`、`metadata_cleanup.py` | 云端生命周期清理和 Jellyfin 元数据引用清理各自独立，分别执行对象身份与完整引用检查 |
 | `season_preferences.py` | schema 外的同季分享、画质与目录轨道偏好，私密原子 JSON |
 | `workbench_api/library/operations` | 服务端作品 key、冻结只读预检、固定操作计划与本地操作 |
 | `workbench_media/metadata/calendar/people_images/legacy` | 原有引擎适配器，各自独立开关和安全核验 |
@@ -18,7 +25,21 @@
 | `integrations/hometheater` | 可选影院 job 的包内源码唯一实现 |
 | `integrations/jellyfin/scripts` | 项目 wrappers；上游 FFmpeg/ffprobe 独立安装 |
 
-前后端同仓、分别构建。Node 仅在开发/CI 使用；生产没有 Node 服务。一个 HTTP 进程与可选独立 worker 共享安装版本、数据目录和配置；API 启动不隐式运行任务。worker 最多两个执行槽，工作台复用其队列，不建立第二个调度器或旧宿主代码镜像。
+`main.py` 注册媒体、设置、运维、转存、影院、自动化及工作台路由。`cinema_api.py` 只按白名单加载影院业务模块。前后端同仓、分别构建。Node 仅在开发/CI 使用；生产没有 Node 服务。一个 HTTP 进程与可选独立 worker 共享安装版本、数据目录和配置；API 启动不隐式运行任务。worker 最多两个执行槽，工作台复用其队列，不建立第二个调度器或旧宿主代码镜像。
+
+## 影院业务模块
+
+`integrations/hometheater/cinema/` 是影院业务的唯一实现。`catalog` 提供片目和订阅，`sources` 执行候选检查，`confirmation` 处理精确身份确认。`state` 管理有界句柄和驱动代次。`library` 更新 STRM/NFO 并通知媒体库，`jobs` 接单并核对结果，`receipts` 保存有限期的私密收据。宿主经 `gateway` 调用点播服务，`wishlist` 解析心愿单。普通入库按作品和版本加入在途任务，排除换源及终态收据。重启恢复仍需核实当前文件与入口。
+
+### 剧集入库后的核对
+
+手动入库和自动追更共用 `library.notify_library`。入库后先核实本地目录和元数据，再按规范片名检索 Jellyfin。候选按精确映射路径及 TMDB 编号筛选。结果截断、重复或身份冲突时停止。新剧和已有剧都只通知目标作品目录，索引由 Jellyfin 异步完成。
+
+核对新集时须确认实际文件对应非虚拟分集，且父剧、季号、集号一致。追更会保留通知失败的待刷新标记。已写入的 STRM、已接受的通知和已完成的索引可以处于不同阶段，详见[调度规则](automation.md)。
+
+### 综艺与分季
+
+`cinema/catalog.py` 在作品检索时验证季号，在分集详情中合并已转存且能核实的本地节目。`variety.py` 负责节目分类、同季分享的只读检查与追更发现去重。`ProgrammeList.tsx` 在影院内显示节目分段，实际点播仍提交原始季集号。详见[综艺选期与追更](variety.md)。
 
 ## 作品与维护流程
 
@@ -45,11 +66,13 @@ Ended/Canceled 回填记录仍等待追更核对当前季补齐，不能仅凭�
 
 切作品、季集、版本或返回片库会暂停并卸载旧 `<video>`、清理旧片源和局部计时器。未完成任务可转为紧凑后台状态；切页后再返回能恢复完整作品/目录/任务，不显示空详情或重复任务区。上下文只在当前浏览器会话内存，退出/重连后不会复活旧任务；完整服务端转存记录仍可查询。
 
+认证后的点播和换源在入队前将任务 ID 的摘要、作品身份、版本和状态写入私密 `DATA_DIR/cinema-jobs.json`。不写分享凭证、地址、原始异常、浏览器令牌或整份作品资料。查询窗口为 24 小时，最多保留 128 条，按 60,000 字节上限提前淘汰。服务重启后，可凭原任务 ID 查询已有结果。查询就绪状态时，无论任务仍在内存还是从收据恢复，都会重新核对当前转存记录和播放入口。失效时清除缓存的播放链接。已改变、已过期或中断的任务提示核对转存记录，查询不会重新发起保存。刷新失败可在后续查询中重试，间隔至少 30 秒。
+
 网页试播仅接受同源 `/play`，重写时保留 BASE 反代前缀。正式客户端通过 STRM `/play` 或 `/pending`、精确身份/save-intent 协调、OpenList 和有界媒体路径播放；Jellyfin2 与独立安装 FFmpeg 承担解码、音轨字幕选择和观看状态。网页不是新播放器后端。
 
 逐集请求分别合并；同作品、季、版本的新转存串行。已保存且验证过的对象可通过共享播放 lease 读取，不等待另一集转存。换源仍在维护 lease 与精确 Work/variant 锁下完成，只有新源激活和提交成功后才考虑精确旧文件清理。
 
-剧集片目返回 `season_lock` 及每集 `saved/in_library/strm_state/locked_tier`，WebUI 显示已转存、已入库待点播、未入库三态与本季绑定条。`populate-season` 只接受候选 token，为分享中严格匹配的已播集补本地零空间占位；仅播放集发生云端转存。剧集换源弹窗默认勾选 `apply_season`，false 仅换当前集，true 同步其它未转存集的来源/画质轨道与占位。ready 首次到达及占位成功后，以独立请求序列静默刷新片目，校验原作品/季/版本/generation，不清除 job、候选或当前播放器。历史有效审计/转存可回退为季锁，拉黑偏好失效；主库 schema 维持 3。完整策略与接口见[同季锁源](season-consistency.md)。
+剧集片目返回 `season_lock` 及每集 `saved/in_library/strm_state/locked_tier`，WebUI 显示已转存、已入库待点播、未入库三态与本季绑定条。`populate-season` 只接受候选 token，为分享中严格匹配的已播集补本地零空间占位；仅播放集发生云端转存。剧集换源弹窗默认勾选 `apply_season`，false 仅换当前集，true 同步其它未转存集的来源/画质轨道与占位。ready 首次到达及占位成功后，以独立请求序列静默刷新片目，校验原作品/季/版本/generation，不清除 job、候选或当前播放器。历史有效审计/转存可回退为季锁，拉黑偏好失效；主库 schema 为 4。完整策略与接口见[同季锁源](season-consistency.md)。
 
 3.5.2 为未知转存提供管理员隔离恢复：先只读冻结原任务、精确目录、源文件和 STRM 身份，明确接受重复风险后才创建独立目录的唯一候选，成功发布后切换入口；旧行、旧 intent 和旧目录保留。已有任务 ID 或目标时接续原任务，未知结果不自动过期或盲目重提。详见[转存恢复](transfer-recovery.md)。
 
@@ -75,7 +98,7 @@ IPTV/TVBox/EPG 与第三方弹幕仍是独立集成，工作台仅暴露已配�
 
 ## 部署与证据
 
-升级 API/worker 前停止旧写入方、核实保护与备份；不能并行运行旧版本、重叠 cron 或新调度器。schema 维持 3，设置与识别记忆文件不属于 SQLite schema 迁移；不能恢复旧完整数据库覆盖新的用户活动。
+升级 API/worker 前停止旧写入方、核实保护与备份；不能并行运行旧版本、重叠 cron 或新调度器。schema 为 4，设置与识别记忆文件不属于 SQLite schema 迁移；不能恢复旧完整数据库覆盖新的用户活动。
 
 所有新写适配器与任务继续显式 opt-in，单次运行不启用计划。One fixture 使用合成文件、数据库和凭据；健康响应、目录可见、单测和 fixture 不证明外部服务、AI、真实云写、用户设备播放或生产已切换。版本与完成状态见[验收记录](web-ui-acceptance.md)。
 

@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from fastapi.testclient import TestClient
 from quark_vod import config, db, media_cache
 from quark_vod.identity import Work
+from quark_vod.transfer import TransferService
 import main
 
 
@@ -145,7 +146,7 @@ class PlaybackDecodeSmoke(unittest.TestCase):
             f"http://127.0.0.1:{self.http.server_port}",
         )
         self.cache_patch = patch.object(main.media_cache, "cache", self.cache)
-        self.direct_url_patch = patch.object(main.legacy_srv, "_direct_url", return_value=self.origin)
+        self.direct_url_patch = patch.object(TransferService, "playback_url", return_value=self.origin)
         self.openlist_patch.start()
         self.cache_patch.start()
         self.direct_url_patch.start()

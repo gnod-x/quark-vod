@@ -11,7 +11,6 @@ import json
 import os
 import re
 import sys
-import xml.etree.ElementTree as ET
 import time
 import shutil
 import sqlite3
@@ -23,7 +22,7 @@ import xml.etree.ElementTree as ET
 
 BASE = paths.BASE_DIR
 from quark_vod.integrations.hometheater import tmdb_populate
-from quark_vod import db as vod_db, strm_manager
+from quark_vod import cleanup, db as vod_db, strm_manager
 from quark_vod.coordination import maintenance, Busy
 
 CINEMA2 = paths.CINEMA2_DIR
@@ -75,96 +74,66 @@ def get_item_year(full_path):
 
 
 def get_protected_titles():
-    """获取所有受保护（不可删除）的影片标题集合。包含用户收藏、在看/已看、一键预热以及置顶项目。"""
-    from contextlib import closing
-    protected = set()
-    for path in (JF_DB, QUARK_DB):
-        if not os.path.isfile(path):
-            raise RuntimeError('保护状态数据库缺失或不可访问，停止清理')
-
-    # 1. 查询 jellyfin.db 中已收藏、在看或已看项目（免锁只读）
-    if os.path.exists(JF_DB):
-        try:
-            with closing(sqlite3.connect(f"file:{JF_DB}?mode=ro", uri=True, timeout=2)) as con:
-                cur = con.cursor()
-                cur.execute("""
-                    SELECT b.Type, b.Name, b.SeriesName FROM BaseItems b
-                    JOIN UserData u ON b.Id = u.ItemId
-                    WHERE u.IsFavorite = 1 OR (u.PlaybackPositionTicks > 0 AND u.Played = 0)
-                """)
-                for row in cur.fetchall():
-                    item_type, name, series_name = row
-                    if str(item_type or '').endswith('.Episode') and not str(series_name or '').strip():
-                        raise RuntimeError('无法确认受保护剧集的所属作品')
-                    if name:
-                        protected.add(name.strip())
-                    if series_name:
-                        protected.add(series_name.strip())
-        except Exception as e:
-            raise RuntimeError("读取 Jellyfin 保护状态失败，停止清理") from e
-
-    # 2. 查询 quark_plays.db 中用户手动置顶/一键预热保护的项目 (user_pinned)
+    """Share viewing/pin policy. Local pruning also preserves every active transfer."""
+    if not os.path.isfile(QUARK_DB):
+        raise RuntimeError("转存保护数据库不可访问，停止清理")
+    protected = cleanup.get_protected_titles(JF_DB)
     try:
-        if vod_db and hasattr(vod_db, "get_all_pinned_titles"):
-            pinned = vod_db.get_all_pinned_titles()
-            protected.update(pinned)
-    except Exception as e:
-        raise RuntimeError("读取置顶保护失败，停止清理") from e
-
-    # 3. 查询 quark_plays.db 中历史点播记录 (plays) 与有效转存 (transfers)
-    if os.path.exists(QUARK_DB):
-        try:
-            with closing(sqlite3.connect(f"file:{QUARK_DB}?mode=ro", uri=True, timeout=2)) as con:
-                cur = con.cursor()
-                for row in cur.execute("SELECT t.title FROM playback_access a JOIN transfers t ON t.id=a.transfer_id WHERE a.accessed_at >= strftime('%s','now') - 21600").fetchall():
-                    if row[0]:
-                        t = row[0].rsplit(" (", 1)[0].strip() if " (" in row[0] else row[0].strip()
-                        protected.add(t)
-                        protected.add(row[0].strip())
-                for row in cur.execute("SELECT title FROM transfers WHERE status IN ('done', 'saving', 'searching', 'pending')").fetchall():
-                    if row[0]:
-                        t = row[0].rsplit(" (", 1)[0].strip() if " (" in row[0] else row[0].strip()
-                        protected.add(t)
-                        protected.add(row[0].strip())
-        except Exception as e:
-            raise RuntimeError("读取转存保护失败，停止清理") from e
-
-    # Recent playback in the last six hours is a protection signal independent
-    # of Jellyfin UserData, whose PlaybackPositionTicks can be absent in UI probing.
-    try:
-        from contextlib import closing
-        with closing(sqlite3.connect(f"file:{QUARK_DB}?mode=ro", uri=True, timeout=2)) as con:
-            rows = con.execute("""SELECT DISTINCT t.title FROM playback_access a
-                JOIN transfers t ON t.id=a.transfer_id
-                WHERE a.accessed_at >= strftime('%s','now') - 21600""").fetchall()
-            protected.update(row[0] for row in rows if row and row[0])
+        uri = "file:" + urllib.parse.quote(QUARK_DB, safe="/") + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as con:
+            rows = con.execute("""
+                SELECT DISTINCT t.title FROM transfers t
+                LEFT JOIN playback_access a ON a.transfer_id=t.id
+                WHERE t.status IN ('done','saving','searching','pending','found')
+                   OR t.save_started_at IS NOT NULL OR t.save_target IS NOT NULL
+                   OR t.save_task_id IS NOT NULL OR t.save_file_fid IS NOT NULL
+                   OR a.accessed_at >= ?
+            """, (vod_db.now() - vod_db.ACCESS_GRACE_SECONDS,))
+            for (title,) in rows:
+                if not title or not title.strip():
+                    raise RuntimeError("转存保护缺少作品名称")
+                protected.update((title.strip(), title.rsplit(" (", 1)[0].strip()))
     except sqlite3.Error as exc:
-        raise RuntimeError('近期播放保护状态不可用') from exc
+        raise RuntimeError("读取转存保护失败，停止清理") from exc
     return protected
 
 
 def is_item_active_or_done(full_path, cat, name):
-    """检查目录内是否包含已转存 (done) 的正片或 live 直链，坚决杜绝误删用户已转存/正在观看内容。"""
+    """Only a complete, local inventory of pending entries permits pruning."""
+    def walk_error(error):
+        raise error
+
+    if (os.path.realpath(full_path) != os.path.abspath(full_path)
+            or os.path.dirname(os.path.abspath(full_path)) != os.path.abspath(os.path.join(CINEMA2, cat))):
+        return True
     try:
-        for root, _, files in os.walk(full_path):
-            for f in files:
-                if f.endswith(".strm"):
-                    p = os.path.join(root, f)
-                    with open(p, "r", encoding="utf-8", errors="ignore") as fp:
-                        c = fp.read().strip()
-                        if not strm_manager.is_pending(c) or urllib.parse.urlsplit(c).path != '/pending':
-                            return True
-    except Exception:
-        return True  # unreadable files are not safe deletion candidates
+        for root, dirs, files in os.walk(full_path, onerror=walk_error):
+            if any(os.path.islink(os.path.join(root, entry)) for entry in dirs + files):
+                return True
+            for filename in files:
+                if filename.endswith(".strm"):
+                    with open(os.path.join(root, filename), encoding="utf-8") as stream:
+                        value = stream.read().strip()
+                    if not strm_manager.is_pending(value) or urllib.parse.urlsplit(value).path != "/pending":
+                        return True
+    except (OSError, ValueError):
+        return True
     return False
 
 
-@maintenance
+def _prune_pending(path, cat, title):
+    if (not title or title != os.path.basename(path)
+            or is_item_active_or_done(path, cat, title)):
+        return False
+    with closing(sqlite3.connect("file:" + urllib.parse.quote(QUARK_DB, safe="/") + "?mode=rw",
+                                 uri=True, timeout=2)) as con, con:
+        shutil.rmtree(path)
+        vod_db.remove_strm_maps_below(path, con)
+    return True
+
+
 def prune_category(cat, protected_titles, limit=MAX_PER_CATEGORY, current_year=CURRENT_YEAR):
-    """对单专区执行年度过滤与配额检查淘汰：
-    第一阶段：非当前年度（太老）且非用户一键预热/点播的占位资源彻底淘汰清理；
-    第二阶段：若当前年度存量仍超出单专区配额上限 (limit)，按 LRU 淘汰热度最低的 pending 占位。
-    """
+    """Prune unprotected pending entries by the rolling three-year window and quota."""
     cat_dir = os.path.join(CINEMA2, cat)
     if not os.path.isdir(cat_dir):
         return 0
@@ -177,7 +146,6 @@ def prune_category(cat, protected_titles, limit=MAX_PER_CATEGORY, current_year=C
     pruned = 0
     failures = 0
 
-    # ── 第一阶段：非本年度历史老旧占位资源清理 ──────────────────────────
     remaining_entries = []
     for d in entries:
         full_p = os.path.join(cat_dir, d)
@@ -192,17 +160,11 @@ def prune_category(cat, protected_titles, limit=MAX_PER_CATEGORY, current_year=C
         )
 
         item_year = get_item_year(full_p)
-        # 如果年份早于当前年度，且未受用户预热/在看保护，彻底淘汰清理
         if item_year is not None and item_year < current_year - 2 and not is_user_protected:
             try:
-                shutil.rmtree(full_p)
+                if not _prune_pending(full_p, cat, d):
+                    continue
                 log(f"已清理滚动三年窗口之外的资源: 【{cat}】{d} (年份: {item_year})")
-                if os.path.exists(QUARK_DB):
-                    try:
-                        with sqlite3.connect(QUARK_DB) as c:
-                            vod_db.remove_strm_maps_below(full_p, c)
-                    except Exception:
-                        failures += 1
                 pruned += 1
             except Exception as e:
                 failures += 1
@@ -210,7 +172,6 @@ def prune_category(cat, protected_titles, limit=MAX_PER_CATEGORY, current_year=C
         else:
             remaining_entries.append((d, full_p, clean_name, is_user_protected))
 
-    # ── 第二阶段：配额超限治理 (LRU 智能淘汰) ───────────────────────
     rem_total = len(remaining_entries)
     if rem_total > limit:
         excess = rem_total - limit
@@ -237,14 +198,9 @@ def prune_category(cat, protected_titles, limit=MAX_PER_CATEGORY, current_year=C
         to_delete = candidates[:excess]
         for _, name, path in to_delete:
             try:
-                shutil.rmtree(path)
+                if not _prune_pending(path, cat, name):
+                    continue
                 log(f"已按配额淘汰资源: 【{cat}】{name}")
-                if os.path.exists(QUARK_DB):
-                    try:
-                        with sqlite3.connect(QUARK_DB) as c:
-                            vod_db.remove_strm_maps_below(path, c)
-                    except Exception:
-                        failures += 1
                 pruned += 1
             except Exception as e:
                 failures += 1
@@ -313,14 +269,9 @@ def prune_ai_shows():
 
             if is_ai:
                 try:
-                    shutil.rmtree(show_path)
+                    if not _prune_pending(show_path, cat, show_dir_name):
+                        continue
                     log(f"已清理 AI 影视资源: 【{cat}】{show_dir_name} (原因: {reason})")
-                    if os.path.exists(QUARK_DB):
-                        try:
-                            with sqlite3.connect(QUARK_DB) as c:
-                                vod_db.remove_strm_maps_below(show_path, c)
-                        except Exception:
-                            failures += 1
                     total_ai_pruned += 1
                 except Exception as e:
                     failures += 1
@@ -342,7 +293,7 @@ def run_pruning():
     unaired_pruned = prune_unaired_pending_strms()
 
     protected = get_protected_titles()
-    log(f"当前共锁定 {len(protected)} 部用户预热/在看/收藏保护影视（绝不删除）")
+    log(f"当前共锁定 {len(protected)} 个受保护的作品名称")
 
     total_pruned = ai_pruned + unaired_pruned
     if os.path.isdir(CINEMA2):
@@ -363,7 +314,7 @@ def prune_unaired_pending_strms(dry_run=False):
     2. live、未知/不可读入口以及用户保护条目保留；
     3. 仅清理已确认 pending 且 NFO 明确显示未来播出的单集，缺失信息保留；
     4. 同步移除关联的分集 nfo、剧照及 strm_map 数据库映射；
-    5. 若清理后季目录或剧集目录完全为空，自动回收空目录（受保护剧集除外）。
+    5. 仅回收空目录，保留其他元数据和未登记文件。
     """
     log("=== 开始检查并清理连载剧集中未播出的未来占位 (消灭未更新占位) ===")
     today_str = datetime.date.today().isoformat()
@@ -387,11 +338,11 @@ def prune_unaired_pending_strms(dry_run=False):
             if show_dir_name.startswith("."):
                 continue
             show_path = os.path.join(cat_dir, show_dir_name)
-            if not os.path.isdir(show_path):
+            if not os.path.isdir(show_path) or os.path.realpath(show_path) != os.path.abspath(show_path):
                 continue
 
             nfo_path = os.path.join(show_path, "tvshow.nfo")
-            if not os.path.isfile(nfo_path):
+            if not os.path.isfile(nfo_path) or os.path.islink(nfo_path):
                 continue
 
             try:
@@ -412,12 +363,15 @@ def prune_unaired_pending_strms(dry_run=False):
             season_dirs = [d for d in os.listdir(show_path) if d.startswith("Season ") and os.path.isdir(os.path.join(show_path, d))]
             for s_dir_name in season_dirs:
                 s_dir = os.path.join(show_path, s_dir_name)
+                if os.path.islink(s_dir):
+                    continue
                 for f_name in os.listdir(s_dir):
                     if not f_name.endswith(".strm"):
                         continue
                     strm_path = os.path.join(s_dir, f_name)
 
-                    # 1. 检查是否为已转存直链
+                    if os.path.islink(strm_path) or not os.path.isfile(strm_path):
+                        continue
                     try:
                         with open(strm_path, "r", encoding="utf-8") as f:
                             head = f.read().strip()
@@ -432,7 +386,7 @@ def prune_unaired_pending_strms(dry_run=False):
                     ep_thumb_path = os.path.join(s_dir, f"{base_name}-thumb.jpg")
 
                     is_unaired = False
-                    if os.path.isfile(ep_nfo_path):
+                    if os.path.isfile(ep_nfo_path) and not os.path.islink(ep_nfo_path):
                         try:
                             etree = ET.parse(ep_nfo_path)
                             aired = etree.getroot().findtext("aired")
@@ -443,6 +397,9 @@ def prune_unaired_pending_strms(dry_run=False):
                     if is_unaired:
                         if not dry_run:
                             try:
+                                if (os.path.realpath(strm_path) != os.path.abspath(strm_path)
+                                        or strm_manager.read_strm(strm_path).strip() != head):
+                                    continue
                                 os.remove(strm_path)
                                 to_delete_strm_paths.append(strm_path)
                                 total_pruned_strms += 1
@@ -456,27 +413,11 @@ def prune_unaired_pending_strms(dry_run=False):
                         else:
                             total_pruned_strms += 1
 
-                # 季目录若已无任何视频文件，回收该季目录
-                if not dry_run and os.path.isdir(s_dir):
-                    remaining_in_season = [x for x in os.listdir(s_dir) if not x.startswith(".")]
-                    if not remaining_in_season or (len(remaining_in_season) == 1 and remaining_in_season[0] == "season.nfo"):
-                        try:
-                            shutil.rmtree(s_dir)
-                        except Exception:
-                            failures += 1
+                if not dry_run and not os.listdir(s_dir):
+                    os.rmdir(s_dir)
 
-            # 剧集若已无任何有效季与视频集数，且非用户收藏/在看保护项，回收未开播剧集目录
-            if not dry_run and os.path.isdir(show_path):
-                remaining_strms = [
-                    f for r, d, files in os.walk(show_path) for f in files if f.endswith(".strm")
-                ]
-                if not remaining_strms and show_title not in protected:
-                    try:
-                        shutil.rmtree(show_path)
-                        log(f"回收无已播集数的未开播剧集目录: 《{show_title}》")
-                    except Exception as err:
-                        failures += 1
-                        log(f"回收空目录异常 {show_path}: {type(err).__name__}")
+            if not dry_run and not os.listdir(show_path):
+                os.rmdir(show_path)
 
     # 同步清理 strm_map 记录
     if to_delete_strm_paths and not dry_run:
@@ -686,7 +627,9 @@ def precheck_newly_added(limit=35):
         # 3. 仅统计已保存记录，不改动云文件名。
         total_fixed = auditor.fix_disguised_vod_files()
         log(f"当前已保存视频记录: {total_fixed} 个")
-        return {'locked': heal_stats, 'audit': stats, 'saved': total_fixed}
+        return {'locked': heal_stats, 'audit': stats, 'saved': total_fixed,
+                'checked': stats.get('checked', 0), 'unknown': stats.get('no_source', 0),
+                'errors': stats.get('errors', 0) + heal_stats.get('errors', 0)}
     except Exception as e:
         log(f"片源前置预检与自愈异常: {type(e).__name__}")
         raise
@@ -814,7 +757,9 @@ def run_inline_cleanup():
     return {'complete': not failed and not deferred,
             'status': 'partial' if failed else 'deferred' if deferred else 'complete',
             'errors': failed, 'skipped': expiry[2], 'deferred': deferred,
-            'released_bytes':quota[1], 'remaining':quota[2],
+            'released_bytes': (quota[1] + getattr(expiry, 'released_bytes', 0)
+                               + getattr(mismatched, 'released_bytes', 0)),
+            'expiry_reasons': getattr(expiry, 'reasons', {}), 'remaining':quota[2],
             'mismatched': int(mismatched), 'quota': quota, 'expiry': expiry}
 
 

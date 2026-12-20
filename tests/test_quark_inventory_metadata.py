@@ -94,8 +94,8 @@ class QuarkInventoryMetadataTests(unittest.TestCase):
                     patch.object(quark_accounts, 'pool', pool), \
                     patch.object(_request_context, 'read_cookie', None, create=True), \
                     patch.object(_request_context, 'read_generation', None, create=True):
-                rows = (drive._share_page_all('synthetic-token', 'synthetic-share', '0')
-                        if shared else drive._quark_list_fid('synthetic-folder', size=1))
+                rows = (drive.list_share_children('synthetic-token', 'synthetic-share', '0')
+                        if shared else drive.list_folder('synthetic-folder', size=1))
                 self.assertEqual([row['fid'] for row in rows], ['one', 'two'])
                 self.assertEqual(request.call_count, 2)
 
@@ -113,9 +113,9 @@ class QuarkInventoryMetadataTests(unittest.TestCase):
                         patch.object(_request_context, 'read_generation', None, create=True):
                     with self.assertRaises(TransferFailed):
                         if shared:
-                            drive._share_page_all('synthetic-token', 'synthetic-share', '0')
+                            drive.list_share_children('synthetic-token', 'synthetic-share', '0')
                         else:
-                            drive._quark_list_fid('synthetic-folder', size=1)
+                            drive.list_folder('synthetic-folder', size=1)
 
 
 if __name__ == '__main__':

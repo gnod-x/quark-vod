@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import os
 from pathlib import Path
+import json
 import sqlite3
 import subprocess
 import sys
@@ -161,7 +162,7 @@ class UpgradeCompatibilityTests(unittest.TestCase):
                                  (episode,remote,100+episode))
                 expected[episode]=(path,remote,'legacy-fid-'+str(episode))
         upgraded=db.init_db()
-        self.assertEqual(upgraded.execute('PRAGMA user_version').fetchone()[0],3)
+        self.assertEqual(upgraded.execute('PRAGMA user_version').fetchone()[0],db.SCHEMA_VERSION)
         for episode,(path,remote,fid) in expected.items():
             with self.subTest(legacy_episode=episode):
                 transfer=db.get_transfer(cat,title,1,episode)
@@ -193,6 +194,104 @@ class UpgradeCompatibilityTests(unittest.TestCase):
         self.assertEqual(upgraded.execute('SELECT COUNT(*) FROM transfers').fetchone()[0],4)
         self.assertEqual(upgraded.execute('SELECT COUNT(*) FROM source_audits').fetchone()[0],4)
 
+    def test_v3_to_v4_normalizes_calendar_state_and_deduplicates_exact_expiry_work(self):
+        with closing(sqlite3.connect(self.state_db)) as previous, previous:
+            previous.execute('BEGIN IMMEDIATE')
+            db.state_schema._migration_1(previous)
+            db.state_schema._migration_2(previous)
+            db.state_schema._migration_3(previous)
+            previous.execute('PRAGMA user_version=3')
+            previous.execute("""
+                INSERT INTO airing_calendar(
+                    tmdb_id,cat,title,season,next_air_date,typical_air_hour,is_user_watching,
+                    metadata_json,updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?)
+            """, (81, '综艺', '升级样例', 2, '2026-12-01', 18, 1,
+                  json.dumps({'item': {'id': 81}, 'detail': {'id': 81},
+                              'last_attempt_at': 1797181703.8180737,
+                              'retry_after': 1797182603, 'source_failures': 3,
+                              'last_issue': 'source_inventory_partial',
+                              'refresh_pending': True, 'preheat_episode': 12}), 20))
+            previous.execute("""
+                INSERT INTO transfers(id,cat,title,season,episode,variant,status,remote_path,file_size,created_at,updated_at)
+                VALUES (1,'电影','Expiry',0,0,'','done','/vod/expiry.mkv',100,1,1)
+            """)
+            previous.executemany(
+                'INSERT INTO cleanup_queue(transfer_id,remote_path,due_at,cleaned) VALUES (1,?,?,0)',
+                [('/vod/expiry.mkv', 300), ('/vod/expiry.mkv', 200)],
+            )
+
+        upgraded = db.init_db()
+        self.assertEqual(upgraded.execute('PRAGMA user_version').fetchone()[0], 4)
+        row = db.list_airing_calendar()[0]
+        self.assertEqual(row['metadata']['item'], {'id': 81})
+        self.assertAlmostEqual(row['last_attempt_at'], 1797181703.8180737)
+        self.assertEqual((row['retry_after'], row['source_failures'],
+                          row['last_issue'], row['refresh_pending'],
+                          row['preheat_episode']),
+                         (1797182603, 3, 'source_inventory_partial', True, 12))
+        raw = json.loads(upgraded.execute(
+            'SELECT metadata_json FROM airing_calendar WHERE tmdb_id=81'
+        ).fetchone()[0])
+        self.assertEqual(raw, {'item': {'id': 81}, 'detail': {'id': 81}})
+        queue = upgraded.execute(
+            'SELECT id,due_at,cleaned FROM cleanup_queue WHERE transfer_id=1 ORDER BY id'
+        ).fetchall()
+        self.assertEqual([tuple(row) for row in queue], [(1, 300, 0), (2, 200, 1)])
+        with self.assertRaises(sqlite3.IntegrityError):
+            upgraded.execute(
+                "INSERT INTO cleanup_queue(transfer_id,remote_path,due_at) VALUES(1,'/vod/expiry.mkv',400)"
+            )
+
+    def test_calendar_upgrade_keeps_unknown_data_and_rejects_invalid_schedule_fields(self):
+        payloads = ['{', '[1]', json.dumps({
+            'custom': {'x': 5}, 'source_failures': 300, 'retry_after': 10**80,
+            'last_attempt_at': False, 'refresh_pending': 'yes', 'preheat_episode': -1,
+            'last_issue': 'unknown'
+        })]
+        with closing(sqlite3.connect(self.state_db)) as con, con:
+            con.execute('BEGIN IMMEDIATE')
+            for version in (1, 2, 3):
+                db.state_schema._MIGRATIONS[version](con)
+            con.execute('PRAGMA user_version=3')
+            con.executemany("""
+                INSERT INTO airing_calendar(tmdb_id,cat,title,season,metadata_json,updated_at)
+                VALUES (?,'剧集','样例',1,?,1)
+            """, enumerate(payloads, 1))
+        upgraded = db.init_db()
+        rows = upgraded.execute("SELECT * FROM airing_calendar ORDER BY tmdb_id").fetchall()
+        for idx in (0, 1):
+            self.assertEqual(rows[idx]['metadata_json'],payloads[idx])
+            with self.assertRaises(ValueError):
+                db.record_airing_attempt(rows[idx])
+        self.assertEqual(json.loads(rows[2]['metadata_json']), {'custom': {'x': 5}})
+        self.assertEqual(tuple(rows[2][key] for key in ('source_failures','retry_after',
+                         'last_attempt_at','refresh_pending','preheat_episode','last_issue')),
+                         (8,0,None,0,None,None))
+
+    def test_v3_to_v4_conflicting_cleanup_paths_abort_without_partial_schema_change(self):
+        with closing(sqlite3.connect(self.state_db)) as previous, previous:
+            previous.execute('BEGIN IMMEDIATE')
+            db.state_schema._migration_1(previous)
+            db.state_schema._migration_2(previous)
+            db.state_schema._migration_3(previous)
+            previous.execute('PRAGMA user_version=3')
+            previous.execute("""
+                INSERT INTO transfers(id,cat,title,season,episode,variant,status,remote_path,created_at,updated_at)
+                VALUES (1,'电影','Conflict',0,0,'','done','/vod/a.mkv',1,1)
+            """)
+            previous.executemany(
+                'INSERT INTO cleanup_queue(transfer_id,remote_path,due_at,cleaned) VALUES(1,?,?,0)',
+                [('/vod/a.mkv', 100), ('/vod/b.mkv', 200)],
+            )
+        with self.assertRaisesRegex(db.DatabaseUpgradeError, 'conflicting active cleanup paths'):
+            db.init_db()
+        db.close()
+        with closing(sqlite3.connect(self.state_db)) as check:
+            self.assertEqual(check.execute('PRAGMA user_version').fetchone()[0], 3)
+            self.assertNotIn('retry_after', {row[1] for row in check.execute('PRAGMA table_info(airing_calendar)')})
+            self.assertEqual(check.execute('SELECT COUNT(*) FROM cleanup_queue WHERE cleaned=0').fetchone()[0], 2)
+
     def test_public_release_upgrades_and_wal_backup_restores_old_version(self):
         previous = self._create_release_database()
         backup_path = self.state_db.with_name("pre-upgrade.db")
@@ -223,8 +322,8 @@ class UpgradeCompatibilityTests(unittest.TestCase):
             finally:
                 db.close()
 
-        migration = Mock(wraps=db._migration_1)
-        with patch.dict(db._MIGRATIONS, {1: migration}):
+        migration = Mock(wraps=db.state_schema._migration_1)
+        with patch.dict(db.state_schema._MIGRATIONS, {1: migration}):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 futures = [pool.submit(initialize) for _ in range(2)]
                 self.assertEqual([future.result(timeout=15) for future in futures],
@@ -256,7 +355,7 @@ class UpgradeCompatibilityTests(unittest.TestCase):
     def test_integrity_check_failure_aborts_before_migration_changes(self):
         self._create_legacy_database()
         check = Mock(side_effect=db.DatabaseUpgradeError("synthetic integrity failure"))
-        with patch.object(db, "_validate_database_integrity", check):
+        with patch.object(db.state_schema, "_validate_database_integrity", check):
             with self.assertRaisesRegex(db.DatabaseUpgradeError, "synthetic integrity failure"):
                 db.init_db()
 
@@ -277,7 +376,7 @@ class UpgradeCompatibilityTests(unittest.TestCase):
         db.close()
 
         check = Mock(side_effect=AssertionError("current schema should not be scanned"))
-        with patch.object(db, "_validate_database_integrity", check):
+        with patch.object(db.state_schema, "_validate_database_integrity", check):
             db.init_db()
         check.assert_not_called()
         db.close()
@@ -303,9 +402,9 @@ class UpgradeCompatibilityTests(unittest.TestCase):
                     patch.object(main.config, "VOD_STARTUP_SCAN", True),
                     patch.object(main.config, "SELFHEAL_ENABLED", True),
                     patch.object(main.config, "VOD_STARTUP_WRITE_PROBE", True),
-                    patch.object(main.legacy_srv, "_cleanup_stale_transfers") as cleanup,
+                    patch.object(main.playback, "_cleanup_stale_transfers") as cleanup,
                     patch.object(main.threading, "Thread") as thread,
-                    patch.object(main, "_probe_capability") as probe,
+                    patch.object(main.operations_api, "probe_capability") as probe,
                 ):
                     with self.assertRaises(db.DatabaseUpgradeError):
                         asyncio.run(start())
@@ -404,13 +503,13 @@ class UpgradeCompatibilityTests(unittest.TestCase):
 
     def test_failed_migration_rolls_back_and_can_be_retried(self):
         self._create_legacy_database()
-        migration = db._MIGRATIONS[1]
+        migration = db.state_schema._MIGRATIONS[1]
 
         def fail_after_migration(connection):
             migration(connection)
             raise RuntimeError("injected migration failure")
 
-        with patch.dict(db._MIGRATIONS, {1: fail_after_migration}):
+        with patch.dict(db.state_schema._MIGRATIONS, {1: fail_after_migration}):
             with self.assertRaisesRegex(RuntimeError, "injected migration failure"):
                 db.init_db()
 
@@ -461,15 +560,16 @@ class UpgradeCompatibilityTests(unittest.TestCase):
         environment = os.environ.copy()
         environment.pop("VOD_STATE_DB", None)
         environment["VOD_BASE_DIR"] = str(self.state_db.parent.parent)
+        environment["VOD_DATA_DIR"] = str(self.state_db.parent)
         child = (
             "import sys,time\n"
             "sys.path.insert(0, sys.argv[1])\n"
             "from quark_vod import db\n"
-            "original = db._migration_1\n"
+            "original = db.state_schema._migration_1\n"
             "def delayed(connection):\n"
             "    time.sleep(0.25)\n"
             "    original(connection)\n"
-            "db._MIGRATIONS[1] = delayed\n"
+            "db.state_schema._MIGRATIONS[1] = delayed\n"
             "connection = db.init_db()\n"
             "print(connection.execute('PRAGMA user_version').fetchone()[0])\n"
             "db.close()\n"

@@ -2,6 +2,9 @@ export interface CinemaItem {
   id: number;
   media_type: 'movie' | 'tv';
   title: string;
+  variety?: boolean;
+  season?: number;
+  cat?: string;
   year?: number | string;
   overview?: string;
   poster?: string;
@@ -15,7 +18,24 @@ export interface Work {
   season?: number;
   episode?: number
 }
-export interface Episode {
+export type ProgrammeKind = 'main' | 'bonus' | 'behind' | 'preview' | 'special';
+export type FollowScope = 'main' | 'bonus' | 'all';
+export interface Segment {
+  label?: string;
+  tracked?: boolean;
+  issue?: number | null;
+  part?: string;
+  air_date?: string;
+  kind?: ProgrammeKind;
+}
+export interface Programme {
+  subscribed: boolean;
+  follow: FollowScope;
+  status: 'specials' | 'unbound' | 'ok' | 'partial' | 'unavailable' | 'uncached';
+  pending: Segment[];
+}
+export interface Episode extends Segment {
+  local?: boolean;
   number: number;
   name?: string;
   aired: boolean;
@@ -48,6 +68,7 @@ export interface Catalogue {
   >;
   episodes: Episode[];
   season_lock?: SeasonLock | null;
+  programme?: Programme;
 }
 export interface Discovery {
   saved: CinemaItem[];

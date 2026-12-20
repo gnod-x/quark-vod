@@ -21,6 +21,7 @@ from quark_vod import config, db, drive_owners, drive_plugin_bundle, drive_plugi
 from quark_vod import drive_settings, drives
 from quark_vod.drive_common import MountedDrive
 from quark_vod.drive_plugins import DrivePluginError
+from quark_vod.quark_drive import QuarkDrive
 from quark_vod.transfer import TransferService
 from quark_vod.transfer_runtime import TransferNotReady, _SHARE_TREE_CACHE, _SHARE_TREE_CACHE_LOCK
 
@@ -568,6 +569,54 @@ asyncio.run(call())
         with self.assertRaises(drives.UnsupportedDriveError):
             self.service()
         self.assertEqual(self.state()["state"], "draining")
+
+    def test_quark_resources_stay_intact_and_retained_operations_obey_drain(self):
+        import inspect
+
+        def client():
+            raise AssertionError("a client attribute is not a drive operation")
+
+        drive = QuarkDrive(client)
+        service = TransferService(drive)
+        # The preferred service can already have a bound method in use.
+        check = service.is_ready
+        capacity = drive.capacity
+        self.assertIs(drives.driver_for_row({"pan_type": "quark"}, preferred=service), service)
+        self.assertIsInstance(service.drive, QuarkDrive)
+        self.assertIs(service.drive.ol, client)
+        self.assertIs(service.ol, client)
+        self.assertTrue(inspect.ismethod(service.transfer))
+        self.assertIs(service.transfer.__self__, service)
+        self.assertEqual(check, service.is_ready)
+        self.assertIn("preferred_dir", inspect.signature(service.transfer).parameters)
+        writer = Mock()
+        drive.submit_save = writer
+        submit = drive.submit_save
+        self.change("drain", "quark")
+        for operation in (check, capacity, submit, service.is_ready, drive.exists_many):
+            self.assert_status(409, operation)
+        writer.assert_not_called()
+        self.change("unload", "quark")
+        self.change("load", "quark")
+        self.assert_status(409, check)
+        self.assert_status(409, capacity)
+        self.assert_status(409, submit)
+        self.assert_status(409, drive_plugins.build_service, "quark", Mock(),
+                           preferred=TransferService(drive))
+        writer.assert_not_called()
+
+    def test_anonymous_or_foreign_preference_cannot_replace_the_quark_driver(self):
+        for preferred in (Mock(), Mock(drive_id="p115")):
+            service = drives.driver_for_share("https://pan.quark.cn/s/synthetic",
+                                              preferred=preferred)
+            self.assertIsInstance(service.drive, QuarkDrive)
+            self.assertIsNot(service, preferred)
+            preferred.is_ready.assert_not_called()
+        for value in (False, 0, " ", "unknown"):
+            with self.subTest(value=value), self.assertRaises(drives.UnsupportedDriveError):
+                drives.driver_for_row({"pan_type": value})
+        for value in (None, ""):
+            self.assertIsInstance(drives.driver_for_row({"pan_type": value}).drive, QuarkDrive)
 
     def test_nested_inflight_work_continues_after_drain_and_prevents_unload(self):
         service = self.ready()

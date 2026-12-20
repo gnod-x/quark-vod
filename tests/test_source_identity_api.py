@@ -19,8 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'app'))
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from quark_vod import cinema_api, config, share_profile, source_bindings, source_identity
-from quark_vod.integrations.hometheater import vod_search_and_add as portal
-from quark_vod.transfer import QuarkTransfer
+from quark_vod.integrations.hometheater.cinema import sources as portal, state
+from quark_vod.quark_drive import QuarkDrive
+from quark_vod.transfer import TransferService
 
 
 class SourceIdentityApiTests(unittest.TestCase):
@@ -43,9 +44,9 @@ class SourceIdentityApiTests(unittest.TestCase):
             'candidate': SimpleNamespace(share_url='https://pan.quark.cn/s/synthetic', name='合成剧全集')}
         self.token = 'a'*24
         portal._candidates.clear()
-        portal._identity_options.clear()
-        portal._identity_previews.clear()
-        portal._identity_tasks.clear()
+        state._identity_options.clear()
+        state._identity_previews.clear()
+        state._identity_tasks.clear()
         portal._details.clear()
         portal._remember(portal._details, ('tv', 42, 1), {'episodes': [
             {'episode_number': ep, 'name': name, 'air_date': f'2026-01-0{ep}'}
@@ -159,10 +160,11 @@ class SourceIdentityApiTests(unittest.TestCase):
 import json
 import sys
 from quark_vod import strm_manager
-from quark_vod.transfer import QuarkTransfer
+from quark_vod.quark_drive import QuarkDrive
+from quark_vod.transfer import TransferService
 data = json.load(sys.stdin)
 context = strm_manager.library_work_context(data['cat'], data['title'], 1, 2)
-matches = QuarkTransfer(None).match_share_videos(data['files'], context.title,
+matches = TransferService(QuarkDrive(None)).match_share_videos(data['files'], context.title,
     context.season, context.episode, work_context=context, share_url=data['share_url'])
 print(json.dumps([row['name'] for row in matches]))
 '''

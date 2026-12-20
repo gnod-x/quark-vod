@@ -16,7 +16,7 @@ parse_media_tags 输出分辨率、HDR/DV、音轨、字幕与风险提示；DV 
 
 已知归档、文档、安装包和音频扩展名不因体积大就成为视频。mkv1/mp41/mov1、bin/dat 和大体积无后缀候选需读取魔数。网络失败或短响应为未知，保留 save intent；足量响应明确非视频才是终态。终态只在精确槽位无其他引用、STRM 已还原且远端删除确认后清 intent、标记分享不可用并允许候选回退。绝不碰回收站。
 
-已存播放在任务锁前复用；readiness 结果 300 秒缓存。父子目录 refresh 与探针采用有界退避，readiness 和 PNG 前缀判断复用同一次 64 字节探针。只有找到实际 MKV/MP4 魔数才剥前缀。根目录 fid 缓存 300 秒，404 失效；selfheal 复用父枚举中的目录 fid，后台线程关闭自己的 DB 连接。
+已存播放可在季锁前复用。就绪结果缓存 300 秒，缓存命中和共享任务返回均在片库、驱动租约下复核已发布记录、路径、owner、代次和媒体版本。父子目录 refresh 与探针采用有界退避，readiness 和 PNG 前缀判断复用同一次 64 字节探针。只有找到实际 MKV/MP4 魔数才剥前缀。根目录 fid 缓存 300 秒，404 失效；selfheal 复用父枚举中的目录 fid，后台线程关闭自己的 DB 连接。
 
 ## 账号配置
 
@@ -43,9 +43,9 @@ parse_media_tags 输出分辨率、HDR/DV、音轨、字幕与风险提示；DV 
 
 ## 换源发布与恢复
 
-POST /api/admin/replace 经维护租约与精确 Work.key（含 variant）锁，保留旧 done 行与旧审计，创建独立候选 transfer。预检及实际保存均使用选中的 selected_fid。DATA_DIR/replacement_intents 下的 0600 原子 journal 记录 preparing/activating/committed、候选与旧行ID、原 STRM 内容及原因，不存 Cookie/token。未知保存结果只能恢复原候选，不因超时重新提交。
+`POST /api/admin/replace` 经维护租约和按分类、规范标题、季、版本取得的作品锁，保留旧 done 行与旧审计，创建独立候选 transfer。预检及实际保存均使用选中的 selected_fid。DATA_DIR/replacement_intents 下的 0600 原子 journal 记录 preparing/activating/committed、候选与旧行ID、原 STRM 内容及原因，不存 Cookie/token。未知保存结果只能恢复原候选，不因超时重新提交。
 
-候选保存就绪后先以 found 暂存；激活全部安全映射并读回精确新 remote_path，才用单个 SQLite 事务写新 done、source_audits、旧分享黑名单及 replacement_commits(candidate_id, old_transfer_id, committed_at)。只有独立 receipt 能证明本次发布成功，旧 URL 或同分享的 selected_file 均不能代替。激活或发布前失败恢复本次入口快照；提交后崩溃按 receipt 恢复，不重新保存。
+候选经 `SaveConfirmation` 确认后先以 `found` 暂存。持有入口锁完成激活和回读，复核新路径与 owner 后，在同一 SQLite 写事务中比较新旧行，写入 `done`、`source_audits` 和 `replacement_commits`。仅当旧分享与新分享不同时，才将旧分享列入黑名单。只有独立 receipt 能证明本次发布成功，旧 URL 或同分享的 selected_file 均不能代替。激活或发布前失败恢复本次入口快照；提交后崩溃按 receipt 恢复，不重新保存。
 
 发布成功后才退休旧 leaf。共享引用、入口变化、删除异常或 remove 返回 False 均保留旧文件并返回 cleanup_pending=true；新片源仍 ready。清理重试再次核对候选 done 和全部旧 snapshot 路径当前精确指向候选。后续换其他片源可保留 .cleanup-<id>.json 证据继续，不递归删旧槽位。journal 不能作为可随意删除的临时文件；人工恢复先停同作品 writer，核对 receipt、candidate save intent、精确云文件和入口。不要手工把未决任务重置后重提。
 

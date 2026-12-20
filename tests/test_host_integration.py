@@ -114,7 +114,7 @@ class HostMigrationTests(unittest.TestCase):
             from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
             from types import SimpleNamespace
             from unittest.mock import patch
-            from quark_vod.integrations.hometheater import vod_search_and_add as portal
+            from quark_vod.integrations.hometheater.cinema import gateway as portal
             from quark_vod import config
             received=[]
             class Handler(BaseHTTPRequestHandler):
@@ -147,7 +147,7 @@ class HostMigrationTests(unittest.TestCase):
         self.script("""
             import os
             from unittest.mock import patch
-            from quark_vod.integrations.hometheater import vod_search_and_add as portal
+            from quark_vod.integrations.hometheater.cinema import gateway as portal
             for value in ("http://user:secret@fixture.invalid", "http://fixture.invalid?token=x", "file:///tmp/file", "http://fixture.invalid#fragment"):
                 with patch.dict(os.environ, VOD_API_BASE=value):
                     try: portal._api_base()

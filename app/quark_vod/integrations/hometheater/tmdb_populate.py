@@ -182,16 +182,27 @@ def read_tmdb_key():
     return key.strip()
 
 
+def _remaining_timeout(seconds):
+    from quark_vod.transfer_runtime import _request_context
+    deadline = getattr(_request_context, "deadline", None)
+    if deadline is None:
+        return seconds
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("discovery budget exhausted")
+    return min(seconds, remaining)
+
+
 def http_json(url, retries=3):
     for i in range(retries):
         try:
             req = urllib.request.Request(url, headers=UA)
-            with urllib.request.urlopen(req, timeout=25) as r:
+            with urllib.request.urlopen(req, timeout=_remaining_timeout(25)) as r:
                 return json.loads(r.read().decode("utf-8"))
         except Exception as e:
             if i == retries - 1:
                 raise
-            time.sleep(1.5 * (i + 1))
+            time.sleep(_remaining_timeout(1.5 * (i + 1)))
 
 
 def tmdb_object(url, list_field=None):
@@ -414,7 +425,7 @@ def download_poster(dir_path, item, kind):
     url = f"{IMG_BASE}/w500{item['poster_path']}"
     try:
         req = urllib.request.Request(url, headers=UA)
-        data = urllib.request.urlopen(req, timeout=30).read()
+        data = urllib.request.urlopen(req, timeout=_remaining_timeout(30)).read()
         if len(data) < 1000:
             return False
         tmp = dst + ".tmp"
@@ -436,7 +447,7 @@ def download_fanart(dir_path, item):
     url = f"{IMG_BASE}/w1280{item['backdrop_path']}"
     try:
         req = urllib.request.Request(url, headers=UA)
-        data = urllib.request.urlopen(req, timeout=30).read()
+        data = urllib.request.urlopen(req, timeout=_remaining_timeout(30)).read()
         if len(data) < 1000:
             return False
         tmp = dst + ".tmp"
@@ -531,7 +542,7 @@ def download_image(url, dst_path):
         return False
     try:
         req = urllib.request.Request(url, headers=UA)
-        data = urllib.request.urlopen(req, timeout=20).read()
+        data = urllib.request.urlopen(req, timeout=_remaining_timeout(20)).read()
         if len(data) < 1000:
             return False
         tmp = dst_path + ".tmp"
@@ -680,6 +691,15 @@ def save_state(st):
 
 
 def main(argv=None):
+    from quark_vod.transfer_runtime import _request_context
+    original = getattr(_request_context, 'deadline', None)
+    try:
+        return _discover(argv, _request_context, original)
+    finally:
+        _request_context.deadline = original
+
+
+def _discover(argv, context, original_deadline):
     ap = argparse.ArgumentParser()
     ap.add_argument("--full", action="store_true", help="在数量/分页上限内更新已有元数据，保留 live")
     ap.add_argument("--limit", type=int, default=60, help="每个专区拉取条数")
@@ -697,6 +717,18 @@ def main(argv=None):
     log("TMDB 凭据已从显式配置读取")
 
     state = load_state()
+    rotation = 0
+    try:
+        rotation = 0 if args.cats or args.full else int(state.get('next_category', 0)) % len(cats)
+    except (TypeError, ValueError):
+        rotation = 0
+    cats = cats[rotation:] + cats[:rotation]
+    global_deadline = time.monotonic() + 2700
+    if original_deadline is not None:
+        global_deadline = min(global_deadline, original_deadline)
+    category_cursors = state.get('category_cursors')
+    if not isinstance(category_cursors, dict):
+        category_cursors = {}
     errors = []
     categories = {}
 
@@ -708,7 +740,21 @@ def main(argv=None):
     total_new = total_skip = total_eps = 0
     total_poster = total_fanart = 0
 
-    for cat in cats:
+    for category_index, cat in enumerate(cats):
+        now = time.monotonic()
+        if now >= global_deadline:
+            failure(cat, 'discovery_budget', TimeoutError())
+            break
+        seconds = (global_deadline - now) / (len(cats) - category_index)
+        category_deadline = min(global_deadline, now + min(240, seconds))
+        context.deadline = category_deadline
+        if not args.cats and not args.full:
+            # A hard process timeout must not select the same slow category first.
+            state['next_category'] = (rotation + category_index + 1) % len(cats)
+            state['status'] = 'running'
+            state['categories'] = categories
+            save_state(state)
+        budget_exhausted = False
         cfg = CATEGORIES[cat]
         media = cfg["media"]
         kind = cfg["kind"]
@@ -739,12 +785,24 @@ def main(argv=None):
                     break
 
         target_new = args.limit
-        page, max_page, pages_scanned = 1, args.max_pages, 0
+        saved_cursor = {} if args.full else category_cursors.get(cat, {})
+        if not isinstance(saved_cursor, dict):
+            saved_cursor = {}
+        try:
+            page = max(1, int(saved_cursor.get('page', 1)))
+            item_offset = max(0, int(saved_cursor.get('offset', 0)))
+            if page > args.max_pages or item_offset > 1000:
+                page, item_offset = 1, 0
+        except (TypeError, ValueError):
+            page, item_offset = 1, 0
+        max_page, pages_scanned = args.max_pages, 0
         new_cnt = skip_cnt = ep_cnt = 0
         poster_cnt = fanart_cnt = 0
 
         # 分页向后扫描：解决不翻页导致每日增量任务永远重复抓取前 20 条的严重 Bug
-        while page <= max_page and new_cnt < target_new:
+        next_page = page
+        next_item_offset = item_offset
+        while page <= max_page and new_cnt < target_new and time.monotonic() < category_deadline:
             path = f"/discover/{media}?{cfg['params'].lstrip('&')}&without_keywords={AI_EXCLUDE_KEYWORD_IDS}&page={page}"
             if cfg.get("exclude_genres"):
                 path += f"&without_genres={cfg['exclude_genres']}"
@@ -762,11 +820,26 @@ def main(argv=None):
 
             raw_results = data.get("results", [])
             if not raw_results:
+                next_page, next_item_offset = 1, 0
                 break
 
             results = [r for r in raw_results if not is_blocked(cfg, r, cat=cat)]
-            for item in results:
+            if item_offset >= len(results):
+                item_offset = 0
+            next_page = page
+            next_item_offset = item_offset
+            for item_index, item in enumerate(results):
+                if item_index < item_offset:
+                    continue
+                next_item_offset = item_index + 1
+                if time.monotonic() >= category_deadline:
+                    budget_exhausted = True
+                    next_page = page
+                    next_item_offset = item_index
+                    break
                 if new_cnt >= target_new:
+                    next_page = page
+                    next_item_offset = item_index
                     break
 
                 item_id_str = str(item.get("id") or "").strip()
@@ -845,29 +918,50 @@ def main(argv=None):
                     episode_maps = {}
                     try:
                         for season in seasons:
+                            _remaining_timeout(1)
                             s_num = season['season_number']
                             s_data = tmdb_object(
                                 f"https://api.themoviedb.org/3/tv/{item['id']}/season/{s_num}?api_key={key}&language=zh-CN",
                                 'episodes')
-                            episode_maps[s_num] = {ep['episode_number']: ep for ep in s_data['episodes']
-                                                   if ep.get('episode_number')}
-                            if season.get('episode_count') and not episode_maps[s_num]:
-                                raise ValueError('empty season details')
+                            numbers = [ep.get('episode_number') for ep in s_data['episodes']]
+                            if (type(s_num) is not int or s_num in episode_maps
+                                    or s_data.get('season_number', s_num) != s_num
+                                    or any(type(n) is not int or not 0 < n <= 10000 for n in numbers)
+                                    or any(ep.get('season_number', s_num) != s_num for ep in s_data['episodes'])
+                                    or len(numbers) != len(set(numbers))
+                                    or len(numbers) != season.get('episode_count', len(numbers))):
+                                raise ValueError('invalid or incomplete season details')
+                            episode_maps[s_num] = {ep['episode_number']: ep for ep in s_data['episodes']}
                     except Exception as exc:
                         failure(cat, 'season', exc, tmdb_id=item_id_str)
                         continue
+                    if time.monotonic() >= category_deadline:
+                        budget_exhausted = True
+                        next_page = page
+                        next_item_offset = item_index
+                        break
 
                 # Persist discovery first. Only verified exact episodes reach the visible library.
                 try:
+                    if time.monotonic() >= category_deadline:
+                        budget_exhausted = True
+                        next_page = page
+                        next_item_offset = item_index
+                        break
                     from quark_vod.integrations.hometheater.vod_automation import gate_media
                     targets = {0: [0]} if kind == 'movie' else {
                         number: sorted(e for e, data in mapping.items()
-                                       if not is_updating or is_episode_aired(data, number, e, detail, today_str))
+                                       if (not is_updating and not data.get('air_date'))
+                                       or is_episode_aired(data, number, e, detail, today_str))
                         for number, mapping in episode_maps.items()}
-                    proven, source_complete = gate_media(item, detail, cat, folder, kind, targets)
+                    proven, source_complete = gate_media(
+                        item, detail, cat, folder, kind, targets,
+                        episode_maps=episode_maps if kind != 'movie' else None)
                 except Exception as exc:
                     failure(cat, 'source_gate', exc, tmdb_id=item_id_str)
                     continue
+                if not source_complete:
+                    failure(cat, 'source_incomplete', RuntimeError(), tmdb_id=item_id_str)
                 if not any(proven.values()):
                     skip_cnt += 1
                     continue
@@ -891,12 +985,15 @@ def main(argv=None):
                 if kind == "movie":
                     strm_path = os.path.join(dir_path, f"{folder}.strm")
                     pending_write = write_pending_strm(strm_path, cat, folder, 0, 0)
+                    if pending_write is PendingWrite.REJECTED:
+                        source_complete = False
                     if pending_write:
                         ep_cnt += 1
                     if vod_db and pending_write is not PendingWrite.REJECTED:
                         try:
                             vod_db.save_strm_map(cat, folder, 0, 0, strm_path)
                         except Exception as exc:
+                            source_complete = False
                             failure(cat, 'strm_map', exc, tmdb_id=item_id_str)
                 else:
                     # 剧集：按 TMDB 实际季集生成（跳过特别篇 season 0）
@@ -907,11 +1004,9 @@ def main(argv=None):
                         # 拉取分季详情：获取单集名称、官方分集剧照 (still_path) 与单集剧情、播出日期
                         ep_info_map = episode_maps[s_num]
 
-                        ep_total = season.get("episode_count") or 0
                         # 连载更新中的剧集只生成已播出的有效集数；完结剧集全部生成
                         valid_eps = []
-                        for e in range(1, ep_total + 1):
-                            ep_data = ep_info_map.get(e, {})
+                        for e, ep_data in sorted(ep_info_map.items()):
                             if e not in proven.get(s_num, set()):
                                 continue
                             if is_updating and not is_episode_aired(ep_data, s_num, e, detail, today_str):
@@ -944,22 +1039,47 @@ def main(argv=None):
 
                             # 3. 写入占位 strm
                             pending_write = write_pending_strm(strm_path, cat, folder, s_num, e)
+                            if pending_write is PendingWrite.REJECTED:
+                                source_complete = False
                             if pending_write:
                                 ep_cnt += 1
                             if vod_db and pending_write is not PendingWrite.REJECTED:
                                 try:
                                     vod_db.save_strm_map(cat, folder, s_num, e, strm_path)
                                 except Exception as exc:
+                                    source_complete = False
                                     failure(cat, 'strm_map', exc, tmdb_id=item_id_str)
-                vod_db.update_staging_media(item['id'], 'movie' if kind == 'movie' else 'tv', status='live')
+                covered = source_complete and all(set(eps).issubset(proven.get(n, ()))
+                                                  for n, eps in targets.items())
+                if vod_db:
+                    vod_db.update_staging_media(item['id'], 'movie' if kind == 'movie' else 'tv',
+                        status='live' if covered else 'pending', retry_count=int(not covered),
+                        next_check_at=int(time.time()) + (7*86400 if covered else 86400))
                 # 轻微限速，防 TMDB 429
                 time.sleep(0.08)
-
-            if page >= total_pages:
+            if budget_exhausted:
+                break
+            if new_cnt >= target_new:
+                if next_item_offset >= len(results):
+                    next_page = page + 1 if page < min(total_pages, max_page) else 1
+                    next_item_offset = 0
+                break
+            if page >= min(total_pages, max_page):
+                next_page, next_item_offset = 1, 0
                 break
             page += 1
+            next_page = page
+            item_offset = next_item_offset = 0
 
+        if time.monotonic() >= category_deadline:
+            errors.append({'cat': cat, 'stage': 'category_budget', 'error': 'BudgetExhausted'})
+        if not args.full:
+            category_cursors[cat] = {'page': next_page, 'offset': next_item_offset}
+            state['category_cursors'] = category_cursors
         categories[cat] = {'pages': pages_scanned, 'new': new_cnt, 'skipped': skip_cnt, 'strms': ep_cnt}
+        state['categories'] = categories
+        state['category_updated_at'] = int(time.time())
+        save_state(state)
         log(f"[{cat}] 新增/更新 {new_cnt} 条 (实查 {pages_scanned} 页)，已存在跳过 {skip_cnt} 条，海报 {poster_cnt} 张，背景 {fanart_cnt} 张，占位 strm {ep_cnt} 个")
         total_new += new_cnt
         total_skip += skip_cnt
@@ -967,6 +1087,8 @@ def main(argv=None):
         total_poster += poster_cnt
         total_fanart += fanart_cnt
 
+    if not args.cats and not args.full and len(categories) == len(cats):
+        state['next_category'] = (rotation + 1) % len(cats)
     state["last_run"] = time.strftime("%Y-%m-%d %H:%M:%S")
     state["last_new"] = total_new
     state["last_eps"] = total_eps

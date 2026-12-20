@@ -1,6 +1,6 @@
 """The shared transfer lifecycle works with independent synthetic drive adapters.
 
-No fixture inherits QuarkTransfer or calls a network API. The two drives reuse
+No fixture inherits a production driver or calls a network API. The two drives reuse
 share IDs, source file IDs and mount paths deliberately so namespace mistakes
 cannot hide behind different fixture values.
 """
@@ -297,6 +297,76 @@ class MultiDriveServiceTests(unittest.TestCase):
         self.assertEqual(self.drive_a.submit_count, 1)
         self.assertEqual(current["save_target"], initial["save_target"])
         self.assertEqual(current["save_started_at"], initial["save_started_at"])
+
+    def test_replaced_parent_before_submit_never_opens_intent(self):
+        with patch.object(self.drive_a, "folder_id", side_effect=["before", "after"]), \
+                patch.object(self.drive_a, "list_folder", return_value=[]) as listing:
+            with self.assertRaises(TransferNotReady):
+                self.save(self.service_a, self.url_a)
+        listing.assert_called_once_with("before")
+        self.assertEqual(self.drive_a.submit_count, 0)
+        row = db.get_transfer(*self.work.args)
+        self.assertIsNone(row["save_started_at"])
+        self.assertIsNone(row["save_target"])
+
+    def test_replaced_parent_after_unknown_response_cannot_be_adopted(self):
+        self.drive_a.mode = "unknown_saved"
+        with self.assertRaises(TransferNotReady):
+            self.save(self.service_a, self.url_a)
+        before = dict(db.get_transfer(*self.work.args))
+        with patch.object(self.drive_a, "folder_id", return_value="another-parent"), \
+                patch.object(self.drive_a, "list_folder", side_effect=AssertionError("wrong directory")):
+            with self.assertRaises(TransferNotReady):
+                self.save(self.service_a, self.url_a)
+        self.assertEqual(before, dict(db.get_transfer_by_id(before["id"])))
+        self.assertEqual(self.drive_a.submit_count, 1)
+        self.assertEqual(self.save(self.service_a, self.url_a), (before["id"], before["save_target"]))
+        self.assertEqual(self.drive_a.submit_count, 1)
+
+    def test_new_empty_row_does_not_hide_unknown_intent(self):
+        self.drive_a.mode = "unknown_empty"
+        with self.assertRaises(TransferNotReady):
+            self.save(self.service_a, self.url_a)
+        previous = dict(db.get_transfer(*self.work.args))
+        other = db.create_transfer(*self.work.args, share_url=self.url_b, pan_type="fixture_b")
+        with self.assertRaises(TransferNeedsReview):
+            self.save(self.service_b, self.url_b)
+        self.assertEqual(dict(db.get_transfer_by_id(previous["id"])), previous)
+        self.assertEqual(db.get_transfer_by_id(other)["status"], "pending")
+        self.assertEqual((self.drive_a.submit_count, self.drive_b.submit_count), (1, 0))
+
+    def test_late_task_cannot_overwrite_an_updated_save_row(self):
+        changed = {}
+
+        def delayed(task_id):
+            self.assertEqual(task_id, "fixture-task")
+            db.upsert_transfer(*self.work.args, error="external reconciliation", status="failed")
+            changed.update(dict(db.get_transfer(*self.work.args)))
+
+        with patch.object(self.drive_a, "wait_task", side_effect=delayed):
+            with self.assertRaises(TransferNotReady):
+                self.save(self.service_a, self.url_a)
+        self.assertEqual(dict(db.get_transfer(*self.work.args)), changed)
+        self.assertEqual(changed["save_task_id"], "fixture-task")
+        self.assertFalse(db._conn().execute("SELECT 1 FROM cleanup_queue").fetchall())
+        self.assertEqual(self.save(self.service_a, self.url_a), (changed["id"], changed["save_target"]))
+        self.assertEqual(self.drive_a.submit_count, 1)
+
+    def test_duplicate_destination_fid_in_readback_preserves_intent(self):
+        def duplicate(_):
+            entries = next(items for items in self.drive_a.folders.values() if items)
+            entries.append(dict(entries[0], name="other.mkv"))
+
+        with patch.object(self.drive_a, "wait_task", side_effect=duplicate):
+            with self.assertRaises(TransferNotReady):
+                self.save(self.service_a, self.url_a)
+        before = dict(db.get_transfer(*self.work.args))
+        self.assertEqual(before["save_task_id"], "fixture-task")
+        self.assertIsNone(before["remote_path"])
+        with self.assertRaises(TransferNotReady):
+            self.save(self.service_a, self.url_a)
+        self.assertEqual(self.drive_a.submit_count, 1)
+        self.assertEqual(before, dict(db.get_transfer(*self.work.args)))
 
     def test_persisted_pan_type_controls_factory_and_preferred_reuse(self):
         selected = driver_for_row(

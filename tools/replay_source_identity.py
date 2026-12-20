@@ -32,8 +32,9 @@ def main():
             if key.startswith(('VOD_', 'QUARK_', 'TMDB_', 'AI_', 'OPENAI', 'JELLYFIN', 'HOMETHEATER_')):
                 os.environ.pop(key)
         os.environ.update(VOD_BASE_DIR=root, VOD_DATA_DIR=root+'/data', AI_PARSE_ENABLED='0')
-        from quark_vod.transfer import QuarkTransfer, _request_context
-        transfer = QuarkTransfer(None)
+        from quark_vod.quark_drive import QuarkDrive
+        from quark_vod.transfer import TransferService, _request_context
+        transfer = TransferService(QuarkDrive(None))
         _request_context.profile_read_only = True
         with patch('urllib.request.urlopen', side_effect=AssertionError('network forbidden')):
             complete = inventories[arguments.drama_share_id]['files']

@@ -284,27 +284,6 @@ def _write(path, items):
             os.unlink(temporary)
 
 
-def clear_season_preference(cat, title, season, *, variant=''):
-    if int(season or 0) <= 0:
-        return False
-    root, path, lock_path = _paths()
-    if not root.exists():
-        return False
-    _check_dir(root)
-    fd = _lock(root, lock_path)
-    try:
-        items = _read(path, missing_ok=True)
-        key = json.dumps(_key(cat, title, season, variant), ensure_ascii=False, separators=(',', ':'))
-        if key not in items:
-            return False
-        del items[key]
-        _write(path, items)
-        return True
-    finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
-
-
 def public_season_preference(pref):
     if not pref:
         return None

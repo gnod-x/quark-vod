@@ -18,8 +18,10 @@ os.environ.update(VOD_BASE_DIR=TMP.name, VOD_DATA_DIR=TMP.name + '/data',
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from quark_vod import cleaner, cleanup, config, coordination, db, strm_manager
 from quark_vod.openlist_client import OpenListClient, OpenListError
-from quark_vod.transfer import QuarkTransfer, TransferFailed
+from quark_vod.quark_drive import QuarkDrive
+from quark_vod.transfer import TransferService, TransferFailed
 import main
+from quark_vod import transfer_admin_api
 from starlette.requests import Request
 
 
@@ -54,9 +56,9 @@ class StreamTests(unittest.TestCase):
         chunks=iter([b'first'])
         # Real generators support close; the response must call it on failure.
         def data():yield from chunks
-        response=main.MediaResponse(data(),headers={'Content-Length':'5'})
+        response=main.media_api.MediaResponse(data(),headers={'Content-Length':'5'})
         async def fail(*args):raise OSError('disconnected')
-        with patch.object(main.media_cache,'stream_slots',slot),patch.object(main.StreamingResponse,'__call__',side_effect=fail):
+        with patch.object(main.media_cache,'stream_slots',slot),patch.object(main.media_api.StreamingResponse,'__call__',side_effect=fail):
             with self.assertRaises(OSError):asyncio.run(response({},None,None))
         slot.release.assert_called_once()
 
@@ -96,8 +98,8 @@ class StreamTests(unittest.TestCase):
         slots = Mock()
         slots.acquire.return_value = False
         with patch.object(main.media_cache, "stream_slots", slots), \
-             patch.object(main.cleaner, "open_clean_stream") as opened:
-            result = main.clean_stream(request(), "http://fixture.invalid/d/video", 8)
+             patch.object(main.media_api.cleaner, "open_clean_stream") as opened:
+            result = main.media_api.clean_stream(request(), "http://fixture.invalid/d/video", 8)
         self.assertEqual(result.status_code, 503)
         opened.assert_not_called()
         slots.release.assert_not_called()
@@ -106,8 +108,8 @@ class StreamTests(unittest.TestCase):
         slots = Mock()
         slots.acquire.return_value = True
         with patch.object(main.media_cache, "stream_slots", slots), \
-             patch.object(main.cleaner, "open_clean_stream", side_effect=OSError("offline")):
-            result = main.clean_stream(request(), "http://fixture.invalid/d/video", 8)
+             patch.object(main.media_api.cleaner, "open_clean_stream", side_effect=OSError("offline")):
+            result = main.media_api.clean_stream(request(), "http://fixture.invalid/d/video", 8)
         self.assertEqual(result.status_code, 502)
         slots.release.assert_called_once()
 
@@ -119,9 +121,9 @@ class StreamTests(unittest.TestCase):
         slots.acquire.return_value = True
         async def fail(*args): raise OSError("disconnected")
         with patch.object(main.media_cache, "stream_slots", slots), \
-             patch.object(main.download_http, "urlopen", return_value=upstream), \
-             patch.object(main.StreamingResponse, "__call__", side_effect=fail):
-            result = main.clean_stream(request(), "http://fixture.invalid/d/video", 8)
+             patch.object(main.media_api.download_http, "urlopen", return_value=upstream), \
+             patch.object(main.media_api.StreamingResponse, "__call__", side_effect=fail):
+            result = main.media_api.clean_stream(request(), "http://fixture.invalid/d/video", 8)
             with self.assertRaises(OSError):
                 asyncio.run(result({}, None, None))
         self.assertTrue(upstream.closed)
@@ -130,16 +132,16 @@ class StreamTests(unittest.TestCase):
     def invoke(self, body, code, headers, rng='', method='GET'):
         upstream = Upstream(body, code, headers)
         def capture_stream(body, close_stream=None, **kwargs):
-            response = main.Response(**kwargs)
+            response = main.media_api.Response(**kwargs)
             response.sync_body = body
             response.sync_close = close_stream
             return response
         slots = Mock()
         slots.acquire.return_value = True
         with patch.object(main.media_cache, 'stream_slots', slots), \
-             patch.object(main, 'MediaResponse', side_effect=capture_stream), \
-             patch.object(main.download_http, 'urlopen', return_value=upstream) as opened:
-            result = main.clean_stream(request(rng, method), 'http://fixture.invalid/d/video', 8)
+             patch.object(main.media_api, 'MediaResponse', side_effect=capture_stream), \
+             patch.object(main.media_api.download_http, 'urlopen', return_value=upstream) as opened:
+            result = main.media_api.clean_stream(request(rng, method), 'http://fixture.invalid/d/video', 8)
             actual = response_bytes(result)
             if getattr(result, 'sync_close', None):
                 result.sync_close()
@@ -191,21 +193,31 @@ class StreamTests(unittest.TestCase):
 
     def test_unsatisfiable_range_no_heal(self):
         error = urllib.error.HTTPError('http://fixture.invalid', 416, 'range', {'Content-Range': 'bytes */18'}, io.BytesIO())
-        with patch.object(main.download_http, 'urlopen', side_effect=error), patch.object(cleaner, '_trigger_selfheal_for') as heal:
-            r = main.clean_stream(request('bytes=100-'), 'http://fixture.invalid/d/video', 8)
+        with patch.object(main.media_api.download_http, 'urlopen', side_effect=error), patch.object(cleaner, '_trigger_selfheal_for') as heal:
+            r = main.media_api.clean_stream(request('bytes=100-'), 'http://fixture.invalid/d/video', 8)
         self.assertEqual(r.status_code, 416)
         self.assertEqual(r.headers['content-range'], 'bytes */10')
         heal.assert_not_called()
 
     def test_negative_skip_rejected(self):
-        with patch.object(main.download_http, 'urlopen') as opened:
-            r = main.clean_stream(request(), 'http://fixture.invalid/d/video', -1)
+        with patch.object(main.media_api.download_http, 'urlopen') as opened:
+            r = main.media_api.clean_stream(request(), 'http://fixture.invalid/d/video', -1)
         self.assertEqual(r.status_code, 400)
         opened.assert_not_called()
 
 
 class StateTests(unittest.TestCase):
+    def confirm_owner(self, tid, fid='video.mkv'):
+        from quark_vod import drive_owners
+        self.enterContext(patch.object(config, 'get_quark_cookie', return_value='__uid=fixture'))
+        row = db.get_transfer_by_id(tid)
+        service = TransferService(QuarkDrive())
+        drive_owners.bind(tid, service)
+        drive_owners.remember_file(tid, service, row['remote_path'], {'fid': fid, 'size': row['file_size']})
+
     def setUp(self):
+        cinema = self.enterContext(tempfile.TemporaryDirectory(dir=TMP.name))
+        self.enterContext(patch.object(config, 'CINEMA2_DIR', cinema))
         # Business fixtures have no running Jellyfin; the actual session guard
         # is exercised separately rather than bypassed by a missing DB.
         idle = patch.object(coordination, 'ensure_idle')
@@ -224,9 +236,9 @@ class StateTests(unittest.TestCase):
             if path == '/夸克网盘/点播':
                 return [{'name':'样例','size':0,'is_dir':True}]
             if path == '/夸克网盘/点播/样例':
-                return [{'name':'video.mkv','size':1024,'is_dir':False}]
+                return [{'name':'video.mkv','size':1024,'is_dir':False,'fid':'video.mkv'}]
             return []
-        listing=patch.object(QuarkTransfer,'list_remote',side_effect=list_remote)
+        listing=patch.object(TransferService,'list_remote',side_effect=list_remote)
         listing.start();self.addCleanup(listing.stop)
 
     def quota_case(self, size, root='/夸克网盘/点播/样例'):
@@ -234,6 +246,10 @@ class StateTests(unittest.TestCase):
         remote=root+'/video.mkv'
         db._conn().execute('UPDATE transfers SET file_size=? WHERE remote_path=?',(size,remote))
         db._conn().commit()
+        tid = db._conn().execute('SELECT id FROM transfers WHERE remote_path=?', (remote,)).fetchone()[0]
+        self.confirm_owner(tid)
+        self.enterContext(patch.object(TransferService, 'list_remote', return_value=[
+            {'name':'video.mkv','size':size,'is_dir':False,'fid':'video.mkv'}]))
         item={'name':root.rsplit('/',1)[1], 'remote_path':root, 'size':size,
               'is_dir':True, 'files':[{'remote_path':remote,'size':size}], 'file_count':1}
         ol=Mock()
@@ -243,18 +259,25 @@ class StateTests(unittest.TestCase):
 
     def test_admin_reset_restore_failure_preserves_done(self):
         with patch.object(strm_manager, 'restore_pending', side_effect=OSError('fixture read-only')):
-            r = main.admin_reset_transfer(self.tid)
+            r = transfer_admin_api.admin_reset_transfer(self.tid)
         self.assertEqual(r.status_code, 409)
         self.assertEqual(db.get_transfer_by_id(self.tid)['status'], 'done')
 
     def test_old_access_session_does_not_create_permanent_expiry_protection(self):
+        self.confirm_owner(self.tid)
         with patch.object(db, 'now', return_value=1):
             db.record_access(self.tid)
         with patch.object(cleanup, 'OpenListClient', return_value=Mock()), patch.object(cleanup, 'get_protected_titles', return_value=set()):
-            self.assertEqual(cleanup.run_cleanup(verbose=False), (1, 0, 0))
+            cleanup.OpenListClient.return_value.remove.return_value = True
+            preview = cleanup.run_cleanup(dry_run=True, verbose=False)
+            self.assertEqual(preview.released_bytes, 0)
+            result = cleanup.run_cleanup(verbose=False)
+            self.assertEqual(result, (1, 0, 0))
+            self.assertEqual(result.released_bytes, 1024)
         self.assertEqual(db.get_transfer_by_id(self.tid)['status'], 'cleaned')
 
     def test_expiry_restore_failure_preserves_done(self):
+        self.confirm_owner(self.tid)
         with patch.object(cleanup, 'OpenListClient', return_value=Mock()) as factory, patch.object(cleanup, 'get_protected_titles', return_value=set()), patch.object(strm_manager, 'restore_pending', side_effect=OSError('fixture read-only')):
             result = cleanup.run_cleanup(verbose=False)
             factory.return_value.remove.assert_not_called()
@@ -263,13 +286,15 @@ class StateTests(unittest.TestCase):
         self.assertEqual(len(db.due_cleanups()), 1)
 
     def test_expiry_remove_failure_not_success(self):
+        self.confirm_owner(self.tid)
+        before = self.path.read_text()
         ol = Mock()
         ol.remove.side_effect = OpenListError('fixture failed')
         with patch.object(cleanup, 'OpenListClient', return_value=ol), patch.object(cleanup, 'get_protected_titles', return_value=set()):
             result = cleanup.run_cleanup(verbose=False)
         self.assertEqual(result, (0, 1, 0))
         self.assertEqual(len(db.due_cleanups()), 1)
-        self.assertTrue(strm_manager.is_pending(self.path.read_text().strip()))
+        self.assertEqual(self.path.read_text(), before)
 
     def test_mkdir_checks_application_error(self):
         ol = OpenListClient.__new__(OpenListClient)
@@ -308,14 +333,14 @@ class StateTests(unittest.TestCase):
     def test_4k_debug_does_not_use_hdr_alone(self):
         from quark_vod.search import SearchResult
         item=SearchResult(engine='panshare',source='fixture',name='样例 HDR 1080p',year='',poster='',episodes=[],share_url='https://fixture.invalid/s/id',pan_type='quark')
-        with patch.object(main.search_mod,'search_report',return_value={'results':[item], 'configured':True, 'partial':False}), patch.object(main.search_mod,'score_search_result',return_value=90), patch.object(db,'get_locked_4k_share',return_value=(None,False,'')):
-            result=main.admin_search_debug('样例','电影',0,0)
+        with patch.object(main.operations_api.search_mod,'search_report',return_value={'results':[item], 'configured':True, 'partial':False}), patch.object(main.operations_api.search_mod,'score_search_result',return_value=90), patch.object(db,'get_locked_4k_share',return_value=(None,False,'')):
+            result=main.operations_api.admin_search_debug('样例','电影',0,0)
         self.assertFalse(result['candidates'][0]['is_4k_hint'])
 
     def test_pending_done_redirect_records_access_without_watch_event(self):
-        server=main.legacy_srv
+        server=main.playback
         with patch.object(server,'_remote_still_exists',return_value=True), patch.object(server,'_wait_direct_url_ready',return_value=True), patch.object(cleaner,'clean_url_if_obfuscated',side_effect=lambda u:u), patch.object(strm_manager,'trigger_jellyfin_refresh_item'), patch.object(server,'get_transfer') as transfer:
-            result=server.Handler._handle_pending(main.DummyHandler({}),{'cat':['电影'],'t':['样例 (2026)'],'s':['0'],'e':['0']})
+            result=main.media_api.pending(request(), '电影', '样例 (2026)', 0, 0)
         self.assertEqual(result.status_code,302)
         self.assertIn('/d/',result.headers['location'])
         transfer.assert_not_called()
@@ -324,9 +349,9 @@ class StateTests(unittest.TestCase):
         self.assertTrue(db.recently_accessed(self.tid))
 
     def test_fastapi_redirect_encodes_unicode_location(self):
-        result=main.legacy_srv.PlaybackResult('http://fixture.invalid/d/影片/样例.mp4',self.tid,'/夸克网盘/点播/影片/样例.mp4')
-        with patch.object(main.legacy_srv,'resolve_playback',return_value=result):
-            response=main.pending(request(),'电影','样例 (2026)',0,0)
+        result=main.playback.PlaybackResult('http://fixture.invalid/d/影片/样例.mp4',self.tid,'/夸克网盘/点播/影片/样例.mp4')
+        with patch.object(main.playback,'resolve_playback',return_value=result):
+            response=main.media_api.pending(request(),'电影','样例 (2026)',0,0)
         location=response.headers['location']
         self.assertEqual(response.status_code,302)
         self.assertNotRegex(location,r'[^\x00-\x7f]')
@@ -355,47 +380,47 @@ class StateTests(unittest.TestCase):
 
     def test_admin_selfheal_uses_existing_function(self):
         with patch.object(main.selfheal, 'scan_and_heal', return_value=(1, 0, 0, 0)) as scan:
-            self.assertTrue(main.admin_trigger_selfheal()['ok'])
+            self.assertTrue(main.operations_api.admin_trigger_selfheal()['ok'])
         scan.assert_called_once()
 
     def test_path_lookup_pages_and_propagates_errors(self):
-        tr = QuarkTransfer(None)
-        with patch.object(tr, '_request', side_effect=[
+        tr = TransferService(QuarkDrive(None))
+        with patch.object(tr.drive, '_request', side_effect=[
             {'code':0,'data':{'_total':2,'list':[{'file_name':'other','fid':'1','dir':True}]}},
             {'code':0,'data':{'_total':2,'list':[{'file_name':'点播','fid':'2','dir':True}]}},
         ]) as called:
-            self.assertEqual(tr._get_quark_fid('/夸克网盘/点播'), '2')
+            self.assertEqual(tr.drive.folder_id('/夸克网盘/点播'), '2')
             self.assertEqual(called.call_count, 2)
         # Force a cache miss so the injected network failure reaches the API.
-        tr._path_fids.clear()
-        with patch.object(tr, '_request', side_effect=TransferFailed('network unavailable')) as called:
+        tr.drive._path_fids.clear()
+        with patch.object(tr.drive, '_request', side_effect=TransferFailed('network unavailable')) as called:
             with self.assertRaisesRegex(TransferFailed, 'network unavailable'):
-                tr._get_quark_fid('/夸克网盘/点播')
+                tr.drive.folder_id('/夸克网盘/点播')
             called.assert_called_once()
 
     def test_path_root_fid_cache_reuses_result_within_five_minutes(self):
-        tr = QuarkTransfer(None)
+        tr = TransferService(QuarkDrive(None))
         response = {'code': 0, 'data': {'_total': 1, 'list': [
             {'file_name': '点播', 'fid': 'cached-root', 'dir': True}
         ]}}
         with patch('quark_vod.transfer.time.monotonic', return_value=100), \
-             patch.object(tr, '_request', return_value=response) as called:
-            self.assertEqual(tr._get_quark_fid('/夸克网盘/点播'), 'cached-root')
+             patch.object(tr.drive, '_request', return_value=response) as called:
+            self.assertEqual(tr.drive.folder_id('/夸克网盘/点播'), 'cached-root')
             called.assert_called_once()
             self.assertIn('pdir_fid=0', called.call_args.args[0])
         with patch('quark_vod.transfer.time.monotonic', return_value=399), \
-             patch.object(tr, '_request') as called:
-            self.assertEqual(tr._get_quark_fid('/夸克网盘/点播'), 'cached-root')
+             patch.object(tr.drive, '_request') as called:
+            self.assertEqual(tr.drive.folder_id('/夸克网盘/点播'), 'cached-root')
             called.assert_not_called()
         # The five-minute boundary must resume authoritative directory lookup.
         with patch('quark_vod.transfer.time.monotonic', return_value=400), \
-             patch.object(tr, '_request', return_value=response) as called:
-            self.assertEqual(tr._get_quark_fid('/夸克网盘/点播'), 'cached-root')
+             patch.object(tr.drive, '_request', return_value=response) as called:
+            self.assertEqual(tr.drive.folder_id('/夸克网盘/点播'), 'cached-root')
             called.assert_called_once()
             self.assertIn('pdir_fid=0', called.call_args.args[0])
 
     def test_path_root_fid_404_invalidates_cache_and_requeries_official_directory(self):
-        tr = QuarkTransfer(None)
+        tr = TransferService(QuarkDrive(None))
         old_root = {'code': 0, 'data': {'_total': 1, 'list': [
             {'file_name': '点播', 'fid': 'old-root', 'dir': True}
         ]}}
@@ -404,30 +429,30 @@ class StateTests(unittest.TestCase):
         ]}}
         empty_directory = {'code': 0, 'data': {'_total': 0, 'list': []}}
         with patch('quark_vod.transfer.time.monotonic', return_value=100), \
-             patch.object(tr, '_request', return_value=old_root):
-            self.assertEqual(tr._get_quark_fid('/夸克网盘/点播'), 'old-root')
+             patch.object(tr.drive, '_request', return_value=old_root):
+            self.assertEqual(tr.drive.folder_id('/夸克网盘/点播'), 'old-root')
         with patch('quark_vod.transfer.time.monotonic', return_value=101), \
-             patch.object(tr, '_request', side_effect=TransferFailed('夸克 HTTP 404')) as called:
+             patch.object(tr.drive, '_request', side_effect=TransferFailed('夸克 HTTP 404')) as called:
             with self.assertRaisesRegex(TransferFailed, '404'):
-                tr._quark_list('/夸克网盘/点播')
+                tr.drive.list_path('/夸克网盘/点播')
             called.assert_called_once()
             self.assertIn('pdir_fid=old-root', called.call_args.args[0])
-        self.assertNotIn('/夸克网盘/点播', tr._path_fids)
+        self.assertNotIn('/夸克网盘/点播', tr.drive._path_fids)
         with patch('quark_vod.transfer.time.monotonic', return_value=102), \
-             patch.object(tr, '_request', side_effect=[new_root, empty_directory]) as called:
-            self.assertEqual(tr._quark_list('/夸克网盘/点播'), [])
+             patch.object(tr.drive, '_request', side_effect=[new_root, empty_directory]) as called:
+            self.assertEqual(tr.drive.list_path('/夸克网盘/点播'), [])
             self.assertEqual(called.call_count, 2)
             urls = [call.args[0] for call in called.call_args_list]
-            self.assertTrue(all(url.startswith(tr.QUARK_FILE_SORT) for url in urls))
+            self.assertTrue(all(url.startswith(tr.drive.QUARK_FILE_SORT) for url in urls))
             self.assertIn('pdir_fid=0', urls[0])
             self.assertIn('pdir_fid=new-root', urls[1])
-        self.assertEqual(tr._path_fids['/夸克网盘/点播'][1], 'new-root')
+        self.assertEqual(tr.drive._path_fids['/夸克网盘/点播'][1], 'new-root')
 
     def test_partial_listing_not_treated_as_complete(self):
-        tr = QuarkTransfer(None)
-        with patch.object(tr, '_request', return_value={'code':0,'data':{'_total':10,'list':[]}}):
+        tr = TransferService(QuarkDrive(None))
+        with patch.object(tr.drive, '_request', return_value={'code':0,'data':{'_total':10,'list':[]}}):
             with self.assertRaises(TransferFailed):
-                tr._quark_list_fid('0')
+                tr.drive.list_folder('0')
 
     def test_recursive_usage_enforces_entry_limit(self):
         ol = Mock()
@@ -464,7 +489,7 @@ class StateTests(unittest.TestCase):
         db.upsert_transfer('电视剧','另一作品 (2025)',1,1,status='saving',
             save_target='/夸克网盘/点播/短剧包/inflight.mkv',save_started_at=1,
             save_file_fid='fixture-fid')
-        with patch.object(cleanup,'OpenListClient',return_value=Mock()),patch.object(cleanup,'get_protected_titles',return_value=set()),patch.object(QuarkTransfer,'delete_remote') as remove:
+        with patch.object(cleanup,'OpenListClient',return_value=Mock()),patch.object(cleanup,'get_protected_titles',return_value=set()),patch.object(TransferService,'delete_remote') as remove:
             self.assertEqual(cleanup.clean_mismatched_short_dramas(verbose=False),0)
         remove.assert_not_called()
         self.assertEqual(db.get_transfer_by_id(self.tid)['status'],'done')
@@ -493,8 +518,10 @@ class StateTests(unittest.TestCase):
         self.assertEqual(total, sum(range(401)))
 
     def test_expiry_already_pending_completes(self):
+        self.confirm_owner(self.tid)
         strm_manager.restore_pending(str(self.path), '电影', '样例 (2026)', 0, 0)
-        with patch.object(cleanup, 'OpenListClient', return_value=Mock()), patch.object(cleanup, 'get_protected_titles', return_value=set()):
+        ol = Mock(remove=Mock(return_value=True))
+        with patch.object(cleanup, 'OpenListClient', return_value=ol), patch.object(cleanup, 'get_protected_titles', return_value=set()):
             self.assertEqual(cleanup.run_cleanup(verbose=False), (1,0,0))
         self.assertEqual(db.get_transfer_by_id(self.tid)['status'],'cleaned')
 
@@ -509,7 +536,8 @@ class StateTests(unittest.TestCase):
     def directory_fixture(self):
         db._conn().execute('UPDATE cleanup_queue SET remote_path=?', ('/夸克网盘/点播/样例',))
         db._conn().commit()
-        sibling = self.path.parent/'sibling.strm'
+        sibling = Path(config.CINEMA2_DIR)/'剧集'/'另一个作品'/'Season 01'/'另一个作品 - S01E02.strm'
+        sibling.parent.mkdir(parents=True, exist_ok=True)
         sibling.write_text('http://127.0.0.1:5244/d/夸克/点播/样例/sibling.mkv')
         tid = db.upsert_transfer('剧集', '另一个作品', 1, 2, status='done', remote_path='/夸克网盘/点播/样例/sibling.mkv')
         db.save_strm_map('剧集', '另一个作品', 1, 2, str(sibling))
@@ -518,21 +546,186 @@ class StateTests(unittest.TestCase):
         def list_remote(path):
             if path == '/夸克网盘/点播':
                 return [{'name':'样例','size':0,'is_dir':True}]
-            return [{'name':'video.mkv','size':1024,'is_dir':False},
-                    {'name':'sibling.mkv','size':1024,'is_dir':False}]
-        listing=patch.object(QuarkTransfer,'list_remote',side_effect=list_remote)
+            return [{'name':'video.mkv','size':1024,'is_dir':False,'fid':'video.mkv'},
+                    {'name':'sibling.mkv','size':1024,'is_dir':False,'fid':'sibling.mkv'}]
+        self.confirm_owner(self.tid)
+        self.confirm_owner(tid, 'sibling.mkv')
+        listing=patch.object(TransferService,'list_remote',side_effect=list_remote)
         listing.start();self.addCleanup(listing.stop)
         return tid, sibling
 
     def test_expiry_directory_restores_all_siblings(self):
         tid, sibling = self.directory_fixture()
-        with patch.object(cleanup, 'OpenListClient', return_value=Mock()) as factory, patch.object(cleanup, 'get_protected_titles', return_value=set()):
+        ol = Mock(remove=Mock(return_value=True))
+        with patch.object(cleanup, 'OpenListClient', return_value=ol) as factory, patch.object(cleanup, 'get_protected_titles', return_value=set()):
             self.assertEqual(cleanup.run_cleanup(verbose=False), (1, 0, 0))
             factory.return_value.remove.assert_called_once_with('/夸克网盘/点播/样例')
         for transfer_id in (tid, self.tid):
             self.assertEqual(db.get_transfer_by_id(transfer_id)['status'], 'cleaned')
         for path in (self.path, sibling):
             self.assertTrue(strm_manager.is_pending(path.read_text().strip()))
+
+    def test_expiry_directory_and_leaf_queue_release_each_byte_once(self):
+        tid, sibling = self.directory_fixture()
+        db.enqueue_cleanup(tid, db.get_transfer_by_id(tid)["remote_path"], 1)
+        client = Mock()
+
+        def remove(path):
+            self.assertTrue(all(strm_manager.is_pending(p.read_text().strip()) for p in (sibling, self.path)))
+            self.assertEqual(db.get_transfer_by_id(tid)["status"], "done")
+            return True
+
+        client.remove.side_effect = remove
+        with patch.object(cleanup, "OpenListClient", return_value=client), \
+                patch.object(cleanup, "get_protected_titles", return_value=set()):
+            result = cleanup.run_cleanup(verbose=False)
+        self.assertEqual(result[0], 1)
+        self.assertEqual(result.released_bytes, 2048)
+        client.remove.assert_called_once_with(config.QUARK_VOD_ROOT + "/样例")
+        self.assertEqual(db.due_cleanups(), [])
+        self.assertEqual(db.get_transfer_by_id(tid)["status"], "cleaned")
+
+    def test_new_access_during_restore_cancels_expiry_and_restores_verified_live(self):
+        self.confirm_owner(self.tid)
+        client = Mock()
+        restore = strm_manager.restore_pending
+        before = self.path.read_text().strip()
+
+        def accessed(*args, **kwargs):
+            result = restore(*args, **kwargs)
+            self.assertTrue(strm_manager.is_pending(self.path.read_text().strip()))
+            db.record_access(self.tid)
+            return result
+
+        with patch.object(cleanup, "OpenListClient", return_value=client), \
+                patch.object(cleanup, "get_protected_titles", return_value=set()), \
+                patch.object(strm_manager, "restore_pending", side_effect=accessed):
+            result = cleanup.run_cleanup(verbose=False)
+        self.assertEqual(result.reasons, {"recent": 1})
+        self.assertEqual(result.released_bytes, 0)
+        self.assertEqual(self.path.read_text().strip(), before)
+        self.assertEqual(db.get_transfer_by_id(self.tid)["status"], "done")
+        client.remove.assert_not_called()
+
+    def test_late_intent_for_sibling_blocks_entire_directory(self):
+        tid, sibling = self.directory_fixture()
+        client = Mock()
+        restore = strm_manager.restore_pending
+
+        def late(*args, **kwargs):
+            changed = restore(*args, **kwargs)
+            db.upsert_transfer("电影", "Late", 0, 0, status="failed", save_started_at=1,
+                               save_target=config.QUARK_VOD_ROOT + "/样例/incoming.mkv")
+            return changed
+
+        with patch.object(cleanup, "OpenListClient", return_value=client), \
+                patch.object(cleanup, "get_protected_titles", return_value=set()), \
+                patch.object(strm_manager, "restore_pending", side_effect=late):
+            result = cleanup.run_cleanup(verbose=False)
+        self.assertEqual(result.reasons, {"overlap": 1})
+        self.assertEqual(result.released_bytes, 0)
+        self.assertTrue(strm_manager.is_live(sibling.read_text().strip()))
+        self.assertEqual(db.get_transfer_by_id(tid)["status"], "done")
+        client.remove.assert_not_called()
+
+    def test_late_favorite_blocks_quota_and_new_deadline_blocks_expiry(self):
+        size = 300 * 1024**3
+        item, client = self.quota_case(size)
+        with patch.object(cleanup, "get_vod_disk_usage", return_value=(size, [item])), \
+                patch.object(cleanup, "resolve_quotas", return_value=(1, 1, 0, 0)), \
+                patch.object(cleanup, "get_protected_titles", side_effect=[set(), {"样例"}]):
+            result = cleanup.enforce_vod_quota(ol=client, verbose=False)
+        self.assertEqual(result, (0, 0, size))
+        client.remove.assert_not_called()
+        restore = strm_manager.restore_pending
+
+        def extend(*args, **kwargs):
+            result = restore(*args, **kwargs)
+            db.enqueue_cleanup(self.tid, db.get_transfer_by_id(self.tid)["remote_path"], db.now() + 86400)
+            return result
+
+        with patch.object(cleanup, "OpenListClient", return_value=client), \
+                patch.object(cleanup, "get_protected_titles", return_value=set()), \
+                patch.object(strm_manager, "restore_pending", side_effect=extend):
+            expiry = cleanup.run_cleanup(verbose=False)
+        self.assertEqual(expiry.reasons, {"extended": 1})
+        self.assertEqual(expiry.released_bytes, 0)
+        self.assertEqual(db.get_transfer_by_id(self.tid)["status"], "done")
+        client.remove.assert_not_called()
+
+    def test_mismatch_without_owner_or_with_corrupted_object_never_removes(self):
+        from quark_vod import drive_owners
+        remote = config.QUARK_VOD_ROOT + "/短剧包/video.mkv"
+        db.upsert_transfer("电影", "样例 (2026)", 0, 0, remote_path=remote)
+        with db._conn() as con:
+            con.execute("UPDATE cleanup_queue SET remote_path=?", (remote,))
+        self.path.write_text(config.OPENLIST_PUBLIC + "/d" + config.play_path(remote))
+        client = Mock(remove=Mock(return_value=True))
+        listing = [{"name": "video.mkv", "size": 1024, "is_dir": False, "fid": "video.mkv"}]
+        with patch.object(TransferService, "list_remote", return_value=listing), \
+                patch.object(cleanup, "OpenListClient", return_value=client), \
+                patch.object(cleanup, "get_protected_titles", return_value=set()):
+            self.assertEqual(cleanup.clean_mismatched_short_dramas(verbose=False), 0)
+            self.confirm_owner(self.tid)
+            directory, name = drive_owners._location(self.tid)
+            owner = Path(directory) / name
+            owner.write_text("[]")
+            result = cleanup.clean_mismatched_short_dramas(verbose=False)
+        self.assertEqual((int(result), result.released_bytes), (0, 0))
+        self.assertTrue(strm_manager.is_live(self.path.read_text()))
+        self.assertEqual(db.get_transfer_by_id(self.tid)["status"], "done")
+        client.remove.assert_not_called()
+
+    def test_recreated_parent_during_restore_neither_deletes_nor_revives_old_url(self):
+        from quark_vod import drive_owners
+        service = TransferService(QuarkDrive())
+        self.enterContext(patch.object(config, "get_quark_cookie", return_value="__uid=fixture"))
+        row = dict(db.get_transfer_by_id(self.tid))
+        parent = row["remote_path"].rsplit("/", 1)[0]
+        drive_owners.bind(self.tid, service)
+        drive_owners.bind_destination(row, service, parent, "old")
+        self.confirm_owner(self.tid)
+        folder = self.enterContext(patch.object(QuarkDrive, "folder_id", return_value="old"))
+        client = Mock()
+        restore = strm_manager.restore_pending
+
+        def replace(*args, **kwargs):
+            changed = restore(*args, **kwargs)
+            folder.return_value = "new"
+            return changed
+
+        with patch.object(cleanup, "OpenListClient", return_value=client), \
+                patch.object(cleanup, "get_protected_titles", return_value=set()), \
+                patch.object(strm_manager, "restore_pending", side_effect=replace):
+            result = cleanup.run_cleanup(verbose=False)
+        self.assertTrue(strm_manager.is_pending(self.path.read_text()))
+        self.assertEqual(result.released_bytes, 0)
+        self.assertEqual(dict(db.get_transfer_by_id(self.tid)), row)
+        client.remove.assert_not_called()
+        with patch.object(main.playback, "get_openlist", return_value=client), \
+                self.assertRaises(main.playback.PlaybackUnavailable):
+            main.playback._remote_still_exists(row)
+        with patch.object(main.selfheal, "_remote_exists_batch", return_value={row["remote_path"]: False}):
+            self.assertEqual(main.selfheal.scan_and_heal(verbose=False)[3], 1)
+        self.assertEqual(dict(db.get_transfer_by_id(self.tid)), row)
+
+    def test_selfheal_never_replaces_a_newer_unrecognized_entry(self):
+        remote = db.get_transfer_by_id(self.tid)["remote_path"]
+        self.path.write_text("newer local entry")
+        with patch.object(main.selfheal, "_remote_exists_batch", return_value={remote: False}), \
+                patch.object(main.selfheal, "_iter_live_strms", return_value=[(str(self.path), remote)]):
+            self.assertEqual(main.selfheal.scan_and_heal(verbose=False), (1, 1, 0, 1))
+        self.assertEqual(self.path.read_text(), "newer local entry")
+        self.assertEqual(db.get_transfer_by_id(self.tid)["status"], "done")
+
+    def test_openlist_delete_does_not_replay_after_expired_login(self):
+        with patch.object(OpenListClient, "_login"):
+            client = OpenListClient()
+        with patch("quark_vod.openlist_client._api_urlopen", return_value=io.BytesIO(b'{"code":401}')) as send, \
+                patch.object(client, "_refresh_login") as refresh, self.assertRaises(OpenListError):
+            client.remove("/fixture/file.mkv")
+        send.assert_called_once()
+        refresh.assert_not_called()
 
     def test_expiry_directory_protected_sibling_blocks_delete(self):
         self.directory_fixture()
@@ -548,45 +741,78 @@ class StateTests(unittest.TestCase):
             factory.return_value.remove.assert_not_called()
 
     def test_pending_unready_returns_503_without_play_or_activation(self):
-        server = main.legacy_srv
+        server = main.playback
         with patch.object(server, '_remote_still_exists', return_value=True), patch.object(server, '_wait_direct_url_ready', return_value=False), patch.object(strm_manager, 'activate') as activate:
-            result = server.Handler._handle_pending(main.DummyHandler({}), {'cat':['电影'], 't':['样例 (2026)'], 's':['0'], 'e':['0']})
+            result = main.media_api.pending(request(), '电影', '样例 (2026)', 0, 0)
         self.assertEqual(result.status_code, 503)
         activate.assert_not_called()
         self.assertEqual(db._conn().execute('SELECT COUNT(*) FROM plays').fetchone()[0], 0)
 
     def test_pending_missing_remote_restore_failure_preserves_done(self):
-        server = main.legacy_srv
+        server = main.playback
         with patch.object(server, '_remote_still_exists', return_value=False), patch.object(strm_manager, 'restore_pending', side_effect=OSError('fixture read-only')), patch.object(server, 'get_transfer') as transfer:
-            result = server.Handler._handle_pending(main.DummyHandler({}), {'cat':['电影'], 't':['样例 (2026)'], 's':['0'], 'e':['0']})
+            result = main.media_api.pending(request(), '电影', '样例 (2026)', 0, 0)
         self.assertEqual(result.status_code, 503)
         transfer.assert_not_called()
         self.assertEqual(db.get_transfer_by_id(self.tid)['status'], 'done')
         self.assertFalse(strm_manager.is_pending(self.path.read_text().strip()))
 
     def transfer_fixture(self):
-        tr = QuarkTransfer(Mock())
-        tr.ensure_ready = Mock()
-        tr.ensure_vod_dir = Mock(return_value='fixture-root')
-        tr._check_capacity = Mock(return_value=(True, 10**12))
-        tr._get_quark_fid = Mock(return_value='target-dir')
+        tr = TransferService(QuarkDrive(Mock()))
+        tr.drive.ensure_ready = Mock()
+        tr.drive.ensure_root = Mock(return_value='fixture-root')
+        tr.drive.check_capacity = Mock(return_value=(True, 10**12))
+        tr.drive.folder_id = Mock(return_value='target-dir')
         item = {'fid':'selected', 'share_fid_token':'synthetic', 'file_name':'Fixture.mkv',
                 'size':1024**3, 'dir':False, 'parent_fid':'nested', 'relative_path':'Fixture.mkv'}
-        tr.resolve_share = Mock(return_value=('synthetic', 'fixture', [item]))
+        tr.drive.resolve_share = Mock(return_value=('synthetic', 'fixture', [item]))
+        tr.drive.list_share_children = Mock(return_value=[item])
+        tr.drive.ol.mkdir.return_value = True
         tr.share_files = Mock(return_value=[item])
-        tr._request = Mock(return_value={'code':0,'data':{'task_id':'task'}})
-        tr._wait_saved_task = Mock()
-        tr._quark_list_fid = Mock(side_effect=[[],[{'name':'Fixture.mkv','size':1024**3,'is_dir':False,'fid':'saved'}]])
+        tr.drive._request = Mock(return_value={'code':0,'data':{'task_id':'task'}})
+        tr.drive.wait_task = Mock()
+        tr.drive.list_folder = Mock(side_effect=[[],[{'name':'Fixture.mkv','size':1024**3,'is_dir':False,'fid':'saved'}]])
         tr.prefetch_episodes = Mock(return_value={})
         return tr,item
 
+    def test_cached_quark_selection_rechecks_exact_parent_before_saving(self):
+        for change in ({"fid": "another"}, {"size": 1}, {"file_name": "Other.mkv"}, {"dir": True}):
+            with self.subTest(change=change):
+                tr, cached = self.transfer_fixture()
+                tr.drive.list_share_children.return_value = [dict(cached, **change)]
+                with self.assertRaises(TransferFailed):
+                    tr._do_transfer('电影', 'Fixture (2026)', 0, 0, 'https://pan.quark.cn/s/fixture')
+                tr.drive.list_share_children.assert_called_once_with('synthetic', 'fixture', 'nested')
+                tr.drive.ol.mkdir.assert_not_called()
+                tr.drive._request.assert_not_called()
+                row = db.get_transfer('电影', 'Fixture (2026)', 0, 0)
+                self.assertIsNone(row['save_started_at'])
+                self.assertIsNone(row['save_target'])
+
+    def test_destination_directory_named_like_video_never_triggers_save(self):
+        tr, item = self.transfer_fixture()
+        tr.drive.list_folder = Mock(return_value=[
+            {"fid": "directory", "name": item["file_name"], "is_dir": True, "size": item["size"]}
+        ])
+        with self.assertRaisesRegex(TransferFailed, "同名对象"):
+            tr._do_transfer('电影', 'Fixture (2026)', 0, 0, 'https://pan.quark.cn/s/fixture')
+        tr.drive._request.assert_not_called()
+        tr.drive.wait_task.assert_not_called()
+        row = db.get_transfer('电影', 'Fixture (2026)', 0, 0)
+        self.assertIsNone(row["save_started_at"])
+        self.assertIsNone(row["remote_path"])
+
     def test_transfer_saves_only_selected_file_and_exact_queue(self):
         tr, item = self.transfer_fixture()
+        refreshed = dict(item)
+        refreshed['share_fid_token'] = 'refreshed-fixture'
+        tr.drive.list_share_children.return_value = [refreshed]
         tid, remote = tr._do_transfer('电影','Fixture (2026)',0,0,'https://pan.quark.cn/s/fixture')
         self.assertTrue(remote.startswith(config.QUARK_VOD_ROOT+'/vod_'))
         self.assertTrue(remote.endswith('/Fixture.mkv'))
-        payload=tr._request.call_args.kwargs['payload']
+        payload=tr.drive._request.call_args.kwargs['payload']
         self.assertEqual(payload['fid_list'],['selected'])
+        self.assertEqual(payload['fid_token_list'], ['refreshed-fixture'])
         self.assertEqual(payload['pdir_fid'],'nested')
         self.assertEqual(db.get_transfer_by_id(tid)['status'],'done')
         self.assertIsNone(db.get_transfer_by_id(tid)['save_task_id'])
@@ -594,50 +820,50 @@ class StateTests(unittest.TestCase):
 
     def test_transfer_timeout_reuses_original_task_without_second_save(self):
         tr, item = self.transfer_fixture()
-        tr._wait_saved_task.side_effect = TransferFailed('task temporarily unavailable')
+        tr.drive.wait_task.side_effect = TransferFailed('task temporarily unavailable')
         with self.assertRaises(TransferFailed):tr._do_transfer('电影','Fixture (2026)',0,0,'https://pan.quark.cn/s/fixture')
         failed=db.get_transfer('电影','Fixture (2026)',0,0)
         self.assertEqual(failed['status'],'failed')
         self.assertEqual(failed['save_task_id'],'task')
-        tr._wait_saved_task.side_effect=None
-        tr._quark_list_fid.side_effect=[[],[{'name':'Fixture.mkv','size':1024**3,'is_dir':False,'fid':'saved'}]]
+        tr.drive.wait_task.side_effect=None
+        tr.drive.list_folder.side_effect=[[],[{'name':'Fixture.mkv','size':1024**3,'is_dir':False,'fid':'saved'}]]
         tid,remote=tr._do_transfer('电影','Fixture (2026)',0,0,'https://pan.quark.cn/s/fixture')
-        self.assertEqual(tr._request.call_count,1)
+        self.assertEqual(tr.drive._request.call_count,1)
         self.assertEqual(db.get_transfer_by_id(tid)['status'],'done')
 
     def test_save_connection_loss_does_not_blindly_resubmit(self):
         from quark_vod.transfer import TransferNotReady
         tr,item=self.transfer_fixture()
-        tr._request.side_effect=TransferFailed('socket lost after submission')
+        tr.drive._request.side_effect=TransferFailed('socket lost after submission')
         with self.assertRaises(TransferFailed):tr._do_transfer('电影','Fixture (2026)',0,0,'https://pan.quark.cn/s/fixture')
-        tr._quark_list_fid.side_effect=[[]]
+        tr.drive.list_folder.side_effect=[[]]
         with self.assertRaises(TransferNotReady):tr._do_transfer('电影','Fixture (2026)',0,0,'https://pan.quark.cn/s/fixture')
-        self.assertEqual(tr._request.call_count,1)
+        self.assertEqual(tr.drive._request.call_count,1)
 
     def test_existing_selected_file_is_not_saved_again(self):
         tr,item=self.transfer_fixture()
-        tr._quark_list_fid.side_effect=[[{'name':'Fixture.mkv','size':1024**3,'is_dir':False,'fid':'saved'}]]
+        tr.drive.list_folder.side_effect=[[{'name':'Fixture.mkv','size':1024**3,'is_dir':False,'fid':'saved'}]]
         tid,remote=tr._do_transfer('电影','Fixture (2026)',0,0,'https://pan.quark.cn/s/fixture')
-        tr._request.assert_not_called()
+        tr.drive._request.assert_not_called()
         self.assertEqual(db.get_transfer_by_id(tid)['status'],'done')
 
     def test_recovery_works_after_source_share_disappears(self):
         tr,item=self.transfer_fixture()
-        tr._wait_saved_task.side_effect=TransferFailed('temporary')
+        tr.drive.wait_task.side_effect=TransferFailed('temporary')
         with self.assertRaises(TransferFailed):tr._do_transfer('电影','Fixture (2026)',0,0,'https://pan.quark.cn/s/fixture')
-        tr.resolve_share.side_effect=TransferFailed('share removed')
-        tr._quark_list_fid.side_effect=[[{'name':'Fixture.mkv','size':1024**3,'is_dir':False,'fid':'saved'}]]
+        tr.drive.resolve_share.side_effect=TransferFailed('share removed')
+        tr.drive.list_folder.side_effect=[[{'name':'Fixture.mkv','size':1024**3,'is_dir':False,'fid':'saved'}]]
         tid,remote=tr._do_transfer('电影','Fixture (2026)',0,0,'https://pan.quark.cn/s/fixture')
         self.assertEqual(db.get_transfer_by_id(tid)['status'],'done')
-        self.assertEqual(tr.resolve_share.call_count,1)
+        self.assertEqual(tr.drive.resolve_share.call_count,1)
 
     def test_parent_season_prevents_wrong_episode(self):
-        tr=QuarkTransfer(Mock())
+        tr=TransferService(QuarkDrive(Mock()))
         files=[{'file_name':'01.mkv','relative_path':'Season 02/01.mkv','size':1024**3}]
         self.assertIsNone(tr.select_share_video(files,'fixture',1,1))
 
     def test_multi_movie_package_does_not_pick_largest_unrelated_feature(self):
-        tr=QuarkTransfer(Mock())
+        tr=TransferService(QuarkDrive(Mock()))
         files=[{'file_name':name,'relative_path':name,'size':1024**3} for name in ('无关片甲.mkv','无关片乙.mkv')]
         with self.assertRaises(TransferFailed):tr.select_share_video(files,'目标影片 (2026)',0,0)
 
@@ -669,31 +895,38 @@ class StateTests(unittest.TestCase):
         self.assertLess(text.index('/夸克网盘/点播/never'), text.index('/夸克网盘/点播/recent'))
 
     def test_share_pagination_and_parent_fid(self):
-        tr=QuarkTransfer(Mock())
+        tr=TransferService(QuarkDrive(Mock()))
         pages=[{'code':0,'data':{'_total':101,'list':[{'file_name':f'S01E{i:02}.mkv','fid':str(i),'dir':False,'size':1024**3} for i in range(1,101)]}},
                {'code':0,'data':{'_total':101,'list':[{'file_name':'S01E101.mkv','fid':'101','dir':False,'size':1024**3}]}}]
-        tr._request=Mock(side_effect=pages)
+        tr.drive._request=Mock(side_effect=pages)
         files=tr.share_files('token','share',[{'file_name':'season','fid':'nested','dir':True}])
         self.assertEqual(len(files),101)
         self.assertTrue(all(f['parent_fid']=='nested' for f in files))
 
     def test_leaf_deleted_is_detected_without_deleting_healthy_sibling(self):
-        tr=Mock()
-        tr._quark_list.side_effect=[ [{'name':'show','is_dir':True}], [{'name':'E02.mkv','is_dir':False}] ]
+        tr=TransferService(QuarkDrive())
+        tr.drive.folder_id=Mock(return_value='show')
+        tr.drive.list_folder=Mock(return_value=[{'name':'E02.mkv','is_dir':False}])
         root=config.QUARK_VOD_ROOT+'/show/'
         self.assertEqual(main.selfheal._remote_exists_batch(tr,[root+'E01.mkv',root+'E02.mkv']),{root+'E01.mkv':False,root+'E02.mkv':True})
-        self.assertEqual(tr._quark_list.call_count,2)
+        tr.drive.list_folder.assert_called_once_with("show")
 
     def test_leaf_check_network_failure_preserves_state(self):
-        tr=Mock()
-        tr._quark_list.side_effect=TransferFailed('authentication temporarily failed')
+        tr=TransferService(QuarkDrive())
+        tr.drive.folder_id=Mock(side_effect=TransferFailed('authentication temporarily failed'))
         root=config.QUARK_VOD_ROOT+'/show/E01.mkv'
         self.assertEqual(main.selfheal._remote_exists_batch(tr,[root]),{root:True})
 
     def test_activation_does_not_revive_unrelated_or_empty_remote(self):
         other = db.upsert_transfer('其他电影', '样例 (2026)', 0, 0, status='cleaned', remote_path=None)
         conflicting = db.upsert_transfer('另一区', '样例 (2026)', 0, 0, status='cleaned', remote_path='/夸克网盘/点播/different/video.mkv')
-        strm_manager._sync_transfer_done('电影', ['样例 (2026)'], 0, 0, '/夸克/点播/样例/video.mkv')
+        staged = db.create_transfer('电影', '样例 (2026)', 0, 0)
+        db.upsert_transfer('电影', '样例 (2026)', 0, 0, _transfer_id=staged, status='found',
+                           remote_path='/夸克网盘/点播/样例/video.mkv')
+        with patch.object(strm_manager, 'trigger_jellyfin_refresh_item'):
+            strm_manager.activate('电影', '样例 (2026)', 0, 0,
+                                  config.OPENLIST_PUBLIC + '/d/夸克/点播/样例/video.mkv')
+        self.assertEqual(db.get_transfer_by_id(staged)['status'], 'found')
         for tid in (other, conflicting):
             self.assertEqual(db.get_transfer_by_id(tid)['status'], 'cleaned')
 
@@ -722,6 +955,7 @@ class StateTests(unittest.TestCase):
         self.assertEqual(db.get_transfer_by_id(self.tid)['status'], 'cleaned')
 
     def test_expiry_remove_false_keeps_queue_and_can_retry(self):
+        self.confirm_owner(self.tid)
         remote = db.get_transfer_by_id(self.tid)['remote_path']
         ol = Mock()
         ol.remove.side_effect = [False, True]
@@ -745,18 +979,23 @@ class StateTests(unittest.TestCase):
                            (remote, self.tid))
         db._conn().commit()
         self.path.write_text('http://fixture.invalid/d/夸克/点播/短剧包/video.mkv\n')
+        self.confirm_owner(self.tid)
         ol = Mock()
         ol.remove.side_effect = [False, True]
-        with patch.object(QuarkTransfer,'list_remote',return_value=[{'name':'video.mkv','size':1024,'is_dir':False}]), \
+        with patch.object(TransferService,'list_remote',return_value=[{'name':'video.mkv','size':1024,'is_dir':False,'fid':'video.mkv'}]), \
                 patch.object(cleanup, 'OpenListClient', return_value=ol), \
                 patch.object(cleanup, 'get_protected_titles', return_value=set()):
-            self.assertEqual(cleanup.clean_mismatched_short_dramas(verbose=False), 0)
+            failure = cleanup.clean_mismatched_short_dramas(verbose=False)
+            self.assertEqual(failure, 0)
+            self.assertEqual((failure.failed, failure.released_bytes), (1, 0))
             row = db.get_transfer_by_id(self.tid)
             self.assertEqual((row['status'], row['remote_path']), ('done', remote))
             due = db.due_cleanups()
             self.assertEqual(len(due), 1)
             self.assertEqual(due[0]['remote_path'], remote)
-            self.assertEqual(cleanup.clean_mismatched_short_dramas(verbose=False), 1)
+            success = cleanup.clean_mismatched_short_dramas(verbose=False)
+            self.assertEqual(success, 1)
+            self.assertEqual(success.released_bytes, 1024)
         self.assertEqual(db.get_transfer_by_id(self.tid)['status'], 'cleaned')
 
     def test_quota_path_boundary_does_not_clean_similar_title(self):
@@ -857,16 +1096,21 @@ class StateTests(unittest.TestCase):
     def test_selfheal_restore_noop_cannot_invalidate_live_strm(self):
         heal = main.selfheal
         remote = '/夸克网盘/点播/样例/video.mkv'
-        with patch.object(heal, 'OpenListClient', return_value=Mock()), patch.object(heal, '_remote_exists_batch', return_value={remote:False}), patch.object(heal, '_iter_live_strms', return_value=[(str(self.path),remote)]), patch.object(strm_manager, 'restore_pending', return_value=False):
+        with (
+            patch.object(heal, '_remote_exists_batch', return_value={remote: False}),
+            patch.object(heal, '_iter_live_strms', return_value=[(str(self.path), remote)]),
+            patch.object(strm_manager, 'restore_pending', return_value=False),
+        ):
             self.assertEqual(heal.heal_remote(remote), 0)
         self.assertEqual(db.get_transfer_by_id(self.tid)['status'], 'done')
 
     def test_selfheal_missing_root_never_creates_it(self):
-        tr = Mock()
-        tr._quark_list.side_effect = TransferFailed('不存在该目录')
+        tr = TransferService(QuarkDrive())
+        tr.drive.folder_id = Mock(return_value=None)
+        tr.drive.ensure_root = Mock()
         remote = '/夸克网盘/点播/样例/video.mkv'
         self.assertEqual(main.selfheal._remote_exists_batch(tr,[remote]), {remote:False})
-        tr.ensure_vod_dir.assert_not_called()
+        tr.drive.ensure_root.assert_not_called()
 
     def test_selfheal_reconciles_missing_done_without_live_map(self):
         heal=main.selfheal
@@ -893,12 +1137,13 @@ class StateTests(unittest.TestCase):
         self.assertEqual(db.get_transfer_by_id(self.tid)['status'],'done')
 
     def test_share_task_timeout_is_not_reported_as_success(self):
-        tr = QuarkTransfer(Mock())
-        tr.resolve_share = Mock(return_value=('synthetic','fixture',[{'fid':'synthetic-file'}]))
-        tr._request = Mock(return_value={'code':0,'data':{'task_id':'synthetic-task'}})
-        with patch.object(config,'TRANSFER_TIMEOUT',0):
-            with self.assertRaises(TransferFailed):
-                tr.save_share('https://fixture.invalid/share')
+        tr = TransferService(QuarkDrive(Mock()))
+        tr.drive._request = Mock()
+        with patch.object(config, 'TRANSFER_TIMEOUT', 0):
+            from quark_vod.transfer_runtime import TransferNotReady
+            with self.assertRaises(TransferNotReady):
+                tr.drive.wait_task("synthetic-task")
+        tr.drive._request.assert_not_called()
 
 
 class CleanupScheduleTests(unittest.TestCase):
@@ -947,8 +1192,7 @@ class CleanupScheduleTests(unittest.TestCase):
                 self.assertEqual(elapsed[0],10)
 
     def test_cleanup_main_timeout_returns_deferred_without_running_work(self):
-        names=('OpenListClient','clean_mismatched_short_dramas','enforce_vod_quota',
-               'prune_jellyfin2_orphan_metadata','run_cleanup')
+        names=('OpenListClient','clean_mismatched_short_dramas','enforce_vod_quota','run_cleanup')
         with ExitStack() as stack:
             stack.enter_context(patch.object(sys,'argv',['cleanup']))
             wait=stack.enter_context(patch.object(cleanup,'_wait_maintenance_lock',return_value=False))
@@ -964,11 +1208,9 @@ class CleanupScheduleTests(unittest.TestCase):
             stack.enter_context(patch.object(sys,'argv',['cleanup']))
             wait=stack.enter_context(patch.object(cleanup,'_wait_maintenance_lock',return_value=True))
             work=[stack.enter_context(patch.object(cleanup,name)) for name in names]
-            pictures=stack.enter_context(patch.object(cleanup,'prune_jellyfin2_orphan_metadata'))
             work[-1].return_value=(0,0,0)
             self.assertEqual(cleanup.main(),0)
         for function in work:function.assert_called_once()
-        pictures.assert_not_called()
         self.assertTrue(wait.call_args.args[0].closed)
 
     def test_cleanup_cron_quota_only_does_not_run_expiry_or_images(self):
@@ -976,13 +1218,11 @@ class CleanupScheduleTests(unittest.TestCase):
              patch.object(cleanup, 'OpenListClient'), \
              patch.object(cleanup, 'clean_mismatched_short_dramas') as mismatch, \
              patch.object(cleanup, 'enforce_vod_quota') as quota, \
-             patch.object(cleanup, 'run_cleanup') as expiry, \
-             patch.object(cleanup, 'prune_jellyfin2_orphan_metadata') as pictures:
+             patch.object(cleanup, 'run_cleanup') as expiry:
             self.assertEqual(cleanup.main(), 0)
         mismatch.assert_called_once()
         quota.assert_called_once()
         expiry.assert_not_called()
-        pictures.assert_not_called()
 
 
     def test_cleanup_explicit_expiry_can_extend_quota_only_schedule(self):
@@ -990,13 +1230,11 @@ class CleanupScheduleTests(unittest.TestCase):
              patch.object(cleanup, "OpenListClient"), \
              patch.object(cleanup, "clean_mismatched_short_dramas") as mismatch, \
              patch.object(cleanup, "enforce_vod_quota") as quota, \
-             patch.object(cleanup, "run_cleanup", return_value=(0, 0, 0)) as expiry, \
-             patch.object(cleanup, "prune_jellyfin2_orphan_metadata") as pictures:
+             patch.object(cleanup, "run_cleanup", return_value=(0, 0, 0)) as expiry:
             self.assertEqual(cleanup.main(), 0)
         mismatch.assert_called_once()
         quota.assert_called_once()
         expiry.assert_called_once_with(dry_run=False)
-        pictures.assert_not_called()
 
 
 def tearDownModule():

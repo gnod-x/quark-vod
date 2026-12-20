@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 from quark_vod import config, db, drive_plugins, runtime_settings
 from quark_vod import auditor, search_plugins, server
-from quark_vod.integrations.hometheater import vod_search_and_add as portal
+from quark_vod.integrations.hometheater.cinema import wishlist as portal
 from quark_vod.quark_drive import QuarkDrive
 import main
 
@@ -60,7 +60,7 @@ class ReviewedEntryTests(unittest.TestCase):
                 self.request.reset_mock()
                 self.openlist.reset_mock()
                 self.readonly_client.reset_mock()
-                result = main._probe_capability()
+                result = main.operations_api.probe_capability(main.app)
                 self.assertFalse(result["ready"])
                 self.assertFalse(result["cookie_alive"])
                 self.assertFalse(result["openlist_write"])
@@ -76,14 +76,14 @@ class ReviewedEntryTests(unittest.TestCase):
     def test_stopped_cookie_update_persists_configuration_without_cloud_check(self):
         self.change("drain")
         with patch.object(config, "set_quark_cookie") as persist:
-            result = main.admin_update_cookie(main.CookieUpdateReq(cookie="synthetic-new-cookie"))
+            result = main.operations_api.admin_update_cookie(main.operations_api.CookieUpdateReq(cookie="synthetic-new-cookie"))
         persist.assert_called_once_with("synthetic-new-cookie")
         self.assertFalse(result["cookie_alive"])
         self.request.assert_not_called()
         self.openlist.assert_not_called()
 
     def test_active_quark_diagnostics_keep_existing_checks(self):
-        result = main._probe_capability()
+        result = main.operations_api.probe_capability(main.app)
         self.assertTrue(result["cookie_alive"])
         self.assertTrue(result["openlist_write"])
         self.assertEqual(self.request.call_count, 1)
@@ -102,7 +102,7 @@ class ReviewedEntryTests(unittest.TestCase):
             self.assertEqual(caught.exception.status, 409)
             return True, "synthetic"
         self.openlist.return_value.check_write_capable.side_effect = probe
-        result = main._probe_capability()
+        result = main.operations_api.probe_capability(main.app)
         self.assertTrue(result["cookie_alive"])
         self.request.assert_called_once()
         self.change("unload")
@@ -124,7 +124,6 @@ class ReviewedEntryTests(unittest.TestCase):
                 patch.object(auditor.db, "is_dead_source", return_value=False), \
                 patch.object(auditor.strm_manager, "library_search_identity", return_value=("Sample", ())), \
                 patch.object(auditor.strm_manager, "episode_metadata", return_value={}), \
-                patch.object(auditor.strm_manager, "library_work_context", return_value=None), \
                 patch("quark_vod.season_preferences.get_season_preference", return_value=None), \
                 patch.object(auditor.search_mod, "search_report", return_value={"results": [candidate], "configured": True}), \
                 patch.object(auditor.search_mod, "rank_candidates", return_value=[candidate]), \
@@ -196,7 +195,6 @@ class ReviewedEntryTests(unittest.TestCase):
                 patch.object(auditor.db, "is_dead_source", return_value=False), \
                 patch.object(auditor.strm_manager, "library_search_identity", return_value=("Sample", ())), \
                 patch.object(auditor.strm_manager, "episode_metadata", return_value={}), \
-                patch.object(auditor.strm_manager, "library_work_context", return_value=None), \
                 patch("quark_vod.season_preferences.get_season_preference", return_value=None), \
                 patch.object(auditor.search_mod, "search_report",
                              return_value={"results": [candidate], "configured": True}) as search, \
@@ -242,7 +240,6 @@ class ReviewedEntryTests(unittest.TestCase):
                 patch.object(auditor.db, "is_dead_source", return_value=False), \
                 patch.object(auditor.strm_manager, "library_search_identity", return_value=("Sample", ())), \
                 patch.object(auditor.strm_manager, "episode_metadata", return_value={}), \
-                patch.object(auditor.strm_manager, "library_work_context", return_value=None), \
                 patch("quark_vod.season_preferences.get_season_preference", return_value=None), \
                 patch.object(auditor.search_mod, "search_report",
                              return_value={"results": [], "configured": True}), \

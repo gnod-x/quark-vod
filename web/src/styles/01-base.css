@@ -51,6 +51,7 @@
     color: var(--ink);
     cursor: pointer;
     font-weight: 500;
+    line-height: 1.25;
     text-decoration: none;
     transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out), transform 150ms var(--ease-out), box-shadow 160ms var(--ease-out);
   }
@@ -65,6 +66,7 @@
   }
 
   button svg, a.button svg {
+    display: block;
     width: 16px;
     height: 16px;
     flex: 0 0 auto;
@@ -93,6 +95,7 @@
     border-radius: var(--radius-control);
     background: var(--bg-field);
     color: var(--ink);
+    line-height: 1.35;
     caret-color: var(--accent);
     transition: border-color 160ms var(--ease-out), background-color 160ms var(--ease-out);
   }
@@ -259,13 +262,13 @@
   }
 
   @media (pointer: fine) and (min-width: 721px) {
-    button, a.button, select, input:not([type="hidden"]) {
-      min-height: 36px;
+    button, a.button, select, input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]) {
+      min-height: 38px;
     }
 
     button, a.button {
-      min-width: 36px;
-      padding: 8px 13px;
+      min-width: 38px;
+      padding: 8px 14px;
     }
 
     input, select, textarea {
@@ -294,6 +297,55 @@
     input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), select, textarea {
       font-size: 16px;
       line-height: 1.5;
+    }
+  }
+}
+
+@layer base {
+  body {
+    min-width: 320px;
+    background: var(--bg-canvas);
+    color: var(--ink);
+    transition: background-color 220ms var(--ease-out), color 220ms var(--ease-out);
+  }
+
+  button, a.button, select, input:not([type="hidden"]) {
+    min-height: 44px;
+  }
+
+  button, a.button {
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
+    transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out),
+      color 160ms var(--ease-out), transform 150ms var(--ease-out), box-shadow 160ms var(--ease-out);
+  }
+
+  input, select, textarea {
+    border-color: var(--control-border);
+    background: var(--bg-field);
+  }
+
+  input:focus-visible, select:focus-visible, textarea:focus-visible {
+    border-color: var(--focus);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+
+  :focus-visible {
+    outline-color: var(--focus);
+  }
+
+  @media (pointer: fine) and (min-width: 721px) {
+    button, a.button, select, input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]) {
+      min-height: 38px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      scroll-behavior: auto !important;
+      animation-duration: .01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: .01ms !important;
     }
   }
 }

@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from . import config, cleanup
+from . import config, metadata_cleanup
 from .coordination import maintenance_window, file_lock
 from .workbench_library import WorkbenchError
 from .workbench_metadata import _connection, _scan_state, _snapshot, _unlink_frozen
@@ -41,8 +41,8 @@ def _mapping():
     if not config.JELLYFIN_METADATA_LIBRARY_DIR or not config.JELLYFIN_METADATA_LIBRARY_PREFIX:
         raise WorkbenchError("workbench_metadata_unconfigured", 409)
     try:
-        mappings = cleanup._metadata_external_roots(config.JELLYFIN_METADATA_LIBRARY_DIR, config.JELLYFIN_METADATA_LIBRARY_PREFIX)
-    except cleanup.MetadataCleanupError as exc:
+        mappings = metadata_cleanup._metadata_external_roots(config.JELLYFIN_METADATA_LIBRARY_DIR, config.JELLYFIN_METADATA_LIBRARY_PREFIX)
+    except metadata_cleanup.MetadataCleanupError as exc:
         raise WorkbenchError("workbench_people_images_mapping_invalid", 409) from exc
     matching = [m for m in mappings if m[0].rstrip("/") == prefix and m[1] == directory and m[2] == directory]
     if len(matching) != 1:
@@ -68,9 +68,9 @@ def _references(root, prefix, mappings):
         active = {row[0].strip().casefold() for row in con.execute("SELECT DISTINCT p.Name FROM Peoples p JOIN PeopleBaseItemMap m ON m.PeopleId=p.Id") if isinstance(row[0], str) and row[0].strip()}
         if len(active) < 100:
             raise WorkbenchError("workbench_people_reference_sample_too_small", 409)
-        refs = cleanup._metadata_references(con, str(root), library_prefix=prefix, external_roots=mappings)
+        refs = metadata_cleanup._metadata_references(con, str(root), library_prefix=prefix, external_roots=mappings)
         return refs, active, known
-    except cleanup.MetadataCleanupError as exc:
+    except metadata_cleanup.MetadataCleanupError as exc:
         raise WorkbenchError("workbench_people_image_references_unknown", 409) from exc
     finally:
         con.close()
@@ -81,8 +81,8 @@ def _audit():
     scan = _scan_state()
     refs, active, known = _references(root, prefix, mappings)
     try:
-        plan = cleanup._plan_orphan_metadata(str(root), library_prefix=prefix, external_roots=mappings, database=config.JELLYFIN2_DB)
-    except cleanup.MetadataCleanupError as exc:
+        plan = metadata_cleanup._plan_orphan_metadata(str(root), library_prefix=prefix, external_roots=mappings, database=config.JELLYFIN2_DB)
+    except metadata_cleanup.MetadataCleanupError as exc:
         raise WorkbenchError("workbench_people_images_" + exc.code, 409) from exc
     candidates = {}
     retained = 0

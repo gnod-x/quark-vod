@@ -1,7 +1,5 @@
 
 from quark_vod.integrations.hometheater import paths
-from quark_vod import config as host_config
-import os
 import sys
 import json
 import re
@@ -145,7 +143,7 @@ def sync_series(series_name):
             continue
         intervals = fetch_aniskip_single(mapping[season], ep)
         if intervals:
-            write_episode_timestamps(None, None, item["Id"], intervals.get("op"), intervals.get("ed"), provider="AniSkip")
+            write_episode_timestamps(item["Id"], intervals.get("op"), intervals.get("ed"), provider="AniSkip")
             tagged += 1
     return tagged
 

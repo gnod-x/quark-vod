@@ -12,6 +12,7 @@ import json
 import re
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 from . import cleaner, config, download_http
 
 BLOCK_SIZE = 2 * 1024 * 1024
@@ -24,7 +25,8 @@ FETCH_SLOTS = 5
 
 def version(row):
     from .drive_plugins import fingerprint
-    drive_id = dict(row).get("pan_type") or "quark"
+    from .drives import persisted_drive_id
+    drive_id = persisted_drive_id(row)
     identity = (drive_id + "\0" + str(row["id"]) + "\0"
                 + row["remote_path"] + "\0" + str(row["file_size"]))
     generation = fingerprint(drive_id)
@@ -44,6 +46,15 @@ def version(row):
         backend += tuple(settings.get(key) for key in fields)
     identity += '\0backend:' + hashlib.sha256(json.dumps(backend).encode()).hexdigest()
     return hashlib.sha256(identity.encode()).hexdigest()[:24]
+
+
+def player_url(row, url):
+    """HEAD and GET expose the same versioned range route for MP4 containers."""
+    if not row["remote_path"].lower().endswith((".mp4", ".m4v", ".mov", ".mp41")):
+        return url
+    parsed = urlsplit(url)
+    skip = int(parse_qs(parsed.query).get("skip", ["0"])[0]) if parsed.path.endswith("/clean") else 0
+    return playback_url(row, skip)
 
 
 def playback_url(row, skip=0):
@@ -254,7 +265,7 @@ stream_slots=threading.BoundedSemaphore(32)
 
 def bind_clean_url(row, url):
     """Bind newly issued VOD cleaning routes to the saved owner and generation."""
-    from urllib.parse import urlsplit, urlunsplit, urlencode
+    from urllib.parse import urlunsplit, urlencode
     parsed = urlsplit(url)
     if parsed.path.rstrip("/").endswith("/clean"):
         query = parsed.query + ("&" if parsed.query else "") + urlencode({

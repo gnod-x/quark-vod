@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 from quark_vod import share_profile
 from quark_vod.source_identity import WorkContext
-from quark_vod.integrations.hometheater import vod_search_and_add as _packaged_portal
+from quark_vod.integrations.hometheater.cinema import sources as _packaged_portal
 SOURCE = Path(_packaged_portal.__file__)
 TREE = ast.parse(SOURCE.read_text())
 

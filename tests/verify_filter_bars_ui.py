@@ -177,9 +177,43 @@ def navigate(page, tab):
         if not page.locator('dialog[open]').count():
             break
         page.keyboard.press('Escape')
-    page.evaluate('tab => { location.hash = tab; window.scrollTo(0, 0); }', tab)
-    page.locator('#panel-' + tab).wait_for()
-    settle(page)
+    direct = page.locator('.rail-page[data-page="' + tab + '"]')
+    if tab == 'cinema' and page.locator('#panel-cinema').is_visible():
+        return
+    if direct.is_visible():
+        direct.click()
+        page.locator('#panel-' + tab).wait_for(state='visible')
+        page.wait_for_timeout(90)
+        return
+    if tab != 'cinema':
+        admin = page.locator('.admin-tool')
+        if admin.is_visible():
+            admin.click()
+            page.locator('#panel-overview').wait_for(state='visible')
+            direct = page.locator('.rail-page[data-page="' + tab + '"]')
+        if direct.is_visible():
+            direct.click()
+            page.locator('#panel-' + tab).wait_for(state='visible')
+            page.wait_for_timeout(90)
+            return
+    toggle = page.locator('#mobileNavToggle')
+    if toggle.is_visible():
+        if toggle.get_attribute('aria-expanded') != 'true':
+            page.locator('#workspaceRail').wait_for(state='hidden')
+            toggle.click()
+        page.locator('[data-group=' + fixture.GROUPS[tab] + ']').click()
+        page.locator('#workspaceRail').wait_for(state='hidden')
+    else:
+        if tab == 'cinema' and page.locator('.back-to-cinema').is_visible():
+            page.locator('.back-to-cinema').click()
+            page.locator('#panel-cinema').wait_for(state='visible')
+            page.wait_for_timeout(90)
+            return
+        page.locator('[data-group=' + fixture.GROUPS[tab] + ']').click()
+    if page.locator('#tab-' + tab).get_attribute('aria-selected') != 'true':
+        page.locator('#tab-' + tab).click()
+    page.locator('#panel-' + tab).wait_for(state='visible')
+    page.wait_for_timeout(90)
 
 
 def reveal(page, locator):
@@ -324,8 +358,12 @@ def check_hero(page, movie=False):
 def cinema_checks(page, touch):
     navigate(page, 'cinema')
     expect(page.locator('#cinemaLibraryTable .cinema-item')).to_have_count(80)
+    trending = page.locator('#cinemaTab-trending')
+    if not trending.is_visible():
+        page.locator('header.topbar .cinema-nav button', has_text='片库').first.click()
+        trending.wait_for(state='visible')
     stick(page, '#cinemaBrowseControls.list-filter-bar')
-    activate(page.locator('#cinemaTab-trending'), touch)
+    activate(trending, touch)
     expect(page.locator('#cinemaTab-trending')).to_have_attribute('aria-selected', 'true')
     page.locator('#cinemaKeyword').fill('合成影片')
     activate(page.locator('#cinemaSearch button[type=submit], #cinemaSearch button:not([type])').first, touch)

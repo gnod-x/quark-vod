@@ -2,58 +2,128 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { groups, groupFor, pageInfo, state } from '../core/model';
 import { route, navigate } from '../state/router';
-import { authenticated, disconnect, health, theme, toggleTheme, backgroundJob } from '../state/session';
+import {
+  authenticated,
+  backgroundJob,
+  disconnect,
+  health,
+  theme,
+  toggleTheme,
+} from '../state/session';
 import { dirtyRegistry, dirtyTabs } from '../state/dirty';
 import { cancelDialogs } from '../state/dialog';
+import {
+  adminAttentionCount,
+  cinemaSearchRequested,
+  cinemaSection,
+  launcherOpenRequested,
+  playbackDock,
+  type CinemaSection,
+} from '../state/workspace';
 import { clearNotifications, notify } from '../state/feedback';
 import { ConnectScreen } from './ConnectScreen';
-import { Icon } from './Icons';
+import { BrandMark, Icon } from './Icons';
+
+const cinemaSections: Array<[CinemaSection, string]> = [
+  ['today', '今日'],
+  ['library', '片库'],
+  ['discover', '发现'],
+  ['following', '追更'],
+];
+
+const mobileBottomItems: Array<{ key: string; label: string; icon: string; section?: CinemaSection; tab?: string }> = [
+  { key: 'today', label: '首页', icon: 'home', section: 'today' },
+  { key: 'library', label: '片库', icon: 'grid', section: 'library' },
+  { key: 'following', label: '追更', icon: 'clock', section: 'following' },
+  { key: 'admin', label: '管理', icon: 'admin', tab: 'admin' },
+];
 
 export function Shell({ children }: { children?: ComponentChildren }) {
   const [drawerRoute, setDrawerRoute] = useState<string | null>(null);
-  const [narrow, setNarrow] = useState(() => matchMedia('(max-width: 960px)').matches);
+  const [launcherOpen, setLauncherOpen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
   const rail = useRef<HTMLElement>(null);
+  const launcher = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const content = useRef<HTMLElement>(null);
   const tabSelection = useRef(0);
   const current = route.value.tab;
   const previousTab = useRef(current);
+  const isCinema = current === 'cinema';
   const drawer = drawerRoute === current;
   const setDrawer = (open: boolean) => setDrawerRoute(open ? route.value.tab : null);
   const activeGroup = groupFor(current);
-  const activeGroupEntry = groups.find(([id]) => id === activeGroup);
   const info = pageInfo[current] ?? pageInfo.cinema;
   const dirty = dirtyTabs.value;
-  useEffect(() => { document.documentElement.dataset.theme = theme.value; }, [theme.value]);
+  const attentionCount = adminAttentionCount.value;
+  const dock = playbackDock.value;
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme.value;
+  }, [theme.value]);
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 24);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  useEffect(() => {
+    if (!launcherOpenRequested.value) return;
+    setLauncherOpen(true);
+  }, [launcherOpenRequested.value]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.matches('input, textarea, select') || target.isContentEditable)) return;
+      if (document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      void requestSearch();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [current]);
+
   useLayoutEffect(() => {
     const previous = previousTab.current;
     previousTab.current = current;
-    if (previous !== current && groupFor(previous) === 'storage' && activeGroup === 'storage') {
-      window.scrollTo({ top: 0, behavior: 'instant' });
+    if (previous !== current) {
+      setLauncherOpen(false);
+      if (groupFor(previous) === activeGroup && !isCinema) {
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      }
     }
-  }, [activeGroup, current]);
+  }, [activeGroup, current, isCinema]);
+
   useLayoutEffect(() => {
     const media = matchMedia('(max-width: 960px)');
     const resize = () => {
-      setNarrow(media.matches);
       if (!media.matches) setDrawer(false);
-      if (rail.current) rail.current.inert = media.matches && !drawer;
+      if (rail.current) rail.current.inert = (media.matches || isCinema) && !drawer;
     };
-    resize(); media.addEventListener('change', resize);
+    resize();
+    media.addEventListener('change', resize);
     return () => media.removeEventListener('change', resize);
-  }, [drawer, authenticated.value]);
+  }, [drawer, isCinema, authenticated.value]);
+
   useLayoutEffect(() => {
     if (!drawer || !rail.current) return;
     const element = rail.current;
     element.inert = false;
-    const backgrounds = [...document.querySelectorAll<HTMLElement>('.topbar, .foot, .skip-link, .toast-region')];
+    const backgrounds = [...document.querySelectorAll<HTMLElement>(
+      '.topbar, .foot, .skip-link, .toast-region, .activity-dock, .mobile-bottom',
+    )];
     const inertState = new Map(backgrounds.map((node) => [node, node.inert]));
     for (const node of backgrounds) node.inert = true;
     content.current?.setAttribute('inert', '');
     document.body.classList.add('navigation-open');
-    const controls = () => [...element.querySelectorAll<HTMLElement>('button:not([disabled]), a[href]')]
-      .filter(node => node.getClientRects().length > 0);
-    // Visibility can settle after multiple frames, including reduced-motion transitions.
+    const controls = () => [...element.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), a[href]',
+    )].filter((node) => node.getClientRects().length > 0);
+
     let focusFrame = 0;
     const focusWhenVisible = () => {
       if (!element.isConnected || element.inert || document.querySelector('dialog[open]')) return;
@@ -66,17 +136,30 @@ export function Shell({ children }: { children?: ComponentChildren }) {
       focusFrame = requestAnimationFrame(focusWhenVisible);
     };
     focusFrame = requestAnimationFrame(focusWhenVisible);
+
     const keydown = (event: KeyboardEvent) => {
       if (document.querySelector('dialog[open]')) return;
-      if (event.key === 'Escape') { event.preventDefault(); setDrawer(false); return; }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setDrawer(false);
+        return;
+      }
       if (event.key !== 'Tab') return;
       const available = controls();
-      const first = available[0]; const last = available.at(-1);
+      const first = available[0];
+      const last = available.at(-1);
       if (!element.contains(document.activeElement)) {
-        event.preventDefault(); (event.shiftKey ? last : first)?.focus({ preventScroll: true }); return;
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus({ preventScroll: true });
+        return;
       }
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
     };
     document.addEventListener('keydown', keydown);
     return () => {
@@ -88,110 +171,338 @@ export function Shell({ children }: { children?: ComponentChildren }) {
       toggle.current?.focus({ preventScroll: true });
     };
   }, [drawer]);
+
+  useEffect(() => {
+    if (!launcherOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setLauncherOpen(false);
+        toggle.current?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    launcher.current?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
+    return () => document.removeEventListener('keydown', onKey);
+  }, [launcherOpen]);
+
   useLayoutEffect(() => {
-    setDrawerRoute(openRoute => openRoute === current ? openRoute : null);
+    setDrawerRoute((openRoute) => openRoute === current ? openRoute : null);
   }, [current]);
-  useEffect(() => { document.title = info[0] + ' · Quark VOD'; }, [current, info]);
+
+  useEffect(() => {
+    document.title = info[0] + ' · Quark VOD';
+  }, [current, info]);
+
   const move = async (tab: string) => {
     const previous = route.value.tab;
     if (await navigate('#' + tab)) {
       if (tab === previous) setDrawer(false);
+      setLauncherOpen(false);
       clearNotifications();
       return true;
     }
     return false;
   };
-  const moveGroupTab = async (tab: string) => {
+
+  const moveWithFocus = async (tab: string) => {
     const selection = ++tabSelection.current;
     await move(tab);
     if (selection === tabSelection.current) {
-      document.getElementById('tab-' + route.value.tab)?.focus({ preventScroll: true });
+      document.querySelector<HTMLElement>(`#workbenchNav [data-page="${route.value.tab}"]`)
+        ?.focus({ preventScroll: true });
     }
   };
+
+  const openCinema = async () => {
+    if (await move('cinema')) cinemaSection.value = 'today';
+  };
+
+  const selectCinemaSection = async (section: CinemaSection) => {
+    if (current !== 'cinema' && !await move('cinema')) return;
+    setDrawer(false);
+    setLauncherOpen(false);
+    cinemaSection.value = section;
+  };
+
+  const requestSearch = async () => {
+    if (current !== 'cinema' && !await move('cinema')) return;
+    setDrawer(false);
+    setLauncherOpen(false);
+    cinemaSearchRequested.value += 1;
+  };
+
+  const handleLauncherToggle = () => {
+    if (matchMedia('(max-width: 960px)').matches) {
+      setDrawer(!drawer);
+      setLauncherOpen(false);
+    } else {
+      setLauncherOpen(!launcherOpen);
+    }
+  };
+
   const logout = () => {
-    disconnect(); cancelDialogs(); dirtyRegistry.clear(); setDrawer(false); clearNotifications();
+    disconnect();
+    cancelDialogs();
+    dirtyRegistry.clear();
+    setDrawer(false);
+    setLauncherOpen(false);
+    clearNotifications();
     notify('已退出管理，当前页面令牌已清除。');
   };
-  const navigation = <nav id="workbenchNav" aria-label="工作台分组">{groups.map(([id, title, tabs]) => {
-    const changed = tabs.some((tab) => dirty.includes(tab));
-    return <div key={id} className="rail-group">
-      <div className="rail-group-heading"><Icon name={id} /><span className="rail-group-label">{title}</span>
-        {changed && <span className="dirty-dot" aria-hidden="true" />}</div>
-      <div className="rail-pages">{tabs.map((tab, index) => <button key={tab} type="button"
-      data-group={index === 0 ? id : undefined} data-dirty={index === 0 ? String(changed) : undefined}
-      className="rail-page" data-page={tab} aria-label={index === 0 ? pageInfo[tab]?.[0] + (changed ? '，有未保存的更改' : '') : undefined}
-      aria-current={current === tab ? 'page' : undefined} onClick={() => void move(tab)}>
-      {pageInfo[tab]?.[0]}{dirty.includes(tab) && <span className="dirty-dot" aria-hidden="true" />}
-    </button>)}</div>
-    </div>;
-  })}</nav>;
+
+  const allRailTabs = groups.flatMap(([, , tabs]) => tabs);
+
+  const navigation = <nav id="workbenchNav" aria-label="工作台分组"
+    onKeyDown={(event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey
+        || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const index = Math.max(0, allRailTabs.indexOf(current));
+      const next = event.key === 'Home' ? 0
+        : event.key === 'End' ? allRailTabs.length - 1
+          : (index + (event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1) + allRailTabs.length)
+            % allRailTabs.length;
+      if (allRailTabs[next]) void moveWithFocus(allRailTabs[next]);
+    }}>
+    {groups.map(([id, title, tabs]) => {
+      const changed = tabs.some((tab) => dirty.includes(tab));
+      return <div key={id} className="rail-group">
+        <div className="rail-group-heading">
+          <span className="rail-group-label">{title}</span>
+          {changed && <span className="dirty-dot" aria-hidden="true" />}
+        </div>
+        <div className="rail-pages">
+          {tabs.map((tab, index) => <button
+            key={tab}
+            type="button"
+            id={'tab-' + tab}
+            data-group={index === 0 ? id : undefined}
+            data-dirty={index === 0 ? String(changed) : undefined}
+            className={'rail-page' + (dirty.includes(tab) ? ' is-dirty' : '')}
+            data-page={tab}
+            tabIndex={current === tab ? 0 : -1}
+            aria-label={index === 0
+              ? pageInfo[tab]?.[0] + (changed ? '，有未保存的更改' : '')
+              : undefined}
+            aria-current={current === tab ? 'page' : undefined}
+            onClick={() => void moveWithFocus(tab)}
+          >
+            <Icon name={tab === 'admin' ? 'admin' : tab} />
+            <span className="rail-page-title">{pageInfo[tab]?.[0]}</span>
+            {tab === 'transfers' && attentionCount > 0 && <span className="rail-badge">{attentionCount}</span>}
+            {dirty.includes(tab) && <span className="dirty-dot" aria-hidden="true" />}
+          </button>)}
+        </div>
+      </div>;
+    })}
+  </nav>;
+
+  const heroMode = authenticated.value && isCinema && cinemaSection.value === 'today';
+
   return <>
-    <a className="skip-link" href="#workspaceHeading" onClick={event => {
+    <a className="skip-link" href="#workspaceHeading" onClick={(event) => {
       event.preventDefault();
       const target = content.current || document.getElementById('token');
       target?.focus({ preventScroll: true });
       target?.scrollIntoView({ block: 'start', behavior: 'instant' });
     }}>跳转到主要内容</a>
-    <header className={'topbar' + (authenticated.value ? ' has-workbench' : '')}>
-      <div className="brand-area">
-        {authenticated.value && <button id="mobileNavToggle" ref={toggle} className="mobile-nav-toggle icon-button"
-          type="button" aria-label={drawer ? '收起工作台导航' : '展开工作台导航'}
-          aria-controls="workspaceRail" aria-expanded={drawer} onClick={() => setDrawer(!drawer)}><Icon name="menu" /></button>}
-        {narrow && <a className="brand" href="#cinema" onClick={(event) => { event.preventDefault(); void move('cinema'); }}>
-          <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>
-          <span>Quark <strong>VOD</strong></span>
-        </a>}
+
+    <header className={'topbar mast'
+      + (authenticated.value ? ' has-workbench' : '')
+      + (isCinema ? ' is-cinema' : ' is-admin')
+      + (heroMode ? ' over-hero' : '')
+      + (scrolled ? ' is-scrolled' : '')}>
+      <div className="mast-start brand-area">
+        <a className="brand" href="#cinema" data-page="cinema" onClick={(event) => {
+          event.preventDefault();
+          void openCinema();
+        }}>
+          <BrandMark />
+          <span>夸克点播</span>
+        </a>
+        {authenticated.value && <nav className="cinema-nav" aria-label="影院导航">
+          {cinemaSections.map(([section, label]) => <button
+            key={section}
+            type="button"
+            aria-current={isCinema && cinemaSection.value === section ? 'page' : undefined}
+            onClick={() => void selectCinemaSection(section)}
+          >{label}</button>)}
+        </nav>}
       </div>
-      {authenticated.value && <div className="topbar-page"><span>{activeGroupEntry?.[1]}</span><strong>{info[0]}</strong></div>}
-      {authenticated.value && backgroundJob.value && <div className="topbar-task" role="status" aria-live="polite">
-        <i aria-hidden="true" /><span>{backgroundJob.value.title}</span><b>{state(backgroundJob.value.status ?? 'running')}</b>
-        <button type="button" className="button-secondary" onClick={() => void navigate('#cinema')}>查看任务</button>
-      </div>}
-      <div className="top-actions">
-        <span id="health" className={'health ' + (health.value.version ? 'online' : '')}
-          aria-label={health.value.status} title={health.value.status}><i aria-hidden="true" /><span>{health.value.status}</span></span>
-        <button id="themeToggle" type="button" className="theme-toggle button-secondary" onClick={toggleTheme}
-          aria-label={'切换' + (theme.value === 'dark' ? '浅色' : '深色') + '主题'}>
-          <Icon name="theme" /><span>{theme.value === 'dark' ? '浅色' : '深色'}</span>
+
+      <div className="tools top-actions">
+        {authenticated.value && <>
+          <button type="button" className="topbar-tool search-tool" onClick={() => void requestSearch()}
+            aria-label="搜索作品">
+            <Icon name="search" />
+            <span>搜索</span>
+          </button>
+          <button
+            type="button"
+            className={'topbar-tool admin-tool' + (attentionCount > 0 ? ' has-attention' : '')}
+            aria-current={!isCinema ? 'page' : undefined}
+            onClick={() => void move(isCinema ? 'admin' : 'admin')}
+          >
+            <Icon name="admin" />
+            <span>管理</span>
+            {attentionCount > 0 && <i className="attention-dot" aria-label={'有 ' + attentionCount + ' 项待处理'} />}
+          </button>
+        </>}
+        <button
+          id="themeToggle"
+          type="button"
+          className="topbar-tool theme-toggle"
+          onClick={toggleTheme}
+          aria-label={'切换' + (theme.value === 'dark' ? '浅色' : '深色') + '主题'}
+          title={'切换' + (theme.value === 'dark' ? '浅色' : '深色') + '主题'}
+        >
+          <Icon name="theme" />
+          <span className="theme-label">{theme.value === 'dark' ? '浅色' : '深色'}</span>
         </button>
-        {authenticated.value && <button id="disconnect" type="button" className="button-secondary" onClick={logout}>退出管理</button>}
+        {authenticated.value && <button
+          id="mobileNavToggle"
+          ref={toggle}
+          className="topbar-tool launcher-tool mobile-nav-toggle"
+          type="button"
+          aria-label={drawer || launcherOpen ? '关闭全部功能导航' : '打开全部功能导航'}
+          aria-controls="workspaceRail"
+          aria-expanded={drawer || launcherOpen}
+          onClick={handleLauncherToggle}
+        ><Icon name="launcher" /></button>}
       </div>
     </header>
-    {!authenticated.value ? <ConnectScreen /> : <div id="workspace" className="workspace">
-      {drawer && <button id="navigationBackdrop" className="navigation-backdrop" type="button"
-        aria-label="关闭工作台导航" onClick={() => setDrawer(false)} />}
-      <aside id="workspaceRail" ref={rail} className={'workspace-rail' + (drawer ? ' is-open' : '')}
-        aria-label="工作台导航" role={drawer ? 'dialog' : undefined} aria-modal={drawer ? true : undefined}>
-        <div className="rail-brand"><a className="brand" href="#cinema" onClick={(event) => { event.preventDefault(); void move('cinema'); }}>
-          <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>
-          <span>Quark <strong>VOD</strong><small>影视工作台</small></span>
-        </a></div>
-        <div className="rail-heading"><span>工作台</span><button id="mobileNavClose" type="button"
-          className="icon-button" aria-label="关闭导航" onClick={() => setDrawer(false)}><Icon name="close" /></button></div>
+
+    {authenticated.value && launcherOpen && <>
+      <button type="button" className="launcher-backdrop" aria-label="关闭功能面板" onClick={() => setLauncherOpen(false)} />
+      <div id="launcherPanel" ref={launcher} className="launcher-panel" role="dialog" aria-label="全部功能与工作台状态">
+        <div className="launcher-head">
+          <div>
+            <strong>全部功能</strong>
+            <small>{health.value.status}</small>
+          </div>
+          <button type="button" className="icon-button" aria-label="关闭全部功能" onClick={() => setLauncherOpen(false)}>
+            <Icon name="close" />
+          </button>
+        </div>
+        <div className="launcher-grid">
+          <div className="launcher-col">
+            <span className="launcher-title">影院点播</span>
+            {cinemaSections.map(([section, label]) => <button key={section} type="button"
+              className={isCinema && cinemaSection.value === section ? 'is-current' : undefined}
+              onClick={() => void selectCinemaSection(section)}>{label}</button>)}
+            <button type="button" onClick={() => void requestSearch()}>全库搜索与扩搜</button>
+          </div>
+          {groups.map(([id, title, tabs]) => <div key={id} className="launcher-col">
+            <span className="launcher-title">{title}</span>
+            {tabs.map((tab) => <button key={tab} type="button"
+              className={current === tab ? 'is-current' : undefined}
+              onClick={() => void move(tab)}>{pageInfo[tab]?.[0]}</button>)}
+          </div>)}
+        </div>
+        <div className="launcher-foot">
+          {!isCinema && <button type="button" className="button-secondary" onClick={() => void openCinema()}>
+            <Icon name="back" />回到点播
+          </button>}
+          <button type="button" className="button-ghost" onClick={toggleTheme}>
+            <Icon name="theme" />{theme.value === 'dark' ? '浅色主题' : '深色主题'}
+          </button>
+          <button type="button" className="button-ghost" onClick={logout}>退出管理</button>
+        </div>
+      </div>
+    </>}
+
+    {!authenticated.value ? <ConnectScreen /> : <div
+      id="workspace"
+      className={'workspace' + (isCinema ? ' is-cinema-mode' : ' is-admin-mode')}
+    >
+      {drawer && <button
+        id="navigationBackdrop"
+        className="navigation-backdrop"
+        type="button"
+        aria-label="关闭工作台导航"
+        onClick={() => setDrawer(false)}
+      />}
+      <aside
+        id="workspaceRail"
+        ref={rail}
+        className={'workspace-rail side-nav' + (drawer ? ' is-open' : '')}
+        aria-label="工作台导航"
+        role={drawer ? 'dialog' : undefined}
+        aria-modal={drawer ? true : undefined}
+      >
+        <div className="rail-heading">
+          <span>功能导航</span>
+          <button id="mobileNavClose" type="button" className="icon-button"
+            aria-label="关闭导航" onClick={() => setDrawer(false)}>
+            <Icon name="close" />
+          </button>
+        </div>
+        <div className="rail-cinema-quick" aria-label="点播入口">
+          {cinemaSections.map(([section, label]) => <button key={section} type="button"
+            className="rail-page"
+            aria-current={isCinema && cinemaSection.value === section ? 'page' : undefined}
+            onClick={() => void selectCinemaSection(section)}>{label}</button>)}
+        </div>
         {navigation}
+        <div className="rail-footer rail-mobile-utilities" aria-label="服务与账号">
+          {!isCinema && <button type="button" className="button-secondary rail-back-cinema" onClick={() => void openCinema()}>
+            <Icon name="back" />回到点播
+          </button>}
+          <span id="health" className={'health ' + (health.value.version ? 'online' : '')}
+            aria-label={health.value.status} title={health.value.status}>
+            <i aria-hidden="true" />
+            <span>{health.value.status}</span>
+          </span>
+          <div className="rail-footer-actions">
+            <button type="button" className="button-ghost rail-theme-btn" onClick={toggleTheme}>
+              <Icon name="theme" /><span>{theme.value === 'dark' ? '浅色主题' : '深色主题'}</span>
+            </button>
+            <button id="disconnect" type="button" className="button-ghost" onClick={logout}>退出管理</button>
+          </div>
+        </div>
       </aside>
-      <main id="workspaceHeading" className="workspace-content" ref={content} tabIndex={-1} aria-label={info[0]}>
-        <nav id={activeGroup === 'storage' ? 'storageGroupTabs' : undefined}
-          className={'tabs subtabs' + (activeGroup === 'storage' ? ' storage-subtabs' : '')}
-          role="tablist" aria-label="当前分组页面" onKeyDown={event => {
-            if (event.altKey || event.ctrlKey || event.metaKey
-              || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-            event.preventDefault();
-            const tabs = activeGroupEntry?.[2] || [];
-            const index = tabs.indexOf(route.value.tab);
-            const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
-              : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-            if (tabs[next]) void moveGroupTab(tabs[next]);
-          }}>{activeGroupEntry?.[2].map((tab) =>
-          <button id={'tab-' + tab} key={tab} type="button" data-tab={tab} role="tab"
-            aria-selected={current === tab} aria-controls={'panel-' + tab}
-            tabIndex={current === tab ? 0 : -1}
-            aria-current={current === tab ? 'page' : undefined} data-dirty={String(dirty.includes(tab))}
-            className={dirty.includes(tab) ? 'is-dirty' : undefined} onClick={() => void moveGroupTab(tab)}>
-            {pageInfo[tab]?.[0]}{dirty.includes(tab) && <span className="dirty-dot" aria-hidden="true" />}
-          </button>)}</nav>
-        <section id={'panel-' + current} className="panel" role="tabpanel" aria-labelledby={'tab-' + current}>{children}</section>
+
+      <main id="workspaceHeading" className={'workspace-content' + (isCinema ? ' is-cinema-surface' : ' is-admin-surface')}
+        ref={content} tabIndex={-1} aria-label={info[0]}>
+        <section id={'panel-' + current} className="panel" role="tabpanel" aria-label={info[0]}>{children}</section>
       </main>
     </div>}
+
+    {authenticated.value && (dock || backgroundJob.value) && <aside id="dock" className="activity-dock dock-floating"
+      role="status" aria-live="polite" aria-label="当前播放与任务">
+      <div className="dock-thumb" aria-hidden="true">
+        {dock?.poster ? <img src={dock.poster} alt="" referrerPolicy="no-referrer" /> : <Icon name="play" />}
+      </div>
+      <div className="dock-copy">
+        <strong className="activity-title">{dock?.title || backgroundJob.value?.title}</strong>
+        <small className="activity-state">
+          {dock?.subtitle ? `${dock.subtitle} · ${dock.status}` : state(backgroundJob.value?.status ?? 'running')}
+        </small>
+      </div>
+      {dock?.onPrimary ? <button type="button" className="button button-primary dock-primary" onClick={dock.onPrimary}>
+        {dock.jellyfinUrl ? '在 Jellyfin 播放' : dock.playUrl ? '试播 / 查看' : '查看详情'}
+      </button> : <button type="button" className="button-secondary dock-primary" onClick={() => void openCinema()}>
+        查看任务
+      </button>}
+      {dock?.onDismiss && <button type="button" className="icon-button dock-close" aria-label="收起播放条" onClick={dock.onDismiss}>
+        <Icon name="close" />
+      </button>}
+    </aside>}
+
+    {authenticated.value && <nav className="mobile-bottom" aria-label="移动端底部导航">
+      {mobileBottomItems.map((item) => {
+        const active = item.section ? (isCinema && cinemaSection.value === item.section) : !isCinema;
+        return <button
+          key={item.key}
+          type="button"
+          aria-current={active ? 'page' : undefined}
+          onClick={() => void (item.section ? selectCinemaSection(item.section) : move(item.tab || 'admin'))}
+        >
+          <Icon name={item.icon} />
+          <span>{item.label}</span>
+        </button>;
+      })}
+    </nav>}
   </>;
 }

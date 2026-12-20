@@ -13,7 +13,8 @@ TMP=tempfile.TemporaryDirectory(prefix='vod-ops-events-')
 os.environ.update(VOD_BASE_DIR=TMP.name,VOD_DATA_DIR=TMP.name+'/data',VOD_JELLYFIN_ENABLED='0')
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from quark_vod import operational_events,server,db,cleanup
-from quark_vod.transfer import QuarkTransfer,TransferFailed
+from quark_vod.quark_drive import QuarkDrive
+from quark_vod.transfer import TransferService,TransferFailed
 from quark_vod.quark_accounts import bucket
 
 class Response:
@@ -38,23 +39,23 @@ class OperationalEventTests(unittest.TestCase):
             self.assertEqual(notify.call_args_list[-1].args[3],'P1')
 
     def test_risk_response_and_main_http_auth_emit_without_upstream_details(self):
-        tr=QuarkTransfer()
-        tr.get_cookie=Mock(return_value='main=secret')
+        tr=TransferService(QuarkDrive())
+        tr.drive.get_cookie=Mock(return_value='main=secret')
         with patch.object(operational_events,'emit') as emit,patch.object(
                 bucket,'acquire',return_value=True),patch('quark_vod.api_http.urlopen',return_value=Response()):
-            self.assertEqual(tr._request('https://drive.quark.cn/fixture')['code'],14018)
+            self.assertEqual(tr.drive._request('https://drive.quark.cn/fixture')['code'],14018)
             emit.assert_called_once_with('quark_risk_control')
         error=urllib.error.HTTPError('https://private.invalid/token',401,'secret-cookie',{},io.BytesIO())
         with patch.object(operational_events,'emit') as emit,patch.object(
                 bucket,'acquire',return_value=True),patch('quark_vod.api_http.urlopen',side_effect=error):
-            with self.assertRaises(TransferFailed):tr._request('https://drive.quark.cn/fixture')
+            with self.assertRaises(TransferFailed):tr.drive._request('https://drive.quark.cn/fixture')
             self.assertEqual(emit.call_args.args[0],'main_cookie_invalid')
 
     def test_capacity_and_probe_failure_have_separate_events(self):
-        tr=QuarkTransfer()
-        tr._request=Mock(return_value={'data':{'total_capacity':1024,'use_capacity':1024}})
+        tr=TransferService(QuarkDrive())
+        tr.drive._request=Mock(return_value={'data':{'total_capacity':1024,'use_capacity':1024}})
         with patch.object(operational_events,'emit') as emit:
-            self.assertEqual(tr._check_capacity(2048),(False,0))
+            self.assertEqual(tr.drive.check_capacity(2048),(False,0))
             emit.assert_called_once_with('quark_quota_exhausted')
             emit.reset_mock()
             self.assertFalse(server._wait_direct_url_ready('https://private.invalid/token',max_wait=0))
@@ -74,11 +75,11 @@ class OperationalEventTests(unittest.TestCase):
             emit.assert_not_called()
 
     def test_cookie_health_failure_returns_only_exception_class(self):
-        tr=QuarkTransfer()
-        tr.get_cookie=Mock(return_value='main=secret')
-        tr._request=Mock(side_effect=OSError('secret-cookie'))
+        tr=TransferService(QuarkDrive())
+        tr.drive.get_cookie=Mock(return_value='main=secret')
+        tr.drive._request=Mock(side_effect=OSError('secret-cookie'))
         with patch.object(operational_events,'emit') as emit:
-            alive,message=tr.check_cookie_alive()
+            alive,message=tr.drive.check_cookie_alive()
             self.assertFalse(alive)
             self.assertNotIn('secret-cookie',message)
             self.assertIn('OSError',message)

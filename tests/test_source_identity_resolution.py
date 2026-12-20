@@ -13,7 +13,8 @@ os.environ.update(VOD_BASE_DIR=BOOT.name, VOD_DATA_DIR=BOOT.name+'/data',
                   AI_PARSE_ENABLED='0', QUARK_COOKIE='synthetic-account')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'app'))
 from quark_vod import config, source_bindings, source_identity as identity, source_resolution, search_ai
-from quark_vod.transfer import QuarkTransfer
+from quark_vod.quark_drive import QuarkDrive
+from quark_vod.transfer import TransferService
 
 TITLE = '甄嬛传 (2011)'
 ALIASES = ('后宫·甄嬛传', 'Empresses in the Palace', 'The Legend of Zhen Huan')
@@ -28,7 +29,7 @@ def item(episode=1, name=None, parent='甄嬛传 4K【2025-04-15】/甄嬛传 4K
 
 class IdentityResolutionTests(unittest.TestCase):
     def setUp(self):
-        self.transfer = QuarkTransfer(None)
+        self.transfer = TransferService(QuarkDrive(None))
         self.network = patch('urllib.request.urlopen', side_effect=AssertionError('no network'))
         self.network.start()
         self.addCleanup(self.network.stop)

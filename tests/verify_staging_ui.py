@@ -15,11 +15,15 @@ def main():
     titles = ['七根心简', '很长的合成作品标题：穿越漫长黑夜之后寻找最后一班列车',
               'UnbrokenLongEnglishTitleWithoutSpacesForMobileWrapping']
     response = {
+        'schedule': {'eligible': 49, 'watching': 50, 'delivery': 0, 'series': 50,
+                     'discovery': 0, 'pending': 100, 'waiting': 1, 'retired': 0},
         'items': [{'id': index, 'title': titles[index % 3], 'cat': '国产剧集', 'year': 2026,
                    'status': 'pending', 'retry_count': index, 'next_check_at': 1796760000}
                   for index in range(100)],
         'calendar': [{'id': index, 'title': titles[index % 3], 'next_air_date': '2026-12-09',
-                      'typical_air_hour': 18, 'is_user_watching': index % 2 == 0}
+                      'typical_air_hour': 18, 'season': 1, 'lane': 'watching' if index % 2 == 0 else 'series',
+                      'last_issue': 'source_inventory_partial' if index == 0 else None,
+                      'retry_at': 2100000000 if index == 0 else 0, 'is_user_watching': index % 2 == 0}
                      for index in range(100)],
     }
     with fixture.serve_fixture() as (url, backend), sync_playwright() as driver:
@@ -78,6 +82,9 @@ def main():
                         dialog = page.locator('dialog.cinema-dialog[open]')
                         expect(dialog).to_be_visible()
                         expect(dialog.locator('h2')).to_contain_text(titles[0])
+                        if list_id == 'calendarRows':
+                            expect(dialog).to_contain_text('分享目录未完整读取')
+                            expect(dialog).to_contain_text('失败退避')
                         bounds = dialog.bounding_box()
                         if width <= 720:
                             assert abs(bounds['y'] + bounds['height'] - 844) <= 2, bounds

@@ -10,7 +10,7 @@
   无效替换保留上一份有效快照；没有启用节点时是未完成搜索，不是全网无资源。
 - 需要 Python provider 时，先安装带 `quark_vod.search` entry point 的可信包，再在
   `VOD_SEARCH_PLUGINS` 中显式列出名称并重启服务。JSON 配置不能上传或执行代码。
-- `RemoteStore` 是转存使用的独立代码契约，当前不通过搜索配置热插拔；存储后端边界
+- `Drive` 与 `DrivePaths` 约定转存的网盘操作和路径映射，当前不通过搜索配置热插拔；存储后端边界
   和失败语义也在[插件指南](plugins.md)的末尾。
 
 需要查看节点字段、请求预算、错误状态、缓存隔离、管理 API 或 provider 函数签名时，

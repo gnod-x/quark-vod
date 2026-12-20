@@ -1,11 +1,13 @@
 """Smoke an installed distribution outside its source tree, using local state only."""
 import importlib
+import importlib.util
 from importlib.metadata import version
 from importlib.resources import files
 import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -20,6 +22,15 @@ def main():
     expected = sys.argv[1] if len(sys.argv) > 1 else version("quark-vod")
     assert quark_vod.__version__ == version("quark-vod") == expected
     assert Path(quark_vod.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+    for module in ("drive_protocol", "drive_common", "drives", "drive_plugins",
+                   "quark_drive", "transfer", "transfer_confirmation", "transfer_runtime",
+                   "drive_owners", "storage_status", "state_schema", "season_queue", "source_selection", "variety",
+                   "playback_jobs", "playback_ready", "playback_candidates", "metadata_cleanup",
+                   "settings_api", "operations_api", "media_api", "transfer_admin_api"):
+        implementation = importlib.import_module("quark_vod." + module)
+        assert Path(implementation.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+    assert importlib.util.find_spec("quark_vod.integrations.hometheater.vod_search_and_add") is None
+    assert importlib.util.find_spec("quark_vod.backends") is None
     resources = files("quark_vod")
     page = resources.joinpath("static/admin.html").read_text()
     manifest = json.loads(resources.joinpath("static/admin-manifest.json").read_text())
@@ -124,6 +135,16 @@ def main():
                                  "/api/admin/automation/runs", "/api/admin/cinema/discovery",
                                  "/api/admin/workbench/features", "/api/admin/workbench/works"):
                     assert request(endpoint, auth=False)[0] == 401
+                database = runtime / "data" / "quark_plays.db"
+                assert database.is_file()
+                with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as con:
+                    assert con.execute("PRAGMA user_version").fetchone()[0] == 4
+                    assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                con.close()
+                assert request("/api/admin/staging")[1]["schedule"]["eligible"] == 0
+                assert request("/api/admin/lifecycle")[1]["summary"]["unresolved"] == 0
+                assert request("/api/admin/transfers")[1]["items"] == []
+                checks.append("schema4_and_admin_views")
                 status, drives = request("/api/admin/drives")
                 assert status == 200
                 assert {drive["id"] for drive in drives["drives"]} == {"alipan", "p115", "cloud189", "baidu"}
@@ -197,7 +218,7 @@ def main():
         # Import the shipped integration from site-packages without external I/O.
         os.environ.clear()
         os.environ.update(environment, VOD_BASE_DIR=str(runtime), VOD_ENV_FILE=str(configuration))
-        for name in ("vod_search_and_add", "ai_night_worker", "rss_subscriber", "auto_sync",
+        for name in ("cinema.state", "cinema.catalog", "cinema.sources", "cinema.confirmation", "cinema.library", "cinema.jobs", "cinema.receipts", "cinema.gateway", "cinema.wishlist", "ai_night_worker", "rss_subscriber", "auto_sync",
                      "daily_update_and_prune", "airing_chase", "vod_automation", "execute",
                      "douban_watchlist_sync", "wishlist_bot"):
             module = importlib.import_module("quark_vod.integrations.hometheater." + name)

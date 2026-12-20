@@ -2,7 +2,6 @@
 from contextlib import ExitStack
 import email.message
 import io
-import json
 import os
 from pathlib import Path
 import sys
@@ -20,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 from quark_vod import api_http, config, name_parser, search_ai
 from quark_vod.integrations.hometheater import ai, ai_night_worker as night
-from quark_vod.integrations.hometheater import vod_automation, vod_search_and_add as portal
+from quark_vod.integrations.hometheater.cinema import gateway as portal, library
 
 
 class ApiHttpTests(unittest.TestCase):
@@ -141,8 +140,8 @@ class ApiHttpTests(unittest.TestCase):
         self.stack.enter_context(patch.object(config, "get_admin_token", return_value="synthetic-key"))
         self.stack.enter_context(patch.object(portal, "VOD_API", "https://configured.example.test"))
         clients = (
-            lambda: vod_automation._api("/Sessions"),
-            lambda: portal._jf_request("/Library/Refresh", "POST", {}),
+            lambda: library._jf_request("/Sessions"),
+            lambda: library._jf_request("/Library/Refresh", "POST", {}),
             lambda: portal._queue_preheat("电影", "Fixture (2026)", 0, 0),
         )
         for client in clients:

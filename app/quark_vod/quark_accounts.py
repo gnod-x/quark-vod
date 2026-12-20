@@ -10,6 +10,14 @@ import threading
 import time
 from . import config
 
+def account_identity(cookie, *, fallback=""):
+    """Stable account component shared by private ownership and selection keys."""
+    import re
+
+    uid = re.search(r"(?:^|;)\s*__uid=([^;]+)", cookie or "")
+    return "uid:" + uid.group(1) if uid else "cookie:" + (fallback or cookie or "")
+
+
 class TokenBucket:
     def __init__(self, rate=3, burst=5):
         self.rate,self.burst=rate,burst

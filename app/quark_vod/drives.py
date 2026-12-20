@@ -67,7 +67,7 @@ class TransferDriver(Protocol):
     """公共业务层可调用的驱动入口。
 
     工厂返回共享 TransferService；底层网盘 API 的 Drive 协议见
-    drive_protocol.py。QuarkTransfer 兼容入口也使用同一公共状态机。
+    drive_protocol.py。所有适配器使用同一公共状态机。
     """
 
     drive: Drive
@@ -75,6 +75,8 @@ class TransferDriver(Protocol):
     paths: DrivePaths
 
     def is_ready(self) -> bool: ...
+
+    def walk_share_tree(self, token, share_id, items, **kwargs): ...
 
     def inspect_share_video(self, share_url, title, season=0, episode=0, **kwargs): ...
 
@@ -86,10 +88,9 @@ class TransferDriver(Protocol):
 
     def playback_url(self, path) -> str: ...
 
-    def delete_remote(self, path) -> bool: ...
+    def delete_remote(self, path, *, expected_fid=None, expected_size=None, destination=None) -> bool: ...
 
 
-_SHARE_ID = re.compile(r"^/s/([A-Za-z0-9_-]{1,256})/?$")
 _PASSWORD_KEYS = ("pwd", "passcode", "password", "accessCode", "receive_code")
 _SHARE_PATHS = {
     "cloud189": re.compile(r"^/t/([A-Za-z0-9_-]{1,256})/?$"),
@@ -210,53 +211,42 @@ class DriveRegistry:
             raise DriveError("网盘驱动工厂无效")
         self._driver_factories[drive_id] = factory
 
+    def _service(self, drive_id, client, preferred):
+        factory = self._driver_factories.get(drive_id)
+        if factory is None:
+            raise UnsupportedDriveError("网盘驱动尚未实现")
+        chosen = preferred if getattr(preferred, "drive_id", None) == drive_id else None
+        if self is not DRIVES:
+            return chosen if chosen is not None else factory(client)
+        from .drive_plugins import DrivePluginError, build_service
+        try:
+            return build_service(drive_id, factory, client, chosen)
+        except DrivePluginError:
+            raise UnsupportedDriveError("网盘驱动暂不可用") from None
+
     def driver(self, value: ShareRef | str, openlist_client=None, *,
                capability: str = "inspect", preferred: TransferDriver | None = None):
         ref = self.parse(value) if isinstance(value, str) else value
         self.require(ref, capability)
-        preferred_id = getattr(preferred, "drive_id", None)
-        if not isinstance(preferred_id, str):
-            preferred_id = "quark"  # Legacy injected Quark mocks.
-        chosen = preferred if preferred is not None and ref.drive_id == preferred_id else None
-        factory = self._driver_factories.get(ref.drive_id)
-        if factory is None:
-            raise UnsupportedDriveError("网盘驱动尚未实现")
-        if globals().get("DRIVES") is self:
-            from .drive_plugins import build_service
-            from .drive_plugins import DrivePluginError
-            try:
-                return build_service(ref.drive_id, factory, openlist_client, chosen)
-            except DrivePluginError:
-                raise UnsupportedDriveError("网盘驱动暂不可用") from None
-        return chosen if chosen is not None else factory(openlist_client)
+        return self._service(ref.drive_id, openlist_client, preferred)
 
     def driver_for_row(self, row, openlist_client=None, *, capability: str = "inspect",
                        preferred: TransferDriver | None = None):
-        try:
-            value = row["pan_type"]
-        except (KeyError, IndexError, TypeError):
-            value = None
-        drive_id = str(value or "quark")
+        drive_id = persisted_drive_id(row)
         self.require_id(drive_id, capability)
-        preferred_id = getattr(preferred, "drive_id", None)
-        if not isinstance(preferred_id, str):
-            preferred_id = "quark"
-        chosen = preferred if preferred is not None and drive_id == preferred_id else None
-        factory = self._driver_factories.get(drive_id)
-        if factory is None:
-            raise UnsupportedDriveError("网盘驱动尚未实现")
-        if globals().get("DRIVES") is self:
-            from .drive_plugins import build_service
-            from .drive_plugins import DrivePluginError
-            try:
-                service = build_service(drive_id, factory, openlist_client, chosen)
-            except DrivePluginError:
-                raise UnsupportedDriveError("网盘驱动暂不可用") from None
-        else:
-            service = chosen if chosen is not None else factory(openlist_client)
+        service = self._service(drive_id, openlist_client, preferred)
         from .drive_owners import require as require_owner
         require_owner(row, service)
         return service
+
+
+def persisted_drive_id(row):
+    """Only the historic empty database field denotes the original Quark drive."""
+    try:
+        value = row["pan_type"]
+    except (KeyError, IndexError, TypeError):
+        value = None
+    return "quark" if value is None or value == "" else str(value)
 
 
 DRIVES = DriveRegistry(
@@ -312,19 +302,12 @@ def driver_for_row(row, openlist_client=None, capability: str = "inspect", *,
     return DRIVES.driver_for_row(row, openlist_client, capability=capability, preferred=preferred)
 
 
-def _quark_factory(openlist_client=None):
-    from .transfer import QuarkTransfer
-    return QuarkTransfer(openlist_client)
-
-
-# Bootstrap builtins without touching runtime files. A damaged runtime must
-# still allow the application and authenticated diagnostic API to start.
-DRIVES._driver_factories["quark"] = _quark_factory
-
-
 def _native_factory(drive_id, openlist_client=None):
     from .transfer import TransferService
-    if drive_id == "alipan":
+    if drive_id == "quark":
+        from .quark_drive import QuarkDrive
+        drive = QuarkDrive(openlist_client)
+    elif drive_id == "alipan":
         from .alipan_drive import AlipanDrive
         drive = AlipanDrive(openlist_client=openlist_client)
     elif drive_id == "p115":
@@ -341,7 +324,9 @@ def _native_factory(drive_id, openlist_client=None):
     return TransferService(drive)
 
 
-for _drive_id in ("alipan", "p115", "cloud189", "baidu"):
+for _drive_id in ("quark", "alipan", "p115", "cloud189", "baidu"):
+    # Register built-ins before runtime discovery. Corrupt plugin state must
+    # leave the authenticated diagnostics endpoint importable.
     DRIVES._driver_factories[_drive_id] = lambda client=None, drive_id=_drive_id: _native_factory(drive_id, client)
 
 

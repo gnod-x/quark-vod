@@ -4,7 +4,7 @@
 点播状态库（SQLite）
 
 记录三部曲：转存 -> 播放 -> 清理。
-所有表允许幂等重复写（INSERT OR REPLACE），便于断点续跑。
+连接与业务事务。建表、约束核验和版本升级集中在 state_schema。
 """
 
 import os
@@ -16,15 +16,12 @@ import time
 
 from . import config
 
-SCHEMA_VERSION = 3
+from . import state_schema
+from .state_schema import SCHEMA_VERSION as SCHEMA_VERSION, DatabaseUpgradeError
 _BUSY_TIMEOUT = 30
 _local = threading.local()
 _log = logging.getLogger(__name__)
 ACCESS_SESSION_SECONDS = 30 * 60
-
-
-class DatabaseUpgradeError(RuntimeError):
-    """Raised when the state database cannot be safely opened or upgraded."""
 
 
 def _raw_conn():
@@ -40,280 +37,6 @@ def _raw_conn():
 
 def _conn():
     return init_db()
-
-
-# Freeze the SQL for each released migration. Add changes as a new migration.
-_SCHEMA_V1 = """
--- 转存任务：一次点播对应一条
-CREATE TABLE IF NOT EXISTS transfers (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    cat TEXT NOT NULL,                 -- 专区（国产剧集/欧美大片/...）
-    title TEXT NOT NULL,               -- 影片标题（与 cinema2 目录名一致）
-    season INTEGER NOT NULL DEFAULT 0, -- 季（电影为 0）
-    episode INTEGER NOT NULL DEFAULT 0,-- 集（电影为 0）
-    share_url TEXT,                    -- 来源分享链接
-    share_pwd TEXT,                    -- 分享密码
-    pan_type TEXT,                     -- 网盘类型（由 drives 注册表校验）
-    status TEXT NOT NULL DEFAULT 'pending',
-        -- pending   待转存
-        -- searching 搜索中
-        -- found     已找到分享
-        -- saving    转存中
-        -- done      转存完成
-        -- failed    失败
-        -- cleaned   已清理
-    error TEXT,
-    remote_path TEXT,                  -- 网盘内的最终路径
-    file_size INTEGER DEFAULT 0,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_transfers_lookup
-    ON transfers(cat, title, season, episode, status);
-
--- strm 映射：影片 -> 本地 strm 文件路径（回写直链用）
-CREATE TABLE IF NOT EXISTS strm_map (
-    cat TEXT NOT NULL,
-    title TEXT NOT NULL,
-    season INTEGER NOT NULL DEFAULT 0,
-    episode INTEGER NOT NULL DEFAULT 0,
-    strm_path TEXT NOT NULL,
-    PRIMARY KEY (cat, title, season, episode)
-);
-
--- 播放记录：Wholphin 点开即记
-CREATE TABLE IF NOT EXISTS plays (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    cat TEXT NOT NULL,
-    title TEXT NOT NULL,
-    season INTEGER NOT NULL DEFAULT 0,
-    episode INTEGER NOT NULL DEFAULT 0,
-    transfer_id INTEGER,
-    played_at INTEGER NOT NULL,
-    finished INTEGER NOT NULL DEFAULT 0  -- 是否看到尾（1=看完）
-);
-CREATE INDEX IF NOT EXISTS idx_plays_lookup
-    ON plays(cat, title, season, episode);
-
--- Media resolution access (not a watched/finished event).
-CREATE TABLE IF NOT EXISTS playback_access (
-    transfer_id INTEGER PRIMARY KEY,
-    accessed_at INTEGER NOT NULL
-);
-
--- 清理队列：到期待删
-CREATE TABLE IF NOT EXISTS cleanup_queue (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    transfer_id INTEGER NOT NULL,
-    remote_path TEXT NOT NULL,
-    due_at INTEGER NOT NULL,           -- 到期时间戳
-    cleaned INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS idx_cleanup_due ON cleanup_queue(cleaned, due_at);
-
--- 死链/失效分享黑名单表（秒级熔断与自动拉黑）
-CREATE TABLE IF NOT EXISTS dead_sources (
-    source_url TEXT PRIMARY KEY,
-    source_type TEXT NOT NULL,         -- panshare / cms
-    reason TEXT,
-    created_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL        -- 默认拉黑 7 天，到期自动解封
-);
-CREATE INDEX IF NOT EXISTS idx_dead_sources_expires ON dead_sources(expires_at);
-
--- 片源可用性与 4K 质量预检审计表 (Pre-Flight VOD Audit)
-CREATE TABLE IF NOT EXISTS source_audits (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    cat TEXT NOT NULL,
-    title TEXT NOT NULL,
-    season INTEGER NOT NULL DEFAULT 0,
-    episode INTEGER NOT NULL DEFAULT 0,
-    has_quark_source INTEGER NOT NULL DEFAULT 0, -- 1=有有效夸克网盘源, 0=无
-    is_4k INTEGER NOT NULL DEFAULT 0,             -- 1=确认含4K/2160p/UHD, 0=普通高清
-    best_share_url TEXT,                         -- 锁定的最高品质存活分享链接
-    best_share_title TEXT,                       -- 该分享包的真实资源标题 (如 "xxx 4K HDR10")
-    checked_at INTEGER NOT NULL,                 -- 最近检查时间戳
-    check_status TEXT NOT NULL DEFAULT 'unknown' -- valid_4k / valid_hd / dead / not_found
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_source_audits_item
-    ON source_audits(cat, title, season, episode);
-CREATE INDEX IF NOT EXISTS idx_source_audits_status
-    ON source_audits(check_status, is_4k);
-
--- 用户手动预热/点播/收藏置顶保护表（免受年份淘汰与 LRU 清理）
-CREATE TABLE IF NOT EXISTS user_pinned (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    cat TEXT NOT NULL DEFAULT '',
-    title TEXT NOT NULL,
-    reason TEXT NOT NULL DEFAULT 'preheated', -- preheated, manual_add, played, favorited
-    pinned_at INTEGER NOT NULL,
-    UNIQUE(cat, title)
-);
-CREATE INDEX IF NOT EXISTS idx_user_pinned ON user_pinned(cat, title);
-
--- AI 文件名语义解析结果缓存（2026-11-13 试点）
--- key = sha1(filename + "|" + season)；episode 为 NULL 表示「确认为非集数」（电影正片等）
-CREATE TABLE IF NOT EXISTS name_parse_cache (
-    cache_key TEXT PRIMARY KEY,
-    file_name TEXT NOT NULL,
-    season INTEGER NOT NULL DEFAULT 0,
-    episode INTEGER,                   -- NULL = 非集数；整数 = 集数
-    confidence REAL DEFAULT 0,
-    origin TEXT NOT NULL DEFAULT 'ai', -- ai / shadow（影子模式观测，不参与生效）
-    created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_name_parse_cache_origin ON name_parse_cache(origin);
-"""
-
-
-def _schema_statements(script):
-    # executescript() commits any pending transaction before running the SQL.
-    statement = ""
-    for line in script.splitlines(keepends=True):
-        statement += line
-        if sqlite3.complete_statement(statement):
-            yield statement
-            statement = ""
-    if statement.strip():
-        raise DatabaseUpgradeError("state schema has an unterminated SQL statement")
-
-
-_REQUIRED_COLUMNS = {
-    "transfers": {
-        "id", "cat", "title", "season", "episode", "share_url", "share_pwd", "pan_type",
-        "status", "error", "remote_path", "file_size", "created_at", "updated_at", "save_task_id",
-        "save_target", "save_started_at", "save_file_fid", "variant",
-    },
-    "strm_map": {"cat", "title", "season", "episode", "strm_path", "variant"},
-    "plays": {"id", "cat", "title", "season", "episode", "transfer_id", "played_at", "finished"},
-    "playback_access": {"transfer_id", "accessed_at"},
-    "cleanup_queue": {"id", "transfer_id", "remote_path", "due_at", "cleaned"},
-    "dead_sources": {"source_url", "source_type", "reason", "created_at", "expires_at"},
-    "source_audits": {
-        "id", "cat", "title", "season", "episode", "has_quark_source", "is_4k", "best_share_url",
-        "best_share_title", "checked_at", "check_status", "variant",
-    },
-    "user_pinned": {"id", "cat", "title", "reason", "pinned_at"},
-    "name_parse_cache": {"cache_key", "file_name", "season", "episode", "confidence", "origin", "created_at"},
-    "staging_media": {"tmdb_id","cat","title","year","media_type","retry_count","next_check_at","status","metadata_json","created_at","updated_at"},
-    "airing_calendar": {"tmdb_id","cat","title","season","next_air_date","typical_air_hour","is_user_watching","metadata_json","updated_at"},
-    "notification_events": {"fingerprint","event","level","created_at","delivered_at"},
-    "wishlist_ingest": {"source","entry_key","status","metadata_json","updated_at"},
-    "replacement_commits": {"candidate_id", "old_transfer_id", "committed_at"},
-}
-_PRIMARY_KEYS = {
-    "transfers": ("id",),
-    "strm_map": ("cat", "title", "season", "episode", "variant"),
-    "plays": ("id",),
-    "playback_access": ("transfer_id",),
-    "cleanup_queue": ("id",),
-    "dead_sources": ("source_url",),
-    "source_audits": ("id",),
-    "user_pinned": ("id",),
-    "name_parse_cache": ("cache_key",),
-    "staging_media": ("tmdb_id","media_type"),
-    "airing_calendar": ("tmdb_id","season"),
-    "notification_events": ("fingerprint",),
-    "wishlist_ingest": ("source","entry_key"),
-    "replacement_commits": ("candidate_id",),
-}
-_UNIQUE_KEYS = {
-    "source_audits": ("cat", "title", "season", "episode", "variant"),
-    "user_pinned": ("cat", "title"),
-}
-
-
-def _validate_schema(con):
-    problems = []
-    for table, required in _REQUIRED_COLUMNS.items():
-        columns = {row["name"]: row for row in con.execute("SELECT * FROM pragma_table_info(?)", (table,))}
-        if not columns:
-            problems.append(f"{table} (missing table)")
-            continue
-        absent = sorted(required - columns.keys())
-        if absent:
-            problems.append(f"{table} (missing columns: {', '.join(absent)})")
-        primary = tuple(
-            column["name"] for column in sorted(columns.values(), key=lambda column: column["pk"]) if column["pk"]
-        )
-        expected_key = _PRIMARY_KEYS[table]
-        if primary != expected_key:
-            problems.append(f"{table} (expected primary key: {', '.join(expected_key)})")
-        key = _UNIQUE_KEYS.get(table)
-        if primary == ("id",) or key:
-            indexes = list(con.execute("SELECT * FROM pragma_index_list(?)", (table,)))
-            # Inserts into these tables omit id and need SQLite to allocate a rowid.
-            if primary == ("id",) and (
-                columns["id"]["type"].upper() != "INTEGER" or any(index["origin"] == "pk" for index in indexes)
-            ):
-                problems.append(f"{table} (id must be an auto-assigned integer primary key)")
-            if key and not any(
-                set(key) == {row["name"] for row in con.execute("SELECT * FROM pragma_index_info(?)", (index["name"],))}
-                for index in indexes if index["unique"] and not index["partial"]
-            ):
-                problems.append(f"{table} (missing unique key: {', '.join(key)})")
-    if problems:
-        raise DatabaseUpgradeError("incompatible state database schema: " + "; ".join(problems))
-
-
-def _migration_1(con):
-    """Create the 3.0 state schema and add fields from pre-versioned databases."""
-    tables = {row[0] for row in con.execute("SELECT name FROM sqlite_schema WHERE type IN ('table', 'view')")}
-    if "transfers" not in tables and any(not name.startswith("sqlite_") for name in tables):
-        raise DatabaseUpgradeError("unrecognized unversioned state database: missing transfers table")
-    for statement in _schema_statements(_SCHEMA_V1):
-        con.execute(statement)
-    columns = {row[1] for row in con.execute("PRAGMA table_info(transfers)")}
-    for name, kind in (("save_task_id", "TEXT"), ("save_target", "TEXT"), ("save_started_at", "INTEGER")):
-        if name not in columns:
-            con.execute(f"ALTER TABLE transfers ADD COLUMN {name} {kind}")
-
-
-def _migration_2(con):
-    """Persist the exact saved file identity before a remote format rename."""
-    columns = {row[1] for row in con.execute("PRAGMA table_info(transfers)")}
-    if "save_file_fid" not in columns:
-        con.execute("ALTER TABLE transfers ADD COLUMN save_file_fid TEXT")
-
-
-def _migration_3(con):
-    for table in ("transfers", "source_audits"):
-        con.execute(f"ALTER TABLE {table} ADD COLUMN variant TEXT NOT NULL DEFAULT ''")
-    con.execute("ALTER TABLE strm_map RENAME TO strm_map_v2")
-    con.execute("CREATE TABLE strm_map(cat TEXT NOT NULL,title TEXT NOT NULL,season INTEGER NOT NULL DEFAULT 0,episode INTEGER NOT NULL DEFAULT 0,variant TEXT NOT NULL DEFAULT '',strm_path TEXT NOT NULL,PRIMARY KEY(cat,title,season,episode,variant))")
-    con.execute("INSERT INTO strm_map(cat,title,season,episode,strm_path) SELECT cat,title,season,episode,strm_path FROM strm_map_v2")
-    con.execute("DROP TABLE strm_map_v2")
-    con.execute("DROP INDEX idx_source_audits_item")
-    con.execute("CREATE UNIQUE INDEX idx_source_audits_item ON source_audits(cat,title,season,episode,variant)")
-    con.execute("CREATE INDEX idx_strm_map_se_title ON strm_map(season,episode,title)")
-    con.execute("CREATE INDEX idx_transfers_status_lookup ON transfers(cat,season,episode,status)")
-    con.execute("CREATE TABLE staging_media(tmdb_id INTEGER NOT NULL,cat TEXT NOT NULL,title TEXT NOT NULL,year TEXT NOT NULL DEFAULT '',media_type TEXT NOT NULL,popularity REAL NOT NULL DEFAULT 0,release_date TEXT NOT NULL DEFAULT '',retry_count INTEGER NOT NULL DEFAULT 0,next_check_at INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'pending',metadata_json TEXT NOT NULL DEFAULT '{}',created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(tmdb_id,media_type))")
-    con.execute("CREATE INDEX idx_staging_due ON staging_media(status,next_check_at)")
-    con.execute("CREATE TABLE airing_calendar(tmdb_id INTEGER NOT NULL,cat TEXT NOT NULL,title TEXT NOT NULL,season INTEGER NOT NULL,next_air_date TEXT NOT NULL DEFAULT '',typical_air_hour INTEGER NOT NULL DEFAULT 18,is_user_watching INTEGER NOT NULL DEFAULT 0,metadata_json TEXT NOT NULL DEFAULT '{}',updated_at INTEGER NOT NULL,PRIMARY KEY(tmdb_id,season))")
-    con.execute("CREATE INDEX idx_airing_due ON airing_calendar(next_air_date)")
-    con.execute("CREATE TABLE notification_events(fingerprint TEXT PRIMARY KEY,event TEXT NOT NULL,level TEXT NOT NULL,created_at INTEGER NOT NULL,delivered_at INTEGER)")
-    con.execute("CREATE TABLE wishlist_ingest(source TEXT NOT NULL,entry_key TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',metadata_json TEXT NOT NULL DEFAULT '{}',updated_at INTEGER NOT NULL,PRIMARY KEY(source,entry_key))")
-    con.execute("CREATE TABLE replacement_commits(candidate_id INTEGER PRIMARY KEY,old_transfer_id INTEGER,committed_at INTEGER NOT NULL)")
-
-
-_MIGRATIONS = {1: _migration_1, 2: _migration_2, 3: _migration_3}
-
-
-def _read_version(con):
-    version = con.execute("PRAGMA user_version").fetchone()[0]
-    if not 0 <= version <= SCHEMA_VERSION:
-        raise DatabaseUpgradeError(
-            f"unsupported state database schema version {version}; this binary supports 0 through {SCHEMA_VERSION}"
-        )
-    return version
-
-
-def _validate_database_integrity(con):
-    results = [row[0] for row in con.execute("PRAGMA quick_check")]
-    if results != ["ok"]:
-        raise DatabaseUpgradeError(
-            "state database failed SQLite quick_check; restore a verified backup before retrying"
-        )
 
 
 def _ensure_wal(con):
@@ -351,17 +74,7 @@ def init_db():
     try:
         # Serialize startup too, so an older process cannot observe a peer's migration midway.
         con.execute("BEGIN IMMEDIATE")
-        current = _read_version(con)
-        if current < SCHEMA_VERSION:
-            _validate_database_integrity(con)
-        for target_version in range(current + 1, SCHEMA_VERSION + 1):
-            migration = _MIGRATIONS.get(target_version)
-            if migration is None:
-                raise DatabaseUpgradeError(f"no migration registered for schema version {target_version}")
-            migration(con)
-        _validate_schema(con)
-        if current < SCHEMA_VERSION:
-            con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        state_schema.upgrade(con)
         con.commit()
         _ensure_wal(con)
         _local.initialized = True
@@ -384,17 +97,23 @@ def close():
 
 
 def save_source_audit(cat, title, season, episode, has_quark_source, is_4k,
-                      best_share_url="", best_share_title="", check_status="unknown", *, variant=""):
+                      best_share_url="", best_share_title="", check_status="unknown", *,
+                      variant="", preserve_manual=False):
     """保存或更新片源预检审计结果。"""
     now_ts = now()
     con = _conn()
     try:
         con.execute("""
-            INSERT OR REPLACE INTO source_audits
+            INSERT INTO source_audits
             (cat, title, season, episode, has_quark_source, is_4k, best_share_url, best_share_title, checked_at, check_status, variant)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(cat,title,season,episode,variant) DO UPDATE SET
+                has_quark_source=excluded.has_quark_source, is_4k=excluded.is_4k,
+                best_share_url=excluded.best_share_url, best_share_title=excluded.best_share_title,
+                checked_at=excluded.checked_at, check_status=excluded.check_status
+            WHERE NOT (? AND source_audits.check_status='selected_file')
         """, (cat, title, season, episode, int(has_quark_source), int(is_4k),
-              best_share_url, best_share_title, now_ts, check_status, validate_variant(variant)))
+              best_share_url, best_share_title, now_ts, check_status, validate_variant(variant), preserve_manual))
         con.commit()
     except Exception as exc:
         con.rollback()
@@ -542,13 +261,15 @@ def list_season_strm_episodes(cat, title, season, *, variant=""):
 
 def save_source_audit_batch(cat, title, season, entries, *, variant="", preserve_manual=False):
     """Atomically persist a bounded set of episode source evidence."""
-    if int(season or 0) <= 0:
+    if int(season or 0) < 0:
         return 0
     variant = validate_variant(variant)
     normalized = []
     for item in entries:
         episode = int(item.get('episode') or 0)
-        if not 0 < episode <= 10000:
+        if (season and not 0 < episode <= 10000) or (not season and episode != 0):
+            continue
+        if not season and 'episode' not in item:
             continue
         normalized.append((episode, int(bool(item.get('has_quark_source'))),
                            int(bool(item.get('is_4k'))), str(item.get('best_share_url') or '')[:500],
@@ -694,20 +415,12 @@ def now():
 
 
 # ── transfers ─────────────────────────────────────────
-def upsert_transfer(cat, title, season, episode, *, _cleanup_due_at=None, _transfer_id=None, variant="", **fields):
-    """按 (cat,title,season,episode) 定位；不存在则插入。
-
-    2026-10-25：入口统一清洗 cat/title 中的零宽字符与不可见控制符。
-    实测 transfers 表同时存在「白日提灯」与「白日提灯​」各 40 条，
-    因 TMDB 标题带零宽空格，同一个 (cat,title) 主键被拆成两组记录，
-    导致 find_done_transfer 漏命中、重复转存。
-    """
-    try:
-        from .search import strip_invisible
-        cat = strip_invisible(cat) or cat
-        title = strip_invisible(title) or title
-    except Exception:
-        pass
+def upsert_transfer(cat, title, season, episode, *, _cleanup_due_at=None, _transfer_id=None,
+                    _expected=None, _snapshot=False, variant="", **fields):
+    """Pin a save transition to the observed row under the SQLite write lock."""
+    from .search import strip_invisible
+    cat = strip_invisible(cat) or cat
+    title = strip_invisible(title) or title
     variant = validate_variant(variant)
     con = _conn()
     allowed = {'status', 'share_url', 'share_pwd', 'pan_type', 'error', 'remote_path', 'file_size', 'save_task_id', 'save_target', 'save_started_at', 'save_file_fid'}
@@ -721,15 +434,18 @@ def upsert_transfer(cat, title, season, episode, *, _cleanup_due_at=None, _trans
     try:
         if _transfer_id is not None:
             row = con.execute(
-                "SELECT id FROM transfers WHERE id=? AND cat=? AND title=? AND season=? AND episode=? AND variant=?",
+                "SELECT * FROM transfers WHERE id=? AND cat=? AND title=? AND season=? AND episode=? AND variant=?",
                 (_transfer_id, cat, title, season, episode, variant)).fetchone()
             if row is None:
                 raise ValueError("transfer id does not match the requested work")
         else:
             row = con.execute(
-                "SELECT id FROM transfers WHERE cat=? AND title=? AND season=? AND episode=? AND variant=? "
+                "SELECT * FROM transfers WHERE cat=? AND title=? AND season=? AND episode=? AND variant=? "
                 "ORDER BY updated_at DESC,id DESC LIMIT 1",
                 (cat, title, season, episode, variant)).fetchone()
+        if _expected is not None and (dict(row) if row else {}) != dict(_expected):
+            from .transfer_runtime import TransferNotReady
+            raise TransferNotReady("转存记录已变化，停止写回并保留原提交")
         if row:
             sets = [f"{k}=?" for k in fields] + ['updated_at=?']
             con.execute(f"UPDATE transfers SET {', '.join(sets)} WHERE id=?",
@@ -741,10 +457,10 @@ def upsert_transfer(cat, title, season, episode, *, _cleanup_due_at=None, _trans
             cur = con.execute(f"INSERT INTO transfers ({','.join(cols)}) VALUES ({','.join('?' for _ in vals)})", vals)
             tid = cur.lastrowid
         if _cleanup_due_at is not None:
-            con.execute("INSERT INTO cleanup_queue (transfer_id,remote_path,due_at) VALUES (?,?,?)",
-                        (tid, fields["remote_path"], _cleanup_due_at))
+            _enqueue_cleanup_tx(con, tid, fields["remote_path"], _cleanup_due_at)
+        result = dict(get_transfer_by_id(tid)) if _snapshot else tid
         con.commit()
-        return tid
+        return result
     except BaseException:
         con.rollback()
         raise
@@ -770,13 +486,13 @@ def create_transfer(cat, title, season, episode, *, variant="", share_url="", sh
     return cur.lastrowid
 
 
-def complete_transfer(cat, title, season, episode, remote_path, file_size, due_at, *, variant="", _transfer_id=None, _staged=False):
+def complete_transfer(cat, title, season, episode, remote_path, file_size, due_at, *, variant="", _transfer_id=None, _staged=False, _expected=None):
     """Atomically finish a confirmed save and record its expiry work."""
     return upsert_transfer(
         cat, title, season, episode, status="found" if _staged else "done", remote_path=remote_path,
         file_size=file_size, error=None, save_target=None, save_task_id=None,
         save_started_at=None, save_file_fid=None, _cleanup_due_at=due_at,
-        _transfer_id=_transfer_id, variant=variant,
+        _transfer_id=_transfer_id, variant=variant, _expected=_expected,
     )
 
 
@@ -789,17 +505,6 @@ def get_transfer(cat, title, season, episode, *, variant=""):
 
 def get_transfer_by_id(tid):
     return _conn().execute("SELECT * FROM transfers WHERE id=?", (tid,)).fetchone()
-
-
-def list_transfers(status=None, limit=200):
-    q = "SELECT * FROM transfers"
-    args = []
-    if status:
-        q += " WHERE status=?"
-        args.append(status)
-    q += " ORDER BY updated_at DESC LIMIT ?"
-    args.append(limit)
-    return _conn().execute(q, args).fetchall()
 
 
 def library_title(cat, title, season, episode, *, variant=""):
@@ -930,33 +635,30 @@ def record_access(transfer_id):
         raise
 
 
-def recently_accessed(transfer_id, grace_seconds=6*3600):
+ACCESS_GRACE_SECONDS = 6*3600
+
+def recently_accessed(transfer_id, grace_seconds=ACCESS_GRACE_SECONDS):
     return bool(_conn().execute('SELECT 1 FROM playback_access WHERE transfer_id=? AND accessed_at>?',
                                (transfer_id,now()-grace_seconds)).fetchone())
-
-
-def record_play(cat, title, season, episode, transfer_id=None, finished=False):
-    con = _conn()
-    con.execute(
-        "INSERT INTO plays (cat,title,season,episode,transfer_id,played_at,finished) "
-        "VALUES (?,?,?,?,?,?,?)",
-        (cat, title, season, episode, transfer_id, now(), 1 if finished else 0))
-    con.commit()
-
-
-def last_play(cat, title, season, episode):
-    return _conn().execute(
-        "SELECT * FROM plays WHERE cat=? AND title=? AND season=? AND episode=? "
-        "ORDER BY played_at DESC LIMIT 1", (cat, title, season, episode)).fetchone()
 
 
 # ── cleanup_queue ─────────────────────────────────────
 def enqueue_cleanup(transfer_id, remote_path, due_at):
     con = _conn()
-    con.execute(
-        "INSERT INTO cleanup_queue (transfer_id,remote_path,due_at) VALUES (?,?,?)",
-        (transfer_id, remote_path, due_at))
-    con.commit()
+    with con:
+        _enqueue_cleanup_tx(con, transfer_id, remote_path, due_at)
+
+
+def _enqueue_cleanup_tx(connection, transfer_id, remote_path, due_at):
+    """Maintain one exact active expiry per transfer, never swap its target."""
+    result = connection.execute("""
+        INSERT INTO cleanup_queue (transfer_id,remote_path,due_at) VALUES (?,?,?)
+        ON CONFLICT(transfer_id) WHERE cleaned=0 DO UPDATE
+        SET due_at=MAX(cleanup_queue.due_at,excluded.due_at)
+        WHERE cleanup_queue.remote_path=excluded.remote_path
+    """, (transfer_id, remote_path, due_at))
+    if result.rowcount != 1:
+        raise ValueError("active cleanup target differs from the transfer target")
 
 
 def due_cleanups(limit=50):
@@ -967,14 +669,7 @@ def due_cleanups(limit=50):
 
 def defer_cleanup(queue_id, seconds=86400):
     with _conn() as con:
-        con.execute('UPDATE cleanup_queue SET due_at=? WHERE id=? AND cleaned=0',(now()+seconds,queue_id))
-
-
-def mark_cleaned(queue_id, transfer_id):
-    con = _conn()
-    con.execute("UPDATE cleanup_queue SET cleaned=1 WHERE id=?", (queue_id,))
-    con.execute("UPDATE transfers SET status='cleaned', updated_at=? WHERE id=?", (now(), transfer_id))
-    con.commit()
+        con.execute('UPDATE cleanup_queue SET due_at=MAX(due_at,?) WHERE id=? AND cleaned=0',(now()+seconds,queue_id))
 
 
 def stats():
@@ -1060,17 +755,32 @@ def _metadata_row(row):
     data = dict(row)
     try:
         data["metadata"] = json.loads(data.get("metadata_json") or "{}")
-    except (ValueError,TypeError):
+    except (ValueError,TypeError,RecursionError):
         data["metadata"] = {}
     return data
 
 
-def upsert_staging_media(tmdb_id, cat, title, year, media_type, popularity=0, release_date="", status="pending", metadata=None, next_check_at=None):
+def upsert_staging_media(tmdb_id, cat, title, year, media_type, popularity=0, release_date="",
+                         status="pending", metadata=None, next_check_at=None, *, preserve_progress=False):
     if media_type not in ("tv","movie") or int(tmdb_id)<=0:
         raise ValueError("invalid staged identity")
     with _conn() as con:
-        con.execute("INSERT INTO staging_media(tmdb_id,cat,title,year,media_type,popularity,release_date,status,metadata_json,next_check_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tmdb_id,media_type) DO UPDATE SET cat=excluded.cat,title=excluded.title,year=excluded.year,popularity=excluded.popularity,release_date=excluded.release_date,status=excluded.status,metadata_json=excluded.metadata_json,next_check_at=excluded.next_check_at,updated_at=excluded.updated_at",
-                    (int(tmdb_id),cat,title,str(year),media_type,popularity,release_date,status,json.dumps(metadata or {},ensure_ascii=False),now() if next_check_at is None else int(next_check_at),now(),now()))
+        con.execute("""
+            INSERT INTO staging_media(tmdb_id,cat,title,year,media_type,popularity,release_date,
+                status,metadata_json,next_check_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(tmdb_id,media_type) DO UPDATE SET
+                cat=excluded.cat,title=excluded.title,year=excluded.year,
+                popularity=excluded.popularity,release_date=excluded.release_date,
+                status=CASE WHEN ? THEN staging_media.status ELSE excluded.status END,
+                metadata_json=CASE WHEN ? AND json_valid(staging_media.metadata_json)
+                    THEN json_patch(staging_media.metadata_json,excluded.metadata_json)
+                    ELSE excluded.metadata_json END,
+                next_check_at=CASE WHEN ? THEN staging_media.next_check_at ELSE excluded.next_check_at END,
+                updated_at=excluded.updated_at
+            """, (int(tmdb_id), cat, title, str(year), media_type, popularity, release_date, status,
+                  json.dumps(metadata or {}, ensure_ascii=False),
+                  now() if next_check_at is None else int(next_check_at), now(), now(),
+                  preserve_progress, preserve_progress, preserve_progress))
     return _metadata_row(_conn().execute("SELECT * FROM staging_media WHERE tmdb_id=? AND media_type=?",(tmdb_id,media_type)).fetchone())
 
 
@@ -1089,78 +799,163 @@ def update_staging_media(tmdb_id, media_type, **fields):
     return _update_metadata("staging_media", {"tmdb_id":tmdb_id,"media_type":media_type},fields,
                             {"cat","title","year","popularity","release_date","retry_count","next_check_at","status","metadata"})
 
+def _calendar_payload(metadata):
+    if not isinstance(metadata, dict) or metadata.keys() & {
+            'last_attempt_at', 'source_failures', 'retry_after', 'last_issue',
+            'refresh_pending', 'preheat_episode'}:
+        raise ValueError("invalid calendar metadata")
+    # Only a failed inspection can advance this hint. A replacement subscription
+    # or a successful check must begin the next search at the top of the list.
+    return json.dumps({k: v for k, v in metadata.items() if k != 'source_scan'},
+                      ensure_ascii=False, allow_nan=False)
 
-def upsert_airing_calendar(tmdb_id, cat, title, season, next_air_date, typical_air_hour=18, is_user_watching=False, metadata=None):
-    tmdb_id, season = int(tmdb_id), int(season)
-    metadata = dict(metadata or {})
+
+def upsert_airing_calendar(tmdb_id, cat, title, season, next_air_date, typical_air_hour=18,
+                           is_user_watching=False, metadata=None, *, insert_only=False):
+    """Discovery inserts only. A subscription can replace the schedule but not pending delivery."""
     with _conn() as con:
         con.execute("""
-            INSERT INTO airing_calendar(
-                tmdb_id,cat,title,season,next_air_date,typical_air_hour,
-                is_user_watching,metadata_json,updated_at
-            ) VALUES(?,?,?,?,?,?,?,?,?)
+            INSERT INTO airing_calendar(tmdb_id,cat,title,season,next_air_date,typical_air_hour,
+                                        is_user_watching,metadata_json,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?)
             ON CONFLICT(tmdb_id,season) DO UPDATE SET
                 cat=excluded.cat,title=excluded.title,next_air_date=excluded.next_air_date,
-                typical_air_hour=excluded.typical_air_hour,
-                is_user_watching=excluded.is_user_watching,
-                metadata_json=CASE
-                    WHEN json_valid(airing_calendar.metadata_json)
-                        AND json_type(airing_calendar.metadata_json,'$.last_attempt_at') IS NOT NULL
-                        AND json_type(excluded.metadata_json,'$.last_attempt_at') IS NULL
-                    THEN json_set(excluded.metadata_json,'$.last_attempt_at',
-                        json_extract(airing_calendar.metadata_json,'$.last_attempt_at'))
-                    ELSE excluded.metadata_json
-                END,
+                typical_air_hour=excluded.typical_air_hour,is_user_watching=excluded.is_user_watching,
+                metadata_json=excluded.metadata_json,
+                retry_after=0,
+                last_attempt_at=CASE WHEN excluded.is_user_watching OR cat<>excluded.cat OR title<>excluded.title
+                    OR next_air_date<>excluded.next_air_date THEN NULL ELSE last_attempt_at END,
+                revision=revision+1, source_failures=0, last_issue=NULL,
                 updated_at=excluded.updated_at
-            """,
-                    (tmdb_id,cat,title,season,next_air_date,int(typical_air_hour),int(bool(is_user_watching)),json.dumps(metadata,ensure_ascii=False),now()))
-    return _metadata_row(_conn().execute("SELECT * FROM airing_calendar WHERE tmdb_id=? AND season=?",(tmdb_id,season)).fetchone())
+            WHERE NOT ?
+        """, (tmdb_id,cat,title,season,next_air_date,typical_air_hour,int(is_user_watching),
+              _calendar_payload(metadata if metadata is not None else {}),now(),insert_only))
+        return _metadata_row(con.execute(
+            "SELECT * FROM airing_calendar WHERE tmdb_id=? AND season=?", (tmdb_id,season)
+        ).fetchone())
 
 
 def list_airing_calendar(due_before=None, limit=100, *, fair=False):
+    if fair:
+        from .season_queue import chase_rows
+        return [_metadata_row(row) for row in chase_rows(_conn(), due_before, min(1000, int(limit)), now())]
+
+    limit = min(1000, max(1, int(limit)))
     query="SELECT * FROM airing_calendar"
     args=[]
     if due_before is not None:
         query+=" WHERE next_air_date<>'' AND next_air_date<=?"
         args.append(str(due_before))
-    if fair:
-        # Keep corrupt/non-object metadata available for diagnosis without
-        # letting an unrecordable attempt consume every slot ahead of healthy rows.
-        # Nested CASE guards every JSON accessor, including malformed JSON.
-        query+=""" ORDER BY
-            CASE WHEN json_valid(metadata_json) THEN
-                CASE WHEN json_type(metadata_json)='object' THEN 0 ELSE 1 END
-            ELSE 1 END,
-            CASE WHEN json_valid(metadata_json) THEN
-                CASE WHEN json_type(metadata_json)='object'
-                    THEN CAST(json_extract(metadata_json,'$.last_attempt_at') AS REAL)
-                END
-            END ASC,
-            is_user_watching DESC,next_air_date,updated_at"""
-    else:
-        query+=" ORDER BY is_user_watching DESC,next_air_date"
+    query+=" ORDER BY is_user_watching DESC,next_air_date"
     query+=" LIMIT ?"
-    args.append(min(1000,max(1,int(limit))))
+    args.append(limit)
     return [_metadata_row(row) for row in _conn().execute(query,args)]
 
 
-def update_airing_calendar(tmdb_id, season, **fields):
-    return _update_metadata("airing_calendar",{"tmdb_id":tmdb_id,"season":season},fields,
-                            {"cat","title","next_air_date","typical_air_hour","is_user_watching","metadata"})
+def partial_finished_series(due_before, limit):
+    """Select only partly populated, published seasons without an active chase."""
+    if limit <= 0:
+        return []
+    rows = _conn().execute("""
+        WITH seasons AS (
+            SELECT s.tmdb_id, s.cat, s.title,
+                   json_extract(j.value,'$.season_number') AS season,
+                   json_extract(j.value,'$.episode_count') AS total
+            FROM staging_media s, json_each(
+                CASE WHEN json_valid(s.metadata_json) THEN s.metadata_json ELSE '{}' END,
+                '$.detail.seasons') j
+            WHERE s.media_type='tv' AND s.status='live' AND s.next_check_at<=?
+              AND CASE WHEN json_valid(s.metadata_json)
+                  THEN json_extract(s.metadata_json,'$.detail.status') IN ('Ended','Canceled') END
+              AND CASE WHEN j.type='object' THEN
+                  json_type(j.value,'$.season_number')='integer' AND
+                  json_type(j.value,'$.episode_count')='integer' END
+        ), gaps AS (
+            SELECT x.tmdb_id, MIN(x.season) AS partial_season
+            FROM seasons x
+            WHERE x.season BETWEEN 1 AND 1000 AND x.total BETWEEN 2 AND 500
+              AND NOT EXISTS (SELECT 1 FROM airing_calendar a
+                  WHERE a.tmdb_id=x.tmdb_id AND a.season=x.season
+                    AND a.next_air_date NOT IN ('','9999-12-31'))
+              AND (SELECT COUNT(*) FROM strm_map m
+                  WHERE m.cat=x.cat AND m.title=x.title AND m.season=x.season
+                    AND m.variant='' AND m.episode BETWEEN 1 AND x.total) BETWEEN 1 AND x.total-1
+            GROUP BY x.tmdb_id
+        )
+        SELECT s.*, g.partial_season FROM gaps g JOIN staging_media s
+          ON s.tmdb_id=g.tmdb_id AND s.media_type='tv'
+        ORDER BY s.next_check_at,s.tmdb_id LIMIT ?
+        """, (int(due_before), min(200, int(limit))))
+    return [_metadata_row(row) for row in rows]
 
 
-def record_airing_attempt(tmdb_id, season):
-    """Advance the fair retry position without marking an unsuccessful row complete."""
-    attempted_at = time.time()
+def upgrade_candidates(after=0, limit=500):
+    """Paginate exact saved works by a stable key, independently of audit timestamps."""
+    return _conn().execute("""
+        SELECT a.*, t.id AS saved_id FROM transfers t JOIN source_audits a
+            USING(cat,title,season,episode,variant)
+        WHERE t.status='done' AND t.remote_path IS NOT NULL AND t.remote_path<>''
+          AND a.has_quark_source=1 AND a.is_4k=0 AND a.check_status IN ('valid_hd','selected_file')
+          AND t.id=(SELECT MAX(n.id) FROM transfers n
+              WHERE n.status='done' AND n.cat=t.cat AND n.title=t.title
+                AND n.season=t.season AND n.episode=t.episode AND n.variant=t.variant)
+        ORDER BY (t.id<=?), t.id LIMIT ?
+        """, (int(after), int(limit))).fetchall()
+
+
+def update_airing_calendar(tmdb_id, season, *, attempted_at, revision, next_air_date, metadata):
+    """Advance and reset retries only for the exact attempt owning this work."""
     with _conn() as con:
         result = con.execute("""
-            UPDATE airing_calendar SET
-                metadata_json=json_set(metadata_json,'$.last_attempt_at',?),updated_at=?
-            WHERE tmdb_id=? AND season=? AND CASE WHEN json_valid(metadata_json)
-                THEN json_type(metadata_json)='object' ELSE 0 END
-            """, (attempted_at, now(), int(tmdb_id), int(season)))
+            UPDATE airing_calendar SET next_air_date=?, metadata_json=?, retry_after=0,
+                 source_failures=0, last_issue=NULL, updated_at=?
+            WHERE tmdb_id=? AND season=? AND last_attempt_at=?
+              AND revision=? AND refresh_pending=0 AND preheat_episode IS NULL
+        """, (next_air_date, _calendar_payload(metadata), now(), tmdb_id, season, attempted_at, revision))
+        return result.rowcount == 1
+
+
+def update_airing_delivery(tmdb_id, season, *, attempted_at, revision, **fields):
+    if not fields or not fields.keys() <= {"refresh_pending", "preheat_episode"}:
+        raise ValueError("invalid airing delivery state")
+    updates = {}
+    if "refresh_pending" in fields:
+        if fields["refresh_pending"] is not None and type(fields["refresh_pending"]) is not bool:
+            raise ValueError("invalid refresh delivery state")
+        updates["refresh_pending"] = int(fields["refresh_pending"] is True)
+    if "preheat_episode" in fields:
+        episode = fields["preheat_episode"]
+        if episode is not None and (type(episode) is not int or not 0 < episode <= 10000):
+            raise ValueError("invalid preheat episode")
+        updates["preheat_episode"] = episode
+    with _conn() as con:
+        result = con.execute(
+            "UPDATE airing_calendar SET " + ",".join(f"{key}=?" for key in updates) +
+            " WHERE tmdb_id=? AND season=? AND last_attempt_at IS ? AND revision=?",
+            [*updates.values(), tmdb_id, season, attempted_at, revision])
+        if result.rowcount != 1:
+            raise ValueError("airing calendar metadata unavailable")
+
+
+def record_airing_attempt(row):
+    """Claim exactly the selected calendar state before any upstream work."""
+    import math
+    previous = row["last_attempt_at"]
+    attempted_at = max(time.time(), math.nextafter(previous or 0, math.inf))
+    with _conn() as con:
+        result = con.execute("""
+            UPDATE airing_calendar SET last_attempt_at=?,updated_at=?
+            WHERE tmdb_id=? AND season=? AND last_attempt_at IS ?
+              AND revision=? AND next_air_date=? AND metadata_json=? AND cat=? AND title=?
+              AND is_user_watching=? AND retry_after=? AND source_failures=?
+              AND refresh_pending=? AND preheat_episode IS ?
+              AND CASE WHEN json_valid(metadata_json) THEN json_type(metadata_json)='object' ELSE 0 END
+            """, (attempted_at, now(), row['tmdb_id'], row['season'], previous, row['revision'],
+                  row['next_air_date'], row['metadata_json'], row['cat'], row['title'],
+                  row['is_user_watching'], row['retry_after'], row['source_failures'],
+                  row['refresh_pending'], row['preheat_episode']))
     if result.rowcount != 1:
-        raise ValueError("airing calendar metadata unavailable")
+        raise ValueError("airing calendar changed or metadata unavailable")
     return attempted_at
 
 

@@ -12,6 +12,7 @@ import CinemaPage,
 {
   safeCinemaPlayUrl
 } from '../src/pages/cinema/CinemaPage';
+import { adminAttentionCount, cinemaSearchRequested, cinemaSection } from '../src/state/workspace';
 const {
   request,
   confirm
@@ -36,10 +37,10 @@ vi.mock('../src/state/feedback',
   () => ({
       notify: vi.fn()
     }));
-vi.mock('../src/state/workspace',
-  () => ({
-      maintainWork: vi.fn(async () => true)
-    }));
+vi.mock('../src/state/workspace', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/state/workspace')>(),
+  maintainWork: vi.fn(async () => true),
+}));
 const configuration = {
   revision: 2,
   rss_url: 'https://feed.invalid/rss',
@@ -145,6 +146,9 @@ beforeEach(() => {
     confirm.mockReset();
     confirm.mockResolvedValue(true);
     backgroundJob.value = null;
+    cinemaSection.value = 'today';
+    cinemaSearchRequested.value = 0;
+    adminAttentionCount.value = 0;
     health.value = { status: '服务在线', version: '3.4.0', needsSetup: false };
     session.disconnect();
     vi.spyOn(HTMLMediaElement.prototype,

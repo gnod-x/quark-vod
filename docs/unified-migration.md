@@ -1,11 +1,11 @@
 # 迁移现有家庭影院（hometheater）部署
 
-本版本为 3.7.0 WebUI V4 工作台，SQLite schema 保持 3；新增阿里、115、天翼、百度原生适配器，四盘默认关闭。升级不会自动改动现有宿主机、cron 表、Docker Compose 项目、媒体库目录、账号凭据或已暂停计划。正式切换生产前，应先在隔离环境中完成验证；one 上的合成 fixture 尚未证明真实云端保存、删除和终端播放可用。
+4.0.0 使用 SQLite schema 4，支持阿里、115、天翼、百度原生适配器，四盘默认关闭。升级不会自动改动现有宿主机、cron 表、Docker Compose 项目、媒体库目录、账号凭据或已暂停计划。正式切换生产前，应先在隔离环境中完成验证；one 上的合成 fixture 尚未证明真实云端保存、删除和终端播放可用。
 
 ## 迁移准备
 
 1. 盘点当前实际运行的 API 安装包/镜像、宿主运维脚本、运行时环境文件、定时任务、Jellyfin wrapper 挂载路径及所有可写目录。
-2. 任何涉及状态数据库 schema 升级的操作前，必须先停止全部旧写入方；生成并校验一份 SQLite 在线备份，完整保留 WAL 相关文件。3.7.0 多盘适配保持 schema 3；从 schema 2 升级仍需执行既有 migration 3。
+2. 停止所有旧写入方，使用 [SQLite 在线备份](quickstart.md) 保存含已提交 WAL 的一致快照，校验完整性。复制一份到隔离环境，演练版本升级、重复启动及失败回滚。保留原目录权限和下面列出的完整恢复集。
 3. API 与独立 Worker 必须安装同一候选版本，显式传入环境文件或环境变量，共享同一数据目录、私密配置、owner 树及相同的状态库绝对路径；严禁把真实凭据复制到源码、公开示例或构建上下文中。
 4. 显式映射现有数据、媒体库与 Jellyfin 目录，保留文件属主、ACL、容器资源限额、播放地址与播放器可见路径。
 
@@ -18,7 +18,7 @@ API 与独立 Worker 均支持 `--env /绝对路径/private.env` 与 `--data-dir
 | 变量 | 用途 |
 | --- | --- |
 | `VOD_DATA_DIR`、`VOD_LOG_DIR`、`VOD_CINEMA2_DIR` | 既有状态、日志与 STRM 媒体库根目录 |
-| `VOD_STATE_DB` | API 与 Worker 所见的同一状态库绝对路径；改路径会改变新盘 owner 命名空间 |
+| `VOD_STATE_DB` | API 与 Worker 所见的同一状态库绝对路径；改路径会改变所有网盘的 owner 命名空间 |
 | `VOD_DRIVE_<盘ID>_*`、字符串字段对应 `_FILE` | 四个新盘的启用、原生凭据与目录映射；`ENABLED` 默认 `0` 且不支持 `_FILE` |
 | `VOD_DRIVE_PLUGIN_DIR[_FILE]` | 可选本机插件目录，API/Worker 使用相同目录内容及路径，文件来源的内容为目录绝对路径 |
 | `VOD_JELLYFIN_ENABLED`、`JELLYFIN2_API_BASE`、`JELLYFIN2_KEY_FILE`、`JELLYFIN2_DB` | 可选即时保护与片库映射集成 |
@@ -42,9 +42,11 @@ API 与独立 Worker 均支持 `--env /绝对路径/private.env` 与 `--data-dir
 
 多盘适配不新增 SQLite migration。历史空或 NULL `pan_type` 仅兼容旧夸克；新任务按分享所属盘创建，已有任务按记录的 `pan_type` 和不可变 owner 恢复、播放及删除。未知、禁用或不匹配的驱动不回退夸克，跨盘换源明确拒绝。
 
-切换前在停止所有写者的窗口同步保留 SQLite 一致快照、`DATA_DIR/drive-settings.json`（`0600`）、其他私密配置与外部 `*_FILE` 来源，以及 `DATA_DIR/drive-owners/` 与 `DATA_DIR/drive-runtime/` **完整目录树**、原插件安装包、原属主和权限。每份 owner 文件为 `0600`，是任务归属的业务权威，不能当缓存清理。记录 API 与 Worker 实际解析的 `DATA_DIR`、`VOD_STATE_DB` 绝对路径，以及账号、原生目录与挂载对应关系；这些记录也应私密保存。
+切换前在停止所有写者的窗口同步保留 SQLite 一致快照、`DATA_DIR/drive-settings.json`（存在时为 `0600`，缺失时保留缺失记录）、其他私密配置与外部 `*_FILE` 来源，以及 `DATA_DIR/drive-owners/` 与 `DATA_DIR/drive-runtime/` **完整目录树**、原插件安装包、原属主和权限。每份 owner 文件为 `0600`，是任务归属的业务权威，不能当缓存清理。记录 API 与 Worker 实际解析的 `DATA_DIR`、`VOD_STATE_DB` 绝对路径，以及账号、原生目录与挂载对应关系；这些记录也应私密保存。
 
 owner 路径为 `drive-owners/<指纹>/<transfer-id>.json`，指纹由 `sha256(os.path.abspath(STATE_DB).encode()).hexdigest()[:24]` 计算。API 与 Worker 必须看到同一状态库绝对路径并共享完整 owner 树。同路径恢复应保持原映射；跨机或容器改路径会改变指纹，即使数据库原样复制也不会自动发现旧 owner。
+
+迁移时逐条保留原绑定。新提交的 `destination` 固定规范父路径与原生目录 ID 的摘要，`object` 保存目标 FID、大小与写路径摘要。旧 owner 按已有字段复核。历史夸克无 owner 可兼容读取，禁止认领或删除。回滚前还要核对目标版本能否识别新增证据，冲突任务暂停。详见[保存确认流程](transfer-recovery.md#保存确认流程)。
 
 确需改路径时，先停 API、Worker 与其他共享写者，核对数据库 transfer ID、真实账号、原生根目录、读写映射与旧 owner，再显式迁移路径对应关系并逐项核验；当前没有自动迁移命令。已有保存意图或远端状态的新盘任务在 owner 缺失或不一致时停止继续操作，不能删除 owner、重建空 owner 或换账号“解锁”。保留完整旧恢复集，核验通过后才恢复任务。
 
@@ -69,21 +71,23 @@ owner 路径为 `drive-owners/<指纹>/<transfer-id>.json`，指纹由 `sha256(o
 
 ## 回滚方案
 
-切回旧脚本或旧调度前先停止新 Worker，只还原受影响的代码、镜像、wrapper 与调度配置；**保留现有状态数据库、私密网盘设置、owner 与 drive-runtime 整树、原插件安装包和切换后的用户活动记录**，绝不能用升级前旧完整备份直接覆盖新近产生的转存记录、观看进度或通知配置。
+新 API 首次初始化时，`db.init_db` 取得 `BEGIN IMMEDIATE` 写锁。`state_schema.upgrade` 顺序执行缺失的迁移，完成结构检查后提交版本号。schema 4 迁移只合并同一转存下路径完全相同的重复活动清理记录，保留最晚期限。出现路径冲突立即回滚。任何迁移错误都要保留现场，核实冲突记录后再重试。
 
-恢复前同时核对 SQLite schema 与驱动行为兼容性：旧版本即使支持 schema 3，也未必能处理新盘任务；回滚版本必须支持这些任务，或明确拒绝它们，不能把新盘记录解释为夸克。保留账号与路径映射，禁止靠删除 owner 绕过保护。
+1. 停止 API、worker 和其他写者，保存当前数据库的一致快照和当前私密目录。核对 `PRAGMA user_version`、驱动种类及运行状态。
+2. 目标程序支持当前 schema 与所有在用驱动时，可切换到对应的镜像、worker 安装和配置。3.7.0 会拒绝 schema 4，禁止只改版本号。
+3. 需要回到 schema 3 时，先核对切换后的转存、观看和通知等增量。若已产生新写入，先在隔离副本对账并验证恢复方案，避免丢失未知网盘结果。还原同一时点的旧库、私密设置、owner、插件和运行状态，保留当前库及关联 WAL 文件。核对原路径和运行锁身份后再开放写入。
 
 ## WebUI V4 资源与设置迁移
 
 3.4.0a1 将前端权威实现改为 Vite 8 + Preact + TypeScript strict，生产仍由 Python API 提供同源静态资源。部署不需要 Node/npm；源码开发和 CI 先 `cd web && npm ci`，再运行 `make web-typecheck web-test web-build web-check` 和格式门禁。不能部署未经构建的 TSX，也不能只拷 HTML 丢失其 manifest 资源。
 
-3.7.0 的 V4 布局升级仍使用 10 个资源，不迁移 SQLite、不改搜索节点或任务计划。API 镜像与唯一 worker 的独立 venv 必须协调切换；旧 venv 不升级、不复用，新 venv 用 `python3 -m venv --copies` 创建。当前 FastAPI 的原生遥测要求 `opentelemetry-api<1.46`，全新安装须通过实际 HTTP 门禁，不能只检查导入或版本号。
+4.0.0 的工作台使用 10 个静态资源。升级主库时保留搜索节点和任务计划。API 镜像与唯一 worker 的独立 venv 必须协调切换；旧 venv 不升级、不复用，新 venv 用 `python3 -m venv --copies` 创建。当前 FastAPI 的原生遥测要求 `opentelemetry-api<1.46`，全新安装须通过实际 HTTP 门禁，不能只检查导入或版本号。
 
 最终资源名由 `web/scripts/build.mjs` 对最终字节 SHA-256 计算，不能采用 Vite 内部 hash 或手工重命名。当前 10 资源，构建限定 8–12，API 与 Hub 的 32 资源上限不变。相对 `admin-assets/` 保留 `/services/vod/` 前缀；反代必须转发合法 hash 文件、Bearer header、同源播放与安全响应头。先核对实际代理基线，再应用经过审阅的适配，不开放通用源码/文件代理。
 
 V2 保留 5 组、11 路由、3 个兼容别名、`#tasks/<run-id>` 和稳定控件 ID。管理 token 仅留内存，刷新后重连；退出/重连中止旧请求，未保存设置离开会确认。影院未完成任务只在当前浏览器会话内恢复完整作品/job，上下文不是持久凭据或新业务数据库；网页试播仅使用同源 `/play`。
 
-SQLite schema 仍为 3，不进行因前端重构而追加的迁移。保留私密工作台设置、冻结预检、payload/events、skip/people 未知收据和原识别记忆。集成、任务、通知、记忆继续各自 revision；冲突不会覆盖用户输入。Sources GET 新增 snapshot fingerprint revision，V2 PUT 提交并由服务端原子 CAS；旧客户端省略 revision 仍兼容，磁盘 JSON 仍 `{version,nodes}`。
+追更与清理使用 schema 4，WebUI 只通过 API 读写业务状态。保留私密工作台设置、冻结预检、payload/events、skip/people 未知收据和原识别记忆。集成、任务、通知、记忆继续各自 revision；冲突不会覆盖用户输入。Sources GET 新增 snapshot fingerprint revision，V2 PUT 提交并由服务端原子 CAS；旧客户端省略 revision 仍兼容，磁盘 JSON 仍 `{version,nodes}`。
 
 通知 Bot token 仍只写，保存成功清空新输入；旧已保存 token 不回显。429 按 Retry-After 提示等待，不自动重发。其他 AI/Jellyfin/账号文件来源、禁用默认值和独立心愿单配置保持原约定。所有新写 opt-in 均不因升级、打开页面或人工单次执行自动启用。
 
@@ -91,4 +95,4 @@ SQLite schema 仍为 3，不进行因前端重构而追加的迁移。保留私�
 
 驱动运行状态的恢复还须保留 `DATA_DIR/.drive-runtime-initialized` 私密初始化标记。已初始化后若 `drive-runtime/plugins.json` 或运行目录缺失，服务停止接单；不要删除标记来恢复默认状态。参见 `docs/drive-plugins.md`。
 
-运行锁身份保护使用独立的 drive-runtime schema 2（SQLite 仍为 3）。普通复制恢复或旧 schema 2 状态须在全部 API/Worker/旧写者停止后，先用 `quark-vod drives rebind-locks` 只读预检，再以冻结摘要、`--apply --writers-stopped` 显式重绑锁并轮换全部运行代次；保留驱动状态、账号和 owner。不得删标记或在线重建锁。完整步骤见[驱动离线恢复](drive-plugins.md#离线重建锁绑定)。
+运行锁身份保护使用独立的 drive-runtime schema 2（SQLite 主库为 schema 4）。普通复制恢复或旧 schema 1 状态须在全部 API/Worker/旧写者停止后，先用 `quark-vod drives rebind-locks` 只读预检，再以冻结摘要、`--apply --writers-stopped` 显式重绑锁并轮换全部运行代次；保留驱动状态、账号和 owner。不得删标记或在线重建锁。完整步骤见[驱动离线恢复](drive-plugins.md#离线重建锁绑定)。

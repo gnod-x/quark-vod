@@ -167,7 +167,7 @@ def execute(operation_id,scope,parameters,found,snapshot,*,emit,cancelled):
             try:
                 for item in snapshot['items']:
                     if cancelled():return {'status':'partial','changed':done,'reason':'取消请求到达；已有插件写入，请核对持久intent后处理'}
-                    manager.write_episode_timestamps(None,None,item['id'],item['intro'],item['outro'],provider='WorkbenchRules')
+                    manager.write_episode_timestamps(item['id'],item['intro'],item['outro'],provider='WorkbenchRules')
                     done+=1;emit({'stage':'write','count':done,'total':len(snapshot['items']),'message':'已核验并保存一集跳过片段'})
                 current=rules();current['revision']+=1
                 current['rules']=[row for row in current['rules'] if row.get('scope')!=scope]+[{'scope':scope,'parameters':parameters}]

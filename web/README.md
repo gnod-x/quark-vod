@@ -50,7 +50,7 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 | `pages/tasks/` | 执行记录、深链详情、阶段事件、计划/AI 设置、转存状态筛选、受保护重置和冻结核验恢复 |
 | `pages/storage/` | 服务能力/巡检/活动全景、存储标尺、到期、保护与黑名单 |
 | `pages/settings/` | 集成偏好、Sources CAS、通知只写设置、账号与五维搜索诊断 |
-| `styles/00`–`06`、`cinema-media.css` | Token、基础、壳层、组件、业务、响应式、统一交互与影院专用样式；合并为单个确定性 CSS |
+| `styles/00`–`07`、`cinema-media.css` | 方案 A Token、基础、统一 `.mast` 壳层、组件、业务、响应式、统一交互、影院与客厅影院重构样式；合并为单个确定性 CSS |
 
 旧命令式 `.js` 页面和 DOM 初始化器已被 TSX 实现替代；不要创建第二套隐藏旧页面、注入 HTML 或依赖持久 DOM 作为业务状态。
 
@@ -62,12 +62,18 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 
 影院搜索/分类、候选筛选、季集范围、转存筛选、作品查询和维护能力采用限定列表范围的 `.list-filter-bar`。包内文件页签及识别记忆查询使用弹窗内部 `.dialog-filter-bar`；高度不超过 500px 的视口让较高筛选回到正常流。手机输入 16px、电影版本全宽、独立 Hero 动作行、安全区与弹窗背景锁滚动的实现见[筛选与 H5 布局](../docs/filter-mobile-layout.md)，专项为 `tests/verify_filter_bars_ui.py`。
 
+## 追更与存储诊断
+
+追更页使用 `/api/admin/staging` 的全表汇总与最多 500 行的两个独立列表。无统计数据时显示破折号。季详情展示上次尝试、退避和待交付状态，错误码由 `core/model.ts` 映射为中文。
+
+到期与保护页展示登记大小、归属证据和后继任务。保护及未决记录弹窗只读取已加载的数据。转存详情仅展示有限的阶段记录，`manual_review` 为真时保留查看和置顶，禁用预热和重置。由 `verify_storage_governance_ui.py`、`verify_transfer_recovery_ui.py` 和 `verify_staging_ui.py` 验证控件状态及窄屏焦点恢复。
+
 ## 状态与安全流程
 
 - 管理 token 只在内存，提交连接立即清空输入；不写浏览器存储、Cookie、URL 或 DOM 属性。退出/重连旋转 epoch 并中止旧请求，旧 401 不能断开新会话。
 - 页面统一通过 `usePageScope().request<T>`，相同 sequence key 的后到请求使旧请求失效；卸载 abort 全部请求。作品范围额外以 generation 隔离跨季、跨作品和已失效预检。
 - dirty 登记以独立子节 ID 和所属路由页聚合；保存或卸载一节不能清除其他节草稿或待核对结果。
-- 5 组 11 页、`#tasks`/`#storage`/`#settings` 别名与 `#tasks/<run-id>` 保留。pushState、hashchange、popstate 比较完整 tab/runId；脏表单离开使用统一 Dialog。
+- 3 组 11 个管理路由（`工作台：admin/staging/enhance`、`任务与资源：automation/transfers/overview/lifecycle`、`接入与偏好：configuration/sources/notifications/tools`）加点播主视图 `#cinema`（`今日/片库/发现/追更`）与 `#tasks`/`#storage`/`#settings` 别名及 `#tasks/<run-id>` 深链保留。pushState、hashchange、popstate 比较完整 tab/runId；脏表单离开使用统一 Dialog。
 - 维护使用唯一作品/季集状态，不存在第二个手输季号。参数或范围变化立即作废预检；到期门禁、显式勾选、冻结 `preview_id`、revision 和 idempotency key 同时约束执行。
 - 集成、自动化、通知和识别记忆保存绑定读取 revision；Sources 绑定服务器 snapshot fingerprint，服务端在注册表锁内 CAS。409 保留本地输入，重新读取必须显式放弃或人工合并。
 - 通知 token 不从响应回填，成功保存清空新输入；测试只用已保存且就绪配置，429 显示 `Retry-After` 且不自动重试。更新 Cookie 提交立即清空。
@@ -77,7 +83,9 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 
 ## 组件与可访问性
 
-视觉以 `DESIGN.md` 为准：白色主区、`#F8FAFC` 侧栏、`#F1F5F9` 柔和控件；深色为 `#0C1015` 主区、`#090C10` 侧栏与 `#141A22` 浮层。按钮与管理面避免硬边框，KPI 是无竖线的 24px 大数字组，记录用极淡发丝线与 56–64px 舒适行距。桌面固定 236px 侧栏含全部 11 页入口，正文 `.subtabs` 仅在 960px 及以下显示。
+视觉以 `DESIGN.md` 为准：方案 A（“客厅影院”）默认使用深海午夜蓝（`#101925` 主区、`#192639` 柔面、`#FFE1A9` 暖金强调、`#202434` 强调文字），并提供配套浅色主题。按钮与管理面采用极淡发丝线分隔、无框大数字 KPI 与 `.inset` 柔面卡片。
+
+全站统一 76px `.mast` 顶栏（左侧标志与 `今日 / 片库 / 发现 / 追更`，右侧 `搜索 / 管理 / 主题 / ⊞ 全部功能`）。点播 `今日` 采用无框全幅 Hero 与两行 `1.86:1` 横图栏目，`片库` 与 `发现` 使用 5 列 2:3 竖版海报网格，`搜索` 收口至 `#cinemaSearchSheet` 搜索弹层，活跃任务/播放状态显示底部居中浮条 `#dock`。管理工作台采用 190px 3 组左侧栏、`#admin` 总览首页（“今晚，让影片准备好”）及 730px 以下移动端四项底部导航栏 `.mobile-bottom`。
 
 影院片库/发现/作品搜索使用 `cinema-poster-grid`，稳定 `#cinemaLibraryTable`/`#cinemaSearchTable` 保留为语义列表 ID；网盘直搜、候选源和包内文件使用无图分隔列表。海报 2:3、12px 圆角，桌面 `repeat(auto-fill, minmax(175px, 1fr))`，390px 三列、320px 两列。真实海报与六种确定性深色文字封面混排，失败也回退到同一封面。仅允许规范 `https://image.tmdb.org/...`，全部图片 lazy/async/no-referrer；CSP 保持 `img-src 'self' data: https://image.tmdb.org`，零外链字体/脚本。详情保留 `#cinemaPoster` 与唯一可见 `#cinemaSeason`，Hero 和四步点播面在宽屏并列。普通表格仍接入 `ResponsiveTable`，持续状态用 `InlineNotice`，瞬态反馈用 Toast。
 

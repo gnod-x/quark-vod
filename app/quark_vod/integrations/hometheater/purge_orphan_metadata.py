@@ -28,7 +28,7 @@ from contextlib import closing
 BASE = paths.BASE_DIR
 
 from quark_vod import config as vod_cfg
-from quark_vod import cleanup
+from quark_vod import metadata_cleanup
 from quark_vod.coordination import maintenance, Busy
 
 JF_DB = paths.JELLYFIN2_DB
@@ -73,7 +73,7 @@ def get_active_people_names():
 def purge_orphan_library_metadata():
     """清理 metadata/library 下未引用的剧照/海报。"""
     log("=== 阶段 1: 清理 metadata/library 孤儿剧照与海报 ===")
-    files, size = cleanup.prune_jellyfin2_orphan_metadata(dry_run=False, verbose=False, strict=True)
+    files, size = metadata_cleanup.prune_jellyfin2_orphan_metadata(dry_run=False, verbose=False, strict=True)
     log(f"已清理孤儿剧照/海报: {files} 个文件, 释放 {size / (1024 * 1024):.2f} MB")
     return files, size
 
@@ -227,7 +227,7 @@ def run_cleanup():
             action()
         except Busy:
             raise
-        except cleanup.MetadataCleanupError:
+        except metadata_cleanup.MetadataCleanupError:
             # Library errors may wrap a failed reference re-read. Never treat
             # their diagnostic code as proof that protection remained known.
             raise
@@ -253,7 +253,7 @@ def main():
         run_cleanup()
         return 0
     except Exception as exc:
-        if isinstance(exc, cleanup.MetadataCleanupError):
+        if isinstance(exc, metadata_cleanup.MetadataCleanupError):
             detail = str(exc)
         else:
             causes = []

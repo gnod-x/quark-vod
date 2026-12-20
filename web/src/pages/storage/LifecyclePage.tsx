@@ -5,11 +5,34 @@ import { DialogDisclosure } from '../../components/DialogDisclosure';
 import { confirmDialog } from '../../state/dialog';
 import { notify } from '../../state/feedback';
 import { LocalNotice, PageHeading, date, errorMessage, isAbort, type NoticeState } from '../settings/pageSupport';
-interface Expiry {
-  id: number;
+import { bytes, number } from '../../core/format';
+
+const protectionNames: Record<string, string> = {
+  missing: '缺少归属记录',
+  unreadable: '归属记录不可读',
+  incomplete: '文件标识不完整',
+  unchecked: '账号尚未核验',
+  mismatch: '账号、目录或文件不符',
+  unresolved: '保存结果待确认',
+  pinned: '作品已置顶',
+  recent: '近 6 小时内访问过'
+};
+
+interface Registration {
   transfer_id: number;
   title: string;
   cat: string;
+  file_size?: number;
+  protections?: string[];
+}
+
+function protectionText(row: Registration) {
+  if (!row.protections) return '尚未核查';
+  return row.protections.map(code => protectionNames[code] || '待核验').join('、') || '本地归属相符，清理前仍需核验';
+}
+
+interface Expiry extends Registration {
+  id: number;
   due_at: number
 }
 interface Pin {
@@ -26,7 +49,21 @@ interface Ban {
 interface LifecycleData {
   queue: Expiry[];
   pins: Pin[];
-  bans: Ban[]
+  bans: Ban[];
+  summary?: {
+    saved: number;
+    saved_bytes: number;
+    queued_bytes: number;
+    queued: number;
+    due: number;
+    checked: number;
+    protected: number;
+    unresolved: number;
+    replaced: number;
+    owners: Record<string, number>
+  };
+  unresolved?: { id: number; title: string; successor: number | null; save_started_at: number | null }[];
+  protected?: Registration[]
 }
 type LifecycleAction = {
   action: 'extend';
@@ -60,6 +97,7 @@ export default function LifecyclePage() {
       pins: [],
       bans: []
     });
+  const summary = data.summary;
   const [busy, setBusy] = useState(false);
   const [pinNotice, setPinNotice] = useState<NoticeState>({ text: '' });
   const [banNotice, setBanNotice] = useState<NoticeState>({ text: '' });
@@ -198,18 +236,61 @@ export default function LifecyclePage() {
   }
   />
   <dl class="metrics-strip metrics-grid" aria-label="到期与保护摘要">
-    <div><dt>到期队列</dt><dd>{data.queue.length}</dd></div>
-    <div><dt>已到期待核查</dt><dd>{data.queue.filter(item => item.due_at * 1000 <= Date.now()).length}</dd></div>
-    <div><dt>保护作品</dt><dd>{data.pins.length}</dd></div>
-    <div><dt>黑名单</dt><dd>{data.bans.length}</dd></div>
+    <div><dt>到期队列</dt><dd>{number(summary?.queued, 0)}</dd></div>
+    <div><dt>已到期待核查</dt><dd>{number(summary?.due, 0)}</dd></div>
+    <div><dt>队列登记大小</dt><dd>{bytes(summary?.queued_bytes)}</dd></div>
+    <div><dt>保存结果待确认</dt><dd>{number(summary?.unresolved, 0)}</dd></div>
   </dl>
+  {summary && <div class="section-head">
+    <div>
+      <h2>本地登记与保护</h2>
+      <p>已保存 {summary.saved} 条，共 {bytes(summary.saved_bytes)}。大小按本地记录统计，实际占用和可释放空间需在网盘核实。</p>
+      <p>本次核查 {summary.checked} 条，{summary.owners.missing ?? 0} 条缺少归属记录。
+        {summary.saved > summary.checked && '单次最多核查 500 条，优先检查到期队列。'}</p>
+    </div>
+    <div class="row-actions">
+      <DialogDisclosure id="registrationProtection" title="本地保护原因" label={`受保护 ${summary.protected} 条`}>
+        <p class="muted">仅检查本地记录。执行清理前还会核对网盘对象、收藏和观看进度。</p>
+        <dl class="structured-report">
+          {data.protected?.map(row => <div key={row.transfer_id}>
+            <dt>#{row.transfer_id} · {row.title}</dt>
+            <dd>{protectionText(row)} · {bytes(row.file_size)}</dd>
+          </div>)}
+        </dl>
+        {!summary.protected && <p>本次核查未发现本地保护标记。</p>}
+      </DialogDisclosure>
+      <DialogDisclosure id="unresolvedSaves" title="待确认的保存" label={`待确认 ${summary.unresolved} 条`}>
+        <p>{summary.unresolved - summary.replaced} 条没有后继发布记录，{summary.replaced} 条已有替代任务。
+          替代任务只说明新入口曾发布，原文件仍需单独核验。</p>
+        {summary.unresolved > (data.unresolved?.length ?? 0) && <p>优先显示没有后继的前 500 条记录。</p>}
+        <dl class="structured-report">
+          {data.unresolved?.map(row => <div key={row.id}>
+            <dt>#{row.id} · {row.title}</dt>
+            <dd>
+              {row.successor ? `后继任务 #${row.successor}` : '暂无后继任务'} · {
+                row.save_started_at ? date(row.save_started_at) : '缺少保存时间，请人工核验'
+              }
+            </dd>
+          </div>)}
+        </dl>
+      </DialogDisclosure>
+    </div>
+  </div>}
   <nav id="lifecycleAnchors" class="lifecycle-anchor-nav" aria-label="到期与保护分区">
     <button type="button" onClick={() => jumpToSection('lifecycleExpiry')}>到期队列</button>
     <button type="button" onClick={() => jumpToSection('lifecyclePins')}>作品保护</button>
     <button type="button" onClick={() => jumpToSection('lifecycleBans')}>坏源黑名单</button>
   </nav>
   <section id="lifecycleExpiry" class="section">
-<div class="section-head"><div><h2>到期队列</h2><p>到期后仍需核查观看、收藏与写入保护。</p></div></div>
+    <div class="section-head">
+      <div>
+        <h2>到期队列</h2>
+        <p>到期后仍需核查观看、收藏与写入保护。
+          {summary && summary.queued > data.queue.length &&
+            `共 ${summary.queued} 条，已列出 ${data.queue.length} 条可关联的登记记录。`}
+        </p>
+      </div>
+    </div>
   <ResponsiveTable<Expiry> id="expiryRows" rows={
     data.queue
   }
@@ -241,7 +322,9 @@ export default function LifecyclePage() {
       {
         key: 'date',
         label: '计划到期',
-        render: row => date(row.due_at)
+        render: row => <>{date(row.due_at)}
+          <small class="muted">{bytes(row.file_size)} · {protectionText(row)}</small>
+        </>
       },
       {
         key: 'remaining',

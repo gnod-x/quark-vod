@@ -1,4 +1,4 @@
-"""Read-only cloud inventories in a private, disposable cache independent of schema 3.
+"""Read-only cloud inventories in a private, disposable cache independent of the main SQLite schema.
 
 Only allowlisted file metadata is persisted. Share tokens, extraction passwords,
 account cookies and raw upstream responses never enter the cache or public DTOs.
@@ -21,8 +21,8 @@ from . import config
 from .quality import TIERS, _positive, quality_hint, video_quality_hint
 from .drives import DriveError, parse_share as parse_drive_share
 from .search import _extract_season_coverage, _extract_season_from_name
-from .transfer import (TransferService, _EXTRAS_RE, _request_context,
-                       is_candidate_video)
+from .transfer import TransferService
+from .transfer_runtime import _EXTRAS_RE, _request_context, is_candidate_video
 
 _CACHE_LOCK = threading.RLock()
 _ERROR_COOLDOWN = OrderedDict()
@@ -230,11 +230,11 @@ def _inspect_share_profile(transfer, share_url, *, title, aliases, season, share
     _request_context.deadline = min(previous or float('inf'), time.monotonic() + max(0.01, timeout))
     try:
         if _request_context.deadline <= time.monotonic():
-            from .transfer import TransferFailed
+            from .transfer_runtime import TransferFailed
             raise TransferFailed('分享检查预算耗尽')
         stoken, pwd_id, roots = transfer.resolve_share(share_url)
         if force:
-            from .transfer import _SHARE_TREE_CACHE, _SHARE_TREE_CACHE_LOCK
+            from .transfer_runtime import _SHARE_TREE_CACHE, _SHARE_TREE_CACHE_LOCK
             scope, account_hash = transfer.drive.inventory_scope(pwd_id)
             with _SHARE_TREE_CACHE_LOCK:
                 for cache_key in list(_SHARE_TREE_CACHE):

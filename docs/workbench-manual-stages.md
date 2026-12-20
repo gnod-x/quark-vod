@@ -8,7 +8,7 @@
 
 现有九任务与新工作台操作共用 automation-runs.json、单 scheduler owner 和两个执行槽。
 历史最多 32 条，排队最多 16 项；终态历史淘汰时同步移除对应 payload/events 文件。
-业务 SQLite schema 保持 3，不对 Jellyfin 数据库写入。
+业务 SQLite schema 为 4，不对 Jellyfin 数据库写入。
 
 旧任务 POST /api/admin/automation/tasks/{id}/run 仍默认 dry_run:true。
 新增明确 manual_run:true 时，允许任务的定时 enabled:false 状态下执行一次；

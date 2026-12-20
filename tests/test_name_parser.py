@@ -76,7 +76,7 @@ def main():
         check(f"classify {name}", (tier, ep), (want_tier, want_ep))
 
     print("\n=== 2. 与 transfer.extract_episode_num 口径一致性（强证据/冲突分区）===")
-    from quark_vod.transfer import QuarkTransfer as Transfer
+    from quark_vod.transfer import TransferService as Transfer
     for name, want_tier, _ in cases:
         rule_ep = Transfer.extract_episode_num(name, season=1)
         tier_ep, tier = name_parser.classify_by_rules(name, season=1)

@@ -94,7 +94,7 @@ def run_subscriber():
 
     # 容灾保护：仅在本次抓取到有效数据时才覆写；若抓取失败或为 0，坚决保留旧缓存，防止清空数据
     if results:
-        from quark_vod.integrations.hometheater.vod_search_and_add import submit_wishlist
+        from quark_vod.integrations.hometheater.cinema.wishlist import submit_wishlist
         for item in results:
             try:
                 submit_wishlist(item['clean_name'], source='kkpans_rss')

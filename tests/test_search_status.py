@@ -578,7 +578,8 @@ class SearchStatusTests(unittest.TestCase):
                     self.assertFalse(status_doc["summary"]["preserved_on_failure"])
 
     def test_host_probe_rejects_non_global_targets_and_pins_dns(self):
-        script_path = ROOT.parent / "hometheater" / "scripts" / "sync_quark_search_sources.py"
+        script_path = Path(os.environ.get("VOD_HOST_FRESHNESS_SYNC_SCRIPT") or
+                           (ROOT.parent / "hometheater" / "scripts" / "sync_quark_search_sources.py"))
         if not script_path.is_file():
             self.skipTest("host sync script absent in portable package test")
         spec = importlib.util.spec_from_file_location("sync_quark_search_security", script_path)
@@ -636,7 +637,8 @@ class SearchStatusTests(unittest.TestCase):
         self.assertEqual(resolver.call_count, 1)
 
     def test_host_health_and_notification_helpers_fail_safely(self):
-        script_path = ROOT.parent / "hometheater" / "scripts" / "sync_quark_search_sources.py"
+        script_path = Path(os.environ.get("VOD_HOST_FRESHNESS_SYNC_SCRIPT") or
+                           (ROOT.parent / "hometheater" / "scripts" / "sync_quark_search_sources.py"))
         if not script_path.is_file():
             self.skipTest("host sync script absent in portable package test")
         spec = importlib.util.spec_from_file_location("sync_quark_search_helpers", script_path)

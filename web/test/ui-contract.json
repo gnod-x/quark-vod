@@ -1,6 +1,7 @@
 {
   "routes": [
     "cinema",
+    "admin",
     "staging",
     "enhance",
     "automation",
@@ -15,7 +16,11 @@
   "aliases": {
     "tasks": "automation",
     "storage": "overview",
-    "settings": "configuration"
+    "settings": "configuration",
+    "today": "cinema",
+    "library": "cinema",
+    "discover": "cinema",
+    "following": "cinema"
   },
   "required_ids": [
     "token",

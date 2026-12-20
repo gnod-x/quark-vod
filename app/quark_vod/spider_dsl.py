@@ -524,26 +524,6 @@ def _collect_html_values(root, selector, field):
     return "\n".join(values)
 
 
-def extract_html_link_rows(document, row_selector, title_selector, link_selector,
-                           limit=100):
-    """Return bounded row titles and every selected anchor href per row."""
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
-        raise RuleError("invalid selector limit")
-    _parse_selector(row_selector)
-    _parse_selector(title_selector)
-    _parse_selector(link_selector)
-    root = _parse_html_document(document)
-    rows = []
-    for row_node in _select_nodes(root, row_selector, limit):
-        title_nodes = _select_nodes(row_node, title_selector, 1)
-        link_nodes = _select_nodes(row_node, link_selector, 100)
-        rows.append({
-            "title": _html_value(title_nodes[0], "text")[:1000] if title_nodes else "",
-            "links": [_html_value(node, "href")[:2048] for node in link_nodes],
-        })
-    return rows
-
-
 def validate_rule(rule, *, path_kind="json", field_kind="html"):
     """Validate a JSON-like rule object without loading or executing code."""
     if path_kind not in {"json", "xml"} or field_kind not in {"html", "json", "xml"}:

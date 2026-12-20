@@ -33,6 +33,15 @@ class Response(io.BytesIO):
 
 
 class AuditFixTests(unittest.TestCase):
+    def owned_file(self, tid, path, size):
+        from quark_vod import drive_owners
+        from quark_vod.quark_drive import QuarkDrive
+        from quark_vod.transfer import TransferService
+        self.stack.enter_context(patch.object(config, "get_quark_cookie", return_value="__uid=fixture"))
+        service = TransferService(QuarkDrive())
+        drive_owners.bind(tid, service)
+        drive_owners.remember_file(tid, service, path, {"fid": "fixture-id", "size": size})
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='vod-remaining-audit-')
         self.root = Path(self.temp.name)
@@ -117,6 +126,11 @@ class AuditFixTests(unittest.TestCase):
             return [dict(e,size=81*gib) if e['name']=='known.mkv' else e for e in values] if kwargs and size_change else values
         client.list.side_effect = listing
         client.remove.return_value = True
+        from quark_vod.transfer import TransferService
+        if not unknown_size:
+            self.owned_file(tid, slot+'/known.mkv', 80*gib)
+        self.stack.enter_context(patch.object(TransferService, "list_remote", return_value=[
+            {"name": "known.mkv", "size": 80*gib, "is_dir": False, "fid": "fixture-id"}]))
         with patch.object(cleanup,'resolve_quotas',return_value=(1700*gib,1400*gib,2000*gib,1900*gib)), \
                 patch.object(cleanup,'get_protected_titles',return_value=set()), redirect_stdout(io.StringIO()):
             result = cleanup.enforce_vod_quota(ol=client,verbose=False)
@@ -141,16 +155,25 @@ class AuditFixTests(unittest.TestCase):
             for path in Path(config.CINEMA2_DIR).rglob('*.strm'): path.unlink()
 
     def test_r01_expiry_directory_requires_complete_leaf_ownership(self):
-        service=Mock()
-        service.paths.write.side_effect=lambda value:value
-        rows=[{'remote_path':'/vod/slot/known.mkv','file_size':100}]
-        known={'name':'known.mkv','size':100,'is_dir':False}
+        from quark_vod.quark_drive import QuarkDrive
+        from quark_vod.transfer import TransferService
+
+        remote = config.QUARK_VOD_ROOT + "/vod_slot"
+        leaf = remote + "/known.mkv"
+        tid = db.complete_transfer("movie", "Full directory", 0, 0, leaf, 100, 1)
+        self.owned_file(tid, leaf, 100)
+        service = TransferService(QuarkDrive())
+        service.list_remote = Mock()
+        rows = [db.get_transfer_by_id(tid)]
+        known = {"name": "known.mkv", "size": 100, "is_dir": False, "fid": "fixture-id"}
         service.list_remote.return_value=[known,{'name':'private.bin','size':50,'is_dir':False}]
-        self.assertFalse(cleanup._owned_directory(service,'/vod/slot',rows))
+        self.assertFalse(cleanup._owned_directory(service, remote, rows))
         service.list_remote.return_value=[known]
-        self.assertTrue(cleanup._owned_directory(service,'/vod/slot',rows))
+        self.assertTrue(cleanup._owned_directory(service, remote, rows))
+        service.list_remote.return_value = [dict(known, fid="swapped")]
+        self.assertFalse(cleanup._owned_directory(service, remote, rows))
         service.list_remote.side_effect=OpenListError('incomplete')
-        self.assertFalse(cleanup._owned_directory(service,'/vod/slot',rows))
+        self.assertFalse(cleanup._owned_directory(service, remote, rows))
 
     def test_r01_mismatch_cleanup_removes_only_registered_file(self):
         slot=config.QUARK_VOD_ROOT+'/短剧包'
@@ -160,8 +183,9 @@ class AuditFixTests(unittest.TestCase):
             {'cat':'movie','t':'Quota (2026)','s':0,'e':0,'r':slot+'/known.mkv'}),force=True)
         db._conn().execute('UPDATE transfers SET file_size=100 WHERE id=?',(tid,));db._conn().commit()
         client=Mock();client.remove.return_value=True
-        from quark_vod.transfer import QuarkTransfer
-        with patch.object(QuarkTransfer,'list_remote',return_value=[{'name':'known.mkv','size':100,'is_dir':False}]), \
+        self.owned_file(tid, slot+'/known.mkv', 100)
+        from quark_vod.transfer import TransferService
+        with patch.object(TransferService,'list_remote',return_value=[{'name':'known.mkv','size':100,'is_dir':False,'fid':'fixture-id'}]), \
                 patch.object(cleanup,'OpenListClient',return_value=client), \
                 patch.object(cleanup,'get_protected_titles',return_value=set()),redirect_stdout(io.StringIO()):
             self.assertEqual(cleanup.clean_mismatched_short_dramas(),1)

@@ -5,7 +5,7 @@ import { api } from '../core/http';
 import { navigate } from '../state/router';
 import { connectSession, authenticated, connecting, disconnect, health, session } from '../state/session';
 import { notify } from '../state/feedback';
-import { Icon } from './Icons';
+import { BrandMark, Icon } from './Icons';
 
 function randomTokenHex(byteLength = 16): string {
   const bytes = new Uint8Array(byteLength);
@@ -129,8 +129,8 @@ export function ConnectScreen() {
 
   return <section id="connection" className="connect-panel" aria-labelledby="connectionTitle">
     <div className="connect-brand">
-      <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>
-      <span>Quark VOD 影视工作台</span>
+      <BrandMark />
+      <span>夸克点播 <small>影视工作台</small></span>
     </div>
     <header className="connect-intro">
       <div className="connection-symbol"><Icon name="lock" /></div>

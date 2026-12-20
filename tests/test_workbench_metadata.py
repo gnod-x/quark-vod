@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
-from quark_vod import config, cleanup, workbench_operations as ops, workbench_metadata as metadata
+from quark_vod import config, metadata_cleanup, workbench_operations as ops, workbench_metadata as metadata
 from quark_vod.workbench_library import WorkbenchError
 
 class MetadataTests(unittest.TestCase):
@@ -23,7 +23,7 @@ class MetadataTests(unittest.TestCase):
         mapping=json.dumps([{'prefix':'/config/metadata/People','root':str(self.people)}])
         for key,value in dict(DATA_DIR=str(self.data),JELLYFIN2_DB=str(self.db),JELLYFIN_METADATA_LIBRARY_DIR=str(self.images),JELLYFIN_METADATA_LIBRARY_PREFIX='/config/metadata/library',JELLYFIN_METADATA_EXTERNAL_ROOTS=mapping,VOD_MAINTENANCE_ENABLED=True,VOD_JELLYFIN_ENABLED=True).items():
             p=patch.object(config,key,value);p.start();self.addCleanup(p.stop)
-        p=patch.object(cleanup,'JF_DB',str(self.db));p.start();self.addCleanup(p.stop)
+        p=patch.object(metadata_cleanup,'JF_DB',str(self.db));p.start();self.addCleanup(p.stop)
         p=patch.dict(os.environ,{'VOD_WORKBENCH_METADATA_CLEANUP_ENABLED':'1'});p.start();self.addCleanup(p.stop)
         self.scan={'Id':'scan','Key':'RefreshLibrary','State':'Idle','LastExecutionResult':{'Status':'Completed','EndTimeUtc':'2026-11-27T00:00:00Z'}}
         from quark_vod.integrations.hometheater import skip_manager

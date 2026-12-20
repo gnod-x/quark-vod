@@ -15,8 +15,9 @@ os.environ.update(VOD_BASE_DIR=TMP.name,VOD_DATA_DIR=TMP.name+'/data',
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from quark_vod import config,db,strm_manager,server,cleaner,selfheal,cleanup
 from quark_vod.identity import Work
-from quark_vod.quality import parse_media_tags,video_rank
-from quark_vod.transfer import QuarkTransfer,TransferFailed,TransferNotReady,ConfirmedNonVideo,is_candidate_video
+from quark_vod.quality import parse_media_tags
+from quark_vod.quark_drive import QuarkDrive
+from quark_vod.transfer import TransferService,TransferFailed,TransferNotReady,ConfirmedNonVideo,is_candidate_video
 from quark_vod.subtitles import matching_subtitles
 from quark_vod.quark_accounts import AccountPool
 
@@ -57,7 +58,7 @@ class EvolutionTests(unittest.TestCase):
         self.assertFalse(is_candidate_video('small.dat',10))
 
     def test_exact_identity_allows_episode_titles_audio_and_subtitle_groups(self):
-        tr=QuarkTransfer()
+        tr=TransferService(QuarkDrive())
         for suffix in ('风起澹州','粤语.双语.简繁.特效字幕','-桜都字幕组','-弯弯字幕组'):
             item=self.item('样例.S01E01.'+suffix+'.mkv')
             self.assertIsNotNone(tr.select_share_video([item],'样例 (2026)',1,1,
@@ -66,7 +67,7 @@ class EvolutionTests(unittest.TestCase):
         self.assertIsNone(tr.select_share_video([self.item('样例.S01E01.幕后花絮.mkv')],'样例 (2026)',1,1))
 
     def test_parts_and_tv_remasters_are_supported_but_explicit_parts_conflict(self):
-        tr=QuarkTransfer()
+        tr=TransferService(QuarkDrive())
         for label in ('Part1','Part2','Remastered','Remaster'):
             self.assertIsNotNone(tr.select_share_video([self.item('样例.S01E01.'+label+'.mkv')],'样例 (2026)',1,1))
         item=self.item('样例.Part2.S01E01.2160p.mkv','样例 Part1 (2026)')
@@ -77,18 +78,18 @@ class EvolutionTests(unittest.TestCase):
         self.assertEqual(work.args,('日本动漫','样例 (2026)',0,1))
         with self.assertRaises(ValueError):Work('电影','样例',0,1)
         item=self.item('样例.S00E01.SP.2160p.mkv','样例 (2026)/Season 00')
-        self.assertIsNotNone(QuarkTransfer().select_share_video([item],work.title,0,1))
-        self.assertIsNone(QuarkTransfer().select_share_video([item],work.title,0,2))
+        self.assertIsNotNone(TransferService(QuarkDrive()).select_share_video([item],work.title,0,1))
+        self.assertIsNone(TransferService(QuarkDrive()).select_share_video([item],work.title,0,2))
 
     def test_air_date_does_not_fragment_into_fake_episode(self):
-        tr=QuarkTransfer()
+        tr=TransferService(QuarkDrive())
         self.assertIsNone(tr.extract_episode_num('综艺.20261120.2160p.mkv'))
         item=self.item('样例.20261120.2160p.mkv')
         self.assertIsNone(tr.select_share_video([item],'样例 (2026)',1,12))
         self.assertIsNotNone(tr.select_share_video([item],'样例 (2026)',1,12,aired='20261120'))
 
     def test_absolute_numbering_requires_offset_and_explicit_matching_package(self):
-        tr=QuarkTransfer()
+        tr=TransferService(QuarkDrive())
         item=self.item('E13.mkv','样例 (2026) 第二季')
         self.assertIsNone(tr.select_share_video([item],'样例 (2026)',2,1))
         self.assertIsNotNone(tr.select_share_video([item],'样例 (2026)',2,1,episode_offset=12))
@@ -108,7 +109,7 @@ class EvolutionTests(unittest.TestCase):
         self.assertFalse(tags('2160p')['verified'])
 
     def test_variant_selection_cannot_return_wrong_audio_or_hdr(self):
-        tr=QuarkTransfer()
+        tr=TransferService(QuarkDrive())
         files=[self.item('样例.S01E01.2160p.HDR10.mkv',fid='hdr'),
                self.item('样例.S01E01.1080p.国语.SDR.mkv',fid='dub')]
         self.assertEqual(tr.select_share_video(files,'样例 (2026)',1,1,variant='dubbed')['share']['fid'],'dub')
@@ -117,22 +118,22 @@ class EvolutionTests(unittest.TestCase):
         self.assertIsNone(tr.select_share_video(files,'样例 (2026)',1,1,variant='hdr',selected_fid='dub'))
 
     def test_share_tree_prunes_other_seasons_and_lru_reuses_complete_snapshot(self):
-        tr=QuarkTransfer()
-        tr.get_cookie=Mock(return_value='')
-        tr._share_page_all=Mock(return_value=[self.item('样例.S01E01.mkv'),dict(self.item('样例.S01E01.chs.ass'),size=1024)])
+        tr=TransferService(QuarkDrive())
+        tr.drive.get_cookie=Mock(return_value='')
+        tr.drive.list_share_children=Mock(return_value=[self.item('样例.S01E01.mkv'),dict(self.item('样例.S01E01.chs.ass'),size=1024)])
         roots=[{'dir':True,'fid':'s1','file_name':'Season 01'},
                {'dir':True,'fid':'s2','file_name':'Season 02'},
                {'dir':True,'fid':'ex','file_name':'Extras'}]
         one=tr.share_files('synthetic','id',roots,season=1)
         self.assertEqual(len(one),2)
-        tr._share_page_all.assert_called_once_with('synthetic','id','s1')
+        tr.drive.list_share_children.assert_called_once_with('synthetic','id','s1')
         two=tr.share_files('synthetic2','id',roots,season=1)
         self.assertEqual(one,two)
-        self.assertEqual(tr._share_page_all.call_count,1)
+        self.assertEqual(tr.drive.list_share_children.call_count,1)
 
     def test_bad_magic_is_terminal_but_network_failure_retains_intent(self):
-        tr=QuarkTransfer(storage=Mock())
-        tr.storage.direct_url.return_value='http://fixture.invalid/d/file'
+        tr=TransferService(QuarkDrive(Mock()))
+        tr.drive.ol.direct_url.return_value='http://fixture.invalid/d/file'
         file={'fid':'f','name':'masked.dat','size':1024**3}
         with patch('quark_vod.download_http.urlopen',return_value=Response(b'%PDF-1.7'+b'0'*56)):
             with self.assertRaises(ConfirmedNonVideo):tr.sniff_and_fix_file(file,config.QUARK_VOD_ROOT+'/vod_test')
@@ -150,18 +151,21 @@ class EvolutionTests(unittest.TestCase):
                 self.assertIsNone(tr.sniff_and_fix_file(file,config.QUARK_VOD_ROOT+'/vod_test'))
         with patch('quark_vod.download_http.urlopen',side_effect=OSError()):
             self.assertIsNone(tr.sniff_and_fix_file(file,config.QUARK_VOD_ROOT+'/vod_test'))
-        with patch('quark_vod.download_http.urlopen',return_value=Response(b'\x89PNG\r\n\x1a\n\x1aE\xdf\xa3'+b'0'*52)),patch.object(tr,'rename_quark_file',return_value=True):
+        with patch('quark_vod.download_http.urlopen',return_value=Response(b'\x89PNG\r\n\x1a\n\x1aE\xdf\xa3'+b'0'*52)),patch.object(tr.drive, 'rename_file',return_value=True):
             self.assertTrue(tr.sniff_and_fix_file(file,config.QUARK_VOD_ROOT+'/vod_test')['name'].endswith('.mkv'))
 
     def test_confirmed_nonvideo_only_clears_after_exact_slot_deletion(self):
         work=Work('电影','样例 (2026)')
         slot=config.QUARK_VOD_ROOT+'/vod_test'
         tid=db.upsert_transfer(*work.args,status='saving',share_url='https://pan.quark.cn/s/fixture',
-                               save_started_at=db.now(),save_target=slot+'/masked.dat',save_file_fid='f')
+                               save_started_at=db.now(),save_target=slot+'/masked.dat',save_file_fid='f',file_size=1024**3)
         item={'fid':'f','name':'masked.dat','size':1024**3,'is_dir':False}
-        tr=QuarkTransfer(storage=Mock())
-        tr._get_quark_fid=Mock(return_value='folder')
-        tr._quark_list_fid=Mock(return_value=[item])
+        tr=TransferService(QuarkDrive(Mock()))
+        from quark_vod import drive_owners
+        self.enterContext(patch.object(config, 'get_quark_cookie', return_value='__uid=fixture'))
+        drive_owners.bind(tid, tr)
+        tr.drive.folder_id=Mock(return_value='folder')
+        tr.drive.list_folder=Mock(return_value=[item])
         tr.delete_remote=Mock(side_effect=TransferFailed('unconfirmed deletion'))
         with self.assertRaises(TransferFailed):
             tr._discard_confirmed_nonvideo(work,dict(db.get_transfer_by_id(tid)),item,slot)
@@ -171,7 +175,7 @@ class EvolutionTests(unittest.TestCase):
         row=db.get_transfer_by_id(tid)
         self.assertIsNone(row['save_started_at'])
         self.assertTrue(db.is_dead_source('https://pan.quark.cn/s/fixture'))
-        tr.delete_remote.assert_called_once_with(slot)
+        tr.delete_remote.assert_called_once_with(slot + '/masked.dat')
 
     def test_http_200_error_page_never_deletes_or_clears_save_intent(self):
         work = Work('电影', 'Synthetic (2026)')
@@ -185,9 +189,9 @@ class EvolutionTests(unittest.TestCase):
         )
         storage = Mock()
         storage.direct_url.return_value = 'https://media.fixture.invalid/d/Synthetic.dat'
-        tr = QuarkTransfer(storage=storage)
-        tr._get_quark_fid = Mock(return_value='synthetic-slot')
-        tr._quark_list_fid = Mock(return_value=[item])
+        tr = TransferService(QuarkDrive(storage))
+        tr.drive.folder_id = Mock(return_value='synthetic-slot')
+        tr.drive.list_folder = Mock(return_value=[item])
         error_page = Response(
             b'<!doctype html><html><body>Temporarily unavailable</body></html>',
             size=item['size'], content_type='text/html', status=200,
@@ -204,14 +208,14 @@ class EvolutionTests(unittest.TestCase):
 
     def test_selfheal_reuses_fid_from_parent_listing(self):
         root=config.QUARK_VOD_ROOT
-        tr=Mock()
-        tr._quark_list.return_value=[{'name':'vod_test','fid':'folder','is_dir':True}]
-        tr._quark_list_fid.return_value=[{'name':'episode.mkv','fid':'f','is_dir':False}]
+        tr=TransferService(QuarkDrive())
+        tr.drive.folder_id=Mock(return_value='folder')
+        tr.drive.list_folder=Mock(return_value=[{'name':'episode.mkv','fid':'f','is_dir':False}])
         result=selfheal._remote_exists_batch(tr,[root+'/vod_test/episode.mkv',root+'/vod_test/missing.mkv'])
         self.assertTrue(result[root+'/vod_test/episode.mkv'])
         self.assertFalse(result[root+'/vod_test/missing.mkv'])
-        tr._quark_list.assert_called_once_with(root)
-        tr._quark_list_fid.assert_called_once_with('folder')
+        tr.drive.folder_id.assert_called_once_with(root+'/vod_test')
+        tr.drive.list_folder.assert_called_once_with('folder')
 
     def test_readiness_head_is_reused_for_obfuscation(self):
         url='http://fixture.invalid/d/probe'
@@ -235,52 +239,56 @@ class EvolutionTests(unittest.TestCase):
             self.assertEqual(pool.scout('main=x'),'scout=b')
 
     def test_main_revalidates_account_bound_save_token_after_scout_selection(self):
-        from quark_vod.transfer import QUARK_SHARE_SAVE
-        tr=QuarkTransfer(storage=Mock())
-        tr.ensure_ready=Mock()
-        tr.ensure_vod_dir=Mock()
-        tr._get_quark_fid=Mock(return_value='slot')
+        from quark_vod.quark_drive import QUARK_SHARE_SAVE
+        tr=TransferService(QuarkDrive(Mock()))
+        tr.drive.ensure_ready=Mock()
+        tr.drive.ensure_root=Mock()
+        tr.drive.ol.mkdir.return_value = True
+        tr.drive.folder_id=Mock(return_value='slot')
         scout=self.item('样例.S01E01.mkv')
         main=dict(scout,share_fid_token='main-file-token')
-        tr.resolve_share=Mock(side_effect=[('scout-token','share',[scout]),('main-token','share',[main])])
+        tr.drive.resolve_share=Mock(side_effect=[('scout-token','share',[scout]),('main-token','share',[main])])
         tr.share_files=Mock(return_value=[scout])
-        tr._share_page_all=Mock(return_value=[main])
-        tr._quark_list_fid=Mock(side_effect=[[],[{'name':scout['file_name'],'fid':'saved','size':scout['size'],'is_dir':False}]])
-        tr._check_capacity=Mock(return_value=(True,10**12))
+        tr.drive.list_share_children=Mock(return_value=[main])
+        tr.drive.list_folder=Mock(side_effect=[[],[{'name':scout['file_name'],'fid':'saved','size':scout['size'],'is_dir':False}]])
+        tr.drive.check_capacity=Mock(return_value=(True,10**12))
         captured=[]
         def request(url,**kwargs):
             if url==QUARK_SHARE_SAVE:captured.append(kwargs['payload'])
             return {'code':0,'data':{}}
-        tr._request=Mock(side_effect=request)
+        tr.drive._request=Mock(side_effect=request)
         with patch.object(config,'QUARK_SCOUT_COOKIES',('scout=a',)):
             tr._do_transfer('剧集','样例 (2026)',1,1,'https://pan.quark.cn/s/fixture')
         self.assertEqual(captured[0]['stoken'],'main-token')
         self.assertEqual(captured[0]['fid_token_list'],['main-file-token'])
-        self.assertEqual(tr.resolve_share.call_args.kwargs,{'account':'main'})
+        self.assertEqual(tr.drive.resolve_share.call_args.kwargs,{'account':'main'})
 
     def test_official_11001_rejection_clears_unaccepted_save_intent(self):
         from quark_vod.quark_official import OfficialQuarkError
-        tr=QuarkTransfer(storage=Mock())
-        tr.ensure_ready=Mock()
-        tr.ensure_vod_dir=Mock()
-        tr._get_quark_fid=Mock(return_value='slot')
+        tr=TransferService(QuarkDrive(Mock()))
+        tr.drive.ensure_ready=Mock()
+        tr.drive.ensure_root=Mock()
+        tr.drive.ol.mkdir.return_value = True
+        tr.drive.folder_id=Mock(return_value='slot')
         item=self.item('样例.S01E01.mkv')
-        tr.resolve_share=Mock(return_value=('share-token','pwd',[item]))
+        tr.drive.resolve_share=Mock(return_value=('share-token','pwd',[item]))
         tr.share_files=Mock(return_value=[item])
-        tr._quark_list_fid=Mock(return_value=[])
-        tr._check_capacity=Mock(return_value=(True,10**12))
+        tr.drive.list_share_children = Mock(return_value=[item])
+        tr.drive.list_folder=Mock(return_value=[])
+        tr.drive.check_capacity=Mock(return_value=(True,10**12))
         api=Mock()
         api.save_as.side_effect=OfficialQuarkError('expired',uncertain=False,code=11001)
-        tr._official_writer=Mock(return_value=api)
+        tr.drive._official_writer=Mock(return_value=api)
         with self.assertRaises(TransferFailed):
             tr._do_transfer('剧集','样例 (2026)',1,1,'https://pan.quark.cn/s/fixture')
+        api.save_as.assert_called_once()
         row=db.get_transfer('剧集','样例 (2026)',1,1)
         self.assertIsNone(row['save_started_at'])
         self.assertIsNone(row['save_target'])
         self.assertIsNone(row['save_task_id'])
 
     def test_subtitles_are_same_episode_and_same_enumerated_directory_only(self):
-        tr=QuarkTransfer()
+        tr=TransferService(QuarkDrive())
         selected=self.item('样例.S01E01.mkv')
         good=dict(self.item('样例.S01E01.chs.ass'),size=2048)
         bad=dict(self.item('样例.S01E02.chs.ass'),size=2048)
@@ -295,19 +303,24 @@ class EvolutionTests(unittest.TestCase):
         candidates=[search.SearchResult(engine='fixture',source='fixture',name=work.title,year='2026',
                        poster='',episodes=[],share_url='https://pan.quark.cn/s/'+str(i),pan_type='quark') for i in range(3)]
         barrier=threading.Barrier(3)
-        tr=Mock()
+        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True))
         def preview(url,*args,**kwargs):
             barrier.wait(timeout=2)
             index=int(url.rsplit('/',1)[1])
             return {'name':('2160p' if index==2 else '720p')+'.mkv','size':2*1024**3,'media_type':'movie'}
-        tr.inspect_share_video.side_effect=preview
+        def profile(service, url, **kwargs):
+            self.assertIs(service, tr)
+            return {"matched_files": [preview(url, **kwargs)]}
         tr.transfer.return_value=(123,config.QUARK_VOD_ROOT+'/vod_preview/file.mkv')
-        with patch.object(server,'get_transfer',return_value=tr),patch.object(server,'_finish',return_value='ready'),patch.object(
+        with patch.object(server.share_profile, 'inspect_share_profile', side_effect=profile) as inspect, \
+             patch.object(server.share_profile, 'summarize_profile', side_effect=lambda value, **kwargs: value), \
+             patch.object(server,'get_transfer',return_value=tr),patch.object(server,'_finish',return_value='ready'),patch.object(
                 strm_manager,'library_search_identity',return_value=(work.title,[])),patch.object(
                 search,'search_report',return_value={'results':candidates,'partial':False}),patch.object(
                 search,'rank_candidates',return_value=candidates):
             self.assertEqual(server._resolve_once(work),'ready')
-        self.assertEqual(tr.inspect_share_video.call_count,3)
+        self.assertEqual(inspect.call_count, 3)
+        self.assertEqual({call.args[1] for call in inspect.call_args_list}, {c.share_url for c in candidates})
         self.assertEqual(tr.transfer.call_args.args[-1],candidates[2].share_url)
 
     def test_durable_subtitle_recovery_never_reposts_an_unknown_submission(self):
@@ -315,32 +328,33 @@ class EvolutionTests(unittest.TestCase):
         work=Work('剧集','字幕片 (2026)',1,1)
         slot=config.QUARK_VOD_ROOT+'/vod_subtitle'
         tid=db.complete_transfer(*work.args,slot+'/video.mkv',1024,db.now()+86400)
-        tr=QuarkTransfer(storage=Mock())
+        tr=TransferService(QuarkDrive(Mock()))
         source=dict(self.item('字幕片.S01E01.chs.ass',parent='字幕片 (2026)',fid='sub-recovery'),size=1024)
         selected=self.item('字幕片.S01E01.mkv',parent='字幕片 (2026)')
         with patch.object(subtitles,'schedule_pending'):
             subtitles.queue_companions(tr,work,tid,[source],selected,'https://pan.quark.cn/s/fixture',slot)
         journal=Path(config.DATA_DIR)/'subtitle_intents'/f'{tid}-sub-recovery.json'
         self.assertNotIn('share_fid_token',journal.read_text())
-        tr._get_quark_fid=Mock(return_value='folder')
-        tr._quark_list_fid=Mock(return_value=[])
-        tr.resolve_share=Mock(return_value=('token','share',[]))
-        tr._share_page_all=Mock(return_value=[source])
-        tr._request=Mock(side_effect=TimeoutError())
+        tr.drive.folder_id=Mock(return_value='folder')
+        listing = Mock(return_value=[])
+        tr.drive.list_folder = listing
+        tr.drive.resolve_share=Mock(return_value=('token','share',[]))
+        tr.drive.list_share_children=Mock(return_value=[source])
+        tr.drive._request=Mock(side_effect=TimeoutError())
         self.assertEqual(subtitles.recover_pending(tr),1)
-        self.assertEqual(tr._request.call_count,1)
+        self.assertEqual(tr.drive._request.call_count,1)
         state=json.loads(journal.read_text())
         self.assertEqual(state['phase'],'submitting')
         state['retry_after']=0
         journal.write_text(json.dumps(state))
         self.assertEqual(subtitles.recover_pending(tr),1)
-        self.assertEqual(tr._request.call_count,1)
+        self.assertEqual(tr.drive._request.call_count,1)
         state=json.loads(journal.read_text());state['retry_after']=0
         journal.write_text(json.dumps(state))
-        tr._quark_list_fid.return_value=[{'fid':'saved','name':source['file_name'],'size':1024,'is_dir':False}]
+        listing.return_value=[{'fid':'saved','name':source['file_name'],'size':1024,'is_dir':False}]
         self.assertEqual(subtitles.recover_pending(tr),1)
         self.assertFalse(journal.exists())
-        self.assertEqual(tr._request.call_count,1)
+        self.assertEqual(tr.drive._request.call_count,1)
 
     def test_same_tv_episode_versions_keep_transfer_and_strm_state_independent(self):
         work=Work('欧美剧集','独立版本剧 (2026)',1,1)

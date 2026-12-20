@@ -170,6 +170,11 @@ class Fixture:
             '/api/admin/staging': {'items': [{'id': 1, 'title': '极昼之后', 'cat': '电影', 'year': 2026, 'status': 'pending', 'retry_count': 2, 'next_check_at': NOW + 7200}],
                                    'calendar': [{**ITEM, 'is_user_watching': True, 'typical_air_hour': 20}, {'id': 44, 'title': '雨夜调查', 'next_air_date': '2026-12-07', 'is_user_watching': True}]},
             '/api/admin/lifecycle': {
+                'summary': {'saved': 80, 'saved_bytes': 107374182400, 'queued': 80, 'due': 0,
+                            'queued_bytes': 107374182400, 'checked': 80, 'protected': 1,
+                            'unresolved': 1, 'replaced': 1, 'owners': {'missing': 1}},
+                'unresolved': [{'id': 90, 'title': '合成记录', 'successor': 91, 'save_started_at': NOW}],
+                'protected': [{'transfer_id': 1, 'title': '合成记录', 'protections': ['missing']}],
                 'queue': [{'id': i, 'transfer_id': i, 'title': f'到期作品 {i}', 'cat': '电影',
                            'due_at': NOW + i * 86400} for i in range(1, 81)],
                 'pins': [{'cat': '剧集', 'title': f'保护作品 {i}', 'reason': 'manual',
@@ -278,11 +283,24 @@ def capture(page, name, full_page=True):
 
 def navigate(page, tab):
     direct = page.locator('[data-page="' + tab + '"]')
+    if tab == 'cinema' and page.locator('#panel-cinema').is_visible():
+        return
     if direct.is_visible():
         direct.click()
         page.locator('#panel-' + tab).wait_for(state='visible')
         page.wait_for_timeout(90)
         return
+    if tab != 'cinema':
+        admin = page.locator('.admin-tool')
+        if admin.is_visible():
+            admin.click()
+            page.locator('#panel-admin').wait_for(state='visible')
+            direct = page.locator('[data-page="' + tab + '"]')
+        if direct.is_visible():
+            direct.click()
+            page.locator('#panel-' + tab).wait_for(state='visible')
+            page.wait_for_timeout(90)
+            return
     toggle = page.locator('#mobileNavToggle')
     if toggle.is_visible():
         # Follow the drawer's explicit state instead of racing its closing
@@ -293,6 +311,11 @@ def navigate(page, tab):
         page.locator('[data-group=' + GROUPS[tab] + ']').click()
         page.locator('#workspaceRail').wait_for(state='hidden')
     else:
+        if tab == 'cinema' and page.locator('.back-to-cinema').is_visible():
+            page.locator('.back-to-cinema').click()
+            page.locator('#panel-cinema').wait_for(state='visible')
+            page.wait_for_timeout(90)
+            return
         page.locator('[data-group=' + GROUPS[tab] + ']').click()
     if page.locator('#tab-' + tab).get_attribute('aria-selected') != 'true':
         page.locator('#tab-' + tab).click()
@@ -348,7 +371,12 @@ def main():
                 for tab in ROUTES:
                     navigate(page, tab)
                     if tab == 'cinema':
-                        page.get_by_role('tab', name='热门发现').click()
+                        discover_nav = page.locator('header.topbar .cinema-nav button').filter(
+                            has_text='发现')
+                        if discover_nav.is_visible():
+                            discover_nav.click()
+                        else:
+                            page.locator('.mobile-bottom button').filter(has_text='片库').click()
                         page.wait_for_function("document.querySelectorAll('#cinemaLibraryTable .cinema-item').length === 12")
                         matrix.append({'width': width, 'theme': theme, **layout(page, 'cinema', 'poster-home')})
                         cards = page.locator('#cinemaLibraryTable .cinema-item')

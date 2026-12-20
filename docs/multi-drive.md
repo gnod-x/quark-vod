@@ -23,17 +23,23 @@ Quark-VOD 使用一套 `TransferService`，由各网盘适配器提供底层授�
 | 层 | 文件 | 职责 |
 | --- | --- | --- |
 | 公共协调 | `server.py`、`replacement.py`、`transfer_recovery.py` | 按分享或持久记录选服务、播放并发合并、人工恢复、换源 journal 与发布 receipt |
-| 公共转存 | `transfer.py:TransferService` | 枚举预算和完整性、作品/季集/版本选择、锁、持久保存意图、恢复、完成入库与清理入队 |
+| 公共转存 | `transfer.py:TransferService` | 作品锁、完整枚举、作品/季集/版本选择、准备源文件与恢复分发 |
+| 保存确认 | `transfer_confirmation.py:SaveConfirmation` | 检查其他意图，确认父目录，提交单文件，查询任务，核对目标并原子提交状态和清理队列 |
 | 公共运行状态 | `transfer_runtime.py` | 异常类型、请求预算、媒体识别与受限目录缓存 |
+| 操作租约 | `drive_protocol.py:LeasedOperations` | 公开方法调用时核验同代租约，包括预先绑定的方法 |
 | 底层协议 | `drive_protocol.py:Drive`、`DrivePaths` | 账号范围、分享 session、原生对象、提交/查询、路径转换、播放与删除 |
 | 原生公共实现 | `drive_common.py:MountedDrive/DriveHttp` | 固定 HTTPS 主机、禁止重定向/云写重试、受限 HTTP、OpenList 路径映射及精确目录操作 |
 | 网盘适配 | `quark_drive.py`、`alipan_drive.py`、`p115_drive.py`、`cloud189_drive.py`、`baidu_drive.py` | 各网盘的真实授权、账号核验、分页和原生文件/任务协议 |
 | 注册与门禁 | `drives.py` | 严格分享解析、`ShareRef`、能力声明、工厂、启用检查与按持久类型分发 |
 | 插件与接单 | `drive_plugin_bundle.py`、`drive_plugins.py` | 本机可信安装包、只读发现、摘要加载、共享运行状态与排空租约 |
-| 私密配置与绑定 | `drive_settings.py`、`drive_owners.py` | CAS 配置、只写凭据、原生任务的持久账号/根目录绑定 |
-| 旧存储桥接 | `backends.py:RemoteStore/OpenListStore` | 夸克兼容存储接口，不代替网盘分享协议 |
+| 私密配置与绑定 | `drive_settings.py`、`drive_owners.py` | CAS 配置、只写凭据、账号、根目录、父目录和目标对象证据 |
+| 挂载客户端 | `openlist_client.py:OpenListClient` | 由调用方注入适配器，夸克使用写路径创建和删除，用播放路径获取直链与刷新 |
 
-`QuarkTransfer(openlist_client=None, *, storage=None)` 仍是兼容入口，内部组合公共 `TransferService` 与 `QuarkDrive`；新增适配器通过 `TransferService(drive)` 调用同一实现。作品身份、选集、季锁、保存意图、人工恢复与换源业务不在各适配器中复制。
+`drives.py` 按分享调用 `driver_for_share`，按持久任务调用 `driver_for_row`。两者都先校验能力、驱动状态和账号是否启用，再组合 `TransferService(drive)`。仅复用明确声明相同 `drive_id` 的首选服务，持久记录另查 owner。纯本地归属报告不会执行外部驱动。
+
+`TransferService` 显式提供 `is_ready`、`resolve_share`、候选选择、转存、远端查询、播放和清理等入口。协议调用走 `service.drive`，路径由 `service.paths` 解释。服务不透传未声明的适配器属性。`QuarkDrive` 只提交单个已核对的文件，即使命中缓存也须从原父目录重新核对文件类型、ID、名称和大小，使用本次读取的文件令牌。OpenList 创建和删除均须返回布尔真值，刷新结果不能作为对象存在性证据。同名目录或无法确认的列举结果不触发自愈。
+
+`LeasedOperations` 为服务与适配器的公开实例方法绑定同一驱动代次。调用时检查租约，提前保存的绑定方法同样受控。普通属性和注入的客户端保持原对象。原生操作之间需要连续保护时，外层使用 `operation(service)` 持有一次租约。排空阻止新操作，允许已取得租约的同代次调用完成，重新加载后旧服务与旧适配器均不能重新绑定。
 
 搜索中规范化夸克链接使用原有严格域名/路径解析，不为每条夸克链接读取原生网盘配置。
 原生账号的一次有效配置求值只读取一份 provider 字段清单，字段默认值和校验复用该清单；
@@ -62,7 +68,7 @@ WebUI「配置与集成」中的「其他网盘」分别编辑四个新增网盘
 | `PUT /api/admin/drives/{drive_id}` | 携带当前 revision，保存该网盘的 `values`、布尔 `enabled` 和可选 `clear_secrets` |
 | `POST /api/admin/drives/{drive_id}/test` | 对已启用的配置执行账号与原生目录核验 |
 
-这些接口统一使用管理 Bearer 鉴权。配置存入 `DATA_DIR/drive-settings.json`，文件 schema 为 1，使用跨进程锁、`0600` 权限、原子替换和 CAS；它不迁移 SQLite schema 3。revision 不匹配返回 409，浏览器保留非秘密草稿。凭据留空保留旧值，移除必须显式提交 `clear_secrets`；新凭据提交即清空输入，成功或失败都不从响应回填秘密。损坏、权限异常或不合法配置停止执行，不回退成已启用旧状态。
+这些接口统一使用管理 Bearer 鉴权。配置存入 `DATA_DIR/drive-settings.json`，文件 schema 为 1，使用跨进程锁、`0600` 权限、原子替换和 CAS；它不迁移 SQLite schema 4。revision 不匹配返回 409，浏览器保留非秘密草稿。凭据留空保留旧值，移除必须显式提交 `clear_secrets`；新凭据提交即清空输入，成功或失败都不从响应回填秘密。损坏、权限异常或不合法配置停止执行，不回退成已启用旧状态。
 
 环境配置前缀为 `VOD_DRIVE_<ID>_`，`ID` 使用 `ALIPAN`、`P115`、`CLOUD189` 或 `BAIDU`：
 
@@ -89,11 +95,15 @@ WebUI「配置与集成」中的「其他网盘」分别编辑四个新增网盘
 
 分享隔离键包含网盘、分享 ID 与提取码摘要；目录缓存和确认记忆再按账号范围隔离。提取码不进入规范 URL，也不出现在 `ShareRef` 的 repr 中。新增网盘保存槽位包含网盘和稳定账号范围，夸克保留原槽位算法以兼容历史文件；同名 ID/FID 不跨网盘复用。
 
+夸克也使用同一私密 owner 树，旧记录的只读兼容和删除要求见[夸克对象归属与清理](transfer-recovery.md#夸克对象归属与清理)。
+
 四个新增原生驱动的任务绑定保存在 `DATA_DIR/drive-owners/<数据库路径摘要>/<transfer-id>.json`。内容为网盘标识、稳定账号摘要、原生内部盘、原生根目录及读写挂载/根目录；外部驱动另绑定实现摘要，使用私密原子 sidecar，不改变主库。后续读取、恢复和清理必须匹配原绑定；有远端对象或未决 intent 的记录缺失绑定时停止，不根据当前账号补认领。账号/根目录改变后，旧任务保留原绑定，不能自动接管或删除。外部驱动更新为新摘要后也不能自动接管旧任务；重新加载原安装包和摘要、保持原账号与路径时可恢复原绑定，运行 generation 不代替持久 owner。
 
 升级与备份必须同时保留状态库的 WAL-aware 快照、`drive-settings.json`、整个 `drive-owners/` 与 `drive-runtime/`，正式维护的原插件安装包，以及原有私密设置、凭据来源和 STRM/NFO。绑定目录使用 `STATE_DB` 绝对路径的摘要，恢复时须保留该路径与数据目录关系；只复制主库、遗漏 sidecar 或改数据库路径会阻断旧任务。不得删除绑定来解除保护，不得用旧整库覆盖新用户活动；停机迁移先核对原始账号、目录与全部绑定。
 
 ## 未知提交、删除与换源
+
+新提交将规范父路径与原生目录 ID 的摘要写入 owner 文件的 `destination` 字段。接续时核对该摘要，目录变化后停止。目标文件回读后在 `object` 保存目标 FID、大小及写路径摘要。旧 owner 按已有证据核验，无 owner 的历史夸克任务只兼容读取，禁止删除。OpenList 按路径删除时关闭重登重放。原生适配器在最后一次按路径取 ID 时仍要与已核验的目标 ID 一致。详见[保存确认流程](transfer-recovery.md#保存确认流程)。
 
 云写前由公共层持久化 intent。适配器保存前重新读取所选文件原父目录，核对原生 ID、名称、大小和类型；百度、天翼同时拒绝同名歧义。只提交一个文件，不把整包转存或自动改名作为兜底。
 
@@ -111,6 +121,6 @@ WebUI「配置与集成」中的「其他网盘」分别编辑四个新增网盘
 
 驱动运行状态的恢复还须保留 `DATA_DIR/.drive-runtime-initialized` 私密初始化标记。已初始化后若 `drive-runtime/plugins.json` 或运行目录缺失，服务停止接单；不要删除标记来恢复默认状态。参见 `docs/drive-plugins.md`。
 
-运行锁身份保护使用独立的 drive-runtime schema 2（SQLite 仍为 3）。普通复制恢复或旧 schema 2 状态须在全部 API/Worker/旧写者停止后，先用 `quark-vod drives rebind-locks` 只读预检，再以冻结摘要、`--apply --writers-stopped` 显式重绑锁并轮换全部运行代次；保留驱动状态、账号和 owner。不得删标记或在线重建锁。完整步骤见[驱动离线恢复](drive-plugins.md#离线重建锁绑定)。
+运行锁身份保护使用独立的 drive-runtime schema 2（SQLite 主库为 schema 4）。普通复制恢复或旧 schema 1 状态须在全部 API/Worker/旧写者停止后，先用 `quark-vod drives rebind-locks` 只读预检，再以冻结摘要、`--apply --writers-stopped` 显式重绑锁并轮换全部运行代次；保留驱动状态、账号和 owner。不得删标记或在线重建锁。完整步骤见[驱动离线恢复](drive-plugins.md#离线重建锁绑定)。
 
 配置冲突时可显式读取最新版本并保留本行草稿，对照服务器当前值后人工合并保存。各行草稿保留自身读取版本，其他行的读取或保存不会自动升级旧草稿的 CAS；保存、检测、重读在本页串行，插件变更不会中断正在提交的账号设置。

@@ -188,20 +188,20 @@ class CachedNativeSessionTests(unittest.TestCase):
             self.assertEqual(second.share_files(token, share_id, roots)[0], selected)
             mutate()
             with self.subTest(index=index), self.assertRaises(TransferNotReady):
-                second.prepare_save(url, token, share_id, selected)
+                second.drive.prepare_save(url, token, share_id, selected)
             self.assertEqual(transport.save_count, 0)
         # A successful prepare must not authorize a later changed source.
         source[:] = [deepcopy(original)]
         second = driver_for_share(url, self.fixture.openlist, capability="save")
         token, share_id, roots = second.resolve_share(url)
         cached = second.share_files(token, share_id, roots)[0]
-        token, share_id, checked = second.prepare_save(url, token, share_id, cached)
+        token, share_id, checked = second.drive.prepare_save(url, token, share_id, cached)
         slot = second.paths.root + "/vod_fixture_recheck"
-        self.assertTrue(second.mkdir(slot))
-        destination = second.folder_id(slot)
+        self.assertTrue(second.drive.mkdir(slot))
+        destination = second.drive.folder_id(slot)
         source[0]["size"] = fixture.SIZE + 1
         with self.assertRaises(TransferNotReady):
-            second.submit_save(token, share_id, checked, destination)
+            second.drive.submit_save(token, share_id, checked, destination)
         self.assertEqual(transport.save_count, 0)
 
     def test_cloud189_cached_source_changed_or_ambiguous_never_saves(self):

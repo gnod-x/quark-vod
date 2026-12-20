@@ -7,7 +7,6 @@ import tempfile
 import threading
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
@@ -15,6 +14,7 @@ BOOT = tempfile.TemporaryDirectory(prefix="vod-search-evolution-")
 os.environ.update(VOD_BASE_DIR=BOOT.name, VOD_DATA_DIR=BOOT.name+"/data", AI_PARSE_ENABLED="0")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"app"))
 from quark_vod import panshare_matrix as matrix, search_plugins as plugins, search
+from quark_vod.drives import parse_share
 from quark_vod.search_providers import telegram_rows, pansou_rows, DEFAULT_TG_CHANNELS
 
 
@@ -157,13 +157,13 @@ class EvolutionTests(unittest.TestCase):
         self.assertEqual(links, [
             "https://alipan.com/s/ali#pwd=ab12", "https://115.com/s/p115#pwd=cd34",
             "https://cloud.189.cn/t/ct#pwd=ef56", "https://pan.baidu.com/s/1bd#pwd=gh78"])
-        self.assertEqual({matrix.share_drive_id(row["share_url"]) for row in rows},
+        self.assertEqual({parse_share(row["share_url"]).drive_id for row in rows},
                          {"alipan", "p115", "cloud189", "baidu"})
         self.assertEqual(self.server.payload["cloud_types"],
                          ["quark", "aliyun", "115", "tianyi", "baidu"])
 
     def test_wishlist_routes_enabled_native_share_to_same_common_entry(self):
-        from quark_vod.integrations.hometheater import vod_search_and_add as portal
+        from quark_vod.integrations.hometheater.cinema import wishlist as portal
         item = {"id":42, "cat":"电影", "title":"Sample", "year":"2026", "media_type":"movie"}
         work = {"folder":"Sample (2026)", "item":item, "season":0, "episode":0}
         with patch("quark_vod.drive_settings.effective", return_value={"enabled": True}), \

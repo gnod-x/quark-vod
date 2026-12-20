@@ -11,6 +11,10 @@ from concurrent.futures import ThreadPoolExecutor
 import urllib.request
 from . import config, download_http, strm_manager
 from .coordination import file_lock, playback_lease
+from .drive_plugins import protect_service
+from .transfer_confirmation import verified_target
+from .drives import driver_for_row, persisted_drive_id
+from .transfer_runtime import SaveRejected
 
 def matching_subtitles(transfer, files, selected, season, episode):
     selected_path=selected.get('relative_path') or selected.get('file_name','')
@@ -86,11 +90,15 @@ def _atomic_subtitle(target, data):
         if fd is not None:os.close(fd)
         if os.path.exists(tmp):os.unlink(tmp)
 
+@protect_service
 def save_companions(transfer, work, transfer_id, files, selected, share_url, slot):
     """Each uncertain save is recovered by exact filename/task before any retry."""
     companions=matching_subtitles(transfer,files,selected,work.season,work.episode)
     if not companions:return 0
-    from .transfer import QUARK_SHARE_SAVE
+    drive = transfer.drive
+    from . import db, drive_owners
+    row = db.get_transfer_by_id(transfer_id)
+    binding = drive_owners.require(row, transfer) if row else None
     state_dir=Path(config.DATA_DIR)/'subtitle_intents'
     state_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
     saved_count=0
@@ -107,18 +115,16 @@ def save_companions(transfer, work, transfer_id, files, selected, share_url, slo
                 state.update(values)
                 if context:state['context']=context
                 _write_state(journal,state)
-            slot_fid=transfer._get_quark_fid(slot)
+            slot_fid=drive.folder_id(slot)
             if not slot_fid:raise RuntimeError('字幕目标目录不可确认')
+            drive_owners.verify_destination(binding, slot, slot_fid)
             def lookup():
-                entries=[entry for entry in transfer._quark_list_fid(slot_fid)
-                         if not entry.get('is_dir') and entry.get('name')==original
-                         and int(entry.get('size') or 0)==int(source.get('size') or 0)]
-                if len(entries)>1:raise RuntimeError('字幕文件身份不唯一')
-                return entries[0] if entries else None
+                return verified_target(drive.list_folder(slot_fid), original,
+                                       source.get("size"), state.get("file_fid"))
             existing=lookup()
             if not existing:
                 if state.get('task_id'):
-                    transfer._wait_saved_task(state['task_id'])
+                    drive.wait_task(state['task_id'])
                     existing=lookup()
                 elif state.get('phase') not in ('','queued'):
                     # A lost HTTP reply may have accepted the save. Do not guess.
@@ -126,27 +132,26 @@ def save_companions(transfer, work, transfer_id, files, selected, share_url, slo
                 else:
                     token,pwd,roots=transfer.resolve_share(share_url,account='main')
                     parent=str(source.get('parent_fid','0'))
-                    fresh=roots if parent=='0' else transfer._share_page_all(token,pwd,parent)
-                    fresh=[item for item in fresh if str(item.get('fid'))==safe_id and item.get('file_name')==original
+                    fresh=roots if parent=='0' else drive.list_share_children(token,pwd,parent)
+                    fresh=[item for item in fresh if not item.get('dir') and str(item.get('fid'))==safe_id and item.get('file_name')==original
                            and int(item.get('size') or 0)==int(source.get('size') or 0)]
                     if len(fresh)!=1:continue
                     item=fresh[0]
+                    if (drive.folder_id(slot) != slot_fid or
+                            row and drive_owners.require(row, transfer) != binding):
+                        raise RuntimeError("字幕目标或账号已变化")
                     record(phase='submitting',name=original)
-                    payload={'pwd_id':pwd,'stoken':token,'to_pdir_fid':str(slot_fid),
-                             'fid_list':[item['fid']],'fid_token_list':[item.get('share_fid_token','')],
-                             'pdir_fid':parent,'scene':'link'}
-                    result=transfer._request(QUARK_SHARE_SAVE,payload=payload,method='POST',timeout=20)
-                    if result.get('code')!=0:
+                    try:
+                        task = drive.submit_save(token, pwd, dict(item, parent_fid=parent), slot_fid)
+                    except SaveRejected:
                         record(phase='queued')
                         continue
-                    task=(result.get('data') or {}).get('task_id')
                     record(phase='accepted',name=original,task_id=str(task) if task else '')
-                    if task:transfer._wait_saved_task(str(task))
+                    if task:drive.wait_task(str(task))
                     existing=lookup()
             if not existing:continue
             record(phase='saved',name=original,file_fid=str(existing.get('fid','')))
             if config.VOD_JELLYFIN_ENABLED:
-                from . import db
                 path=db.get_strm_path(*work.args,**work.options)
                 if not path or not os.path.isfile(path) or os.path.islink(path):
                     raise RuntimeError('字幕的媒体库入口尚未就绪')
@@ -155,19 +160,18 @@ def save_companions(transfer, work, transfer_id, files, selected, share_url, slo
                 if (not resolved.is_relative_to(Path(config.CINEMA2_DIR).resolve())
                         or str(path) not in allowed or strm_manager.variant_from_path(path)!=work.variant):
                     raise RuntimeError('字幕媒体库映射与作品版本不符')
-                if path:
-                    remote=slot+'/'+original
-                    transfer.storage.refresh_path_tree(config.play_path(remote))
-                    url=transfer.storage.direct_url(config.play_path(remote))
-                    req=urllib.request.Request(url,headers={'User-Agent':'quark-vod'})
-                    with download_http.urlopen(req,timeout=15) as response:data=response.read(15*1024**2+1)
-                    if len(data)>15*1024**2:raise RuntimeError('字幕超过大小限制')
-                    # Keep generated sibling strictly in the validated STRM directory.
-                    extension=os.path.splitext(original)[1].lower()
-                    language=_language(original)
-                    target=Path(path).with_suffix('.'+language+extension)
-                    if target.is_symlink():raise RuntimeError('字幕路径不能是符号链接')
-                    _atomic_subtitle(target,data)
+                remote=slot+'/'+original
+                drive.refresh_playback(drive.paths.play(remote))
+                url=drive.direct_url(drive.paths.play(remote))
+                req=urllib.request.Request(url,headers={'User-Agent':'quark-vod'})
+                with download_http.urlopen(req,timeout=15) as response:data=response.read(15*1024**2+1)
+                if len(data)>15*1024**2:raise RuntimeError('字幕超过大小限制')
+                # Keep generated sibling strictly in the validated STRM directory.
+                extension=os.path.splitext(original)[1].lower()
+                language=_language(original)
+                target=Path(path).with_suffix('.'+language+extension)
+                if target.is_symlink():raise RuntimeError('字幕路径不能是符号链接')
+                _atomic_subtitle(target,data)
             journal.unlink(missing_ok=True)
             saved_count+=1
     return saved_count
@@ -211,10 +215,6 @@ def recover_pending(transfer=None,limit=4):
             state=json.loads(journal.read_text())
             context=state.get('context')
             if not context or state.get('phase')=='complete' or state.get('retry_after',0)>time.time():continue
-            if transfer is None:
-                from .server import get_transfer
-                transfer=get_transfer()
-                if transfer is None:return attempted
             attempted+=1
             with playback_lease(),file_lock('subtitle:'+str(context['transfer_id']),timeout=0):
                 row=db.get_transfer_by_id(context['transfer_id'])
@@ -222,10 +222,15 @@ def recover_pending(transfer=None,limit=4):
                 if (not row or row['status']!='done' or row['remote_path'].rsplit('/',1)[0]!=context['slot']
                         or tuple(row[key] for key in ('cat','title','season','episode'))!=work.args
                         or (row['variant'] or '')!=work.variant):continue
+                if persisted_drive_id(row) != 'quark':
+                    continue
+                from .server import get_openlist
+                client = transfer.ol if transfer is not None else get_openlist()
+                service = driver_for_row(row, client, capability='save', preferred=transfer)
                 # Persist backoff before external I/O, including process interruption.
                 state['retry_after']=time.time()+300
                 _write_state(journal,state)
-                save_companions(transfer,work,context['transfer_id'],[context['source']],
+                save_companions(service,work,context['transfer_id'],[context['source']],
                                 context['selected'],context['share_url'],context['slot'])
         except Exception:
             # Each journal is isolated; errors retain intent for a later bounded pass.

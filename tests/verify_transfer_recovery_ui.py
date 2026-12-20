@@ -1,5 +1,6 @@
 """Browser coverage for explicit recovery; every request is intercepted."""
 import json
+import os
 import time
 from playwright.sync_api import sync_playwright
 from verify_webui_refactor import OUT, TOKEN, install_fixture
@@ -9,7 +10,7 @@ def main():
     checks = []
     errors = []
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(executable_path='/usr/bin/chromium', headless=True,
+        browser = playwright.chromium.launch(executable_path=os.environ.get('VOD_BROWSER_EXECUTABLE'), headless=True,
                                               args=['--no-sandbox', '--disable-dev-shm-usage'])
         for width in (1440, 1024, 820, 768, 390, 320):
             for theme in ('light', 'dark'):
@@ -20,8 +21,11 @@ def main():
                 install_fixture(page, {}, calls, unexpected)
                 page.route('**/api/admin/transfers?*', lambda route: route.fulfill(json={
                     'items': [{'id': 17, 'title': '合成恢复剧集', 'cat': '欧美剧集', 'season': 1, 'episode': 1,
-                               'status': 'failed', 'recovery_available': True, 'error': 'upstream HTTP 403'}],
-                    'total': 1, 'page': 1, 'size': 30}))
+                               'status': 'failed', 'recovery_available': True,
+                               'audit': {'at': 1777777777, 'phase': 'query_task', 'outcome': 'unknown'}},
+                              {'id': 19, 'title': '历史记录', 'cat': '电影', 'season': 0, 'episode': 0,
+                               'status': 'failed', 'manual_review': True, 'recovery_available': False}],
+                    'total': 2, 'page': 1, 'size': 30}))
                 def recover(route):
                     if route.request.method == 'GET':
                         return route.fulfill(json={'preview_id': 'synthetic-preview', 'revision': 'a' * 64,
@@ -39,6 +43,21 @@ def main():
                 page.locator('#connect button').click()
                 button = page.get_by_role('button', name='核验并恢复', exact=True)
                 button.wait_for()
+                for ident, text in [(17, '查询保存进度 · 结果待确认'), (19, '请人工核对原网盘')]:
+                    page.locator(f'#transferDetail-{ident}Trigger').click()
+                    dialog = page.locator(f'#transferDetail-{ident}Dialog[open]')
+                    dialog.wait_for()
+                    assert text in dialog.inner_text()
+                    page.keyboard.press('Escape')
+                    dialog.wait_for(state='hidden')
+                manual = page.locator('.transfer-record').filter(has_text='历史记录')
+                assert manual.get_by_role('button', name='预热', exact=True).is_disabled()
+                manual.locator('summary').click()
+                for label in ('重置', '核查并强制重置'):
+                    assert manual.get_by_role('button', name=label, exact=True).is_disabled()
+                assert manual.get_by_role('button', name='置顶', exact=True).is_enabled()
+                manual.locator('summary').click()
+                assert not writes
                 button.click()
                 page.locator('#confirmDialog').wait_for(state='visible')
                 assert '合成恢复剧集' in page.locator('#confirmDialog').inner_text()

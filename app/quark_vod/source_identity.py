@@ -17,21 +17,101 @@ PARSER_VERSION = 2
 _INDEX_LOCK = threading.RLock()
 _INDEXES = OrderedDict()
 _MAX_INDEXES = 8
-_GLYPHS = str.maketrans('愛戀傳宮後', '爱恋传宫后')
+_ZERO_WIDTH_RE = re.compile(r'[\u200b\u200c\u200d\u200e\u200f\ufeff]+')
+_GLYPH_PAIRS = (
+    ('愛', '爱'), ('戀', '恋'), ('傳', '传'), ('宮', '宫'), ('後', '后'),
+    ('兩', '两'), ('亰', '京'), ('劇', '剧'), ('場', '场'), ('國', '国'),
+    ('風', '风'), ('雲', '云'), ('萬', '万'), ('與', '与'), ('長', '长'),
+    ('書', '书'), ('夢', '梦'), ('紅', '红'), ('歲', '岁'), ('戰', '战'),
+    ('龍', '龙'), ('劍', '剑'), ('聖', '圣'), ('無', '无'), ('這', '这'),
+    ('來', '来'), ('時', '时'), ('見', '见'), ('門', '门'), ('開', '开'),
+    ('關', '关'), ('電', '电'), ('視', '视'), ('語', '语'), ('樂', '乐'),
+    ('聲', '声'), ('實', '实'), ('體', '体'), ('學', '学'), ('會', '会'),
+    ('動', '动'), ('畫', '画'), ('話', '话'), ('雙', '双'), ('單', '单'),
+    ('號', '号'), ('題', '题'), ('經', '经'), ('記', '记'), ('錄', '录'),
+    ('總', '总'), ('結', '结'), ('終', '终'), ('續', '续'), ('飛', '飞'),
+    ('機', '机'), ('車', '车'), ('馬', '马'), ('鳥', '鸟'), ('魚', '鱼'),
+    ('說', '说'), ('説', '说'), ('導', '导'), ('獸', '兽'), ('嬰', '婴'),
+    ('兒', '儿'), ('屍', '尸'), ('輕', '轻'), ('鄰', '邻'), ('妳', '你'),
+    ('盡', '尽'), ('頭', '头'), ('尋', '寻'), ('閑', '闲'), ('謹', '谨'),
+    ('製', '制'), ('裡', '里'), ('裏', '里'), ('發', '发'), ('點', '点'),
+    ('為', '为'), ('們', '们'), ('個', '个'), ('從', '从'), ('進', '进'),
+    ('對', '对'), ('還', '还'), ('過', '过'), ('當', '当'), ('讓', '让'),
+    ('給', '给'), ('將', '将'), ('師', '师'), ('親', '亲'), ('殺', '杀'),
+    ('變', '变'), ('異', '异'), ('惡', '恶'), ('靈', '灵'), ('歸', '归'),
+    ('離', '离'), ('陰', '阴'), ('陽', '阳'), ('間', '间'), ('難', '难'),
+    ('舊', '旧'), ('邊', '边'), ('遠', '远'), ('塵', '尘'), ('滅', '灭'),
+    ('絕', '绝'), ('網', '网'), ('監', '监'), ('獄', '狱'), ('襲', '袭'),
+    ('擊', '击'), ('選', '选'), ('擇', '择'), ('昇', '升'), ('晉', '晋'),
+    ('寫', '写'), ('歷', '历'), ('氣', '气'), ('業', '业'), ('義', '义'),
+    ('藝', '艺'), ('鐵', '铁'), ('銀', '银'), ('鎮', '镇'), ('鳳', '凤'),
+    ('鶴', '鹤'), ('獅', '狮'), ('貓', '猫'), ('豬', '猪'), ('雞', '鸡'),
+    ('寶', '宝'), ('貝', '贝'), ('財', '财'), ('貧', '贫'), ('貴', '贵'),
+    ('買', '买'), ('賣', '卖'), ('賞', '赏'), ('賜', '赐'), ('贏', '赢'),
+    ('綠', '绿'), ('藍', '蓝'), ('黃', '黄'), ('紙', '纸'), ('線', '线'),
+    ('維', '维'), ('紀', '纪'), ('約', '约'), ('純', '纯'), ('級', '级'),
+    ('細', '细'), ('織', '织'), ('繞', '绕'), ('繪', '绘'), ('羅', '罗'),
+    ('罰', '罚'), ('區', '区'), ('醫', '医'), ('華', '华'), ('葉', '叶'),
+    ('藥', '药'), ('蘇', '苏'), ('處', '处'), ('虛', '虚'), ('衛', '卫'),
+    ('衝', '冲'), ('裝', '装'), ('補', '补'), ('複', '复'), ('觀', '观'),
+    ('覺', '觉'), ('覽', '览'), ('計', '计'), ('討', '讨'), ('訓', '训'),
+    ('託', '托'), ('訪', '访'), ('設', '设'), ('許', '许'), ('訴', '诉'),
+    ('診', '诊'), ('證', '证'), ('評', '评'), ('詞', '词'), ('試', '试'),
+    ('詩', '诗'), ('誠', '诚'), ('詳', '详'), ('認', '认'), ('誕', '诞'),
+    ('誘', '诱'), ('誤', '误'), ('誰', '谁'), ('課', '课'), ('調', '调'),
+    ('談', '谈'), ('請', '请'), ('論', '论'), ('謎', '谜'), ('講', '讲'),
+    ('謝', '谢'), ('識', '识'), ('譜', '谱'), ('譯', '译'), ('議', '议'),
+    ('護', '护'), ('讀', '读'), ('讚', '赞'), ('賽', '赛'), ('贈', '赠'),
+    ('贊', '赞'), ('趙', '赵'), ('趕', '赶'), ('趨', '趋'), ('躍', '跃'),
+    ('軍', '军'), ('軒', '轩'), ('軟', '软'), ('較', '较'), ('載', '载'),
+    ('輔', '辅'), ('輛', '辆'), ('輝', '辉'), ('輩', '辈'), ('輪', '轮'),
+    ('輯', '辑'), ('輸', '输'), ('轉', '转'), ('轟', '轰'), ('辦', '办'),
+    ('辭', '辞'), ('農', '农'), ('連', '连'), ('週', '周'), ('運', '运'),
+    ('達', '达'), ('違', '违'), ('遙', '遥'), ('適', '适'), ('遲', '迟'),
+    ('遷', '迁'), ('遺', '遗'), ('遼', '辽'), ('邁', '迈'), ('邏', '逻'),
+    ('鄉', '乡'), ('鄧', '邓'), ('鄭', '郑'), ('釋', '释'), ('鐘', '钟'),
+    ('鏡', '镜'), ('鑑', '鉴'), ('閃', '闪'), ('閉', '闭'), ('閣', '阁'),
+    ('閥', '阀'), ('閱', '阅'), ('闖', '闯'), ('闡', '阐'), ('隊', '队'),
+    ('階', '阶'), ('際', '际'), ('陸', '陆'), ('陳', '陈'), ('雜', '杂'),
+    ('霧', '雾'), ('靜', '静'), ('響', '响'), ('頁', '页'), ('頂', '顶'),
+    ('項', '项'), ('順', '顺'), ('須', '须'), ('預', '预'), ('領', '领'),
+    ('頗', '颇'), ('頻', '频'), ('額', '额'), ('顏', '颜'), ('願', '愿'),
+    ('類', '类'), ('顧', '顾'), ('顯', '显'), ('飯', '饭'), ('飲', '饮'),
+    ('飾', '饰'), ('飽', '饱'), ('餅', '饼'), ('養', '养'), ('館', '馆'),
+    ('駐', '驻'), ('駕', '驾'), ('駛', '驶'), ('駝', '驼'), ('駭', '骇'),
+    ('驗', '验'), ('騎', '骑'), ('騙', '骗'), ('騷', '骚'), ('驅', '驱'),
+    ('驚', '惊'), ('髮', '发'), ('鬥', '斗'), ('鬧', '闹'), ('魯', '鲁'),
+    ('鮮', '鲜'), ('鯨', '鲸'), ('鳴', '鸣'), ('鴉', '鸦'), ('鴨', '鸭'),
+    ('鴻', '鸿'), ('鵝', '鹅'), ('鷹', '鹰'), ('麗', '丽'), ('麥', '麦'),
+    ('黨', '党'), ('齊', '齐'), ('齒', '齿'), ('齡', '龄'), ('龜', '龟'),
+)
+_GLYPHS = str.maketrans(dict(_GLYPH_PAIRS))
 _SEPARATORS = re.compile(r'[\W_]+', re.UNICODE)
 _TECH = re.compile(
     r'(?i)2160[pi]?|1440[pi]?|1080[pi]?|720[pi]?|576[pi]?|480[pi]?|'
-    r'4k|2k|uhd|fhd|hdr10p?|hdr|sdr|sd|dovi|dv|remux|bluray|webrip|webdl|'
-    r'hevc|avc|h26[45]|x26[45]|aac|eac3|ac3|ddp?[257]1|dts(?:hd)?|atmos|'
-    r'10bit|8bit|12bit|(?:24|25|30|50|60|120)fps|'
-    r'高码率|高码|臻彩|高清|超清|蓝光|原盘|杜比视界|官方中字|官中|繁转简|简繁|'
-    r'中字|国语|粤语|双语|内封|生肉|熟肉|正片|全集|合集|完结|'
-    r'全\d+集|单集\d+(?:g|gb|m|mb)|更新至\d+集|'
-    r'韩综|综艺|真人秀|国产剧|德剧|美剧|英剧|韩剧|日剧|泰剧|港剧|台剧')
+    r'4k|2k|uhd|fhd|hdrvivid|hdr10p?|hdr|vivid|cuva|edr|sdr|sd|dovi|dv|hq|hfr|'
+    r'remux|bluray|webrip|webdl|bdrip|hdrip|'
+    r'hevc|avc|h26[45]|x26[45]|aac(?:[257][01])?|eac3|ac3|ddp?(?:[257][01])?|'
+    r'dts(?:hd)?(?:ma)?(?:[257][01])?|truehd(?:[257][01])?|flac(?:[257][01])?|'
+    r'av3a(?:[257][01])?|atmos|(?:\d+)audios?|'
+    r'10bit|8bit|12bit|(?:24|25|30|50|60|120)(?:fps|帧率版|帧)|(?:60|120)帧(?:率版)?|高帧率|'
+    r'withheader|fixed|'
+    r'高码率|高码版|高码|臻彩|高清完整版|高清|超清|蓝光|原盘|源码|无损|纯净版|完整版|最新|'
+    r'杜比视界|杜比全景声|杜比音效|杜比|'
+    r'官方中字|官方|官中|繁转简|简繁中字|繁简中字|简繁英|简繁|繁简|简中|繁中|简日内嵌|简日双语|'
+    r'中文字幕|中英双字|中英字幕|中英|日语中字|英语中字|国语中字|韩语中字|泰语中字|'
+    r'国英双音轨|国粤双语|特效字幕|内封简繁|中字|简体中字|繁体中字|简体|繁体|国语|粤语|双语|内封|内嵌|外挂|生肉|熟肉|'
+    r'正片|全集|合集|完结|大结局|'
+    r'\d+集全集?|全\d+集|共\d+集|单集\d+(?:g|gb|m|mb)|更新至?\d+集|同步更新中|更新中|'
+    r'韩综|综艺|真人秀|国产剧|德剧|美剧|英剧|韩剧|日剧|泰剧|港剧|台剧|国剧|国漫|日漫')
+
+
+def _strip_zero_width(value):
+    return _ZERO_WIDTH_RE.sub('', value or '')
 
 
 def _compact(value):
-    value = unicodedata.normalize('NFKC', value or '').casefold()
+    value = unicodedata.normalize('NFKC', _strip_zero_width(value)).casefold()
     value = value.replace('亻扁', '偏').translate(_GLYPHS)
     return _SEPARATORS.sub('', value)
 
@@ -54,6 +134,9 @@ class WorkContext:
     tmdb_id: int = 0
     episode_offset: int = 0
     episode_table: tuple = ()
+    # Only the bounded NFO reader supplies a library location. The resolver
+    # always checks the dated title, even for a legacy yearless folder.
+    library_location: tuple = ()
 
     @property
     def names(self):
@@ -98,18 +181,22 @@ def _known_name_spans(text, names):
     return spans
 
 
+_RELEASE_YEAR_RE = re.compile(
+    r'(?<!\d)(?:19|20)\d{2}(?:(?!\d)|(?=(?:2160|1440|1080|720)[pPiI](?![A-Za-z0-9])))'
+)
+
+
 def _release_years(value, names):
-    text = unicodedata.normalize('NFKC', value or '').translate(_GLYPHS)
+    text = unicodedata.normalize('NFKC', _strip_zero_width(value)).translate(_GLYPHS)
     title_spans = _known_name_spans(text, names)
-    return [match.group(0) for match in re.finditer(r'(?<!\d)(?:19|20)\d{2}(?!\d)', text)
+    return [match.group(0) for match in _RELEASE_YEAR_RE.finditer(text)
             if not any(start <= match.start() and match.end() <= end for start, end in title_spans)]
 
 
 def _without_release_years(value, names):
-    text = unicodedata.normalize('NFKC', value or '').translate(_GLYPHS)
+    text = unicodedata.normalize('NFKC', _strip_zero_width(value)).translate(_GLYPHS)
     title_spans = _known_name_spans(text, names)
-    return re.sub(
-        r'(?<!\d)(?:19|20)\d{2}(?!\d)',
+    return _RELEASE_YEAR_RE.sub(
         lambda match: match.group(0) if any(
             start <= match.start() and match.end() <= end for start, end in title_spans
         ) else ' ',
@@ -120,7 +207,7 @@ def _without_release_years(value, names):
 def _same_work_parent_year_conflict(value, context, *, season_evidence=False):
     from .episode_rules import air_date_markers
     from .identity import split_title
-    text = unicodedata.normalize('NFKC', value or '')
+    text = unicodedata.normalize('NFKC', _strip_zero_width(value))
     for match, valid in reversed(air_date_markers(text)):
         if valid:
             text = text[:match.start()] + text[match.end():]
@@ -148,18 +235,30 @@ def _label_identity(value, title, season, names, parent):
     from .episode_rules import air_date_markers
     from .identity import split_title
     from .search import _extract_season_coverage
-    text = unicodedata.normalize('NFKC', value or '')
-    numbered = re.match(r'^\d+[-_ ]+', text)
-    if numbered:
-        token_end = numbered.start() + len(numbered.group(0).rstrip(' -_'))
-        title_prefix = any(
-            start == 0 and end >= token_end
-            for start, end in _known_name_spans(text, names)
+    text = unicodedata.normalize('NFKC', _strip_zero_width(value))
+    while True:
+        prev = text
+        numbered = re.match(r'^\d+[、._\- ]+', text)
+        if numbered:
+            token_end = numbered.start() + len(numbered.group(0).rstrip(' 、._-'))
+            title_prefix = any(
+                start == 0 and end >= token_end
+                for start, end in _known_name_spans(text, names)
+            )
+            if not title_prefix:
+                text = text[numbered.end():]
+        text = re.sub(
+            r'^(?:\[\d+\]\s*|'
+            r'(?:[A-Z]{1,2}[._\-]+(?=[一-龥【\[])|[A-Za-z]\s+(?=[\W_一-龥【\[])|[A-Za-z](?=[【\[]))+)',
+            '', text,
         )
-        if not title_prefix:
-            text = text[numbered.end():]
-    text = re.sub(r'^(?:\[\d+\]\s*|[A-Za-z]\s+|[A-Za-z](?=[【\[]))+', '', text)
-    text = re.sub(r'^(?:[【\[](?:韩综|综艺|剧集|真人秀|韩剧|日剧|美剧|英剧|电影|动漫)[】\]]\s*)+', '', text)
+        text = re.sub(
+            r'^(?:[【\[](?:韩综|综艺|剧集|真人秀|韩剧|日剧|美剧|英剧|电影|动漫|'
+            r'国剧|国产剧|国漫|日漫|泰剧|港剧|台剧|港片|美漫|动画|动画片|番剧|短剧|纪录片|海外剧)[】\]]\s*)+',
+            '', text,
+        )
+        if text == prev:
+            break
     if parent:
         # A full date decorating an ancestor is an upload note, not premiere year.
         for match, valid in reversed(air_date_markers(text)):
@@ -304,9 +403,16 @@ def file_key(item):
 def _edition_conflict(value, context):
     # Known work names can legitimately contain an adaptation label. Additional
     # labels elsewhere in the release remain conflicting identity evidence.
-    text = value
-    for name in sorted(context.names, key=len, reverse=True):
-        text = re.sub(re.escape(name), '', text, flags=re.I)
+    text = unicodedata.normalize('NFKC', _strip_zero_width(value)).translate(_GLYPHS)
+    norm_names = sorted(
+        (unicodedata.normalize('NFKC', _strip_zero_width(name)).translate(_GLYPHS)
+         for name in context.names if name),
+        key=len, reverse=True,
+    )
+    for name in norm_names:
+        parts = [re.escape(part) for part in re.split(r'[\s._\-:：]+', name.strip()) if part]
+        if parts:
+            text = re.sub(r'[\s._\-:：]+'.join(parts), '', text, flags=re.I)
     return bool(re.search(
         r"(?i)(?<![A-Za-z0-9])(?:Director(?:[ ._-]*['’]?s)?[ ._-]*Cut"
         r"|Theatrical(?:[ ._-]*(?:Cut|Edition|Version))?"
@@ -320,24 +426,56 @@ def _edition_conflict(value, context):
     ))
 
 
+_NUMBERED_EPISODE = re.compile(
+    r'^(?:(?P<prefix>[0-9]{1,4})[ ._-]+)?第\s*(?P<number>[0-9]{1,4})\s*[集话話回](?P<tail>.*)$'
+)
+
+
+def _numbered_metadata(tail, episode_title):
+    """Separate a verified episode title from the technical suffix."""
+    tail = unicodedata.normalize('NFKC', _strip_zero_width(tail)).strip(' ._-')
+    title = unicodedata.normalize('NFKC', _strip_zero_width(episode_title or '')).strip()
+    titled = bool(title and tail.startswith(title))
+    if titled:
+        tail = tail[len(title):]
+        if re.search(r'(?i)(?:AVC|HEVC|H\.?26[45])_clean$', tail):
+            tail = tail[:-6]
+    # Do not consume an arbitrary release group or another work's name here.
+    rest = _compact(tail)
+    while rest:
+        tag = _TECH.match(rest)
+        if not tag:
+            return None
+        rest = rest[tag.end():]
+    return tail
+
+
 def _release_suffix_known(value, context):
-    text = value
+    text = unicodedata.normalize('NFKC', _strip_zero_width(value)).translate(_GLYPHS)
+    text = re.sub(r'\(\d+\)\s*$', '', text.strip())
+    text = re.sub(r'\[[0-9A-Fa-f]{8}\]\s*$', '', text.strip())
     # Release groups must occupy the last delimited segment. They do not
     # authorize any unknown title or edition elsewhere in the suffix.
-    text = re.sub(r'(?i)(?<!WEB)-[A-Za-z0-9]{2,24}$', '', text)
+    text = re.sub(r'(?i)(?<!WEB)-[A-Za-z0-9]{2,24}$', '', text.strip())
     text = re.sub(r'[-【\[][^/【】\[\]]{1,32}(?:字幕组|字幕組|压制组|壓制組)[】\]]?$', '', text)
     if context.episode_title:
-        text = text.replace(context.episode_title, '')
+        norm_ep = unicodedata.normalize('NFKC', _strip_zero_width(context.episode_title)).translate(_GLYPHS)
+        if norm_ep:
+            text = text.replace(norm_ep, '')
+    text = _without_release_years(text, context.names)
     for name in sorted(context.names, key=len, reverse=True):
-        text = re.sub(re.escape(name).replace(r'\ ', r'[ ._-]+'), '', text, flags=re.I)
+        norm_name = unicodedata.normalize('NFKC', _strip_zero_width(name)).translate(_GLYPHS)
+        if norm_name:
+            text = re.sub(re.escape(norm_name).replace(r'\ ', r'[ ._-]+'), '', text, flags=re.I)
     rest = _compact(text)
     if context.season == 0:
         rest = re.sub(r'(?i)special|ova|oad|sp', '', rest)
     extra_metadata = re.compile(
-        r'(?i)remastered|remaster|part\d{1,2}|truehd(?:[257]1)?|'
-        r'dtshdma(?:[257]1)?|aac[257][01]|ddp?[257][01]|'
-        r'flac|opus|chs|cht|eng|multi|国粤双语|國粵雙語|多音轨|多音軌|'
-        r'双音轨|雙音軌|简中|簡中|繁中|简繁|簡繁|特效字幕|内封简繁|內封簡繁'
+        r'(?i)remastered|remaster|part\d{1,2}|'
+        r'truehd(?:[257][01])?|dtshdma(?:[257][01])?|aac(?:[257][01])?|ddp?(?:[257][01])?|'
+        r'flac(?:[257][01])?|opus|max|friday|amzn|baha|atvp|dsnp|hbo|hulu|nf|yk|mgtv|iq|'
+        r'chs|cht|jpsc|jptc|eng|jpn|kor|multi|fin|v[2-9]|'
+        r'国粤双语|國粵雙語|多音轨|多音軌|双音轨|雙音軌|简中|簡中|繁中|简繁|簡繁|特效字幕|内封简繁|內封簡繁'
     )
     while rest:
         match = extra_metadata.match(rest) or _TECH.match(rest)
@@ -345,6 +483,32 @@ def _release_suffix_known(value, context):
             return False
         rest = rest[match.end():]
     return True
+
+
+def _movie_parent_tech_match(video, context):
+    """Allow pure-tech movie leaves under an unambiguously trusted work parent."""
+    parent_labels = (video.get('path') or '').split('/')[:-1]
+    trusted_indexes = [
+        i for i, parent in enumerate(parent_labels)
+        if label_identity(parent, context, parent=True).matched
+    ]
+    if not trusted_indexes:
+        return False
+    identity_parents = parent_labels[trusted_indexes[-1] + 1:]
+    if any(
+        not _is_structural_subdir(parent, 0)
+        and not label_identity(parent, context, parent=True).matched
+        for parent in identity_parents
+    ):
+        return False
+    stem = os.path.splitext(video['name'])[0]
+    cleaned = _without_release_years(stem, context.names)
+    cleaned = re.sub(r'\[[0-9A-Fa-f]{8}\]\s*$', '', cleaned.strip())
+    cleaned = re.sub(r'\(\d+\)\s*$', '', cleaned.strip())
+    cleaned = re.sub(r'(?i)(?<!WEB)-[A-Za-z0-9]{2,24}$', '', cleaned.strip())
+    if not _compact(cleaned):
+        return False
+    return _release_suffix_known(cleaned, context)
 
 
 def resolve_inventory(transfer, files, context, *, selected_fid='', share_title='',
@@ -407,7 +571,7 @@ def _resolution_state(matches, decisions, complete):
 
 # Structural gates retained from the existing selector; every rejection now
 # emits its real decision through the shared resolution result.
-from .transfer import TransferFailed, SUBTITLE_EXTS, _EXTRAS_RE, _is_structural_subdir, is_candidate_video
+from .transfer_runtime import TransferFailed, SUBTITLE_EXTS, _EXTRAS_RE, _is_structural_subdir, is_candidate_video
 
 def _select_candidates(self, files, title, season, episode, *, aliases=(), variant="",
                        selected_fid="", episode_offset=0, aired="", share_title="",
@@ -494,12 +658,18 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
                 continue
         dates = air_date_markers(file_title)
         issue = variety_episode_label(file_title)
+        verified_extra = ""
         if has_variety_label(file_title) and not issue:
             reject(item, 'ambiguous_episode')
             continue
         if issue:
             if not episode or not target_issue:
                 reject(item, 'issue_unknown')
+                continue
+            from .variety import named_extra, segment
+            kind = segment(file_title, season)['kind']
+            if kind != segment(episode_title, season)['kind']:
+                reject(item, 'extras')
                 continue
             if issue != target_issue:
                 reject(item, 'issue')
@@ -508,12 +678,45 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
                 reject(item, 'date')
                 continue
             episode_name = replace_variety_label(file_title, f' S{season:02d}E{episode:02d} ')
+            if kind != 'main' and season:
+                verified_extra = named_extra(file_title, episode_title, season, aired_date)
+                if not verified_extra:
+                    reject(item, 'extras')
+                    continue
+                episode_name = file_title.replace(verified_extra, f' S{season:02d}E{episode:02d} ')
             for match, _ in reversed(air_date_markers(episode_name)):
                 episode_name = episode_name[:match.start()] + episode_name[match.end():]
             file_title = episode_name
             confirmed_episode = episode
         elif dates:
-            if not episode or not aired_date or len(dates) != 1 or dates[0][1] != aired_date:
+            stem_no_ext = os.path.splitext(file_title)[0]
+            explicit_upload_ep = bool(
+                episode and not aired_date and not target_issue and not has_variety_label(file_title)
+                and (
+                    re.match(r'^0*\d{1,4}~(?:\[|\s*第\s*\d+\s*[集话話回])', stem_no_ext)
+                    or re.match(r'^(?:\d{1,4}[-~])?第\s*\d+\s*[集话話回]', stem_no_ext)
+                )
+            )
+            trailing_upload_dates = all(
+                bool(valid) and (
+                    re.fullmatch(r'\[\d{4}[._-]\d{2}[._-]\d{2}\]', stem_no_ext[max(0, m.start() - 1):m.end() + 1])
+                    or (m.start() > 0 and stem_no_ext[m.start() - 1] == '-' and m.end() == len(stem_no_ext))
+                )
+                for m, valid in dates
+            )
+            if explicit_upload_ep and trailing_upload_dates:
+                cleaned = file_title
+                for m, _ in reversed(dates):
+                    s_idx, e_idx = m.start(), m.end()
+                    if s_idx > 0 and e_idx < len(cleaned) and cleaned[s_idx - 1] == '[' and cleaned[e_idx] == ']':
+                        cleaned = cleaned[:s_idx - 1] + cleaned[e_idx + 1:]
+                    elif s_idx > 0 and cleaned[s_idx - 1] == '-':
+                        cleaned = cleaned[:s_idx - 1] + cleaned[e_idx:]
+                    else:
+                        cleaned = cleaned[:s_idx] + cleaned[e_idx:]
+                file_title = cleaned
+                episode_name = cleaned
+            elif not episode or not aired_date or len(dates) != 1 or dates[0][1] != aired_date:
                 reject(item, 'date')
                 continue
             date_match = dates[0][0]
@@ -545,7 +748,19 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
                            and season not in covered for parent in parent_labels):
             reject(item, 'season')
             continue
-        if season != 0 and _EXTRAS_RE.search(path):
+        numbered = _NUMBERED_EPISODE.fullmatch(os.path.splitext(file_title)[0]) if episode else None
+        technical = _numbered_metadata(numbered['tail'], episode_title) if numbered else None
+        # Only the exact episode name may contain words such as 幕后真凶.
+        # Directory labels and any unconsumed suffix retain the extras gate.
+        extras_path = path
+        if verified_extra and path.split('/')[-1] == item['file_name']:
+            extras_path = '/'.join((*parent_labels, file_title))
+        if (numbered and technical is not None and episode_title and len(episode_title) >= 3
+                and episode_title.startswith('幕后') and not _EXTRAS_RE.search(episode_title[2:])
+                and not re.search(r'制作|访谈|揭秘|拍摄|纪录|花絮', episode_title)
+                and numbered['prefix'] and path.split('/')[-1] == item['file_name']):
+            extras_path = '/'.join((*parent_labels, technical))
+        if season != 0 and _EXTRAS_RE.search(extras_path):
             reject(item, 'extras')
             continue
         trusted_indexes = [i for i, parent in enumerate(parent_labels) if trusted_parent(parent)]
@@ -633,6 +848,28 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
                 reject(item, 'edition')
                 continue
             file_title = os.path.splitext(file_title)[0]
+            if numbered:
+                number = int(numbered['number'])
+                prefix, tail = numbered['prefix'], numbered['tail']
+                if ((prefix and int(prefix) != number)
+                        or re.search(r'第\s*\d+\s*[集话話回]|(?i:EP?)\s*\d+', tail)
+                        or re.match(r'\s*[-~～+至到]\s*\d+(?!\d|[pPiIkK])', tail)):
+                    reject(item, 'ambiguous_episode')
+                    continue
+                if number != episode:
+                    reject(item, 'episode')
+                    continue
+                if season > 1 and not season_evidence:
+                    reject(item, 'season_unknown')
+                    continue
+                if not binding and (not trusted_indexes or target_issue or technical is None):
+                    reject(item, 'identity')
+                    continue
+                # Continue through the same episode, edition, extras, parent
+                # and file-size gates as a conventional E01 release.
+                suffix = technical if technical is not None else tail
+                file_title = f'E{number:02d} {suffix}'
+                confirmed_episode = number
             # Reject combined episodes before trimming any identity text.
             episode_tokens = re.findall(r'(?i)(?<![A-Za-z])EP?0*\d{1,4}\b|(?<=\d)EP?0*\d{1,4}\b', file_title)
             if len(episode_tokens) > 1:
@@ -657,6 +894,17 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
                 if episode_match:
                     release_suffix = file_title[episode_match.end():]
                     file_title = file_title[:episode_match.start()]
+                elif not target_issue:
+                    from .episode_rules import _parse_cn_number
+                    cn_match = re.search(r'第\s*([0-9零〇一二两三四五六七八九十百]{1,6})\s*[集话話回]', file_title)
+                    cn_ep = _parse_cn_number(cn_match.group(1)) if cn_match else None
+                    if cn_match and cn_ep:
+                        if cn_ep != episode:
+                            reject(item, 'episode')
+                            continue
+                        release_suffix = file_title[cn_match.end():]
+                        file_title = file_title[:cn_match.start()]
+                        confirmed_episode = cn_ep
             if re.match(r'\s*[-~～+]\s*\d{1,4}\b', release_suffix):
                 reject(item, 'edition')
                 continue
@@ -691,7 +939,33 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
             file_title = _without_release_years(file_title, _context.names)
             file_title = re.sub(r'(?i)(?:\b4k\b|\b2160p?\b|\b1080p?\b|\b720p?\b|\bhdr\d*\b|\bweb[- ]?dl\b|\bbluray\b|\bremux\b)', '', file_title)
             file_title = file_title.strip(' ._-()[]')
-            if not file_title and not binding and not any(trusted_parent(p) for p in parents):
+            parent_identity = any(trusted_parent(p) for p in parents)
+            conflicting_parent = any(
+                re.search(r'[一-龥]', p) and not trusted_parent(p)
+                and not _is_structural_subdir(p, season)
+                for p in identity_parents
+            )
+            bare_num_match = (
+                re.match(r'^0*(\d{1,4})(?:~|(?:\s*[._\- ]*\s*))(.+)$', file_title)
+                if not token and not episode_match and not target_issue
+                and not label_identity(file_title, _context).matched
+                and parent_identity and not conflicting_parent else None
+            )
+            if bare_num_match:
+                cand_ep = int(bare_num_match.group(1))
+                cand_tail = bare_num_match.group(2).strip()
+                if (1 <= cand_ep <= 2500 and not _compact(cand_tail)) or (
+                    1 <= cand_ep <= 2500 and _release_suffix_known(cand_tail, _context)
+                ):
+                    if cand_ep != episode:
+                        reject(item, 'episode')
+                        continue
+                    file_title = f'{cand_ep}'
+                    release_suffix = cand_tail
+            if file_title and not label_identity(file_title, _context).matched and not re.fullmatch(r'0*\d{1,4}', file_title):
+                if _compact(file_title) and _release_suffix_known(file_title, _context) and parent_identity and not conflicting_parent:
+                    file_title = ''
+            if not file_title and not binding and not parent_identity:
                 reject(item, 'identity')
                 continue
             if file_title:
@@ -707,9 +981,6 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
                     if numeric_episode:
                         unknown_name = int(file_title) == episode
                         explicit_variant = False
-                    parent_identity = any(trusted_parent(p) for p in parents)
-                    conflicting_parent = any(re.search(r'[一-龥]', p) and not trusted_parent(p)
-                                             and not _is_structural_subdir(p, season) for p in identity_parents)
                     # A translated basename loses its title at the episode
                     # token, but its tail must still be technical metadata.
                     # Do not silently discard another work/adaptation/part.
@@ -745,7 +1016,11 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
         for video in features:
             stem = os.path.splitext(video['name'])[0]
             stem = re.sub(r'(?i)(?<!WEB)-[A-Za-z0-9]{2,24}$', '', stem)
-            if label_identity(stem, _context).matched or file_key(video['share']) in _bindings:
+            if (
+                label_identity(stem, _context).matched
+                or file_key(video['share']) in _bindings
+                or _movie_parent_tech_match(video, _context)
+            ):
                 matched.append(video)
             else:
                 reject(video['share'], 'identity')

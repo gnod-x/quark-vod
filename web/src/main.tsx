@@ -16,8 +16,10 @@ import './styles/04-pages.css';
 import './styles/05-responsive.css';
 import './styles/cinema-media.css';
 import './styles/06-interactions.css';
+import './styles/07-plan-a.css';
 
 const CinemaPage = lazy(() => import('./pages/cinema/CinemaPage'));
+const AdminDashboardPage = lazy(() => import('./pages/storage/AdminDashboardPage'));
 const StagingPage = lazy(() => import('./pages/cinema/StagingPage'));
 const EnhancePage = lazy(() => import('./pages/enhance/EnhancePage'));
 const AutomationPage = lazy(() => import('./pages/tasks/AutomationPage'));
@@ -29,8 +31,8 @@ const SourcesPage = lazy(() => import('./pages/settings/SourcesPage'));
 const NotificationsPage = lazy(() => import('./pages/settings/NotificationsPage'));
 const ToolsPage = lazy(() => import('./pages/settings/ToolsPage'));
 const pages = {
-  cinema: CinemaPage, staging: StagingPage, enhance: EnhancePage, automation: AutomationPage,
-  transfers: TransfersPage, overview: OverviewPage, lifecycle: LifecyclePage,
+  cinema: CinemaPage, admin: AdminDashboardPage, staging: StagingPage, enhance: EnhancePage,
+  automation: AutomationPage, transfers: TransfersPage, overview: OverviewPage, lifecycle: LifecyclePage,
   configuration: ConfigurationPage, sources: SourcesPage, notifications: NotificationsPage, tools: ToolsPage,
 };
 function App() {

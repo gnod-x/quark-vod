@@ -9,9 +9,12 @@ import urllib.parse
 import urllib.request
 from unittest.mock import Mock, patch
 
-from quark_vod.integrations.hometheater import vod_search_and_add as _packaged_portal
+from quark_vod.integrations.hometheater.cinema import library as _packaged_portal
 SOURCE = Path(_packaged_portal.__file__)
 TREE=ast.parse(SOURCE.read_text())
+from quark_vod.integrations.hometheater.cinema import jobs, catalog
+for module in (jobs, catalog):
+    TREE.body.extend(ast.parse(Path(module.__file__).read_text()).body)
 
 
 class PortalLibraryNotifyTests(unittest.TestCase):
@@ -25,39 +28,37 @@ class PortalLibraryNotifyTests(unittest.TestCase):
         self.request=Mock(return_value={})
         self.ident=Mock(return_value=None)
         self.work={'item':{'cat':'Movies','id':42},'folder':'Sample (2024)'}
-        self.ns={'Path':Path,'CINEMA2':str(self.base),'urllib':urllib,
-            'config':SimpleNamespace(JELLYFIN_LIBRARY_ROOT='/container-library'),
-            '_jf_request':self.request,'_jellyfin_id':self.ident}
-        nodes=[x for x in TREE.body if isinstance(x,ast.FunctionDef)
-               and x.name in ('_refresh_work','_has_library_media')]
-        exec(compile(ast.Module(body=nodes,type_ignores=[]),str(SOURCE),'exec'),self.ns)
+        self.enterContext(patch.object(_packaged_portal, "CINEMA2", str(self.base)))
+        self.enterContext(patch.object(_packaged_portal.config, "JELLYFIN_LIBRARY_ROOT", "/container-library"))
+        self.enterContext(patch.object(_packaged_portal, "_jf_request", self.request))
+        self.enterContext(patch.object(_packaged_portal, "_jellyfin_id", self.ident))
 
     def test_new_work_sends_only_its_exact_container_directory(self):
-        self.assertTrue(self.ns['_refresh_work'](self.work))
+        self.assertTrue(_packaged_portal._refresh_work(self.work))
         self.request.assert_called_once_with('/Library/Media/Updated',method='POST',
             payload={'Updates':[{'Path':'/container-library/Movies/Sample (2024)','UpdateType':'Created'}]})
 
     def test_existing_work_keeps_the_item_specific_refresh(self):
         self.ident.return_value='existing-id'
-        self.assertTrue(self.ns['_refresh_work'](self.work))
+        self.assertTrue(_packaged_portal._refresh_work(self.work))
         self.request.assert_called_once_with('/Items/existing-id/Refresh?Recursive=true',method='POST')
 
     def test_missing_media_and_missing_folder_never_refresh_a_category(self):
         (self.root/'Sample.strm').unlink()
-        self.assertFalse(self.ns['_refresh_work'](self.work))
-        self.assertFalse(self.ns['_refresh_work']({'item':{'cat':'Movies','id':42}}))
+        self.assertFalse(_packaged_portal._refresh_work(self.work))
+        self.assertFalse(_packaged_portal._refresh_work({'item':{'cat':'Movies','id':42}}))
         self.request.assert_not_called()
 
     def test_escaped_or_symlink_directory_is_rejected(self):
-        self.assertFalse(self.ns['_refresh_work']({**self.work,'folder':'../other'}))
+        self.assertFalse(_packaged_portal._refresh_work({**self.work,'folder':'../other'}))
         link=self.base/'Movies'/'Link'
         link.symlink_to(self.root,target_is_directory=True)
-        self.assertFalse(self.ns['_refresh_work']({**self.work,'folder':'Link'}))
+        self.assertFalse(_packaged_portal._refresh_work({**self.work,'folder':'Link'}))
         self.request.assert_not_called()
 
     def test_unconfigured_jellyfin_does_not_report_notification_success(self):
         self.request.return_value=None
-        self.assertFalse(self.ns['_refresh_work'](self.work))
+        self.assertFalse(_packaged_portal._refresh_work(self.work))
 
 
 class JellyfinJsonRequestTests(unittest.TestCase):
@@ -85,7 +86,7 @@ class PreservedLibraryNotifyTests(unittest.TestCase):
             'refresh_ok':False,'refresh_attempted':False,'work':{'fixture':True},
             'links':{'play_url':'/play','jellyfin_item_id':None}}
         refresh=Mock(return_value=True)
-        ns={'_jobs':{},'_recall':lambda *args:job,
+        ns={'_jobs':{},'_recall':lambda *args:job,'time':__import__('time'),
             'db':SimpleNamespace(find_done_transfer=Mock(return_value=None),get_transfer=Mock(return_value=None)),
             '_refresh_work':refresh}
         node=next(x for x in TREE.body if isinstance(x,ast.FunctionDef) and x.name=='job_status')

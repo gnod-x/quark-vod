@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import httpx
-from concurrent.futures import Future, ThreadPoolExecutor, as_completed, wait, FIRST_COMPLETED, TimeoutError as FuturesTimeout
+from concurrent.futures import Future, wait, FIRST_COMPLETED
 from . import config, db
 from . import search_plugins
 
@@ -35,7 +35,7 @@ _mem_cache = OrderedDict()
 _cache_lock = threading.RLock()
 _cache_sweep_at = 0.0
 CACHE_SWEEP_INTERVAL = 60
-_search_slots = threading.BoundedSemaphore(2)
+_search_slots = threading.BoundedSemaphore(4)
 _http_slots = threading.BoundedSemaphore(24)
 _task_slots = threading.BoundedSemaphore(64)
 NODE_HARD_DEADLINE = 22.0
@@ -500,18 +500,6 @@ def _cache_put(key,payload):
             except OSError:pass
 
 
-def cache_purge(keyword=None):
-    with _cache_lock:
-        keys=[_cache_key(keyword)] if keyword else list(_mem_cache)
-        for k in keys:_mem_cache.pop(k,None)
-    if os.path.isdir(SEARCH_CACHE_DIR):
-        for name in os.listdir(SEARCH_CACHE_DIR):
-            if name.endswith('.json') and (not keyword or name==_cache_key(keyword)+'.json'):
-                try:os.unlink(os.path.join(SEARCH_CACHE_DIR,name))
-                except OSError:pass
-    return len(keys)
-
-
 def _http_request(url, timeout, *, method="GET", json_body=None, headers=None,
                   public=False):
     """Bounded persistent pool; public requests strip session credentials."""
@@ -808,14 +796,6 @@ def _fetch_provider(node, keyword, limit, max_pages):
         return [], report
 
 
-def share_drive_id(url):
-    from .drives import DriveError, parse_share
-    try:
-        return parse_share(url).drive_id
-    except (DriveError, ValueError):
-        return ""
-
-
 def merge_items(items):
     from .quality import quality_hint
     merged={}
@@ -1029,10 +1009,3 @@ class PanshareMatrix:
     def _filter_dead(report):
         dead={canonical_share(u) for u in db.get_dead_sources_set('panshare')}
         return {**report,'items':[r for r in report['items'] if canonical_share(r['share_url']) not in dead]}
-
-    @classmethod
-    def search(cls,keyword,limit_per_node=24,max_workers=5,use_cache=True):
-        from .search import SearchResult
-        report=cls.search_report(keyword,limit_per_node,max_workers,use_cache)
-        return [SearchResult(engine='panshare',source=r['source'],name=r['name'],year='',poster='',episodes=[],
-                share_url=r['share_url'],pan_type=share_drive_id(r['share_url']),names=r.get('names'),sources=r.get('sources')) for r in report['items']]

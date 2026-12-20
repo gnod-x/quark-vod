@@ -12,34 +12,44 @@ import urllib.parse
 import urllib.request
 
 from . import config, coordination, db, download_http, name_parser, strm_manager
-from .drives import DriveError, parse_share as parse_drive_share, require_drive
+from .drive_protocol import Drive, LeasedOperations
+from .transfer_confirmation import SaveConfirmation, guard_other_intents, source_identity
+from .drives import DriveError, parse_share as parse_drive_share, persisted_drive_id, require_drive
 from .transfer_runtime import (
-    UA, VIDEO_EXTS, DISGUISE_EXTS, REJECTED_EXTS, SUBTITLE_EXTS,
-    DISGUISE_MIN_SIZE, is_candidate_video, is_poisoned_fake_header, detect_video_magic,
-    TransferNotReady, TransferTaskFailed, TransferNeedsReview, TransferFailed,
-    ConfirmedNonVideo, SaveRejected, _request_context, _transfer_semaphore,
+    VIDEO_EXTS, SUBTITLE_EXTS,
+    is_candidate_video, is_poisoned_fake_header, detect_video_magic,
+    TransferNotReady, TransferNeedsReview, TransferFailed,
+    ConfirmedNonVideo, _request_context, _transfer_semaphore,
     _SHARE_TREE_CACHE, _SHARE_TREE_CACHE_LOCK, _SHARE_TREE_CACHE_LIMIT,
-    _EXTRAS_RE, _is_structural_subdir,
+    _EXTRAS_RE,
 )
 
-class TransferService:
+
+class TransferService(LeasedOperations):
     """Provider-neutral inspection, selection, durable save and recovery."""
 
-    def __getattribute__(self, name):
-        value = object.__getattribute__(self, name)
-        if not name.startswith("_") and callable(value):
-            from .drive_plugins import guard_callable
-            return guard_callable(self, name, value)
-        return value
-
-    def __init__(self, drive):
+    def __init__(self, drive: Drive):
         self.drive = drive
 
-    def __getattr__(self, name):
-        drive = self.__dict__.get("drive")
-        if drive is None or drive is self:
-            raise AttributeError(name)
-        return getattr(drive, name)
+    @property
+    def drive_id(self):
+        return self.drive.drive_id
+
+    @property
+    def paths(self):
+        return self.drive.paths
+
+    @property
+    def ol(self):
+        return self.drive.ol
+
+    def is_ready(self):
+        return self.drive.is_ready() is True
+
+    def resolve_share(self, share_url, *, account="scout"):
+        if account == "scout":
+            return self.drive.resolve_share(share_url)
+        return self.drive.resolve_share(share_url, account=account)
 
     def source_slot(self, work, share_ref, selected_fid, transfer_id=None):
         # Keep existing Quark deterministic slots readable after upgrade.
@@ -70,10 +80,13 @@ class TransferService:
             raise TransferNotReady("远端文件存在性尚未确认")
         return result
 
-    def delete_remote(self, path):
+    def delete_remote(self, path, *, expected_fid=None, expected_size=None, destination=None):
         if not self.drive.paths.contains(path):
             raise TransferFailed("删除路径超出所属网盘点播根目录")
-        if self.drive.remove(path) is not True:
+        options = {}
+        if expected_fid is not None:
+            options.update(expected_fid=expected_fid, expected_size=expected_size, destination=destination)
+        if self.drive.remove(path, **options) is not True:
             raise TransferNotReady("所属网盘未确认删除，保存状态已保留")
         return True
 
@@ -96,7 +109,7 @@ class TransferService:
 
 
     def sniff_and_fix_file(self, it, parent_path):
-        """嗅探伪装格式视频（如 >50MB 的 .mp3/.pdf/.apk 或无后缀大文件），自动识别真实视频魔数并重命名扶正。"""
+        """Inspect an exact saved object and repair its extension only after a valid prefix read."""
         fid = it.get("fid")
         name = it.get("name", "")
         size = it.get("size", 0)
@@ -109,16 +122,14 @@ class TransferService:
         if ext in VIDEO_EXTS:
             return None
 
-        # 优先通过 OpenList 直链（Range 0-15）低开销读取前 16 字节
+        # Require an exact 64-byte prefix and the persisted full object size.
         correct_ext = None
         head = b""
         real_path = f"{parent_path}/{name}"
         play_path = self.drive.paths.play(real_path)
         try:
-            if self.drive:
-                # OpenList may cache the destination slot immediately after save.
-                self.drive.refresh_playback(self.drive.paths.play(parent_path))
-            url = self.drive.direct_url(play_path) if self.drive else None
+            self.drive.refresh_playback(self.drive.paths.play(parent_path))
+            url = self.drive.direct_url(play_path)
             if url:
                 req = urllib.request.Request(url, headers={
                     "Range": "bytes=0-63", "Accept-Encoding": "identity", "User-Agent": "Mozilla/5.0",
@@ -166,56 +177,14 @@ class TransferService:
                 new_name = name + correct_ext
 
             ok = self.drive.rename_file(fid, new_name)
-            if ok:
-                print(f"[QuarkTransfer] [格式扶正] 发现伪装视频: {name} ({size/1024/1024:.1f}MB) -> 自动重命名为: {new_name}", flush=True)
-                if self.drive:
-                    try:
-                        self.drive.refresh_playback(self.drive.paths.play(parent_path))
-                    except Exception:
-                        pass
+            if ok is True:
+                print(f"[{config.SERVICE_NAME}] 已核实视频格式并改名为 {correct_ext} 后缀", flush=True)
+                try:
+                    self.drive.refresh_playback(self.drive.paths.play(parent_path))
+                except Exception:
+                    pass
                 return {"path": f"{parent_path}/{new_name}", "name": new_name, "size": size, "fid": fid}
         return None
-
-
-    def scan_videos(self, remote_dir, max_depth=3):
-        """递归扫描目录下所有视频文件，返回 [{path, name, size, fid}]。
-
-        2026-10-16 重构：改用夸克官方 API 列目录（实时），
-        不再依赖 OpenList 的缓存列表（后者会误判转存失败）。
-        集成伪装格式（如大体积 .mp3/.pdf 等）自动嗅探与重命名扶正。
-        2026-10-19 修复：若传入的本身即为单个视频文件（非目录），直接返回自身，
-        杜绝单片电影转存后因调用 _quark_list 误报“未在目录下找到任何视频文件”。
-        """
-        results = []
-
-        # 1. 若 remote_dir 自身扩展名已是标准视频文件，直接作为单视频项返回
-        ext_direct = ("." + remote_dir.rsplit(".", 1)[1].lower()) if "." in remote_dir else ""
-        if ext_direct in VIDEO_EXTS:
-            fname = remote_dir.rsplit("/", 1)[-1]
-            return [{"path": remote_dir, "name": fname, "size": 0, "fid": None}]
-
-        def _walk(path, depth):
-            try:
-                entries = self.drive.list_path(path)
-            except Exception:
-                return
-            for it in entries:
-                name = it["name"]
-                p = f"{path}/{name}"
-                if it["is_dir"]:
-                    if depth < max_depth:
-                        _walk(p, depth + 1)
-                else:
-                    ext = ("." + name.rsplit(".", 1)[1].lower()) if "." in name else ""
-                    if ext in VIDEO_EXTS:
-                        results.append({"path": p, "name": name, "size": it["size"], "fid": it.get("fid")})
-                    elif it.get("size", 0) > 50 * 1024 * 1024:
-                        fixed = self.sniff_and_fix_file(it, path)
-                        if fixed:
-                            results.append(fixed)
-
-        _walk(remote_dir, 1)
-        return results
 
 
     @staticmethod
@@ -307,28 +276,9 @@ class TransferService:
                       key=video_rank, reverse=True)
 
 
-    @classmethod
-    def match_all_episodes(cls, vids, season=1):
-        """扫描多集视频列表，提取出同季每一集最佳画质视频映射 {episode: video_dict}。"""
-        ep_map = {}
-        ep_all = cls.prefetch_episodes([v["path"] for v in vids], season=season)
-        for v in vids:
-            ep = cls._lookup_ep(v["path"], season, ep_all)
-            if ep and ep > 0:
-                # 剔除小于 80MB 的超小片头/短剧视频，保障整季批量激活全部为高清正片
-                if v.get("size", 0) < 80 * 1024 * 1024:
-                    continue
-                if ep not in ep_map or v["size"] > ep_map[ep]["size"]:
-                    ep_map[ep] = v
-        return ep_map
-
-
     def transfer(self, cat, title, season, episode, share_url, share_pwd="", *, variant='', selected_fid='', transfer_id=None,
                  preferred_dir="", preferred_tier=""):
-        """完整转存流程：转存 -> 移入点播目录 -> 匹配视频文件 -> 入库排队清理。
-
-        返回 (transfer_id, video_remote_path)。
-        """
+        """Select, save and confirm a single target under the shared work lock."""
         from .coordination import playback_lease, file_lock
         from .identity import Work
         work = Work(cat, title, season, episode, variant)
@@ -475,68 +425,9 @@ class TransferService:
 
 
     def _resume_save(self, work, previous, *, _transfer_id=None):
-        """Resolve persisted save intent even if the public share later disappears."""
-        state_options = dict(work.options)
-        if _transfer_id is not None:
-            state_options["_transfer_id"] = _transfer_id
-        target = previous['save_target']
-        if not self.drive.paths.contains(target):
-            raise TransferNotReady('转存目标记录无效，停止自动重试')
-        parent, name = target.rsplit('/',1)
-        fid = self.drive.folder_id(parent)
-        if not fid:
-            raise TransferNotReady('原转存目录缺失，需核对原任务状态')
-        saved_fid = previous.get("save_file_fid")
-        def lookup():
-            matches = [f for f in self.drive.list_folder(fid) if not f["is_dir"]
-                       and (str(f.get("fid")) == str(saved_fid) if saved_fid else f["name"] == name)]
-            if len(matches) > 1:
-                raise TransferNotReady("原转存文件身份不唯一，停止自动覆盖")
-            return matches[0] if matches else None
-        item = lookup()
-        if item is None and previous.get('save_task_id'):
-            try:
-                self.drive.wait_task(previous['save_task_id'])
-            except TransferTaskFailed:
-                db.upsert_transfer(*work.args, **state_options,status='failed',save_target=None,save_task_id=None,save_started_at=None,save_file_fid=None)
-                raise
-            deadline = time.monotonic()+min(30,config.PROBE_VERIFY_TIMEOUT)
-            while item is None and time.monotonic()<deadline:
-                item=lookup()
-                if item is None:
-                    time.sleep(1)
-        if item is None:
-            if not previous.get('save_task_id'):
-                raise TransferNeedsReview('原提交缺少任务 ID 且目标文件不存在，请在转存任务页核验并人工恢复')
-            raise TransferNotReady('上次提交尚未确认，未重复转存；请稍后重试')
-        expected = previous.get('file_size') or 0
-        if expected and item['size'] != expected:
-            raise TransferNotReady('原任务文件大小不符，停止自动覆盖')
-        current_name = item.get("name", name)
-        if not current_name or "/" in current_name or current_name in (".", ".."):
-            raise TransferNotReady("原转存文件名无效")
-        target = parent + "/" + current_name
-        if os.path.splitext(current_name)[1].lower() not in VIDEO_EXTS:
-            # A successful rename may precede a process crash or failed DB commit.
-            # Persist the stable Quark file identity before changing its name.
-            if not item.get("fid"):
-                raise TransferNotReady("原转存文件身份尚未确认")
-            db.upsert_transfer(*work.args, **state_options, save_file_fid=str(item["fid"]))
-            try:
-                fixed = self.sniff_and_fix_file(item, parent)
-            except ConfirmedNonVideo:
-                self._discard_confirmed_nonvideo(work, previous, item, parent, _transfer_id=_transfer_id)
-                raise
-            if not fixed:
-                raise TransferNotReady("原转存文件格式尚未确认，请稍后重试")
-            target = fixed["path"]
-        tid = db.complete_transfer(*work.args, target, item['size'], db.now()+config.KEEP_DAYS*86400, _staged=_transfer_id is not None, **state_options)
-        try:
-            self.drive.refresh_playback(self.drive.paths.play(target))
-        except Exception:
-            pass
-        return tid,target
-
+        """Read only the persisted destination. Never re-open a public share."""
+        attempt = SaveConfirmation(self, work, previous, staged=_transfer_id is not None)
+        return attempt.confirm(previous["save_target"], previous["file_size"])
 
     def select_share_video(self, files, title, season, episode, *, aliases=(), variant="",
                            selected_fid="", episode_offset=0, aired="", share_title="",
@@ -579,7 +470,6 @@ class TransferService:
         No whole-package copying, filename prefix guesses or speculative sibling
         activation. Repeated requests reuse the saved leaf before any write.
         """
-        import hashlib
         from .identity import Work
         work = Work(cat, title, season, episode, variant)
         try:
@@ -600,40 +490,61 @@ class TransferService:
                         preferred_dir = pref.get('dir_prefix') or ''
             except Exception:
                 preferred_dir = preferred_tier = ''
-        state_options = dict(work.options)
-        if _transfer_id is not None:
-            state_options["_transfer_id"] = _transfer_id
         previous = (db.get_transfer_by_id(_transfer_id) if _transfer_id is not None
                     else db.get_transfer(*work.args, **work.options))
+        if _transfer_id is not None and not previous:
+            raise TransferNeedsReview("候选转存记录不存在")
         if previous and (previous["cat"],previous["title"],previous["season"],previous["episode"],previous["variant"]) != (*work.args,work.variant):
             raise ValueError("transfer id does not match the requested work")
         previous = dict(previous) if previous else {}
-        if previous and str(previous.get("pan_type") or "quark") != self.drive.drive_id:
-            durable = any(previous.get(key) for key in (
-                "remote_path", "save_target", "save_started_at", "save_task_id", "save_file_fid",
-            ))
-            if (_transfer_id is not None or durable
-                    or previous.get("status") not in ("pending", "searching", "failed")):
+        if previous and _transfer_id is None:
+            from . import replacement
+            journal = replacement.read_journal(work)
+            if (journal and journal["candidate_id"] == previous["id"]
+                    and journal["phase"] != "committed"):
+                if not replacement._same_share(previous["share_url"], share_url):
+                    raise TransferNeedsReview("未发布候选只能接续原分享")
+                if selected_fid and selected_fid != journal["selected_fid"]:
+                    raise TransferNeedsReview("未发布候选只能接续原文件")
+                selected_fid = journal["selected_fid"]
+                # A normal playback retry may reconcile an unknown submission,
+                # but only replacement can activate and publish the candidate.
+                _transfer_id = previous["id"]
+        from .transfer_runtime import incomplete_save
+        if incomplete_save(previous):
+            raise TransferNeedsReview("历史保存记录不完整，已保留原任务，请先核验网盘结果")
+        if not previous.get("save_started_at") and not previous.get("remote_path"):
+            guard_other_intents(work, previous.get("id"))
+        if previous and persisted_drive_id(previous) != self.drive_id:
+            if (_transfer_id is not None or previous.get("remote_path") or previous.get("save_started_at")
+                    or previous["status"] not in ("pending", "searching", "failed", "cleaned")):
                 raise TransferFailed("持久任务属于其他网盘，不能覆盖或接续")
-            # An inspection failure has no cloud save to recover. Keep its
-            # history and owner unchanged, and pin this attempt to a new row.
-            next_id = db.create_transfer(*work.args, **work.options,
-                share_url=share_url, share_pwd=share_pwd,
-                status="searching", pan_type=self.drive.drive_id)
-            state_options["_transfer_id"] = next_id
+            previous = {}
+        from . import drive_owners
+        if previous.get("status") == "cleaned":
+            if _transfer_id is not None:
+                raise TransferNeedsReview("候选已清理，不能重用原记录")
             previous = {}
         if previous:
-            from .drive_owners import require as require_owner
-            require_owner(previous, self)
+            drive_owners.require(previous, self)
         self.drive.ensure_ready()
-        if previous.get('save_started_at'):
+        if previous.get("save_started_at"):
             return self._resume_save(work, previous, _transfer_id=_transfer_id)
-        tid = db.upsert_transfer(*work.args, **state_options, status='searching', share_url=share_url, share_pwd=share_pwd,
-                                 pan_type=share_ref.drive_id, error=None)
-        from .drive_owners import bind
-        bind(tid, self)
-        phase = 'inspect_source'
+        if previous.get("remote_path"):
+            if (previous["status"] == "done" and self.paths.contains(previous["remote_path"])
+                    and previous["share_url"] == share_url and not selected_fid):
+                return previous["id"], previous["remote_path"]
+            raise TransferNeedsReview("已有保存对象，请通过换源流程处理")
+        if previous:
+            tid = db.upsert_transfer(*work.args, **work.options, _transfer_id=previous["id"], _expected=previous,
+                                     status="searching", share_url=share_url, share_pwd=share_pwd,
+                                     pan_type=share_ref.drive_id, error=None)
+        else:
+            tid = db.create_transfer(*work.args, **work.options, share_url=share_url,
+                                     share_pwd=share_pwd, status="searching", pan_type=share_ref.drive_id)
+        attempt = SaveConfirmation(self, work, db.get_transfer_by_id(tid), staged=_transfer_id is not None)
         try:
+            drive_owners.bind(tid, self)
             from .transfer_recovery import recovery_selection
             selected_fid = recovery_selection(work, tid, selected_fid)
             stoken, pwd_id, root_items = self.drive.resolve_share(share_url)
@@ -651,104 +562,29 @@ class TransferService:
                 raise TransferFailed('分享内没有匹配的正片或目标集')
             selected = best['share']
             _request_context.last_selected_video = best
-            stoken, pwd_id, selected = self.drive.prepare_save(
-                share_url, stoken, pwd_id, selected)
-            slot = self.source_slot(work, share_ref, selected.get('fid'), transfer_id=tid)
-            phase = 'prepare_target'
-            self.drive.ensure_root()
-            if not self.drive.mkdir(slot):
-                raise TransferFailed('远程存储后端未确认创建转存目录')
-            fid = self.drive.folder_id(slot)
-            if not fid:
-                raise TransferFailed('无法确认转存目标目录')
-            target = slot + '/' + selected['file_name']
-
-            def existing():
-                found = [f for f in self.drive.list_folder(fid) if not f['is_dir'] and f['name'] == selected['file_name']]
-                if len(found) > 1:
-                    raise TransferFailed('转存目录同名文件不唯一')
-                if found and int(found[0].get('size') or 0) == int(selected.get('size') or 0):
-                    return found[0]
-                if found:
-                    raise TransferFailed('已有同名文件大小不符，保留并停止自动覆盖')
-                return None
-
-            saved = existing()
-            if not saved:
-                self.drive.check_write_ready()
-                ok, _ = self.drive.check_capacity(best['size'])
-                if not ok:
-                    raise TransferFailed('网盘剩余空间不足以保存所选视频')
-                db.upsert_transfer(*work.args, **state_options,status='saving',save_target=target,save_started_at=db.now(),save_task_id=None,save_file_fid=None,file_size=best['size'])
-                phase = 'submit_save'
-                from .transfer_audit import record
-                record(tid, phase, outcome='started')
-                try:
-                    task_id = self.drive.submit_save(stoken, pwd_id, selected, fid)
-                except SaveRejected:
-                    db.upsert_transfer(*work.args, **state_options, save_started_at=None,
-                                       save_target=None, save_task_id=None, save_file_fid=None)
-                    raise
-                if task_id:
-                    db.upsert_transfer(*work.args, **state_options, save_task_id=str(task_id))
-                    phase = 'query_task'
-                    record(tid, phase, outcome='accepted')
-                    self.drive.wait_task(str(task_id))
-                phase = 'verify_target'
-                deadline = time.monotonic() + min(30, config.PROBE_VERIFY_TIMEOUT)
-                while time.monotonic() < deadline:
-                    saved = existing()
-                    if saved:
-                        break
-                    time.sleep(1)
-                if not saved:
-                    raise TransferNotReady('任务已提交，目标视频尚未可见；稍后重试将只核对原任务')
-            # A disguised filename may be corrected only after inspecting it.
-            ext = os.path.splitext(saved['name'])[1].lower()
-            if ext not in VIDEO_EXTS:
-                if not saved.get("fid"):
-                    raise TransferNotReady("转存文件身份尚未确认")
-                db.upsert_transfer(*work.args, **state_options, status="saving", save_target=target,
-                                   save_started_at=previous.get("save_started_at") or db.now(),
-                                   save_file_fid=str(saved["fid"]), file_size=best["size"])
-                try:
-                    fixed = self.sniff_and_fix_file(saved, slot)
-                except ConfirmedNonVideo:
-                    self._discard_confirmed_nonvideo(work, dict(db.get_transfer_by_id(tid)), saved, slot, _transfer_id=_transfer_id)
-                    raise
-                if not fixed:
-                    raise TransferNotReady("转存文件格式尚未确认，请稍后重试")
-                target = fixed["path"]
-            tid = db.complete_transfer(*work.args, target, best['size'], db.now()+config.KEEP_DAYS*86400, _staged=_transfer_id is not None, **state_options)
-            from .transfer_audit import record
-            record(tid, 'verify_target', outcome='saved')
+            identity = source_identity(selected)
+            prepared = self.drive.prepare_save(share_url, stoken, pwd_id, selected)
+            selected = prepared[2]
+            if source_identity(selected) != identity or best["size"] != identity[3]:
+                raise TransferFailed("原父目录中的分享文件身份已变化")
+            slot = self.source_slot(work, share_ref, selected["fid"], transfer_id=tid)
+            tid, target = attempt.confirm(slot + "/" + selected["file_name"], best["size"],
+                                          prepared=prepared)
             try:
                 from .subtitles import queue_companions
                 if self.drive.drive_id == 'quark':
                     queue_companions(self,work,tid,files,selected,share_url,slot)
             except Exception as subtitle_error:
                 print(f'[{config.SERVICE_NAME}] 外挂字幕暂缓: {type(subtitle_error).__name__}',flush=True)
-            try:
-                self.drive.refresh_playback(self.drive.paths.play(target))
-            except Exception:
-                pass
-            return tid,target
+            return tid, target
         except Exception as exc:
-            from .transfer_audit import record
-            record(tid, phase, outcome='failed', code=getattr(exc, 'code', None), error_type=type(exc).__name__,
-                   diagnostic=getattr(exc, 'diagnostic', None))
-            if isinstance(exc, TransferTaskFailed):
-                db.upsert_transfer(*work.args, **state_options,save_started_at=None,save_target=None,save_task_id=None,save_file_fid=None)
-            db.upsert_transfer(*work.args, **state_options,status='failed',error=type(exc).__name__ + ': ' + str(exc)[:180])
+            attempt.fail(exc)
             raise
 
-
-    def _discard_confirmed_nonvideo(self, work, previous, item, slot, *, _transfer_id=None):
+    def _discard_confirmed_nonvideo(self, work, previous, item, slot):
         """Terminal invalid media may fall back only after exact cleanup succeeds."""
         from . import cleanup
-        state_options = dict(work.options)
-        if _transfer_id is not None:
-            state_options["_transfer_id"] = _transfer_id
+        state_options = dict(work.options, _transfer_id=previous["id"], _expected=previous)
         expected=self.drive.paths.root+'/vod_'
         if not slot.startswith(expected) or '/' in slot[len(self.drive.paths.root)+1:]:
             raise TransferNotReady('伪装文件槽位边界无法确认')
@@ -763,30 +599,26 @@ class TransferService:
                          "(remote_path LIKE ? OR save_target LIKE ?)",
                          (previous.get('id',-1),slot+'/%',slot+'/%')).fetchall()
         if refs: raise TransferNotReady('伪装文件槽位仍有共享引用')
-        if previous.get('id') and not cleanup._restore_all(previous,verbose=False):
+        from .drive_owners import deletion_fid
+        target = slot + "/" + item["name"]
+
+        def still_owned():
+            return (cleanup.exclusive_leaf(self, target, previous)
+                    and self.drive.folder_id(slot) == slot_fid
+                    and str(deletion_fid(previous, self)) == str(item["fid"])
+                    and cleanup._registered_leaf(self, target, [previous],
+                        listing=lambda _: self.drive.list_folder(slot_fid)))
+
+        if not still_owned():
+            raise TransferNotReady('无法核实非视频文件归属，已保留原记录')
+        if previous.get('id') and not cleanup._restore_all(previous, verbose=False):
             raise TransferNotReady('伪装文件入口恢复失败')
-        from .drive_common import MountedDrive
-        target = slot+"/"+item["name"] if isinstance(self.drive, MountedDrive) else slot
-        self.delete_remote(target)
+        if not still_owned():
+            raise TransferNotReady('非视频文件身份已变化，已保留原记录')
+        if not cleanup.delete_verified(self, target, [previous]):
+            raise TransferNotReady("非视频删除未确认")
         db.upsert_transfer(*work.args,**state_options,save_started_at=None,save_target=None,
                            save_task_id=None,save_file_fid=None,remote_path=None,status='failed',
                            error='分享内为非视频伪装文件')
         if previous.get('share_url'):
             db.mark_dead_source(previous['share_url'],'panshare','分享内为非视频伪装文件')
-
-
-
-# Legacy public imports remain available without putting provider URLs in
-# the shared runtime or state machine.
-from .quark_drive import (
-    QuarkDrive, QUARK_SHARE_TOKEN, QUARK_SHARE_DETAIL, QUARK_SHARE_SAVE,
-    QUARK_TASK, QUARK_FILE_RENAME,
-)
-
-
-class QuarkTransfer(TransferService, QuarkDrive):
-    """Compatibility facade using the shared lifecycle and Quark API adapter."""
-
-    def __init__(self, openlist_client=None, *, storage=None):
-        QuarkDrive.__init__(self, openlist_client, storage=storage)
-        self.drive = self

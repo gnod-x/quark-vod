@@ -107,19 +107,19 @@ class TestDailyPruneAndPopulate(unittest.TestCase):
                          patch.object(vod_automation, 'notify'):
                         first = vod_automation.airing_chase(limit=20)
                         first_batch = list(visited)
-                        first_attempt = json.loads(vod_db._conn().execute(
-                            'SELECT metadata_json FROM airing_calendar WHERE tmdb_id=? AND season=1',
+                        first_attempt = vod_db._conn().execute(
+                            'SELECT last_attempt_at FROM airing_calendar WHERE tmdb_id=? AND season=1',
                             (930001,),
-                        ).fetchone()[0])['last_attempt_at']
+                        ).fetchone()[0]
                         vod_db.upsert_airing_calendar(
                             930001, '剧集', '合成追更1', 1, '2024-01-01',
                             metadata={'item': {'id': 930001, 'updated': True}},
                         )
-                        refreshed = json.loads(vod_db._conn().execute(
-                            'SELECT metadata_json FROM airing_calendar WHERE tmdb_id=? AND season=1',
+                        refreshed = vod_db._conn().execute(
+                            'SELECT last_attempt_at FROM airing_calendar WHERE tmdb_id=? AND season=1',
                             (930001,),
-                        ).fetchone()[0])
-                        self.assertEqual(refreshed['last_attempt_at'], first_attempt)
+                        ).fetchone()[0]
+                        self.assertEqual(refreshed, first_attempt)
                         visited.clear()
                         second = vod_automation.airing_chase(limit=20)
                         second_batch = list(visited)
@@ -247,7 +247,7 @@ class TestDailyPruneAndPopulate(unittest.TestCase):
             self.assertEqual(visited[0], 934021)
             for row in vod_db.list_airing_calendar(limit=100):
                 self.assertEqual(row['next_air_date'], today)
-                self.assertIn('last_attempt_at', row['metadata'])
+                self.assertGreater(row['last_attempt_at'], 0)
 
     def test_airing_attempt_preserves_concurrently_updated_metadata(self):
         with self.airing_database() as database:
@@ -271,14 +271,18 @@ class TestDailyPruneAndPopulate(unittest.TestCase):
                 # to 15 significant digits, about 5 microseconds away.
                 return 1797014043.909995
 
+            selected = vod_db.list_airing_calendar(limit=1)[0]
             with patch.object(vod_db.time, 'time', side_effect=concurrent_metadata_update):
-                attempt = vod_db.record_airing_attempt(935001, 1)
+                with self.assertRaises(ValueError):
+                    vod_db.record_airing_attempt(selected)
+                attempt = vod_db.record_airing_attempt(vod_db.list_airing_calendar(limit=1)[0])
+                self.assertEqual(attempt, 1797014043.909995)
 
             metadata = vod_db.list_airing_calendar(limit=1)[0]['metadata']
             self.assertTrue(changed)
             self.assertEqual(metadata['item']['revision'], 'new')
             self.assertTrue(metadata['new_field'])
-            self.assertAlmostEqual(metadata['last_attempt_at'], attempt, delta=0.00001)
+            self.assertEqual(vod_db.list_airing_calendar(limit=1)[0]['last_attempt_at'], attempt)
 
 
 
@@ -499,7 +503,7 @@ class TestJobEntrypoints(unittest.TestCase):
         for module in (tmdb_populate, daily_update_and_prune):
             self.stack.enter_context(patch.object(module, 'CINEMA2', str(self.cinema)))
             self.stack.enter_context(patch.object(module, 'log'))
-        self.stack.enter_context(patch('quark_vod.integrations.hometheater.vod_automation.gate_media', side_effect=lambda item,detail,cat,title,kind,targets: ({s:set(eps) for s,eps in targets.items()}, True)))
+        self.stack.enter_context(patch('quark_vod.integrations.hometheater.vod_automation.gate_media', side_effect=lambda item,detail,cat,title,kind,targets,*,episode_maps=None: ({s:set(eps) for s,eps in targets.items()}, True)))
         self.stack.enter_context(patch.object(tmdb_populate, 'STATE_FILE', str(self.state)))
         self.stack.enter_context(patch.object(tmdb_populate, 'LOG_DIR', str(self.root / 'logs')))
         self.stack.enter_context(patch.object(daily_update_and_prune, 'DATA_DIR', str(self.root / 'data')))
@@ -515,6 +519,33 @@ class TestJobEntrypoints(unittest.TestCase):
         return {'id': ident, 'name' if series else 'title': f'测试作品{ident}',
                 'poster_path': '/synthetic.jpg',
                 'first_air_date' if series else 'release_date': f'{tmdb_populate.CUR_YEAR}-01-01'}
+
+    def test_slow_category_yields_and_keeps_its_first_unprocessed_item(self):
+        from quark_vod.transfer_runtime import _request_context
+        from types import SimpleNamespace
+        clock = SimpleNamespace(now=100.0)
+        calls = []
+
+        def api(url):
+            if '/discover/movie?' in url:
+                calls.append('movies')
+                clock.now += 241
+                return {'results': [self.item(1)], 'total_pages': 1}
+            if '/discover/tv?' in url:
+                calls.append('series')
+                return {'results': [], 'total_pages': 1}
+            self.fail('No metadata should be fetched after category exhaustion')
+
+        previous = getattr(_request_context, 'deadline', None)
+        with patch.object(tmdb_populate, 'http_json', side_effect=api), \
+                patch.object(tmdb_populate.time, 'monotonic', side_effect=lambda: clock.now):
+            self.assertEqual(tmdb_populate.main([]), 1)
+            state = json.loads(self.state.read_text())
+            self.assertEqual(state['category_cursors']['movies'], {'page': 1, 'offset': 0})
+            self.assertEqual(state['errors'][0]['stage'], 'category_budget')
+            self.assertEqual(tmdb_populate.main([]), 1)
+        self.assertEqual(calls, ['movies', 'series', 'series', 'movies'])
+        self.assertEqual(getattr(_request_context, 'deadline', None), previous)
 
     def test_main_pages_past_existing_titles_and_registers_new_movie(self):
         old = self.cinema / 'movies' / '原译名'
@@ -779,7 +810,7 @@ class TestJobEntrypoints(unittest.TestCase):
         self.assertTrue(any('partial; failed=people_disk' in str(call) for call in logs.call_args_list))
 
     def test_metadata_unknown_library_reference_stops_later_independent_phases(self):
-        error=purge_orphan_metadata.cleanup.MetadataCleanupError('references_unavailable')
+        error=purge_orphan_metadata.metadata_cleanup.MetadataCleanupError('references_unavailable')
         with patch.object(purge_orphan_metadata,'get_active_people_names',return_value={str(i) for i in range(100)}), \
              patch.object(purge_orphan_metadata,'purge_orphan_library_metadata',side_effect=error), \
              patch.object(purge_orphan_metadata,'purge_orphan_people_dirs') as disk, \
@@ -791,7 +822,7 @@ class TestJobEntrypoints(unittest.TestCase):
         optimize.assert_not_called()
 
     def test_metadata_reference_reread_error_cannot_be_downgraded_to_partial(self):
-        error=purge_orphan_metadata.cleanup.MetadataCleanupError('file_removal_failed',removed=0,errno=0)
+        error=purge_orphan_metadata.metadata_cleanup.MetadataCleanupError('file_removal_failed',removed=0,errno=0)
         error.__cause__=sqlite3.OperationalError('fixture reference unavailable')
         with patch.object(purge_orphan_metadata,'get_active_people_names',return_value={str(i) for i in range(100)}), \
              patch.object(purge_orphan_metadata,'purge_orphan_library_metadata',side_effect=error), \
@@ -818,7 +849,7 @@ class TestJobEntrypoints(unittest.TestCase):
                 purge_orphan_metadata.get_active_people_names()
 
     def metadata_fixture(self):
-        from quark_vod import cleanup
+        from quark_vod import metadata_cleanup
         library = self.root / 'jellyfin2/config/metadata/library'
         library.mkdir(parents=True)
         database = self.root / 'jf.db'
@@ -828,30 +859,30 @@ class TestJobEntrypoints(unittest.TestCase):
                              [(f'/config/metadata/library/{i}.jpg',) for i in range(100)])
         for i in range(100):
             (library / f'{i}.jpg').write_bytes(b'referenced')
-        self.stack.enter_context(patch.object(cleanup, 'JF_DB', str(database)))
-        self.stack.enter_context(patch.object(cleanup.config, 'BASE_DIR', str(self.root)))
-        self.stack.enter_context(patch.object(cleanup.config, 'JELLYFIN_METADATA_LIBRARY_DIR', str(library)))
-        self.stack.enter_context(patch.object(cleanup.config, 'JELLYFIN_METADATA_LIBRARY_PREFIX', '/config/metadata/library'))
-        return cleanup, library, database
+        self.stack.enter_context(patch.object(metadata_cleanup, 'JF_DB', str(database)))
+        self.stack.enter_context(patch.object(metadata_cleanup.config, 'BASE_DIR', str(self.root)))
+        self.stack.enter_context(patch.object(metadata_cleanup.config, 'JELLYFIN_METADATA_LIBRARY_DIR', str(library)))
+        self.stack.enter_context(patch.object(metadata_cleanup.config, 'JELLYFIN_METADATA_LIBRARY_PREFIX', '/config/metadata/library'))
+        return metadata_cleanup, library, database
 
     def test_strict_metadata_cleanup_keeps_referenced_images(self):
-        cleanup, library, database = self.metadata_fixture()
+        metadata_cleanup, library, database = self.metadata_fixture()
         keep = library / '0.jpg'
         orphan = library / 'orphan.jpg'
         orphan.write_bytes(b'orphan')
-        self.assertEqual(cleanup.prune_jellyfin2_orphan_metadata(strict=True, verbose=False), (1, 6))
+        self.assertEqual(metadata_cleanup.prune_jellyfin2_orphan_metadata(strict=True, verbose=False), (1, 6))
         self.assertEqual(keep.read_bytes(), b'referenced')
         self.assertFalse(orphan.exists())
         orphan.write_bytes(b'another')
         with sqlite3.connect(database) as conn:
             conn.execute('DELETE FROM BaseItemImageInfos')
-        with self.assertRaisesRegex(cleanup.MetadataCleanupError, 'reference_sample_too_small'):
-            cleanup.prune_jellyfin2_orphan_metadata(strict=True, verbose=False)
+        with self.assertRaisesRegex(metadata_cleanup.MetadataCleanupError, 'reference_sample_too_small'):
+            metadata_cleanup.prune_jellyfin2_orphan_metadata(strict=True, verbose=False)
         self.assertTrue(keep.exists())
         self.assertTrue(orphan.exists())
 
     def test_unwritable_orphan_parent_stops_before_any_unlink(self):
-        cleanup, library, _ = self.metadata_fixture()
+        metadata_cleanup, library, _ = self.metadata_fixture()
         restricted = library / 'restricted'
         restricted.mkdir()
         (restricted / 'orphan.jpg').write_bytes(b'orphan')
@@ -861,24 +892,24 @@ class TestJobEntrypoints(unittest.TestCase):
         def check(path, mode):
             return path != str(restricted) and access(path, mode)
 
-        with patch.object(cleanup.os, 'access', side_effect=check):
-            with self.assertRaisesRegex(cleanup.MetadataCleanupError, 'parent_permission_denied=1') as exc:
-                cleanup.prune_jellyfin2_orphan_metadata(strict=True, verbose=False)
+        with patch.object(metadata_cleanup.os, 'access', side_effect=check):
+            with self.assertRaisesRegex(metadata_cleanup.MetadataCleanupError, 'parent_permission_denied=1') as exc:
+                metadata_cleanup.prune_jellyfin2_orphan_metadata(strict=True, verbose=False)
         self.assertNotIn(str(restricted), str(exc.exception))
         self.assertTrue((restricted / 'orphan.jpg').exists())
         self.assertTrue((library / 'writable.jpg').exists())
 
     def test_incomplete_image_tree_retains_orphans(self):
-        cleanup, library, _ = self.metadata_fixture()
+        metadata_cleanup, library, _ = self.metadata_fixture()
         (library / '0.jpg').unlink()
         orphan = library / 'orphan.jpg'
         orphan.write_bytes(b'orphan')
-        with self.assertRaisesRegex(cleanup.MetadataCleanupError, 'referenced_files_missing missing=1'):
-            cleanup.prune_jellyfin2_orphan_metadata(strict=True, verbose=False)
+        with self.assertRaisesRegex(metadata_cleanup.MetadataCleanupError, 'referenced_files_missing missing=1'):
+            metadata_cleanup.prune_jellyfin2_orphan_metadata(strict=True, verbose=False)
         self.assertTrue(orphan.exists())
 
     def test_linked_metadata_subdirectory_stops_before_removal(self):
-        cleanup, library, _ = self.metadata_fixture()
+        metadata_cleanup, library, _ = self.metadata_fixture()
         outside = self.root / 'outside'
         outside.mkdir()
         target = outside / 'keep.jpg'
@@ -886,8 +917,8 @@ class TestJobEntrypoints(unittest.TestCase):
         (library / 'link').symlink_to(outside, target_is_directory=True)
         orphan = library / 'orphan.jpg'
         orphan.write_bytes(b'orphan')
-        with self.assertRaisesRegex(cleanup.MetadataCleanupError, 'unsafe_symlink=1'):
-            cleanup.prune_jellyfin2_orphan_metadata(strict=True, verbose=False)
+        with self.assertRaisesRegex(metadata_cleanup.MetadataCleanupError, 'unsafe_symlink=1'):
+            metadata_cleanup.prune_jellyfin2_orphan_metadata(strict=True, verbose=False)
         self.assertEqual(target.read_bytes(), b'keep')
         self.assertTrue(orphan.exists())
 

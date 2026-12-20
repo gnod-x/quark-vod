@@ -1,7 +1,6 @@
-"""Offline counterexamples for the installed remaining-audit release.
+"""Check the fixed behaviours of the December 12 counterexamples.
 
-Assertions describe the observed defects, not the desired future behavior. After a
-fix, its counterexample should fail and become a normal regression test instead.
+By default verify an installed package. Use --source for the adjacent checkout.
 All persistent fixtures are placed in an existing, registered /tmp/ai-work task.
 Socket connections are forbidden; upstream protocols and external session guards
 are simulated. The script never reads production state or authentic credentials.
@@ -16,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -27,6 +27,7 @@ from unittest.mock import Mock, patch
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--work-dir", required=True, type=Path)
+parser.add_argument("--source", action="store_true")
 args = parser.parse_args()
 task_dir = args.work_dir.resolve(strict=True)
 if not task_dir.is_dir() or not task_dir.is_relative_to(Path("/tmp/ai-work")):
@@ -64,6 +65,10 @@ network_guard.enter_context(patch.object(socket, "create_connection", forbid_net
 network_guard.enter_context(patch.object(socket.socket, "connect", forbid_network))
 network_guard.enter_context(patch.object(socket.socket, "connect_ex", forbid_network))
 
+if args.source:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
+
+from quark_vod import cleanup, drive_owners, strm_manager, transfer_admin_api
 from quark_vod import cleaner, config, coordination, db, media_cache
 from quark_vod import quark_accounts, quark_drive, replacement, selfheal, server
 from quark_vod.identity import Work
@@ -71,14 +76,17 @@ from quark_vod.integrations.hometheater import tmdb_populate as tm
 from quark_vod.integrations.hometheater import vod_automation as va
 from quark_vod.openlist_client import OpenListClient
 from quark_vod.quark_drive import QuarkDrive
-from quark_vod.transfer import QuarkTransfer
+from quark_vod.transfer_runtime import TransferFailed, _request_context
+from quark_vod.transfer import TransferService
 from quark_vod import workbench_calendar as calendar
-import main
 
-if "site-packages" not in Path(config.__file__).resolve().parts:
+if not args.source and "site-packages" not in Path(config.__file__).resolve().parts:
     raise RuntimeError("run with the installed release Python, without repository PYTHONPATH")
 atexit.register(db.close)
 config.ensure_dirs()
+db.init_db()
+network_guard.enter_context(patch.object(cleanup, "get_protected_titles", return_value=set()))
+network_guard.enter_context(patch.object(va, "notify"))
 completed = []
 
 
@@ -91,18 +99,18 @@ def report(case, expected, **observed):
 
 
 def pending_entry(work):
-    path = Path(main.strm_manager.strm_path_for(*work.args))
+    path = Path(strm_manager.strm_path_for(*work.args))
     path.parent.mkdir(parents=True, exist_ok=True)
     params = {"cat": work.cat, "t": work.title, "s": work.season, "e": work.episode}
     path.write_text(
-        main.strm_manager.PENDING_PREFIX + "?" + urllib.parse.urlencode(params) + "\n",
+        strm_manager.PENDING_PREFIX + "?" + urllib.parse.urlencode(params) + "\n",
         encoding="utf-8",
     )
     db.save_strm_map(*work.args, str(path))
     return path
 
 
-# Explicit Cookie replacement and clearing leave the rolled account active.
+# Explicit Cookie replacement and clearing invalidate the rolled account.
 with patch.object(config, "QUARK_COOKIE_STATE_FILE", ""):
     account = quark_accounts.AccountPool()
     with patch.object(quark_accounts, "pool", account):
@@ -112,21 +120,29 @@ with patch.object(config, "QUARK_COOKIE_STATE_FILE", ""):
         config.set_quark_cookie("__uid=fixture-new; session=new")
         report(
             "cookie_override",
-            {"source_is_new": True, "drive_is_new": False},
+            {"source_is_new": True, "drive_is_new": True},
             source_is_new="fixture-new" in config.get_quark_cookie(),
             drive_is_new="fixture-new" in drive.get_cookie(),
         )
         config.set_quark_cookie("")
         report(
             "cookie_clear",
-            {"source_empty": True, "drive_empty": False},
+            {"source_empty": True, "drive_empty": True},
             source_empty=not config.get_quark_cookie(),
             drive_empty=not drive.get_cookie(),
         )
 
-# Native inventories accept missing structures and duplicate pagination.
-service = QuarkTransfer(storage=Mock())
-service.drive._get_quark_fid = Mock(return_value="fixture-parent")
+# Native inventories must reject missing structures and duplicate pagination.
+def rejected(operation, *args):
+    try:
+        operation(*args)
+    except TransferFailed:
+        return True
+    return False
+
+
+service = TransferService(QuarkDrive(Mock()))
+service.drive.folder_id = Mock(return_value="fixture-parent")
 for label, data in (
     ("missing_data", None),
     ("missing_list", {}),
@@ -136,9 +152,9 @@ for label, data in (
         remote = config.QUARK_VOD_ROOT + "/vod_fixture/known.mkv"
         report(
             "native_inventory_" + label,
-            {"existence": False, "heal": False},
-            existence=service.remote_exists(remote),
-            heal=selfheal._remote_exists_batch(service, [remote])[remote],
+            {"rejected": True, "preserved": True},
+            rejected=rejected(service.remote_exists, remote),
+            preserved=selfheal._remote_exists_batch(service, [remote])[remote],
         )
 page = [
     {"fid": str(i), "file_name": f"{i}.mkv", "size": 100, "dir": False}
@@ -147,39 +163,45 @@ page = [
 with patch.object(
     service.drive, "_request", return_value={"code": 0, "data": {"list": page, "_total": 200}},
 ):
-    listed = service.drive._quark_list_fid("fixture-parent", 100)
-    shared = service.drive._share_page_all("synthetic-token", "synthetic-share", "0")
     report(
         "native_duplicate_pages",
-        {"listed": 200, "unique": 100, "shared": 200, "shared_unique": 100},
-        listed=len(listed),
-        unique=len({row["fid"] for row in listed}),
-        shared=len(shared),
-        shared_unique=len({row["fid"] for row in shared}),
+        {"owned_rejected": True, "shared_rejected": True},
+        owned_rejected=rejected(service.drive.list_folder, "fixture-parent", 100),
+        shared_rejected=rejected(
+            service.drive.list_share_children, "synthetic-token", "synthetic-share", "0"
+        ),
     )
 
-# Force reset uses the saved name without enumerating the current target.
+
+def bind_file(service, tid, remote):
+    drive_owners.bind(tid, service)
+    drive_owners.remember_file(tid, service, remote, {"fid": "original", "size": 100})
+
+
+# Force reset must fail closed if the current inventory cannot be read.
+config.set_quark_cookie("__uid=fixture-owner")
 remote = config.QUARK_VOD_ROOT + "/vod_reset/known.mkv"
 tid = db.complete_transfer("movie", "ResetFixture (2026)", 0, 0, remote, 100, db.now() + 86400)
+bind_file(service, tid, remote)
 service.delete_remote = Mock(return_value=True)
 service.list_remote = Mock(side_effect=AssertionError("inspect the displaced directory first"))
 with (
     patch.object(coordination, "ensure_idle"),
-    patch.object(main, "driver_for_row", return_value=service),
-    patch.object(main.legacy_srv, "get_openlist", return_value=None),
-    patch.object(main.legacy_srv, "get_transfer", return_value=service),
+    patch.object(transfer_admin_api, "driver_for_row", return_value=service),
+    patch.object(server, "get_openlist", return_value=None),
+    patch.object(server, "get_transfer", return_value=service),
 ):
-    result = main.admin_reset_transfer(tid, force=1)
+    result = transfer_admin_api.admin_reset_transfer(tid, force=1)
 report(
     "force_reset_identity",
-    {"accepted": True, "deletes": 1, "listings": 0, "status": "cleaned"},
+    {"accepted": False, "deletes": 0, "listings": 1, "status": "done"},
     accepted=isinstance(result, dict) and result.get("ok"),
     deletes=service.delete_remote.call_count,
     listings=service.list_remote.call_count,
     status=db.get_transfer_by_id(tid)["status"],
 )
 
-# Replacement retirement accepts a same-named object whose size has changed.
+# Replacement retirement rejects a same-named object whose size has changed.
 old_remote = config.QUARK_VOD_ROOT + "/vod_old/known.mkv"
 new_remote = config.QUARK_VOD_ROOT + "/vod_new/new.mkv"
 old = db.complete_transfer(
@@ -190,6 +212,7 @@ db.complete_transfer(
     "movie", "ReplaceFixture (2026)", 0, 0, new_remote, 200, db.now() + 86400,
     _transfer_id=new,
 )
+bind_file(service, old, old_remote)
 service.list_remote = Mock(return_value=[{
     "name": "known.mkv", "is_dir": False, "size": 999, "fid": "replacement-object",
 }])
@@ -198,13 +221,13 @@ with patch.object(replacement, "_service_for_row", return_value=service):
     retired = replacement._retire_old({"old_id": old, "candidate_id": new, "strm": []}, service)
 report(
     "retire_changed_identity",
-    {"retired": True, "deletes": 1, "old_status": "cleaned"},
+    {"retired": False, "deletes": 0, "old_status": "done"},
     retired=retired,
     deletes=service.delete_remote.call_count,
     old_status=db.get_transfer_by_id(old)["status"],
 )
 
-# Historical rows, including cleaned rows, can reset a newer live entry/audit.
+# Historical rows, including cleaned rows, must preserve a newer live entry and audit.
 for old_status in ("done", "cleaned"):
     with patch.object(config, "VOD_JELLYFIN_ENABLED", True), patch.object(coordination, "ensure_idle"):
         work = Work("movie", "MultiSourceFixture " + old_status + " (2026)", 0, 0)
@@ -218,19 +241,20 @@ for old_status in ("done", "cleaned"):
         db.complete_transfer(*work.args, new_remote, 200, db.now() + 86400, _transfer_id=new)
         path = pending_entry(work)
         params = {"cat": work.cat, "t": work.title, "s": 0, "e": 0, "r": new_remote}
-        main.strm_manager.write_live(
+        strm_manager.write_live(
             str(path), config.PENDING_BASE_URL + "/play?" + urllib.parse.urlencode(params), force=True,
         )
         db.save_source_audit(*work.args, True, True)
         before = path.read_text(encoding="utf-8")
-        result = main.admin_reset_transfer(old)
+        result = transfer_admin_api.admin_reset_transfer(old)
         report(
             "reset_old_shared_entry_" + old_status,
-            {"accepted": True, "was_live": True, "now_pending": True,
-             "newer_status": "done", "audit_missing": True},
+            {"accepted": True, "was_live": True, "now_pending": False, "unchanged": True,
+             "newer_status": "done", "audit_missing": False},
             accepted=isinstance(result, dict) and result.get("ok"),
-            was_live=main.strm_manager.is_live(before.strip()),
-            now_pending=main.strm_manager.is_pending(path.read_text(encoding="utf-8").strip()),
+            unchanged=path.read_text(encoding="utf-8") == before,
+            was_live=strm_manager.is_live(before.strip()),
+            now_pending=strm_manager.is_pending(path.read_text(encoding="utf-8").strip()),
             newer_status=db.get_transfer_by_id(new)["status"],
             audit_missing=db.get_source_audit(*work.args) is None,
         )
@@ -259,21 +283,25 @@ class SyntheticHTTP(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
     https_open = http_open
 
 
+build_opener = urllib.request.build_opener
+
+
 with (
     patch.object(quark_accounts, "pool", quark_accounts.AccountPool()),
+    patch.object(_request_context, "read_cookie", None, create=True),
+    patch.object(_request_context, "read_generation", None, create=True),
     patch.object(config, "get_quark_cookie", return_value="session=synthetic-cookie"),
-    patch.object(urllib.request, "_opener", urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), SyntheticHTTP(),
+    patch.object(urllib.request, "build_opener", side_effect=lambda *handlers: build_opener(
+        urllib.request.ProxyHandler({}), SyntheticHTTP(), *handlers,
     )),
 ):
-    QuarkDrive()._request(
-        quark_drive.QUARK_SHARE_TOKEN, payload={"pwd_id": "synthetic-share"}, method="POST",
-    )
+    if not rejected(QuarkDrive()._request, quark_drive.QUARK_SHARE_TOKEN,
+                    {"pwd_id": "synthetic-share"}, "POST"):
+        raise AssertionError("redirect should be rejected")
 report(
     "cookie_redirect",
     {"hops": [
         {"host": "drive.quark.cn", "cookie_present": True, "method": "POST"},
-        {"host": "synthetic-sink.invalid", "cookie_present": True, "method": "GET"},
     ]},
     hops=seen,
 )
@@ -283,7 +311,7 @@ work = Work("movie", "HealFixture (2026)", 0, 0)
 remote = config.QUARK_VOD_ROOT + "/vod_heal/video.mkv"
 tid = db.complete_transfer(*work.args, remote, 100, db.now() + 86400)
 path = pending_entry(work)
-main.strm_manager.write_live(
+strm_manager.write_live(
     str(path), config.OPENLIST_PUBLIC + "/d" + urllib.parse.quote(config.play_path(remote)), force=True,
 )
 with (
@@ -296,14 +324,14 @@ with (
     )
 report(
     "malformed_inventory_heals_existing",
-    {"restored": 1, "failed": 0, "status": "cleaned", "pending": True},
+    {"restored": 0, "failed": 0, "status": "done", "pending": False},
     restored=healed[0],
     failed=healed[1],
     status=db.get_transfer_by_id(tid)["status"],
-    pending=main.strm_manager.is_pending(path.read_text(encoding="utf-8").strip()),
+    pending=strm_manager.is_pending(path.read_text(encoding="utf-8").strip()),
 )
 
-# An explicit pin and recent access do not stop force-reset deletion.
+# An explicit pin and recent access must stop force-reset deletion.
 work = Work("movie", "ProtectedFixture (2026)", 0, 0)
 remote = config.QUARK_VOD_ROOT + "/vod_protected/video.mkv"
 tid = db.complete_transfer(*work.args, remote, 100, db.now() + 86400)
@@ -312,21 +340,21 @@ db.record_access(tid)
 service.delete_remote.reset_mock()
 with (
     patch.object(coordination, "ensure_idle"),
-    patch.object(main, "driver_for_row", return_value=service),
-    patch.object(main.legacy_srv, "get_openlist", return_value=None),
-    patch.object(main.legacy_srv, "get_transfer", return_value=service),
+    patch.object(transfer_admin_api, "driver_for_row", return_value=service),
+    patch.object(server, "get_openlist", return_value=None),
+    patch.object(server, "get_transfer", return_value=service),
 ):
-    result = main.admin_reset_transfer(tid, force=1)
+    result = transfer_admin_api.admin_reset_transfer(tid, force=1)
 report(
     "force_reset_ignores_pin_and_access",
-    {"pinned": True, "recent": True, "accepted": True, "deleted": 1},
+    {"pinned": True, "recent": True, "accepted": False, "deleted": 0},
     pinned=db.is_pinned(work.title),
     recent=db.recently_accessed(tid),
     accepted=isinstance(result, dict) and result.get("ok"),
     deleted=service.delete_remote.call_count,
 )
 
-# Ended status and a merely announced season both retire current-season chasing.
+# Ended status and a merely announced season require a completion receipt before retiring.
 for label, detail in (
     ("ended", {
         "id": 1001, "status": "Ended", "seasons": [{"season_number": 1}],
@@ -346,23 +374,26 @@ for label, detail in (
         ident, "series", title, 1, "2026-01-01",
         metadata={"item": {"id": ident, "name": "Chase", "first_air_date": "2026-01-01"}},
     )
+    current = next(row for row in db.list_airing_calendar() if row["tmdb_id"] == ident)
     with (
+        patch.object(db, "list_airing_calendar", return_value=[current]),
         patch.object(tm, "read_tmdb_key", return_value="synthetic"),
         patch.object(tm, "tmdb_object", return_value=detail),
-        patch.object(va, "publish_staged", return_value={"published": 1, "partial": False}) as publish,
+        patch.object(va, "publish_staged", return_value={"published": 0, "partial": False, "season_complete": False}) as publish,
         patch.object(va, "seed_calendar"),
     ):
         stats = va.airing_chase()
     saved = next(row for row in db.list_airing_calendar() if row["tmdb_id"] == ident)
     report(
         "chase_" + label,
-        {"publish_calls": 0, "retired": True, "errors": 0},
+        {"publish_calls": 1, "retired": False, "errors": 1, "incomplete": 1},
         publish_calls=publish.call_count,
         retired=saved["next_air_date"] == "9999-12-31",
         errors=stats["errors"],
+        incomplete=stats["error_counts"].get("season_incomplete"),
     )
 
-# Existing entries consume the fixed first-500 budget on every backfill run.
+# An explicit cursor must reach the first missing season beyond the initial 500.
 keys = [format(i, "032x") for i in range(501)]
 known = set(range(500))
 rows = [
@@ -380,17 +411,25 @@ def resolve_synthetic(key):
 
 with (
     patch.object(calendar, "_key", return_value="synthetic"),
-    patch.object(calendar, "work_groups", return_value=iter(rows)),
+    patch.object(calendar, "work_groups", side_effect=lambda **kwargs: iter(rows)),
     patch.object(calendar, "work_key", side_effect=lambda row: row["key"]),
     patch.object(calendar, "resolve", side_effect=resolve_synthetic),
     patch.object(calendar, "_identity", side_effect=lambda found, season: (int(found[0]["title"]), found, {})),
     patch.object(calendar, "_existing", side_effect=lambda con, tmdb, season: tmdb in known),
-    patch.object(calendar, "_api") as api,
+    patch.object(calendar, "_api", return_value={}) as api,
+    patch.object(calendar, "_calendar_row", return_value={
+        "title": "500", "tmdb_id": 500, "season": 1, "next_air_date": "2099-01-01",
+    }),
 ):
     prepared = calendar.prepare("calendar_backfill", {"kind": "global"}, {"limit": 10}, [])
+    if prepared["executable"] or len(checked) != 500 or api.called or "500" not in prepared["warnings"][0]:
+        raise AssertionError("first page must offer a continuation")
+    prepared = calendar.prepare(
+        "calendar_backfill", {"kind": "global"}, {"limit": 10, "start_index": 500}, []
+    )
 report(
     "calendar_500_starvation",
-    {"checked": 500, "missing_501_seen": False, "api_calls": 0, "executable": False},
+    {"checked": 502, "missing_501_seen": True, "api_calls": 2, "executable": True},
     checked=len(checked),
     missing_501_seen=500 in checked,
     api_calls=api.call_count,
@@ -414,20 +453,24 @@ def remove_protocol(endpoint, payload, **kwargs):
 
 
 client._request = Mock(side_effect=remove_protocol)
-real_service = QuarkTransfer(openlist_client=client)
+real_service = TransferService(QuarkDrive(client))
 tid = db.complete_transfer(
     "movie", "DirectoryDisplacement (2026)", 0, 0, remote, 100, db.now() + 86400,
 )
+bind_file(real_service, tid, remote)
+real_service.drive.list_path = Mock(return_value=[{
+    "name": "displaced.mkv", "is_dir": True, "size": 100, "fid": "original",
+}])
 with (
     patch.object(coordination, "ensure_idle"),
-    patch.object(main, "driver_for_row", return_value=real_service),
-    patch.object(main.legacy_srv, "get_openlist", return_value=client),
-    patch.object(main.legacy_srv, "get_transfer", return_value=real_service),
+    patch.object(transfer_admin_api, "driver_for_row", return_value=real_service),
+    patch.object(server, "get_openlist", return_value=client),
+    patch.object(server, "get_transfer", return_value=real_service),
 ):
-    result = main.admin_reset_transfer(tid, force=1)
+    result = transfer_admin_api.admin_reset_transfer(tid, force=1)
 report(
     "force_directory_actual_adapter",
-    {"accepted": True, "unknown_children_deleted": 1, "status": "cleaned"},
+    {"accepted": False, "unknown_children_deleted": 0, "status": "done"},
     accepted=isinstance(result, dict) and result.get("ok"),
     unknown_children_deleted=len(removed),
     status=db.get_transfer_by_id(tid)["status"],
@@ -455,14 +498,14 @@ with patch.object(
 elapsed = time.monotonic() - started
 report(
     "readiness_budget",
-    {"ready": True, "budget_exceeded": True},
+    {"ready": False, "budget_exceeded": True},
     budget_ms=20,
     elapsed_ms=round(elapsed * 1000),
     ready=ready,
     budget_exceeded=elapsed >= 0.15,
 )
 
-# Resetting clients on backend change does not version cached media bytes.
+# Resetting clients on backend change must invalidate cached media bytes.
 row = {
     "id": 99, "pan_type": "quark", "remote_path": config.QUARK_VOD_ROOT + "/vod_cache/same.mp4",
     "file_size": 32,
@@ -496,8 +539,8 @@ with patch.object(cleaner, "open_clean_stream", side_effect=source_bytes):
         fresh = b"".join(chunks)
 report(
     "cache_backend_change",
-    {"unchanged_version": True, "old_bytes_reused": True, "cold_block_is_new": True,
-     "fetch_hosts": ["old.invalid", "new.invalid"]},
+    {"unchanged_version": False, "old_bytes_reused": False, "cold_block_is_new": True,
+     "fetch_hosts": ["old.invalid", "new.invalid", "new.invalid"]},
     unchanged_version=first_version == next_version,
     old_bytes_reused=stale == first,
     cold_block_is_new=fresh == b"BBBB",
@@ -506,4 +549,4 @@ report(
 cache.close()
 db.close()
 scratch.cleanup()
-print(json.dumps({"counterexamples_passed": len(completed), "fixture_removed": not root.exists()}))
+print(json.dumps({"regressions_passed": len(completed), "fixture_removed": not root.exists()}))

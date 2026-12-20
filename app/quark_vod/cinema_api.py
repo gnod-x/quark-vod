@@ -14,7 +14,7 @@ from .source_bindings import BindingConflict
 from .source_resolution import IdentityResolutionError
 
 _OPERATIONS = {
-    'catalogue': ('catalogue', {'id', 'media_type', 'season', 'episode', 'variant'}),
+    'catalogue': ('catalogue', {'id', 'media_type', 'season', 'episode', 'variant', 'refresh_variety'}),
     'sources': ('source_search', {'id', 'media_type', 'season', 'episode', 'variant'}),
     'files': ('list_source_files', {'token'}),
     'inspect-batch': ('inspect_batch', {'tokens', 'force'}),
@@ -22,7 +22,7 @@ _OPERATIONS = {
     'add': ('add_to_library', {'token'}),
     'replace': ('replace_to_library', {'token', 'reason', 'apply_season'}),
     'populate-season': ('populate_season', {'token'}),
-    'subscribe': ('subscribe_season', {'id', 'media_type', 'season', 'episode', 'variant'}),
+    'subscribe': ('subscribe_season', {'id', 'media_type', 'season', 'episode', 'variant', 'follow'}),
     'identity-preview': ('preview_source_identity', {'token'}),
     'identity-confirm': ('confirm_source_identity', {'token'}),
     'identity-revoke': ('revoke_source_identity', {'token'}),
@@ -31,8 +31,31 @@ _OPERATIONS = {
 }
 
 
-def _integration():
-    return importlib.import_module('quark_vod.integrations.hometheater.vod_search_and_add')
+_HANDLERS = {
+    'add_to_library': 'jobs',
+    'catalogue': 'catalog',
+    'confirm_source_identity': 'confirmation',
+    'discovery': 'catalog',
+    'inspect_batch': 'sources',
+    'inspect_raw_share': 'sources',
+    'job_status': 'jobs',
+    'list_source_files': 'sources',
+    'populate_season': 'library',
+    'preview_source_identity': 'confirmation',
+    'raw_pan_search': 'sources',
+    'replace_to_library': 'jobs',
+    'resolve_source_identity': 'confirmation',
+    'revoke_source_identity': 'confirmation',
+    'search_all': 'catalog',
+    'source_identity_status': 'confirmation',
+    'source_search': 'sources',
+    'subscribe_season': 'catalog',
+}
+
+
+def _integration(name):
+    module = _HANDLERS[name]
+    return importlib.import_module(f"quark_vod.integrations.hometheater.cinema.{module}")
 
 
 def _link_result(result, public_prefix=''):
@@ -56,7 +79,7 @@ def _link_result(result, public_prefix=''):
 
 def _call(name, *args, public_prefix=''):
     try:
-        result = getattr(_integration(), name)(*args)
+        result = getattr(_integration(name), name)(*args)
         return _link_result(result, public_prefix)
     except (ImportError, ModuleNotFoundError):
         return JSONResponse({'error': 'cinema_integration_unavailable'}, status_code=503)
@@ -96,6 +119,12 @@ def _valid_payload(operation, payload):
         return False
     if payload.get('media_type') not in ('movie', 'tv'):
         return False
+    if 'refresh_variety' in payload and type(payload['refresh_variety']) is not bool:
+        return False
+    if 'follow' in payload:
+        from .variety import SCOPES
+        if not isinstance(payload['follow'], str) or payload['follow'] not in SCOPES:
+            return False
     for key in ('season', 'episode'):
         if key in payload and (type(payload[key]) is not int or not 0 <= payload[key] <= 10000):
             return False
@@ -117,7 +146,7 @@ def create_router(require_admin):
         if not cleaned or len(cleaned) > 100 or any(ord(c) < 32 for c in cleaned):
             return JSONResponse({'error': 'cinema_invalid_request'}, status_code=400)
         try:
-            integration = _integration()
+            integration = _integration('search_all')
             results = integration.search_all(cleaned)
             meta = {
                 'original_query': cleaned,
@@ -157,7 +186,7 @@ def create_router(require_admin):
         if not cleaned or len(cleaned) > 100 or any(ord(c) < 32 for c in cleaned):
             return JSONResponse({'error': 'cinema_invalid_request'}, status_code=400)
         try:
-            return _integration().raw_pan_search(cleaned)
+            return _integration('raw_pan_search').raw_pan_search(cleaned)
         except (ImportError, ModuleNotFoundError):
             return JSONResponse({'error': 'cinema_integration_unavailable'}, status_code=503)
         except ValueError:

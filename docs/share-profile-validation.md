@@ -95,7 +95,7 @@ done
 | `test_audit_recovery_and_registration.py` | 9 | 0 | 通过 |
 | `test_automation.py` | 25 | 0 | 通过 |
 | `test_automation_workbench.py` | 14 | 0 | 通过 |
-| `test_backends.py` | 9 | 0 | 通过 |
+| `test_quark_storage.py` | 9 | 0 | 通过 |
 | `test_cinema_api.py` | 8 | 0 | 通过 |
 | `test_cinema_discovery_posters.py` | 6 | 0 | 通过 |
 | `test_cleaner_security.py` | 4 | 0 | 通过 |

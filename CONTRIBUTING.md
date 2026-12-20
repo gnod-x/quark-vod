@@ -21,6 +21,8 @@ make package
 
 前端安装、Vite 构建和 Chromium 验证可在 One/CI 完成。不要并发修改同一 `node_modules`，不要将开发服务器设为生产服务。`make test` 运行独立 Python 回归，排除两项只适用于旧宿主的测试。
 
+解包后的 sdist 回归可通过 `VOD_HOST_FRESHNESS_SYNC_SCRIPT` 显式指定宿主搜索同步脚本。仅在独立测试进程中使用受信任的本机实现。该脚本不随包分发，缺少它时宿主专项会明确跳过。需要完整回归时先安装前端锁定依赖，再按 `make test` 的独立进程方式运行并检查跳过项。
+
 ## 修改约束
 
 - 保留身份匹配先于画质排名、精确文件选择、持久 save intent、未知结果恢复和失败感知生命周期；不能将错误枚举当成空目录。
@@ -79,6 +81,9 @@ PYTHONPATH=app python tests/verify_shell_components.py
 PYTHONPATH=app python tests/verify_sticky_topbar.py
 PYTHONPATH=app python tests/verify_webui_refactor.py
 PYTHONPATH=app python tests/verify_navigation_contract.py
+PYTHONPATH=app python tests/verify_staging_ui.py
+PYTHONPATH=app python tests/verify_transfer_recovery_ui.py
+PYTHONPATH=app python tests/verify_storage_governance_ui.py
 PYTHONPATH=app python tests/verify_enhance_reports.py
 PYTHONPATH=app python tests/verify_workbench_live.py
 ```

@@ -138,6 +138,16 @@ def fetch_tg_web(node, keyword, limit, max_pages):
     return items[:1200], report
 
 
+_BLOCKED_PANSOU_PLUGINS = frozenset({"plugin:miosou"})
+
+
+def _blocked_pansou_item(value):
+    item_src = str(value.get("source") or "").strip().casefold()
+    return item_src in _BLOCKED_PANSOU_PLUGINS or any(
+        item_src.startswith(prefix + ":") for prefix in _BLOCKED_PANSOU_PLUGINS
+    )
+
+
 def pansou_rows(body, keyword, source, limit):
     """Accept merged_by_type, results[].links and compatible items shapes."""
     from .panshare_matrix import canonical_share, extract_drive_links_and_pwd
@@ -160,7 +170,7 @@ def pansou_rows(body, keyword, source, limit):
                          if isinstance(value.get(k), str) and value[k].strip()), inherited or keyword)
             raw = next((value[k] for k in ("share_url", "url", "link")
                         if isinstance(value.get(k), str)), "")
-            if canonical_share(raw):
+            if canonical_share(raw) and not _blocked_pansou_item(value):
                 links = extract_drive_links_and_pwd(raw)
                 if links:
                     url = links[0]

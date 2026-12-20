@@ -1,6 +1,7 @@
 import { signal } from '@preact/signals';
 import { cancelDialogs } from './dialog';
 import { dirtyRegistry } from './dirty';
+import { adminAttentionCount, cinemaSection, playbackDock } from './workspace';
 
 export function createSession() {
   let token = '';
@@ -28,10 +29,8 @@ export const connecting = signal(false);
 export const backgroundJob = signal<{ id: string; title: string; status?: string } | null>(null);
 export const health = signal({ status: '正在检查服务', version: '', needsSetup: false });
 export type Theme = 'light' | 'dark';
-export const theme = signal<Theme>(
-  typeof matchMedia !== 'undefined' && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
-);
-let themeOverridden = false;
+export const theme = signal<Theme>('dark');
+let themeOverridden = true;
 export function toggleTheme() {
   themeOverridden = true;
   theme.value = theme.value === 'dark' ? 'light' : 'dark';
@@ -41,7 +40,6 @@ export function watchSystemTheme() {
   const changed = () => {
     if (!themeOverridden) theme.value = media.matches ? 'dark' : 'light';
   };
-  changed();
   media.addEventListener('change', changed);
   return () => media.removeEventListener('change', changed);
 }
@@ -52,9 +50,12 @@ export function disconnect() {
   authenticated.value = false;
   connecting.value = false;
   backgroundJob.value = null;
+  cinemaSection.value = 'today';
+  playbackDock.value = null;
+  adminAttentionCount.value = 0;
 }
 export function connectSession(token: string) {
-  cancelDialogs(); dirtyRegistry.clear(); backgroundJob.value = null;
+  cancelDialogs(); dirtyRegistry.clear(); backgroundJob.value = null; playbackDock.value = null;
   session.connect(token);
   sessionEpoch.value = session.epoch;
   authenticated.value = false;

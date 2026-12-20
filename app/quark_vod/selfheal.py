@@ -7,10 +7,9 @@ playback and maintenance therefore cannot overwrite each other's source state.
 import os
 import time
 import urllib.parse
-from . import config, db, strm_manager
-from .coordination import maintenance_window, Busy
-from .openlist_client import OpenListClient
-from .drives import driver_for_row
+from . import cleanup, config, db, drive_owners, strm_manager
+from .coordination import maintenance_window, strm_write_lock, Busy
+from .drives import driver_for_row, persisted_drive_id
 from .drive_plugins import protect_service, DrivePluginError
 
 
@@ -38,90 +37,28 @@ def _iter_live_strms():
     return out
 
 
-def _service_identity(service):
-    drive_id = getattr(service, "drive_id", None)
-    paths = getattr(service, "paths", None)
-    if not isinstance(drive_id, str) or paths is None:
-        return None
-    return drive_id, paths
-
-
+@protect_service
 def _remote_exists_batch(tr, remote_paths):
-    """Check exact paths; only authoritative absence is considered missing.
-
-    Real transfer services provide a provider-native complete existence check.
-    The legacy Quark listing path remains for callers that inject the historic
-    QuarkTransfer test double.
-    """
-    identity = _service_identity(tr)
-    if identity:
-        _drive_id, paths = identity
-        result = {}
-        for original in remote_paths:
-            normalized = paths.write(original)
-            result[original] = True
-            if not paths.contains(normalized):
-                continue
-            try:
-                value = tr.remote_exists(normalized)
-                if type(value) is bool:
-                    result[original] = value
-            except Exception:
-                # Authentication, network, partial listings and unknown errors
-                # are not proof that a remote object is absent.
-                pass
-        return result
-
-    cache = {}
-    fids = {}
-    root = config.QUARK_VOD_ROOT.rstrip('/')
-
-    def listing(path):
-        if path not in cache:
-            try:
-                entries = (tr._quark_list_fid(fids[path]) if path in fids and
-                           callable(getattr(tr, '_quark_list_fid', None)) else tr._quark_list(path))
-                if not isinstance(entries, list) or any(
-                        not isinstance(entry, dict) or not isinstance(entry.get('name'), str)
-                        or not entry.get('name') or '/' in entry['name'] or chr(0) in entry['name']
-                        for entry in entries):
-                    raise ValueError('incomplete listing')
-                cache[path] = {entry['name']: entry for entry in entries}
-                for name, item in cache[path].items():
-                    if item.get('is_dir') and item.get('fid'):
-                        fids[path + '/' + name] = item['fid']
-            except Exception as exc:
-                cache[path] = {} if '不存在该目录' in str(exc) else None
-        return cache[path]
-
-    result = {}
-    for original in remote_paths:
-        path = config.write_path(original)
-        result[original] = True
-        if not path.startswith(root + '/') or '..' in path.split('/'):
+    """Only an authoritative negative can trigger recovery of an entry."""
+    from .quark_drive import QuarkDrive
+    adapter = getattr(tr, "drive", None)
+    if isinstance(adapter, QuarkDrive):
+        return adapter.exists_many(remote_paths)
+    result = dict.fromkeys(remote_paths, True)
+    for path in result:
+        try:
+            if tr.paths.contains(path) and tr.remote_exists(tr.paths.write(path)) is False:
+                result[path] = False
+        except Exception:
+            # Read failures leave the object registered for the next pass.
             continue
-        parent = root
-        parts = path[len(root) + 1:].split('/')
-        for index, part in enumerate(parts):
-            entries = listing(parent)
-            if entries is None:
-                break
-            item = entries.get(part)
-            if item is None or (index < len(parts) - 1 and not item.get('is_dir')):
-                result[original] = False
-                break
-            parent += '/' + part
     return result
-
-
-def _remote_exists(tr, remote_path):
-    return _remote_exists_batch(tr, [remote_path]).get(remote_path, True)
 
 
 def _pending_from_map(strm_path):
     rows = db._conn().execute(
         'SELECT cat,title,season,episode,variant FROM strm_map WHERE strm_path=?', (strm_path,)).fetchall()
-    if not rows:
+    if len(rows) != 1:
         return ''
     parts = os.path.relpath(strm_path, config.CINEMA2_DIR).split(os.sep)
     row = rows[0]
@@ -130,11 +67,11 @@ def _pending_from_map(strm_path):
     return strm_manager.PENDING_PREFIX+'?'+query
 
 
-def _invalidate_db_by_remote(remote, drive_id="quark", transfer_ids=None, service=None):
-    """Invalidate only the confirmed missing objects in their owning drive."""
-    identity = _service_identity(service) if service is not None else None
-    paths = ((identity[1].write(remote), identity[1].play(remote)) if identity
-             else (config.write_path(remote), config.play_path(remote)))
+def _invalidate_db_by_remote(remote, drive_id, *, transfer_ids, service, expected=None):
+    """Only the verified drive and registration set may be reconciled."""
+    if drive_id != service.drive_id or not transfer_ids:
+        return
+    paths = (service.paths.write(remote), service.paths.play(remote))
     query = ("UPDATE transfers SET status='cleaned',remote_path=NULL,"
              "error='remote file missing',updated_at=? WHERE status='done' "
              "AND remote_path IN (?,?)")
@@ -144,100 +81,108 @@ def _invalidate_db_by_remote(remote, drive_id="quark", transfer_ids=None, servic
     else:
         query += " AND pan_type=?"
         args.append(drive_id)
-    if transfer_ids is not None:
-        ids = sorted({int(value) for value in transfer_ids})
-        if not ids:
-            return
-        query += " AND id IN (" + ",".join("?" for _ in ids) + ")"
-        args.extend(ids)
+    ids = sorted(set(transfer_ids))
+    query += " AND id IN (" + ",".join("?" for _ in ids) + ")"
+    args.extend(ids)
     with db._conn() as con:
-        con.execute(query, args)
+        if expected is not None:
+            con.execute("BEGIN IMMEDIATE")
+            for row in expected:
+                current = db.get_transfer_by_id(row["id"])
+                if not current or any(current[k] != row[k] for k in current.keys()):
+                    return False
+            if cleanup._has_unresolved_overlap(remote, cleanup._unresolved_cloud_references(con), service):
+                return False
+        return con.execute(query, args).rowcount == len(ids)
 
 
-def _service_write(service, path):
-    identity = _service_identity(service)
-    return identity[1].write(path) if identity else config.write_path(path)
+def _same_parent(service, rows):
+    try:
+        for row in rows:
+            drive_owners.verify_parent(row, service, drive_owners.require(row, service))
+        return True
+    except Exception:
+        return False
 
 
-def _restore_missing(tr, remote, paths, *, rows_by_remote=None):
-    return _restore_missing_batch(tr, {remote: paths}, rows_by_remote=rows_by_remote)
+def _restore_missing_entry(service, path, expected):
+    with strm_write_lock(path):
+        root = os.path.realpath(config.CINEMA2_DIR)
+        if (os.path.realpath(path) != os.path.abspath(path)
+                or os.path.commonpath((root, os.path.realpath(path))) != root
+                or not os.path.isfile(path)):
+            return False
+        current = strm_manager.read_strm(path)
+        params = strm_manager.parse_pending_params(_pending_from_map(path))
+        if not params:
+            return False
+        if strm_manager.parse_pending_params(current) == params:
+            return True
+        remote = strm_manager.parse_live_remote_path(current)
+        if not remote or service.paths.write(remote) != expected:
+            return False
+        strm_manager.restore_pending(path, **params)
+        return strm_manager.parse_pending_params(strm_manager.read_strm(path)) == params
+
+
+def _services(rows, initial=None):
+    services = dict(initial or {})
+    for row in rows:
+        drive_id = persisted_drive_id(row)
+        if drive_id not in services:
+            try:
+                services[drive_id] = driver_for_row(row, capability="playback")
+            except Exception:
+                continue
+    return services
 
 
 @protect_service
-def _restore_missing_batch(tr, groups, *, rows_by_remote=None):
-    """Recheck a bounded group under the mutation lease, then reconcile locally."""
+def _restore_missing_batch(tr, groups, *, rows_by_remote):
+    """A missing object can only trigger local repair, never a cloud deletion."""
     restored = failed = 0
-    drive_id = (_service_identity(tr) or ("quark", None))[0]
-    rows_by_remote = rows_by_remote or {}
+    drive_id = tr.drive_id
     with maintenance_window():
-        if rows_by_remote:
-            current_rows = db._conn().execute(
-                "SELECT * FROM transfers WHERE status='done' AND remote_path IS NOT NULL").fetchall()
-            current_services = {drive_id: tr}
-            for row in current_rows:
-                owner_id = _row_drive(row)
-                if owner_id not in current_services:
-                    try:
-                        current_services[owner_id] = driver_for_row(row, capability="playback")
-                    except Exception:
-                        pass
-            current_groups, blocked = _drive_path_index(current_rows, current_services)
-        else:
-            current_groups, blocked = {}, set()
-        eligible = set(groups)
-        if rows_by_remote:
-            for remote in groups:
-                planned_ids = {row["id"] for row in rows_by_remote.get(remote, [])}
-                current_ids = {row["id"] for row in current_groups.get((drive_id, remote), [])}
-                if ((drive_id, remote) in blocked or not current_ids
-                        or planned_ids != current_ids):
-                    eligible.discard(remote)
+        current_rows = db._conn().execute(
+            "SELECT * FROM transfers WHERE status='done' AND remote_path IS NOT NULL").fetchall()
+        services = _services(current_rows, {drive_id: tr})
+        current_groups, blocked = _drive_path_index(current_rows, services)
+        unresolved = cleanup._unresolved_cloud_references(db._conn())
+        eligible = set()
+        for remote in groups:
+            planned = {row["id"]: dict(row) for row in rows_by_remote.get(remote, [])}
+            current = {row["id"]: dict(row) for row in current_groups.get((drive_id, remote), [])}
+            if (current and planned == current and (drive_id, remote) not in blocked
+                    and not cleanup._has_unresolved_overlap(remote, unresolved, tr)):
+                eligible.add(remote)
         # Reconcile only after every persisted owner has been checked. Invalid
         # ownership is not permission to enumerate the current account's cloud.
         exists = _remote_exists_batch(tr, list(eligible)) if eligible else {}
         for remote, paths in groups.items():
-            if remote not in eligible:
+            if remote not in eligible or not _same_parent(tr, rows_by_remote[remote]):
                 failed += max(1, len(paths))
                 continue
             if exists.get(remote, True):
                 continue
             local_failed = 0
-            expected = _service_write(tr, remote)
+            expected = tr.paths.write(remote)
             for path in paths:
                 try:
-                    current = strm_manager.read_strm(path)
-                    current_remote = strm_manager.parse_live_remote_path(current)
-                    if current_remote and _service_write(tr, current_remote) != expected:
-                        continue
-                    if strm_manager.is_live(current) and not current_remote:
-                        local_failed += 1
-                        continue
-                    params = strm_manager.parse_pending_params(_pending_from_map(path))
-                    if not params or not os.path.isfile(path):
-                        local_failed += 1
-                        continue
-                    strm_manager.restore_pending(
-                        path, params["cat"], params["title"], params["season"], params["episode"],
-                        **({"variant": params["variant"]} if params.get("variant") else {}))
-                    if strm_manager.is_pending(strm_manager.read_strm(path)):
+                    if _restore_missing_entry(tr, path, expected):
                         restored += 1
                     else:
                         local_failed += 1
                 except Exception:
                     local_failed += 1
             if not local_failed:
-                rows = rows_by_remote.get(remote)
-                ids = [row["id"] for row in rows] if rows is not None else None
-                _invalidate_db_by_remote(remote, drive_id=drive_id, transfer_ids=ids, service=tr)
+                rows = rows_by_remote[remote]
+                if (any(_row_path(tr, row) != remote for row in rows) or not _same_parent(tr, rows)
+                        or not _invalidate_db_by_remote(
+                            remote, drive_id, transfer_ids=[row["id"] for row in rows],
+                            service=tr, expected=rows)):
+                    local_failed += 1
             failed += local_failed
     return restored, failed
-
-
-def _row_drive(row):
-    try:
-        return str(row["pan_type"] or "quark")
-    except (KeyError, IndexError, TypeError):
-        return "quark"
 
 
 def _row_path(service, row):
@@ -245,18 +190,15 @@ def _row_path(service, row):
         remote = row["remote_path"] or ""
     except (KeyError, IndexError, TypeError):
         return ""
-    identity = _service_identity(service)
-    if not remote or identity is None:
+    if not remote or service is None:
         return ""
-    from .drive_common import MountedDrive
     from .drive_owners import require as require_owner
-    if isinstance(getattr(service, "drive", None), MountedDrive):
-        try:
-            require_owner(row, service)
-        except Exception:
-            return ""
-    normalized = identity[1].write(remote)
-    return normalized if identity[1].contains(normalized) else ""
+    try:
+        require_owner(row, service)
+    except Exception:
+        return ""
+    normalized = service.paths.write(remote)
+    return normalized if service.paths.contains(normalized) else ""
 
 
 def _unverified_aliases(row, service):
@@ -275,7 +217,7 @@ def _drive_path_index(rows, services):
     grouped_rows = {}
     unverified = set()
     for row in rows:
-        drive_id = _row_drive(row)
+        drive_id = persisted_drive_id(row)
         service = services.get(drive_id)
         if service is None:
             unverified.update(_unverified_aliases(row, None))
@@ -306,17 +248,17 @@ def _unique_row_scope(remote, rows, services):
     raw = str(remote or "").rstrip("/")
     unknown = set()
     for row in rows:
-        service = services.get(_row_drive(row))
+        service = services.get(persisted_drive_id(row))
         if service is None or not _row_path(service, row):
             unknown.update(_unverified_aliases(row, service))
     candidate_aliases = {raw}
     for service in services.values():
-        candidate_aliases.add(_service_write(service, raw).rstrip("/"))
+        candidate_aliases.add(service.paths.write(raw).rstrip("/"))
     if candidate_aliases & unknown:
         return None
     matches = []
     for row in rows:
-        drive_id = _row_drive(row)
+        drive_id = persisted_drive_id(row)
         service = services.get(drive_id)
         if service is None:
             continue
@@ -325,7 +267,7 @@ def _unique_row_scope(remote, rows, services):
             continue
         aliases = {str(row["remote_path"]).rstrip("/"), normalized,
                    service.paths.play(normalized).rstrip("/")}
-        candidate_aliases = {raw, _service_write(service, raw).rstrip("/")}
+        candidate_aliases = {raw, service.paths.write(raw).rstrip("/")}
         if aliases & candidate_aliases:
             matches.append((drive_id, normalized, row, service))
     drive_ids = {item[0] for item in matches}
@@ -352,22 +294,9 @@ def scan_and_heal(dry_run=False, verbose=True):
     all_done = db._conn().execute(
         "SELECT * FROM transfers WHERE status='done' AND remote_path IS NOT NULL AND remote_path<>''"
     ).fetchall()
-    services = {}
-    usable_rows = []
-    skipped = 0
-    for row in all_done:
-        drive_id = _row_drive(row)
-        try:
-            if drive_id not in services:
-                services[drive_id] = driver_for_row(row, capability="playback")
-            if not _row_path(services[drive_id], row):
-                skipped += 1
-                continue
-            usable_rows.append(row)
-        except Exception:
-            skipped += 1
-
+    services = _services(all_done)
     grouped_rows, blocked = _drive_path_index(all_done, services)
+    skipped = len(all_done) - sum(map(len, grouped_rows.values()))
     groups_by_drive = {}
     rows_by_drive = {}
     for (drive_id, remote), rows in grouped_rows.items():
@@ -421,17 +350,7 @@ def heal_remote(remote):
     rows = db._conn().execute(
         "SELECT * FROM transfers WHERE status='done' AND remote_path IS NOT NULL AND remote_path<>''"
     ).fetchall()
-    services = {}
-    usable = []
-    for row in rows:
-        drive_id = _row_drive(row)
-        try:
-            if drive_id not in services:
-                services[drive_id] = driver_for_row(row, capability="playback")
-            if _row_path(services[drive_id], row):
-                usable.append(row)
-        except Exception:
-            continue
+    services = _services(rows)
     owner = _unique_row_scope(remote, rows, services)
     if owner is None:
         return 0
@@ -440,10 +359,10 @@ def heal_remote(remote):
     if (drive_id, normalized) in blocked:
         return 0
     paths = [path for path, target in _iter_live_strms()
-             if _service_write(service, target).rstrip("/") == normalized]
+             if service.paths.write(target).rstrip("/") == normalized]
     try:
-        return _restore_missing(service, normalized, paths,
-                                rows_by_remote={normalized: matched})[0]
+        return _restore_missing_batch(service, {normalized: paths},
+                                      rows_by_remote={normalized: matched})[0]
     except (Busy, DrivePluginError):
         return 0
 

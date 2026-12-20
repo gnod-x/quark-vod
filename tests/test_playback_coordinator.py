@@ -12,7 +12,7 @@ TMP = tempfile.TemporaryDirectory(prefix='vod-playback-')
 os.environ.update(VOD_BASE_DIR=TMP.name, VOD_DATA_DIR=TMP.name+'/data',
                   VOD_CINEMA2_DIR=TMP.name+'/cinema2', AI_PARSE_ENABLED='0', VOD_JELLYFIN_ENABLED='1', VOD_MAINTENANCE_ENABLED='1')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'app'))
-from quark_vod import config, db, server, strm_manager, cleaner, search, coordination
+from quark_vod import config, db, server, strm_manager, cleaner, search, coordination, drive_plugins, media_cache
 from quark_vod.identity import Work
 from quark_vod.transfer import TransferFailed
 
@@ -27,8 +27,8 @@ class PlaybackTests(unittest.TestCase):
         for table in ('transfers','strm_map','plays','cleanup_queue','source_audits','dead_sources','user_pinned','playback_access'):
             db._conn().execute('DELETE FROM '+table)
         db._conn().commit()
-        server._in_flight_transfers.clear()
-        server._ready_results.clear()
+        server._job_registry.in_flight.clear()
+        server._ready_cache.values.clear()
         self.work = Work('电影', '样例 (2026)')
         self.remote = '/夸克网盘/点播/样例/video.mkv'
         self.path = Path(config.CINEMA2_DIR)/'电影'/'样例 (2026)'/'样例.strm'
@@ -60,7 +60,7 @@ class PlaybackTests(unittest.TestCase):
         return tid,self.remote
 
     def test_empty_partial_search_is_distinguished_from_no_qualified_candidates(self):
-        tr = Mock()
+        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True))
         cases = ((True, 'search_incomplete'), (False, 'source_unavailable'))
         for partial, expected in cases:
             with self.subTest(partial=partial), patch.object(server, 'get_transfer', return_value=tr), \
@@ -74,7 +74,7 @@ class PlaybackTests(unittest.TestCase):
         entered,release=threading.Event(),threading.Event()
         def save(*args):
             entered.set();self.assertTrue(release.wait(3));return self.save(*args)
-        tr=Mock();tr.transfer.side_effect=save
+        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=save
         with patch.object(server,'get_transfer',return_value=tr), patch.object(search,'search_report',return_value=self.source_report(self.candidate())) as lookup:
             self.assertEqual(server.trigger_preheat_task(*self.work.args),(True,'started'))
             self.assertTrue(entered.wait(3))
@@ -91,7 +91,7 @@ class PlaybackTests(unittest.TestCase):
     def test_locked_source_works_without_search(self):
         cand=self.candidate()
         db.save_source_audit(*self.work.args,True,True,cand.share_url,cand.name,'valid_4k')
-        tr=Mock();tr.transfer.side_effect=self.save
+        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=self.save
         with patch.object(server,'get_transfer',return_value=tr),patch.object(search,'search_report',side_effect=OSError('offline')) as lookup:
             result=server.resolve_playback(self.work)
         self.assertTrue(result.url);lookup.assert_not_called()
@@ -108,7 +108,7 @@ class PlaybackTests(unittest.TestCase):
             if args[-1] == locked.share_url:
                 raise TransferFailed('upstream HTTP 404')
             return self.save(*args)
-        tr=Mock();tr.transfer.side_effect=transfer
+        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=transfer
         with patch.object(server,'get_transfer',return_value=tr), \
              patch.object(search,'search_report',return_value=self.source_report(fallback, partial=True)), \
              patch.object(strm_manager,'activate'):
@@ -137,7 +137,7 @@ class PlaybackTests(unittest.TestCase):
                 raise TransferFailed('upstream HTTP 404')
             return self.save(*args)
 
-        tr=Mock();tr.transfer.side_effect=transfer
+        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=transfer
         with patch.object(server,'get_transfer',return_value=tr), \
              patch.object(search,'search_report',return_value=self.source_report(fallback)) as lookup:
             result=server.resolve_playback(work)
@@ -164,7 +164,7 @@ class PlaybackTests(unittest.TestCase):
         db.save_strm_map(*work.args,str(path))
         candidate=self.candidate();candidate.name='원제 작품 S01E01 1080p'
         candidate.names=[candidate.name]
-        tr=Mock();tr.transfer.side_effect=self.save
+        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=self.save
         with patch.object(server,'get_transfer',return_value=tr), \
              patch.object(search,'search_report',return_value=self.source_report(candidate)) as lookup, \
              patch.object(strm_manager,'activate'):
@@ -174,7 +174,7 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual(tr.transfer.call_args.args[:4],work.args)
 
     def test_readiness_failure_keeps_saved_file_and_allows_retry(self):
-        tr=Mock();tr.transfer.side_effect=self.save
+        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=self.save
         with patch.object(server,'get_transfer',return_value=tr),patch.object(search,'search_report',return_value=self.source_report(self.candidate())),patch.object(server,'_wait_direct_url_ready',return_value=False),patch.object(strm_manager,'activate') as activate:
             with self.assertRaises(server.PlaybackUnavailable):server.resolve_playback(self.work)
             activate.assert_not_called()
@@ -187,6 +187,7 @@ class PlaybackTests(unittest.TestCase):
         tid=db.upsert_transfer(*self.work.args,status='done',remote_path=self.remote)
         with patch.object(server,'_wait_direct_url_ready',return_value=True) as ready:
             first=server.resolve_playback(self.work)
+            self.assertEqual(first.transfer_id, tid)
             self.assertEqual(server.resolve_playback(self.work),first)
             self.assertEqual(ready.call_count,1)
             db.upsert_transfer(*self.work.args,status='cleaned',remote_path=None)
@@ -194,7 +195,7 @@ class PlaybackTests(unittest.TestCase):
                 with self.assertRaises(server.PlaybackUnavailable):server.resolve_playback(self.work)
 
     def test_retry_after_transient_failure_is_not_negative_cached(self):
-        tr=Mock()
+        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True))
         attempt={'n':0}
         def transfer(*args):
             attempt['n']+=1
@@ -230,7 +231,7 @@ class PlaybackTests(unittest.TestCase):
         db.save_strm_map(*legacy.args, str(self.path))
         expected = server.PlaybackResult(
             'https://media.example.test/video.mkv', transfer_id, self.remote,
-            'quark', 'fixture-generation',
+            'quark', drive_plugins.fingerprint('quark'), media_cache.version(db.get_transfer_by_id(transfer_id)),
         )
         with patch.object(server, 'playback_driver', return_value=object()), \
              patch.object(server, '_finish_owned', return_value=expected):
@@ -258,7 +259,7 @@ class PlaybackTests(unittest.TestCase):
 
     def test_missing_leaf_does_not_stay_live_after_retransfer_failure(self):
         db.upsert_transfer(*self.work.args,status='done',remote_path=self.remote)
-        strm_manager._atomic_write(str(self.path),server._direct_url(self.remote))
+        strm_manager._atomic_write(str(self.path),server.saved_url(db.get_transfer(*self.work.args)))
         with patch.object(server,'_remote_still_exists',return_value=False),patch.object(server,'get_transfer',return_value=None):
             with self.assertRaises(server.PlaybackUnavailable):server.resolve_playback(self.work)
         self.assertTrue(strm_manager.is_pending(self.path.read_text().strip()))
@@ -271,14 +272,14 @@ class PlaybackTests(unittest.TestCase):
         second_lock_requested=threading.Event();lock_requests={'work':0}
         first=Work('国产剧集','串行剧 (2026)',1,1)
         second=Work('国产剧集','串行剧 (2026)',1,2)
-        def save(*args):
+        def save(*args, preferred_dir="", preferred_tier=""):
             with guard:
                 count['active']+=1;count['peak']=max(count['peak'],count['active'])
             entered.set();release.wait(3)
             with guard:count['active']-=1
             return db.complete_transfer(*args[:4], self.remote, 1024, db.now()+86400), self.remote
         candidate=self.candidate();candidate.name='串行剧 (2026) S01 4K'
-        tr=Mock();tr.transfer.side_effect=save
+        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=save
         original_lock=coordination.file_lock
         def observed_lock(name,*args,**kwargs):
             if str(name).startswith('work:'):
@@ -295,9 +296,10 @@ class PlaybackTests(unittest.TestCase):
                 with guard:self.assertEqual(count['active'],1)
                 release.set();a.result(4);b.result(4)
         self.assertEqual(count['peak'],1)
+        self.assertEqual([call.args[3] for call in tr.transfer.call_args_list], [1, 2])
+        self.assertIn("preferred_tier", tr.transfer.call_args_list[1].kwargs)
 
     def test_maintenance_stops_on_jellyfin_session_query_failure(self):
-        import urllib.request
         with patch.object(coordination.os.path,'isfile',return_value=True),patch.object(config,'get_jellyfin2_key',return_value='synthetic'),patch.object(coordination.api_http,'urlopen',side_effect=OSError('offline')):
             with self.assertRaises(coordination.Busy):coordination.ensure_idle()
 
@@ -316,7 +318,6 @@ class PlaybackTests(unittest.TestCase):
             self.stack[0].start()
 
     def test_maintenance_stops_when_jellyfin_database_is_missing(self):
-        import urllib.request
         with patch.object(config, 'JELLYFIN2_DB', str(Path(TMP.name)/'missing.db')), \
              patch.object(coordination.api_http, 'urlopen') as network:
             with self.assertRaises(coordination.Busy):coordination.ensure_idle()
@@ -325,7 +326,6 @@ class PlaybackTests(unittest.TestCase):
     def test_session_guard_accepts_only_confirmed_idle_list(self):
         import io
         import json
-        import urllib.request
         for sessions, allowed in (([], True), ([{'NowPlayingItem': {'Name': 'fixture'}}], False), ({}, False)):
             with self.subTest(allowed=allowed), patch.object(coordination.os.path, 'isfile', return_value=True), \
                  patch.object(config, 'get_jellyfin2_key', return_value='synthetic'), \
@@ -355,13 +355,13 @@ class PlaybackTests(unittest.TestCase):
         def req(method):
             return Request({'type':'http','method':method,'scheme':'http','path':'/play',
                             'query_string':b'','headers':[],'client':('127.0.0.1',1234),'server':('test',80)})
-        response=main.pending(req('GET'),*self.work.args)
+        response=main.media_api.pending(req('GET'),*self.work.args)
         self.assertEqual(response.status_code,302)
         self.assertIn('/d/',response.headers['location'])
         with patch.object(server,'resolve_playback',side_effect=AssertionError('HEAD must not transfer')):
-            head=main.pending(req('HEAD'),*self.work.args)
+            head=main.media_api.pending(req('HEAD'),*self.work.args)
             self.assertEqual(head.status_code,302)
-        bad=main.pending(req('GET'),self.work.cat,self.work.title,1,0)
+        bad=main.media_api.pending(req('GET'),self.work.cat,self.work.title,1,0)
         self.assertEqual(bad.status_code,400)
 
     def test_concurrent_state_inserts_keep_one_row(self):

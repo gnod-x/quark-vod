@@ -31,6 +31,25 @@ MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 _refresh_lock = threading.Lock()
 
 
+def _rejection(result, allowed):
+    """Only explicit, internally consistent provider rejections release a save intent."""
+    return (isinstance(result, dict)
+            and type(result.get("status")) is int
+            and type(result.get("errno")) is int
+            and (result["status"], result["errno"]) in allowed
+            and result.get("data") in (None, {})
+            and "task_id" not in result)
+
+
+def _task_identifier(value):
+    if type(value) is int and value > 0:
+        return str(value)
+    if (isinstance(value, str) and 0 < len(value) <= 256 and value == value.strip()
+            and value.isprintable() and value != "0"):
+        return value
+    return None
+
+
 class OfficialQuarkError(Exception):
     """An official API failure with an explicit outcome classification."""
 
@@ -223,15 +242,11 @@ class OfficialQuarkApi:
             finally:
                 exc.close()
             if (path in {"/open/v1/share/saveas", "/open/v1/task/query"} and exc.code == 400
-                    and isinstance(result, dict) and result.get("status") == -1
-                    and result.get("errno") == 11001
-                    and not (result.get("data") or {})):
+                    and _rejection(result, {(-1, 11001)})):
                 raise OfficialQuarkError("官方授权已过期", uncertain=False, code=11001,
                                          diagnostic=diagnostic(endpoint, exc.code, result)) from None
             if (path == "/open/v1/share/saveas" and exc.code == 400
-                    and isinstance(result, dict) and result.get("status") == -1
-                    and result.get("errno") == 41020
-                    and not (result.get("data") or {})):
+                    and _rejection(result, {(-1, 41020)})):
                 raise OfficialQuarkError("官方转存文件 token 校验失败", code=41020,
                                          diagnostic=diagnostic(endpoint, exc.code, result)) from None
             raise OfficialQuarkError(
@@ -420,13 +435,17 @@ class OfficialQuarkApi:
         if to_pdir_fid:
             payload["to_pdir_fid"] = str(to_pdir_fid)
         result = self._request("/open/v1/share/saveas", payload=payload, timeout=30)
-        if result.get("status") != 0:
+        if _rejection(result, {(-1, 41020), (-1, 11001), (1, 32003)}):
             raise self._error(result, "官方转存请求被拒绝")
+        if (type(result.get("status")) is not int or result["status"] != 0
+                or type(result.get("errno", 0)) is not int or result.get("errno", 0) != 0):
+            raise OfficialQuarkError("官方转存响应无法确认，保留原提交", uncertain=True,
+                                     diagnostic=diagnostic("official_save", 200, result))
         data = result.get("data")
         if not isinstance(data, dict):
             raise OfficialQuarkError("官方转存响应缺少任务信息", uncertain=True)
-        task_id = data.get("task_id")
-        if not task_id:
+        task_id = _task_identifier(data.get("task_id"))
+        if not task_id or ("task_id" in result and _task_identifier(result["task_id"]) != task_id):
             # A successful response without a task ID cannot be safely resumed.
             raise OfficialQuarkError("官方转存响应未返回任务 ID", uncertain=True)
         return str(task_id), data
@@ -437,10 +456,13 @@ class OfficialQuarkApi:
             payload={"task_id": str(task_id)},
             timeout=20,
         )
-        if result.get("status") != 0:
-            raise self._error(result, "官方转存任务查询失败")
+        if (type(result.get("status")) is not int or result["status"] != 0
+                or type(result.get("errno", 0)) is not int or result.get("errno", 0) != 0):
+            raise OfficialQuarkError("官方转存任务查询未确认", uncertain=True)
         data = result.get("data")
-        if not isinstance(data, dict) or "status" not in data:
+        if (not isinstance(data, dict) or type(data.get("status")) is not int
+                or any("task_id" in source and _task_identifier(source["task_id"]) != str(task_id)
+                       for source in (result, data))):
             raise OfficialQuarkError("官方转存任务响应格式异常", uncertain=True)
         return data
 
@@ -459,10 +481,9 @@ class OfficialQuarkApi:
             status = data.get("status")
             if status == 2:
                 return data
-            if status in (3, 4):
-                raise OfficialQuarkError(
-                    "官方夸克转存任务失败" if status == 3 else "官方夸克转存任务已暂停",
-                    terminal=True,
-                )
+            if status == 3:
+                raise OfficialQuarkError("官方夸克转存任务失败", terminal=True)
+            if status == 4:
+                raise OfficialQuarkError("官方夸克转存任务已暂停，保留原任务", uncertain=True)
             time.sleep(min(float(interval), max(0, deadline - time.monotonic())))
         raise OfficialQuarkError("官方夸克转存任务仍未完成，结果待确认", uncertain=True)

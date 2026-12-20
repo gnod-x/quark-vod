@@ -19,7 +19,8 @@ from quark_vod import config, coordination, db, replacement, server, strm_manage
 from quark_vod import transfer_recovery as recovery
 from quark_vod.identity import Work
 from quark_vod.quark_official import OfficialQuarkError
-from quark_vod.transfer import QuarkTransfer, TransferNotReady
+from quark_vod.quark_drive import QuarkDrive
+from quark_vod.transfer import TransferService, TransferNotReady
 
 
 class RecoveryTests(unittest.TestCase):
@@ -55,19 +56,24 @@ class RecoveryTests(unittest.TestCase):
         self.file = {'file_name': self.name, 'relative_path': '恢复剧 (2026)/' + self.name,
                      'size': self.size, 'fid': 'source-file', 'parent_fid': '0', 'share_fid_token': 'synthetic-cookie-file-token'}
         self.folders = {'original': []}
-        self.tr = QuarkTransfer(storage=Mock())
-        self.tr.ensure_ready = Mock()
-        self.tr.ensure_vod_dir = Mock()
-        self.tr.resolve_share = Mock(return_value=('synthetic-share-token', 'synthetic', [self.file]))
+        self.tr = TransferService(QuarkDrive(Mock()))
+        self.tr.drive.ensure_ready = Mock()
+        self.tr.drive.ensure_root = Mock()
+        self.tr.drive.ol.mkdir.return_value = True
+        self.tr.drive.list_share_children = Mock(return_value=[self.file])
+        self.tr.drive.resolve_share = Mock(return_value=('synthetic-share-token', 'synthetic', [self.file]))
         self.tr.share_files = Mock(return_value=[self.file])
-        self.tr._get_quark_fid = Mock(side_effect=self.folder)
-        self.tr._quark_list_fid = Mock(side_effect=lambda fid: list(self.folders.get(fid, [])))
-        self.tr._check_capacity = Mock(return_value=(True, 10**12))
-        self.tr._wait_saved_task = Mock()
-        self.tr.delete_remote = Mock(side_effect=AssertionError('recovery must never delete'))
+        self.tr.drive.folder_id = Mock(side_effect=self.folder)
+        self.list_folder = Mock(side_effect=lambda fid: list(self.folders.get(fid, [])))
+        self.tr.drive.list_folder = self.list_folder
+        self.tr.drive.check_capacity = Mock(return_value=(True, 10**12))
+        self.wait_task = Mock()
+        self.tr.drive.wait_task = self.wait_task
+        self.delete_remote = Mock(side_effect=AssertionError('recovery must never delete'))
+        self.tr.delete_remote = self.delete_remote
         self.official = Mock()
         self.official.save_as.side_effect = self.save
-        self.tr._official_writer = Mock(return_value=self.official)
+        self.tr.drive._official_writer = Mock(return_value=self.official)
         self.mode = 'success'
         self.invalidate = Mock()
         for target, kwargs in (
@@ -128,7 +134,7 @@ class RecoveryTests(unittest.TestCase):
 
     def assert_old_untouched(self):
         self.assertEqual(dict(db.get_transfer_by_id(self.old_id)), self.old)
-        self.tr.delete_remote.assert_not_called()
+        self.delete_remote.assert_not_called()
 
     def test_preview_is_read_only_and_freezes_no_credentials_in_response(self):
         preview = recovery.preview(self.old_id, self.tr)
@@ -157,11 +163,11 @@ class RecoveryTests(unittest.TestCase):
         self.assert_old_untouched()
 
     def test_incomplete_enumeration_and_changed_entry_stop_before_submission(self):
-        self.tr._quark_list_fid.side_effect = OSError('synthetic listing failure')
+        self.list_folder.side_effect = OSError('synthetic listing failure')
         with self.assertRaises(OSError):
             self.request()
         self.official.save_as.assert_not_called()
-        self.tr._quark_list_fid.side_effect = lambda fid: list(self.folders.get(fid, []))
+        self.list_folder.side_effect = lambda fid: list(self.folders.get(fid, []))
         req = self.request()
         self.path.write_text(self.old_strm + '&changed=1')
         with self.assertRaises(recovery.RecoveryUnavailable):
@@ -185,6 +191,34 @@ class RecoveryTests(unittest.TestCase):
         audit = (Path(config.DATA_DIR) / 'transfer_audits' / (str(candidate['id']) + '.json')).read_text()
         self.assertIn('verify_target', audit)
         self.assertNotIn('synthetic-cookie-file-token', audit)
+
+    def test_recreated_empty_original_directory_invalidates_frozen_preview(self):
+        request = self.request()
+        original = self.old_target.rsplit("/", 1)[0]
+        self.tr.drive.folder_id = Mock(side_effect=lambda path: "replacement-parent" if path == original else path)
+        with self.assertRaises(recovery.RecoveryUnavailable) as caught:
+            self.execute(request)
+        self.assertEqual(caught.exception.code, "recovery_conflict")
+        self.official.save_as.assert_not_called()
+        self.assertEqual(db._conn().execute("SELECT COUNT(*) FROM transfers").fetchone()[0], 1)
+        self.assert_old_untouched()
+
+    def test_isolated_unknown_save_rejects_wrong_fid_before_publication(self):
+        self.mode = "unknown_saved"
+        with self.assertRaises(TransferNotReady):
+            self.execute(self.request())
+        candidate = dict(db.get_transfer(*self.work.args))
+        db.upsert_transfer(*self.work.args, _transfer_id=candidate["id"], save_file_fid="previous-fid")
+        with self.assertRaises(TransferNotReady):
+            self.execute(self.request())
+        current = dict(db.get_transfer_by_id(candidate["id"]))
+        self.assertEqual(current["save_file_fid"], "previous-fid")
+        self.assertEqual(current["save_target"], candidate["save_target"])
+        self.assertIsNone(current["remote_path"])
+        self.assertNotEqual(current["save_target"].rsplit("/", 1)[0], self.old_target.rsplit("/", 1)[0])
+        self.assertEqual(self.path.read_text(), self.old_strm)
+        self.official.save_as.assert_called_once()
+        self.assert_old_untouched()
 
     def test_unknown_candidate_is_resumed_after_restart_without_resubmitting(self):
         req = self.request()
@@ -221,8 +255,36 @@ class RecoveryTests(unittest.TestCase):
         # Normal playback also retains the isolated directory and exact selection.
         tid, _ = self.tr.transfer(*self.work.args, self.share)
         self.assertEqual(tid, candidate['id'])
+        self.assertEqual(db.get_transfer_by_id(tid)["status"], "found")
+        self.assertIsNone(db.find_done_transfer(*self.work.args))
+        self.assertEqual(self.path.read_text(), self.old_strm)
+        self.assertEqual(self.execute(req)["transfer_id"], tid)
+        self.assertEqual(db.get_transfer_by_id(tid)["status"], "done")
+        self.assertEqual(self.official.save_as.call_count, 2)
         slots = [call.kwargs['to_pdir_fid'] for call in self.official.save_as.call_args_list]
         self.assertEqual(slots[0], slots[1])
+        self.assert_old_untouched()
+
+    def test_exit_after_cloud_write_can_only_publish_through_the_original_journal(self):
+        req = self.request()
+        def interrupted(**kwargs):
+            self.save(**kwargs)
+            raise SystemExit("after submission")
+
+        self.official.save_as.side_effect = interrupted
+        with self.assertRaises(SystemExit):
+            self.execute(req)
+        candidate = dict(db.get_transfer(*self.work.args))
+        self.assertTrue(candidate["save_started_at"])
+        self.assertIsNone(candidate["save_task_id"])
+        db.close()
+        tid, remote = self.tr.transfer(*self.work.args, self.share)
+        self.assertEqual((tid, remote), (candidate["id"], candidate["save_target"]))
+        self.assertEqual(db.get_transfer_by_id(tid)["status"], "found")
+        self.assertIsNone(db.find_done_transfer(*self.work.args))
+        self.assertEqual(self.execute(req)["transfer_id"], tid)
+        self.assertEqual(db.find_done_transfer(*self.work.args)["id"], tid)
+        self.official.save_as.assert_called_once()
         self.assert_old_untouched()
 
     def test_file_found_resumes_original_without_creating_candidate(self):
@@ -242,9 +304,9 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(preview['duplicate_risk'])
         def completed(task):
             self.folders['original'] = [self.saved()]
-        self.tr._wait_saved_task.side_effect = completed
+        self.wait_task.side_effect = completed
         self.execute(self.request(preview))
-        self.tr._wait_saved_task.assert_called_once_with('official:original-task')
+        self.wait_task.assert_called_once_with('official:original-task')
         self.official.save_as.assert_not_called()
 
     def test_late_original_file_is_preserved_after_recovery(self):
@@ -266,7 +328,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertNotEqual(first['transfer_id'], result['transfer_id'])
         self.assertEqual(dict(db.get_transfer_by_id(self.old_id)), self.old)
         self.assertTrue(list((Path(config.DATA_DIR) / 'replacement_intents').glob('*.preserved-*.json')))
-        self.assertNotIn(self.old_target, [call.args[0] for call in self.tr.delete_remote.call_args_list])
+        self.assertNotIn(self.old_target, [call.args[0] for call in self.delete_remote.call_args_list])
 
     def test_authentication_and_maintenance_guard_precede_execution(self):
         from fastapi.testclient import TestClient

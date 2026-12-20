@@ -5,6 +5,9 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from datetime import date, timedelta
+import xml.etree.ElementTree as ET
+import time
 from unittest.mock import Mock, patch
 
 BOOT = tempfile.TemporaryDirectory(prefix='vod-variety-')
@@ -12,12 +15,14 @@ os.environ.update(VOD_BASE_DIR=BOOT.name, VOD_DATA_DIR=BOOT.name+'/data',
                   VOD_CINEMA2_DIR=BOOT.name+'/cinema', AI_PARSE_ENABLED='0', QUARK_COOKIE='')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'app'))
 
-from quark_vod import config, db, share_profile, strm_manager
+from quark_vod import config, db, share_profile, source_selection, strm_manager
 from quark_vod.episode_rules import air_date_markers, classify_by_rules, variety_episode_label
-from quark_vod.integrations.hometheater import vod_search_and_add as portal
+from quark_vod.integrations.hometheater.cinema import catalog as portal, sources
 from quark_vod.integrations.hometheater import daily_update_and_prune, tmdb_populate
+from quark_vod.integrations.hometheater import programme_updates
 from quark_vod.identity import Work
-from quark_vod.transfer import QuarkTransfer, _request_context
+from quark_vod.quark_drive import QuarkDrive
+from quark_vod.transfer import TransferService, _request_context
 
 TITLE = '偏爱样例 (2025)'
 PARENT = 'P【亻扁!@愛!#样!&例】/S02'
@@ -31,7 +36,7 @@ def file(name, parent=PARENT, fid='main'):
 
 class VarietyIdentityTests(unittest.TestCase):
     def setUp(self):
-        self.tr = QuarkTransfer(None)
+        self.tr = TransferService(QuarkDrive(None))
         self.net = patch('urllib.request.urlopen', side_effect=AssertionError('network forbidden'))
         self.net.start()
         self.addCleanup(self.net.stop)
@@ -81,6 +86,16 @@ class VarietyIdentityTests(unittest.TestCase):
         self.assertIsNone(self.select([file('2026.13.40_第6期上_4K.mp4')]))
         self.assertIsNone(self.select([file('2026.11.24_2026.11.25_第6期上.mp4')]))
 
+    def test_exact_bonus_and_behind_labels_do_not_satisfy_main(self):
+        for label in ('第6期上加更', '第6期上花絮'):
+            video = file(f'2026.11.24_{label}_4K.mp4')
+            self.assertIsNone(self.select([video]))
+            self.assertIsNone(self.select([video], aired='20261125', episode_title=label))
+            self.assertIsNone(self.select([video], episode_title='第6期上幕后'))
+            self.assertIsNotNone(self.select([video], episode_title=label + '：合成标题'))
+            self.assertIsNone(self.select([file(f'2026.11.24_{label}_其它作品.mp4')],
+                                          episode_title=label))
+
     def test_exact_programme_and_season_identity_remain_required(self):
         for parent in ('其他作品/S02', PARENT+'/其他作品', '偏爱样例 第二季/真人版',
                        'P【亻扁愛样例续集】/S02', 'P【亻扁愛样例】/S01', '偏爱【Z】L 第二季'):
@@ -126,8 +141,8 @@ class VarietyIdentityTests(unittest.TestCase):
         work = {'folder': TITLE, 'season': 2, 'episode': 11, 'variant': '',
                 'item': {'title': '偏爱样例', 'original_title': '偏爱样例'}, 'detail': {},
                 'episode_data': {'air_date': METADATA['aired'], 'name': METADATA['episode_title']}}
-        summary = portal._profile_summary(profile, work, '偏爱样例 第二季', include_tree=True)
-        self.tr.resolve_share = Mock(return_value=('synthetic', 'synthetic', []))
+        summary = sources._profile_summary(profile, work, '偏爱样例 第二季', include_tree=True)
+        self.tr.drive.resolve_share = Mock(return_value=('synthetic', 'synthetic', []))
         self.tr.share_files = Mock(return_value=files)
         chosen = self.tr.inspect_share_video('https://pan.quark.cn/s/synthetic', TITLE, 2, 11, **METADATA)
         self.assertEqual(summary['match_count'], 1)
@@ -166,15 +181,342 @@ class VarietyIdentityTests(unittest.TestCase):
                 '<aired>2026-11-24</aired></episodedetails>')
             files = [file('2026.11.24_第6期上_4K.mp4'),
                      file('2026.11.25_第6期下_4K.mp4', fid='lower')]
-            self.tr.ensure_ready = Mock()
-            self.tr.resolve_share = Mock(return_value=('synthetic', 'synthetic', []))
+            self.tr.drive.ensure_ready = Mock()
+            self.tr.drive.resolve_share = Mock(return_value=('synthetic', 'synthetic', []))
             self.tr.share_files = Mock(return_value=files)
-            self.tr.ensure_vod_dir = Mock(side_effect=StopBeforeCloudWrite)
+            self.tr.drive.list_share_children = Mock(return_value=files)
+            self.tr.drive.ensure_root = Mock(side_effect=StopBeforeCloudWrite)
             with self.assertRaises(StopBeforeCloudWrite):
                 self.tr._do_transfer('综艺', TITLE, 2, 11, 'https://pan.quark.cn/s/synthetic', selected_fid='main')
             self.assertEqual(_request_context.last_selected_video['share']['fid'], 'main')
             self.tr.share_files.assert_called_once_with('synthetic', 'synthetic', [], season=2)
             self.assertFalse(db.get_transfer('综艺', TITLE, 2, 11)['save_started_at'])
+
+
+class ProgrammeUpdateTests(unittest.TestCase):
+    def _proof_prefix_fixture(self):
+        entries = []
+        files = {}
+        number = 11
+        for issue, start in ((6, date(2026, 11, 25)), (7, date(2026, 12, 2)),
+                             (8, date(2026, 12, 9))):
+            for offset, part in enumerate(("上", "下")):
+                day = start + timedelta(days=offset)
+                entries.append((number, f"第{issue}期{part}：节目名", day.isoformat()))
+                files[number] = file(f"{day:%Y.%m.%d}_第{issue}期{part}_4K.mp4",
+                                     parent="偏爱样例/S02", fid=f"fid-{number}")
+                number += 1
+        today = date(2026, 12, 17)
+        predictions = programme_updates.expected(tuple(entries), today)
+        files[17] = file("2026.12.16_第9期上_4K.mp4", parent="偏爱样例/S02", fid="fid-17")
+        files[18] = file("2026.12.17_第9期下_4K.mp4", parent="偏爱样例/S02", fid="fid-18")
+        context = source_selection.work_context(
+            TITLE, 2, 16, (), tmdb_id=998, media_type="tv", table=tuple(entries),
+        )
+        preference = {
+            "cat": "综艺", "title": TITLE, "season": 2, "variant": "",
+            "source": "manual", "share_url": "https://pan.quark.cn/s/fixture",
+            "share_title": "样例第二季", "dir_prefix": "偏爱样例/S02",
+            "preferred_tier": "4k",
+        }
+        profile = {"status": "ok", "truncated": False, "scan_season": None,
+                   "checked_at": time.time(), "files": list(files.values())}
+        return entries, predictions, files, context, preference, profile, today
+
+    def _run_proof_prefix(self, *, missing=(), ambiguous=()):
+        entries, predictions, files, context, preference, profile, today = self._proof_prefix_fixture()
+        with tempfile.TemporaryDirectory(dir=BOOT.name) as scratch:
+            mapped = {}
+            for number, name, aired in entries:
+                nfo = Path(scratch) / f"E{number}.nfo"
+                nfo.write_text(
+                    f"<episodedetails><title>{name}</title><season>2</season>"
+                    f"<episode>{number}</episode><aired>{aired}</aired></episodedetails>",
+                    encoding="utf-8",
+                )
+                mapped[number] = nfo.with_suffix(".strm")
+
+            def match(_service, _files, _title, _season, episode, **_kwargs):
+                if episode in missing:
+                    return []
+                item = files.get(episode)
+                if item is None:
+                    return []
+                matches = [{"share": item}]
+                if episode in ambiguous:
+                    matches.append({"share": dict(item, fid=f"{item['fid']}-duplicate")})
+                return matches
+
+            with patch.object(source_selection, "preference", return_value=preference), \
+                 patch.object(db, "is_dead_source", return_value=False), \
+                 patch.object(db, "get_source_audit", return_value={
+                     "has_quark_source": 1,
+                     "best_share_url": preference["share_url"],
+                 }), patch.object(TransferService, "match_share_videos", new=match):
+                return programme_updates._proof(
+                    (context, preference, profile), predictions, mapped,
+                    lambda *args: True, "综艺", today,
+                )
+
+    def test_proof_approves_only_a_verified_continuous_prediction_prefix(self):
+        self.assertEqual([ep.number for ep, _ in self._run_proof_prefix(missing=(18,))], [17])
+        self.assertEqual(self._run_proof_prefix(missing=(17,)), [])
+        self.assertEqual(self._run_proof_prefix(ambiguous=(18,)), [])
+
+    def test_next_issue_requires_three_exact_cycles_and_a_due_date(self):
+        rows = []
+        number = 11
+        starts = [date(2026, 11, 24), date(2026, 12, 1), date(2026, 12, 8)]
+        for issue, start in enumerate(starts, 6):
+            for offset, part in enumerate(("上", "下")):
+                day = start + timedelta(days=offset)
+                rows.append((number, f"第{issue}期{part}：节目名", day.isoformat()))
+                number += 1
+        today = date(2026, 12, 15)
+        result = programme_updates.expected(tuple(rows), today)
+        self.assertEqual(
+            [(item.number, item.title, item.date) for item in result],
+            [(17, "第9期上", date(2026, 12, 15))],
+        )
+        self.assertEqual(programme_updates.expected(tuple(rows), date(2026, 12, 14)), ())
+        self.assertEqual(programme_updates.expected(tuple(rows[:-1]), today), ())
+        self.assertEqual(programme_updates.expected(tuple(rows[:4] + rows[6:]), today), ())
+        mismatch = list(rows)
+        mismatch[5] = (16, mismatch[5][1], "2026-12-10")
+        self.assertEqual(programme_updates.expected(tuple(mismatch), today), ())
+
+    def test_exact_historical_parts_and_next_file_are_required(self):
+        entries = []
+        files = {}
+        numbers = 11
+        for issue, start in ((6, date(2026, 11, 24)), (7, date(2026, 12, 1)),
+                             (8, date(2026, 12, 8))):
+            for offset, part in enumerate(("上", "下")):
+                day = start + timedelta(days=offset)
+                name = f"{day:%Y.%m.%d}_第{issue}期{part}_4K.mp4"
+                entries.append((numbers, f"第{issue}期{part}：节目名", day.isoformat()))
+                files[numbers] = file(name, parent="偏爱样例/S02", fid=f"fid-{numbers}")
+                numbers += 1
+        today = date(2026, 12, 15)
+        forecasts = programme_updates.expected(tuple(entries), today)
+        future = file("2026.12.15_第9期上_4K.mp4", parent="偏爱样例/S02", fid="fid-17")
+        files[17] = future
+        table = tuple(entries)
+        context = source_selection.work_context(
+            TITLE, 2, 16, (), tmdb_id=998, media_type="tv", table=table,
+        )
+        preference = {
+            "cat": "综艺", "title": TITLE, "season": 2, "variant": "",
+            "source": "manual", "share_url": "https://pan.quark.cn/s/fixture",
+            "share_title": "样例第二季",
+            "dir_prefix": "偏爱样例/S02", "preferred_tier": "4k",
+        }
+        profile = {"status": "ok", "truncated": False, "scan_season": None,
+                   "checked_at": time.time(), "files": list(files.values())}
+        with tempfile.TemporaryDirectory(dir=BOOT.name) as scratch:
+            mapped = {}
+            for number, name, aired in entries:
+                nfo = Path(scratch) / f"E{number}.nfo"
+                nfo.write_text(
+                    "<episodedetails><title>" + name + "</title><season>2</season><episode>"
+                    + str(number) + "</episode><aired>" + aired + "</aired></episodedetails>",
+                    encoding="utf-8",
+                )
+                mapped[number] = nfo.with_suffix(".strm")
+            with patch.object(source_selection, "preference", return_value=preference), \
+                 patch.object(db, "is_dead_source", return_value=False), \
+                 patch.object(db, "get_source_audit", return_value={
+                     "has_quark_source": 1,
+                     "best_share_url": "https://pan.quark.cn/s/fixture",
+                 }):
+                proven = programme_updates._proof(
+                    (context, preference, profile), forecasts, mapped,
+                    lambda *args: True, "综艺", today,
+                )
+                self.assertEqual([(ep.number, item["fid"]) for ep, item in proven], [(17, "fid-17")])
+                wrong = dict(profile, files=profile["files"][:-1])
+                self.assertEqual(programme_updates._proof(
+                    (context, preference, wrong), forecasts, mapped,
+                    lambda *args: True, "综艺", today,
+                ), [])
+
+    def test_stale_or_partial_share_inventory_fails_closed_without_approval(self):
+        entries = []
+        files = []
+        number = 11
+        for issue, start in ((6, date(2026, 11, 24)), (7, date(2026, 12, 1)),
+                             (8, date(2026, 12, 8))):
+            for offset, part in enumerate(("上", "下")):
+                day = start + timedelta(days=offset)
+                entries.append((number, f"第{issue}期{part}：节目名", day.isoformat()))
+                files.append(file(f"{day:%Y.%m.%d}_第{issue}期{part}_4K.mp4",
+                                  parent="偏爱样例/S02", fid=f"fid-{number}"))
+                number += 1
+        future = file("2026.12.15_第9期上_4K.mp4", parent="偏爱样例/S02", fid="fid-17")
+        context = source_selection.work_context(
+            TITLE, 2, 16, (), tmdb_id=998, media_type="tv", table=tuple(entries),
+        )
+        preference = {
+            "cat": "综艺", "title": TITLE, "season": 2, "variant": "",
+            "source": "manual", "share_url": "https://pan.quark.cn/s/fixture",
+            "dir_prefix": "偏爱样例/S02", "preferred_tier": "4k",
+        }
+        mapped = {}
+        with tempfile.TemporaryDirectory(dir=BOOT.name) as scratch:
+            for ep, name, aired in entries:
+                nfo = Path(scratch) / f"E{ep}.nfo"
+                nfo.write_text(
+                    f"<episodedetails><title>{name}</title><season>2</season>"
+                    f"<episode>{ep}</episode><aired>{aired}</aired></episodedetails>",
+                    encoding="utf-8",
+                )
+                mapped[ep] = nfo.with_suffix(".strm")
+            with patch.object(source_selection, "preference", return_value=preference), \
+                 patch.object(db, "is_dead_source", return_value=False), \
+                 patch.object(db, "get_source_audit", return_value={
+                     "has_quark_source": 1,
+                     "best_share_url": preference["share_url"],
+                 }):
+                for profile in (
+                    {"status": "ok", "truncated": False, "scan_season": None,
+                     "checked_at": time.time() - 601, "files": [*files, future]},
+                    {"status": "ok", "truncated": True, "scan_season": None,
+                     "checked_at": time.time(), "files": [*files, future]},
+                    {"status": "ok", "truncated": False, "scan_season": 2,
+                     "checked_at": time.time(), "files": [*files, future]},
+                ):
+                    self.assertEqual(programme_updates._proof(
+                        (context, preference, profile),
+                        programme_updates.expected(tuple(entries), date(2026, 12, 15)),
+                        mapped, lambda *args: True, "综艺", date(2026, 12, 15),
+                    ), [])
+
+    def test_duplicate_or_missing_minimal_metadata_fields_cannot_be_reconciled(self):
+        episode = programme_updates.Segment(17, 9, "上", date(2026, 12, 15))
+        for xml in (
+            "<episodedetails><title>第9期上</title><season>2</season><episode>17</episode>"
+            "<aired>2026-12-15</aired><plot></plot><plot></plot><rating>0</rating>"
+            "<lockdata>false</lockdata></episodedetails>",
+            "<episodedetails><title>第9期上</title><season>2</season><episode>17</episode>"
+            "<aired>2026-12-15</aired><rating>0</rating></episodedetails>",
+        ):
+            self.assertFalse(programme_updates._minimal(ET.fromstring(xml), episode))
+
+    def test_official_metadata_reconciles_only_marked_minimal_pending_issue(self):
+        with tempfile.TemporaryDirectory(dir=BOOT.name) as scratch:
+            root = Path(scratch) / "综艺" / "安全样例 (2025)"
+            season = root / "Season 02"
+            season.mkdir(parents=True)
+            (root / "tvshow.nfo").write_text(
+                "<tvshow><title>安全样例</title><year>2025</year><tmdbid>998</tmdbid></tvshow>",
+                encoding="utf-8",
+            )
+            (season / "season.nfo").write_text(
+                "<season><seasonnumber>2</seasonnumber></season>", encoding="utf-8",
+            )
+            nfo = season / "安全样例 - S02E17.nfo"
+            provisional = ET.Element("episodedetails")
+            for tag, value in (("title", "第9期上"), ("season", "2"), ("episode", "17"),
+                               ("plot", ""), ("aired", "2026-12-15"), ("rating", "0"),
+                               ("lockdata", "false"), ("qvprovisional", "998")):
+                ET.SubElement(provisional, tag).text = value
+            nfo.write_bytes(ET.tostring(provisional, encoding="utf-8"))
+            entry = season / "安全样例 - S02E17.strm"
+            entry.write_text("https://example.invalid/pending")
+            row = {"tmdb_id": 998, "cat": "综艺", "title": "安全样例 (2025)",
+                   "revision": 1, "attempted_at": 7}
+            official = {17: {"episode_number": 17, "season_number": 2,
+                              "name": "第9期上：官方发布的完整标题",
+                              "air_date": "2026-12-15",
+                              "overview": "经官方确认的节目介绍", "vote_average": 8.1}}
+
+            def update(path, title, s, e, info):
+                actual = ET.parse(path).getroot()
+                self.assertEqual(actual.findtext("qvprovisional"), "998")
+                actual.find("title").text = title
+                actual.find("plot").text = info["overview"]
+                actual.remove(actual.find("qvprovisional"))
+                Path(path).write_bytes(ET.tostring(actual))
+
+            with patch.object(config, "CINEMA2_DIR", scratch), \
+                 patch.object(db, "get_source_audit", return_value={
+                     "check_status": "verified_programme",
+                     "best_share_url": "https://pan.quark.cn/s/fixture",
+                 }), patch.object(db, "find_done_transfer", return_value=None), \
+                 patch.object(source_selection, "preference",
+                              return_value={"share_url": "https://pan.quark.cn/s/fixture"}), \
+                 patch.object(programme_updates, "_claim"), \
+                 patch.object(programme_updates, "_refresh"), \
+                 patch.object(tmdb_populate, "gen_episode_nfo", side_effect=update):
+                changed = programme_updates._calibrate(
+                    row, 2, {17: entry}, official, lambda *args: True,
+                )
+            self.assertEqual(changed, 1)
+            result = ET.parse(nfo).getroot()
+            self.assertEqual(result.findtext("title"), official[17]["name"])
+            self.assertEqual(result.findtext("plot"), official[17]["overview"])
+            self.assertIsNone(result.find("qvprovisional"))
+            self.assertEqual(entry.read_text(), "https://example.invalid/pending")
+
+    def test_custom_or_unmarked_metadata_is_never_rewritten(self):
+        with tempfile.TemporaryDirectory(dir=BOOT.name) as scratch:
+            path = Path(scratch) / "episode.nfo"
+            path.write_text(
+                "<episodedetails><title>我的剪辑</title><season>2</season><episode>17</episode>"
+                "<aired>2026-12-15</aired><plot>用户自定义介绍</plot></episodedetails>",
+                encoding="utf-8",
+            )
+            before = path.read_bytes()
+            row = {"tmdb_id": 998, "cat": "综艺", "title": "安全样例 (2025)"}
+            with patch.object(db, "get_source_audit", return_value=None), \
+                 patch.object(db, "find_done_transfer", return_value=None), \
+                 patch.object(source_selection, "preference", return_value=None), \
+                 patch.object(programme_updates, "_claim") as claim, \
+                 patch.object(programme_updates, "_refresh") as refresh, \
+                 patch.object(tmdb_populate, "gen_episode_nfo") as generate:
+                changed = programme_updates._calibrate(
+                    row, 2, {17: path},
+                    {17: {"episode_number": 17, "name": "第9期上",
+                          "air_date": "2026-12-15", "overview": "official"}},
+                    lambda *args: True,
+                )
+            self.assertEqual(changed, 0)
+            self.assertEqual(path.read_bytes(), before)
+            claim.assert_not_called()
+            refresh.assert_not_called()
+            generate.assert_not_called()
+
+    def test_marked_but_custom_metadata_is_never_rewritten(self):
+        with tempfile.TemporaryDirectory(dir=BOOT.name) as scratch:
+            path = Path(scratch) / "episode.nfo"
+            path.write_text(
+                "<episodedetails><title>第9期上</title><season>2</season><episode>17</episode>"
+                "<aired>2026-12-15</aired><plot>人工补充说明</plot><rating>0</rating>"
+                "<lockdata>false</lockdata><qvprovisional>998</qvprovisional></episodedetails>",
+                encoding="utf-8",
+            )
+            before = path.read_bytes()
+            row = {"tmdb_id": 998, "cat": "综艺", "title": "安全样例 (2025)"}
+            with patch.object(db, "get_source_audit", return_value={
+                     "check_status": "verified_programme",
+                     "best_share_url": "https://pan.quark.cn/s/fixture",
+                 }), patch.object(source_selection, "preference", return_value={
+                     "share_url": "https://pan.quark.cn/s/fixture",
+                 }), patch.object(programme_updates, "_claim") as claim, \
+                 patch.object(programme_updates, "_refresh") as refresh, \
+                 patch.object(tmdb_populate, "gen_episode_nfo") as generate:
+                changed = programme_updates._calibrate(
+                    row, 2, {17: path},
+                    {17: {"episode_number": 17, "season_number": 2,
+                          "name": "第9期上", "air_date": "2026-12-15",
+                          "overview": "official"}},
+                    lambda *args: True,
+                )
+            self.assertEqual(changed, 0)
+            self.assertEqual(path.read_bytes(), before)
+            claim.assert_not_called()
+            refresh.assert_not_called()
+            generate.assert_not_called()
 
 
 class VarietyCategoryTests(unittest.TestCase):

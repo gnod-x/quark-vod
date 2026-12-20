@@ -1,10 +1,11 @@
-"""Private, revisioned directory identity confirmations; independent of schema 3."""
+"""Private, revisioned directory identity confirmations; independent of the main SQLite schema."""
 from contextlib import contextmanager
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 import tempfile
 import time
@@ -90,9 +91,8 @@ def share_scope(share_url):
     from .drive_settings import account_key
     ref = parse_share(share_url)
     if ref.drive_id == "quark":
-        cookie = config.get_quark_cookie() or ""
-        uid = re.search(r"(?:^|;)\s*__uid=([^;]+)", cookie)
-        account = "uid:"+uid.group(1) if uid else "cookie:"+cookie
+        from .quark_accounts import account_identity
+        account = account_identity(config.get_quark_cookie())
     else:
         account = account_key(ref.drive_id)
     return fingerprint([ref.drive_id, drive_share_scope(ref), account])
@@ -157,7 +157,7 @@ def signature(item):
 
 
 def scope_files(files, directory):
-    from .transfer import is_candidate_video
+    from .transfer_runtime import is_candidate_video
     return [item for item in files if (item.get('relative_path') or item.get('file_name', '')).rpartition('/')[0]
             == directory and is_candidate_video(item.get('file_name', ''), item.get('size') or 0)]
 
@@ -166,13 +166,64 @@ def directory_snapshot(files, directory):
     return fingerprint(sorted(signature(item) for item in scope_files(files, directory)))
 
 
+def _library_confirmation(context):
+    """Rebuild the WebUI view from the same local TMDB record, without changing file matching."""
+    from contextlib import closing
+    from dataclasses import replace
+    from .identity import aliases_from_detail, confirmation_aliases, split_title
+
+    if not context.library_location or not context.tmdb_id or context.episode_table:
+        return None
+    cat, folder = context.library_location
+    name, year = split_title(context.title)
+    core, folder_year = split_title(folder)
+    if not year or core.casefold() != name.casefold() or folder_year not in ('', year):
+        return None
+    kind = _media_type(context)
+    try:
+        uri = Path(config.STATE_DB).absolute().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.2)) as con:
+            row = con.execute(
+                """SELECT metadata_json FROM staging_media
+                   WHERE tmdb_id=? AND media_type=? AND cat=? AND title=? AND year=?
+                     AND length(CAST(metadata_json AS BLOB)) <= 1048576""",
+                (context.tmdb_id, kind, cat, folder, year)).fetchone()
+        if not row:
+            return None
+        metadata = json.loads(row[0])
+        detail = metadata['detail']
+        key, date = ('name', 'first_air_date') if kind == 'tv' else ('title', 'release_date')
+        for record in (metadata['item'], detail):
+            if (type(record.get('id')) is not int or record['id'] != context.tmdb_id
+                    or _normalize(record[key]) != _normalize(name) or record[date][:4] != year):
+                return None
+        # Discovery writes more aliases than the cinema shows. Only discard
+        # differences explained by this exact record, never an unknown NFO alias.
+        known = {_normalize(value) for value in aliases_from_detail(detail)}
+        known.add(_normalize(name))
+        if not {_normalize(value) for value in context.names} <= known:
+            return None
+        original = detail.get('original_title') or detail.get('original_name') or ''
+        aliases = confirmation_aliases(detail, name, original, context.season)
+        return replace(context, title=folder, aliases=aliases)
+    except (OSError, sqlite3.Error, AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        return None
+
+
 def binding_status(share_url, context, files):
     _, path, _ = _paths()
     value = _read(path)
     scope, work = share_scope(share_url), work_key(context)
+    scoped = [row for row in value['items'] if row['scope'] == scope]
+    if getattr(context, 'library_location', ()) and any(row['tmdb_id'] == context.tmdb_id for row in scoped):
+        exact = [row for row in scoped if row['work'] == work]
+        if not exact or not any(_metadata_matches(row['metadata'], context) for row in exact):
+            view = _library_confirmation(context)
+            if view and (not exact or work_key(view) == work):
+                context, work = view, work_key(view)
     result = []
-    for row in value['items']:
-        if row['scope'] == scope and row['work'] == work:
+    for row in scoped:
+        if row['work'] == work:
             valid = (row['parser'] == PARSER_VERSION and row['tmdb_id'] == context.tmdb_id and
                      _metadata_matches(row['metadata'], context) and
                      directory_snapshot(files, row['directory']) == row['snapshot'])

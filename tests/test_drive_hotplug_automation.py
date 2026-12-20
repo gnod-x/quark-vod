@@ -10,10 +10,10 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "app"), str(ROOT / "tests")]
 
-from quark_vod import config, db, drive_plugin_bundle, replacement
+from quark_vod import config, db, replacement
 from quark_vod.integrations.hometheater import daily_update_and_prune as daily
 from quark_vod.integrations.hometheater import vod_automation as automation
-from quark_vod.integrations.hometheater import vod_search_and_add as portal
+from quark_vod.integrations.hometheater.cinema import gateway as portal
 import test_drive_hotplug as hotplug_fixture
 
 TITLE = hotplug_fixture.TITLE
@@ -59,6 +59,9 @@ class AutomationDriveHotplugTests(unittest.TestCase):
         self.fixture.change("unload", "quark")
 
     def audit(self):
+        db.upsert_transfer("电影", TITLE, 0, 0, status="done",
+                           share_url=QUARK_URL, remote_path=config.QUARK_VOD_ROOT + "/vod_synthetic/original.1080p.mkv",
+                           file_size=hotplug_fixture.SIZE)
         db.save_source_audit("电影", TITLE, 0, 0, has_quark_source=1, is_4k=0,
                              best_share_url=QUARK_URL, best_share_title=TITLE,
                              check_status="valid_hd")
@@ -66,7 +69,7 @@ class AutomationDriveHotplugTests(unittest.TestCase):
     def test_source_evidence_preserves_preferred_fixture_but_obeys_unload_and_routes_other_drive(self):
         candidates = self.candidates(quark=True)
         self.search(candidates[:1])
-        preferred = Mock()
+        preferred = Mock(drive_id="quark")
         preferred.resolve_share.return_value = ("token", "share", [])
         preferred.share_files.return_value = []
         preferred.select_share_video.return_value = {
@@ -140,7 +143,7 @@ from unittest.mock import patch
 from quark_vod import drive_plugin_bundle
 from quark_vod.integrations.hometheater import vod_automation as automation
 from quark_vod.integrations.hometheater import daily_update_and_prune as daily
-from quark_vod.integrations.hometheater import vod_search_and_add as portal
+from quark_vod.integrations.hometheater.cinema import gateway as portal
 title = "合成影片 (2026)"
 url = "https://share.hotplug.invalid/s/fixture"
 candidate = SimpleNamespace(share_url=url, name=title+" 2160p")

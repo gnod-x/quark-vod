@@ -24,7 +24,7 @@ import time
 
 from . import config
 from . import db
-from . import api_http, cleaner, download_http
+from . import api_http, download_http
 
 VARIANT_LABELS={'hdr':'4K HDR 原声','sdr':'SDR 兼容','dubbed':'1080P 国配','remux':'4K REMUX'}
 
@@ -66,7 +66,7 @@ def _do_jellyfin_refresh_sync(strm_path: str):
         req = urllib.request.Request(url, data=b"", method="POST")
         if config.JELLYFIN2_KEY:
             req.add_header("Authorization", f'MediaBrowser Token="{config.JELLYFIN2_KEY}"')
-        with api_http.urlopen(req, timeout=10) as resp:
+        with api_http.urlopen(req, timeout=10):
             pass
     except Exception:
         pass
@@ -498,41 +498,28 @@ def activate(cat, title, season, episode, direct_url, background_batch=False, *,
             trigger_jellyfin_refresh_item(path, throttled=background_batch)
     primary = next((p for p in sorted(paths) if os.path.relpath(p, config.CINEMA2_DIR).split(os.sep)[0] == cat), sorted(paths)[0])
     db.save_strm_map(cat, title, season, episode, primary, **opts)
-    _sync_transfer_done(cat, [title], season, episode, parse_live_remote_path(direct_url), variant=variant)
+    if remote:
+        _repair_activation(cat, title, season, episode, remote, variant)
     return changed
 
 
-def _sync_transfer_done(cat, title_candidates, season, episode, remote_path, *, variant=""):
-    """仅修复同分类、标题、季集、版本且精确远端一致的既有记录。"""
-    import time as _time
-    if not remote_path:
+def _repair_activation(cat, title, season, episode, remote, variant):
+    """Repair an already saved, exact failed entry. Only replacement publishes staged rows."""
+    from .drives import persisted_drive_id, driver_for_row
+    from .transfer_runtime import pending_save
+    row = db.get_transfer(cat, title, season, episode, variant=variant)
+    if not row or row["status"] != "failed" or not row["remote_path"] or pending_save(row):
         return
-    remote_candidates = (config.write_path(remote_path), config.play_path(remote_path))
-    try:
-        con = db._conn()
-        now_ts = int(_time.time())
-        touched = 0
-        for t_cand in title_candidates:
-            cur = con.execute(
-                "SELECT id FROM transfers WHERE cat=? AND title=? AND season=? AND episode=? "
-                "AND variant=? AND remote_path IN (?,?)",
-                (cat, t_cand, season, episode, variant, *remote_candidates))
-            ids = [r["id"] for r in cur.fetchall()]
-            for tid in ids:
-                con.execute(
-                    "UPDATE transfers SET status='done', error=NULL, updated_at=? WHERE id=? AND status<>'done'",
-                    (now_ts, tid))
-                touched += 1
-        if touched:
-            con.commit()
-            print(f"[{config.SERVICE_NAME}] [DB同步] {cat}/{title_candidates[0]} "
-                  f"S{season}E{episode}: {touched} 条记录已覆盖为 done", flush=True)
-        else:
-            print(f"[{config.SERVICE_NAME}] [DB同步] {cat}/{title_candidates[0]} "
-                  f"S{season}E{episode}: 无既有记录可覆盖（strm 已为活链）", flush=True)
-    except Exception as e:
-        print(f"[{config.SERVICE_NAME}] [DB同步失败] {cat}/{title_candidates[0]} "
-              f"S{season}E{episode}: {e}", flush=True)
+    from .identity import Work
+    from .replacement import read_journal
+    state = read_journal(Work(cat, title, season, episode, variant))
+    if state and state["candidate_id"] == row["id"]:
+        return
+    service = driver_for_row(row, capability="playback")
+    if (persisted_drive_id(row) == service.drive_id and service.paths.contains(remote)
+            and service.paths.write(row["remote_path"]) == service.paths.write(remote)):
+        db.upsert_transfer(cat, title, season, episode, variant=variant, _transfer_id=row["id"],
+                           _expected=row, status="done", error=None)
 
 
 def trigger_jellyfin_refresh_item(strm_path, throttled=False):
@@ -548,32 +535,6 @@ def trigger_jellyfin_refresh_item(strm_path, throttled=False):
         _refresh_queue.put(strm_path)
         return
     threading.Thread(target=_do_jellyfin_refresh_sync, args=(strm_path,), daemon=True).start()
-
-
-def _strm_path_by_title(title, season, episode, cat=None):
-    """仅按 title 在 strm_map 中定位 strm（忽略可能脏的 cat）。
-
-    同一部片可能存在于多个专区（如《霸王别姬》同时在 国产电影/ 与 港台经典/），
-    此时返回全部匹配项中的第一个存在的文件。
-
-    2026-10-20 修复跨专区污染：传入 cat 时优先返回该专区内的路径。
-    """
-    try:
-        rows = db._conn().execute(
-            "SELECT cat, strm_path FROM strm_map WHERE title=? AND season=? AND episode=?",
-            (title, season, episode)).fetchall()
-    except Exception:
-        return None
-    if cat:
-        for r in rows:
-            p = r["strm_path"]
-            if r["cat"] == cat and p and os.path.isfile(p):
-                return p
-    for r in rows:
-        p = r["strm_path"]
-        if p and os.path.isfile(p):
-            return p
-    return None
 
 
 def _work_identity(strm_path):
@@ -607,35 +568,12 @@ def _work_identity(strm_path):
     return media_class, name, year
 
 
-def _same_work(path_a, path_b):
-    """判断两个 strm 是否属于同一部作品（跨专区回写前的强制校验）。
-
-    规则：
-      1) 媒体类别必须一致（动漫 / 剧集 / 电影）——动漫与真人剧同名极常见；
-      2) 去年份片名必须一致；
-      3) 若双方都带年份，年份也必须一致。
-    仅片名相同但类别或年份不同 → 判定为不同作品。
-    """
-    ca, na, ya = _work_identity(path_a)
-    cb, nb, yb = _work_identity(path_b)
-    if ca != cb:
-        return False
-    if not na or not nb or na != nb:
-        return False
-    if ya and yb and ya != yb:
-        return False
-    return True
-
-
 def _all_strm_paths_by_title(title, season, episode, *, variant=""):
     """返回该片所有存在的 strm 路径（多专区时需全部回写）。"""
     out = []
-    try:
-        rows = db._conn().execute(
-            "SELECT strm_path FROM strm_map WHERE title=? AND season=? AND episode=? AND variant=?",
-            (title, season, episode,variant)).fetchall()
-    except Exception:
-        return out
+    rows = db._conn().execute(
+        "SELECT strm_path FROM strm_map WHERE title=? AND season=? AND episode=? AND variant=?",
+        (title, season, episode, variant)).fetchall()
     for r in rows:
         p = r["strm_path"]
         if p and os.path.isfile(p):
@@ -644,24 +582,14 @@ def _all_strm_paths_by_title(title, season, episode, *, variant=""):
 
 
 def _fuzzy_find(cat, title, season, episode, *, variant=""):
-    """目录名带年份等情况时模糊匹配。
-
-    2026-10-16 修复：目录名与文件名存在年份差异时自适应匹配。
-    """
+    """Find a dated library directory only when work identity agrees."""
     import re
-    from .search import sanitize_title
+    from .identity import same_title
     catdir = os.path.join(config.CINEMA2_DIR, cat)
     if not os.path.isdir(catdir):
         return None
-    core = sanitize_title(title)
-
-    def _match(d):
-        dn = sanitize_title(d)
-        from .identity import same_title
-        return same_title(title, d)
-
     cands = [d for d in os.listdir(catdir)
-             if os.path.isdir(os.path.join(catdir, d)) and _match(d)]
+             if os.path.isdir(os.path.join(catdir, d)) and same_title(title, d)]
     if not cands:
         return None
     cands.sort(key=lambda d: abs(len(d) - len(title or "")))
@@ -671,7 +599,6 @@ def _fuzzy_find(cat, title, season, episode, *, variant=""):
         if episode:
             d = os.path.join(base, f"Season {season:02d}")
             if os.path.isdir(d):
-                target_token = f"S{season:02d}E{episode:02d}"
                 for fn in sorted(os.listdir(d)):
                     if fn.endswith(".strm") and variant_from_path(fn)==variant and re.search(rf'S0*{season}E0*{episode}(?: - [^.]+)?\.strm$', fn):
                         fp = os.path.join(d, fn)
@@ -690,10 +617,12 @@ def library_work_context(cat, title, season, episode, *, variant=''):
     from pathlib import Path
     import xml.etree.ElementTree as ET
     from .source_identity import WorkContext
+    from .identity import split_title
     search_title, aliases = library_search_identity(cat, title, season)
     metadata = episode_metadata(cat, title, season, episode) if episode else {}
     root = Path(config.CINEMA2_DIR).absolute()
     ident = 0
+    location = ()
     path = root/cat/title/('tvshow.nfo' if episode else 'movie.nfo')
     try:
         if path.resolve() == path and path.stat().st_size <= 128*1024:
@@ -704,11 +633,19 @@ def library_work_context(cat, title, season, episode, *, variant=''):
                 value = doc.findtext('tmdbid') or ''
                 if value.isdigit():
                     ident = int(value)
+                    name, year = split_title(search_title)
+                    nfo_name, nfo_year = split_title(doc.findtext('title'))
+                    if (doc.tag == ('tvshow' if episode else 'movie')
+                            and all(part and part not in ('.', '..') and Path(part).name == part
+                                    for part in (cat, title))
+                            and name.casefold() == nfo_name.casefold() and year
+                            and nfo_year in ('', year) and doc.findtext('year') == year):
+                        location = (cat, title)
     except (OSError, ValueError, ET.ParseError):
         pass
     return WorkContext(search_title, season, episode, tuple(aliases), variant,
         metadata.get('aired', ''), metadata.get('episode_title', ''),
-        'tv' if episode else 'movie', ident)
+        'tv' if episode else 'movie', ident, library_location=location)
 
 
 def episode_metadata(cat, title, season, episode):

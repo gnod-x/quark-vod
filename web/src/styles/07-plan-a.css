@@ -1,0 +1,1174 @@
+@layer pages {
+  /* Plan A ("客厅影院") layout, editorial hierarchy, hairline records & surfaces */
+  .cinema-page {
+    max-width: none;
+    margin-inline: 0;
+    padding-bottom: 0;
+    gap: 28px;
+  }
+
+  .cinema-page > :not(.cinema-hero):not(.search-sheet-dialog) {
+    width: 100%;
+    max-width: none;
+    margin-inline: 0;
+    padding-left: max(var(--edge), env(safe-area-inset-left, 0px));
+    padding-right: max(var(--edge), env(safe-area-inset-right, 0px));
+  }
+
+  /* Full-bleed atmospheric Hero extending under translucent .mast */
+  .cinema-hero {
+    position: relative;
+    width: 100%;
+    margin-top: calc(var(--topbar-height) * -1);
+    min-height: clamp(460px, 44vw, 680px);
+    padding: calc(var(--topbar-height) + clamp(32px, 5vw, 76px)) max(var(--edge), env(safe-area-inset-right, 0px)) clamp(38px, 5vw, 64px) max(var(--edge), env(safe-area-inset-left, 0px));
+    display: flex;
+    align-items: flex-end;
+    overflow: hidden;
+    color: #f7f8fb;
+  }
+
+  .cinema-hero-backdrop {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+  }
+
+  .cinema-hero-img {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: cover;
+    object-position: 66% 20%;
+    transform: scale(1.04);
+    filter: saturate(1.08) brightness(.86);
+  }
+
+  .cinema-hero-ambient {
+    width: 100%;
+    height: 100%;
+    background:
+      radial-gradient(circle at 72% 32%, rgb(255 225 169 / .22), transparent 36%),
+      radial-gradient(circle at 82% 72%, rgb(125 211 252 / .18), transparent 44%);
+  }
+
+  .cinema-hero-scrim {
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(90deg, rgb(10 21 39 / .96) 0%, rgb(10 21 39 / .78) 38%, rgb(10 21 39 / .24) 76%, rgb(10 21 39 / .38) 100%),
+      linear-gradient(180deg, rgb(10 21 39 / .32) 0%, transparent 26%, color-mix(in srgb, var(--bg-canvas) 62%, transparent) 82%, var(--bg-canvas) 100%);
+  }
+
+  .cinema-hero-feature {
+    position: relative;
+    z-index: 2;
+    max-width: 640px;
+    display: grid;
+    gap: 14px;
+  }
+
+  .cinema-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: .04em;
+    color: var(--accent-action);
+  }
+
+  .cinema-kicker i {
+    display: inline-block;
+    width: 24px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--accent-action);
+  }
+
+  .cinema-kicker span {
+    color: rgb(247 248 251 / .86);
+  }
+
+  .cinema-hero-title {
+    margin: 0;
+    font-family: var(--font-book);
+    font-size: clamp(38px, 5.4vw, 86px);
+    font-weight: 700;
+    line-height: 1.06;
+    letter-spacing: -.02em;
+    color: #f7f8fb;
+    text-shadow: 0 4px 28px rgb(0 0 0 / .44);
+  }
+
+  .cinema-hero-overview {
+    margin: 0;
+    max-width: 50ch;
+    color: rgb(247 248 251 / .84);
+    font-size: clamp(14px, 1.25vw, 16px);
+    line-height: 1.65;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .cinema-hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin-top: 6px;
+  }
+
+  .cinema-hero-actions .button-primary {
+    min-height: 46px;
+    padding: 10px 22px;
+    border-radius: var(--radius-pill);
+    font-size: 15px;
+  }
+
+  .cinema-glass-button {
+    min-height: 46px;
+    padding: 10px 20px;
+    border: 1px solid rgb(255 255 255 / .24);
+    border-radius: var(--radius-pill);
+    background: rgb(255 255 255 / .12);
+    color: #f7f8fb;
+    backdrop-filter: blur(12px);
+  }
+
+  .cinema-glass-button:hover:not(:disabled) {
+    background: rgb(255 255 255 / .2);
+  }
+
+  .cinema-hero-refresh {
+    min-height: 44px;
+    padding: 8px 14px;
+    border-radius: var(--radius-pill);
+    color: rgb(247 248 251 / .74);
+  }
+
+  /* Landscape Shelves on Today view */
+  .cinema-shelf {
+    display: grid;
+    gap: 16px;
+  }
+
+  .cinema-shelf + .cinema-shelf {
+    margin-top: 34px;
+  }
+
+  .cinema-shelf-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .cinema-shelf-heading h2 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 600;
+  }
+
+  .cinema-shelf-link {
+    background: transparent;
+    padding: 6px 0 6px 8px;
+    min-height: 36px;
+    color: var(--ink-muted);
+    font-size: 13px;
+  }
+
+  .cinema-shelf-link:hover:not(:disabled) {
+    background: transparent;
+    color: var(--ink);
+  }
+
+  .cinema-shelf-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 22px 18px;
+    min-width: 0;
+  }
+
+  .cinema-tile-card {
+    min-width: 0;
+  }
+
+  .cinema-tile-visual {
+    position: relative;
+    display: block;
+    width: 100%;
+    aspect-ratio: 1.86;
+    margin-bottom: 10px;
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 4px 16px rgb(0 0 0 / .16);
+    transition: transform 180ms var(--ease-out), box-shadow 180ms var(--ease-out);
+  }
+
+  .cinema-tile-visual > .cinema-artwork {
+    position: absolute;
+    inset: 0;
+  }
+
+  .cinema-tile-visual .cinema-artwork > img {
+    object-position: center 22%;
+  }
+
+  .cinema-tile-visual .cinema-cover-type {
+    position: relative;
+    padding: 14px;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .cinema-tile-visual .cinema-cover-type > small {
+    position: absolute;
+    top: 10px;
+    left: 12px;
+  }
+
+  .cinema-tile-visual .cinema-cover-letter {
+    font-size: 36px;
+  }
+
+  .cinema-tile-visual .cinema-cover-title {
+    display: none;
+  }
+
+  .cinema-tile-visual .cinema-poster-saved {
+    top: auto;
+    bottom: 8px;
+    left: auto;
+    right: 8px;
+    z-index: 3;
+  }
+
+  .cinema-tile-spot {
+    position: absolute;
+    inset: auto 0 0 0;
+    z-index: 2;
+    padding: 24px 86px 9px 12px;
+    background: linear-gradient(180deg, transparent, rgb(7 13 22 / .84));
+    color: rgb(255 255 255 / .92);
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .topbar.mast .topbar-tool.theme-toggle {
+    border: 0;
+    background: transparent;
+    color: var(--ink-muted);
+  }
+
+  .topbar.mast.over-hero:not(.is-scrolled) .topbar-tool.theme-toggle {
+    color: rgb(247 248 251 / .78);
+  }
+
+  .topbar.mast .topbar-tool.theme-toggle:hover:not(:disabled) {
+    background: var(--bg-subtle);
+    color: var(--ink);
+  }
+
+  .cinema-item:hover .cinema-tile-visual,
+  .cinema-item:hover .cinema-poster-visual {
+    transform: translateY(-3px);
+    box-shadow: 0 12px 26px rgb(0 0 0 / .24);
+  }
+
+  /* Browse pages (片库 & 发现 & 追更) */
+  .cinema-browse-header {
+    padding-top: 26px;
+  }
+
+  .cinema-page-head, .page-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 14px 20px;
+  }
+
+  .cinema-page-head h1, .page-heading h1 {
+    margin: 0;
+    font-size: clamp(26px, 2.9vw, 36px);
+    font-weight: 450;
+    letter-spacing: -.02em;
+    line-height: 1.18;
+  }
+
+  .cinema-page-head p, .page-heading p {
+    margin: 6px 0 0;
+    color: var(--ink-muted);
+    font-size: 14px;
+  }
+
+  .cinema-browse-controls {
+    position: static;
+    border-bottom: 0;
+    background: transparent;
+    backdrop-filter: none;
+    display: grid;
+    gap: 14px;
+    padding: 0;
+  }
+
+  .cinema-browse-controls[hidden] {
+    display: none;
+  }
+
+  .cinema-local-filter input {
+    padding: 11px 16px;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: var(--bg-surface);
+  }
+
+  .library-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 16px;
+  }
+
+  .cinema-page .cinema-library-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 0;
+    background: transparent;
+    border: 0;
+  }
+
+  .cinema-page .cinema-library-tabs button {
+    min-height: 38px;
+    padding: 7px 16px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-surface);
+    color: var(--ink-muted);
+    font-size: 13px;
+    font-weight: 500;
+    border: 1px solid transparent;
+  }
+
+  .cinema-page .cinema-library-tabs button[aria-selected="true"] {
+    background: var(--accent-action);
+    color: var(--accent-ink);
+    font-weight: 650;
+  }
+
+  .library-sort {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .library-sort .field {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .library-sort select {
+    width: auto;
+    min-width: 118px;
+    min-height: 38px;
+    padding: 6px 12px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--line);
+    background: var(--bg-surface);
+  }
+
+  .cinema-count {
+    font-size: 13px;
+    white-space: nowrap;
+  }
+
+  /* 5-col 2:3 poster grid on desktop */
+  .cinema-poster-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 24px 18px;
+  }
+
+  /* Hairline Record List (Plan A primary list grammar across Cinema & Management) */
+  .record-list {
+    display: grid;
+  }
+
+  .record-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 15px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .record-row:first-child {
+    border-top: 1px solid var(--line);
+  }
+
+  .record-thumb {
+    width: 82px;
+    aspect-ratio: 1.72;
+    border-radius: 8px;
+    overflow: hidden;
+    flex: 0 0 auto;
+    background: var(--bg-surface);
+  }
+
+  .record-thumb .cinema-cover-type {
+    padding: 6px;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .record-thumb .cinema-cover-type > small {
+    display: none;
+  }
+
+  .record-thumb .cinema-cover-letter {
+    font-size: 22px;
+  }
+
+  .record-thumb .cinema-cover-title {
+    display: none;
+  }
+
+  .record-main {
+    min-width: 0;
+    flex: 1 1 auto;
+    display: grid;
+    gap: 5px;
+  }
+
+  .record-main strong {
+    font-size: 15px;
+    font-weight: 550;
+  }
+
+  .record-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    font-size: 13px;
+  }
+
+  .record-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+  }
+
+  .record-actions button {
+    min-height: 36px;
+    padding: 6px 14px;
+    border-radius: var(--radius-pill);
+    font-size: 13px;
+  }
+
+  /* Plan A Search Sheet Modal */
+  .search-sheet-dialog {
+    width: min(560px, calc(100vw - 24px));
+    max-width: none;
+    max-height: min(84dvh, 740px);
+    margin: auto;
+    padding: 0;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-dialog);
+    background: var(--bg-surface);
+    color: var(--ink);
+    box-shadow: var(--shadow-float);
+    overflow-y: auto;
+  }
+
+  .search-sheet-dialog::backdrop {
+    background: var(--backdrop);
+    backdrop-filter: blur(8px);
+  }
+
+  .search-sheet-surface {
+    padding: 22px;
+    display: grid;
+    gap: 14px;
+  }
+
+  .search-sheet-surface .dialog-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .search-sheet-surface .dialog-header h2 {
+    margin: 0;
+    font-size: 18px;
+  }
+
+  .cinema-page .search-sheet-dialog #cinemaSearch.search-sheet-form {
+    display: flex;
+    gap: 10px;
+    align-items: stretch;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .cinema-page .search-sheet-dialog #cinemaSearch.search-sheet-form .cinema-search-field {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    min-height: 44px;
+    gap: 10px;
+    padding: 0 14px;
+    border: 1px solid var(--accent-action);
+    border-radius: 12px;
+    background: var(--bg-canvas);
+  }
+
+  .cinema-page .search-sheet-dialog #cinemaSearch.search-sheet-form > button[type="submit"] {
+    flex: 0 0 auto;
+    min-height: 44px;
+    padding: 10px 18px;
+  }
+
+  .search-sheet-form .cinema-search-field:focus-within {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  .search-sheet-form .cinema-search-field > svg {
+    position: static;
+    width: 16px;
+    height: 16px;
+    flex: 0 0 auto;
+    color: var(--ink-muted);
+    pointer-events: none;
+  }
+
+  .search-sheet-form .cinema-search-field input {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 10px 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .search-sheet-form .cinema-search-field input:focus-visible {
+    outline: none;
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .search-sheet-modes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .search-sheet-modes button {
+    min-height: 36px;
+    padding: 6px 14px;
+    border-radius: var(--radius-pill);
+    font-size: 13px;
+  }
+
+  .search-quick-list {
+    display: grid;
+  }
+
+  .search-quick-row {
+    width: 100%;
+    justify-content: flex-start;
+    padding: 10px 4px;
+    border-radius: 0;
+    border-bottom: 1px solid var(--line);
+    background: transparent;
+    text-align: left;
+  }
+
+  .search-quick-row:hover {
+    background: color-mix(in srgb, var(--bg-subtle) 50%, transparent);
+  }
+
+  .search-quick-meta {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: grid;
+    gap: 2px;
+  }
+
+  .search-quick-meta strong {
+    font-size: 14px;
+  }
+
+  .search-quick-meta small {
+    font-size: 12px;
+  }
+
+  /* Work Detail Stage (#cinemaWork) */
+  .cinema-work-stage {
+    padding-top: 22px;
+    gap: 24px;
+  }
+
+  .cinema-detail-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .cinema-detail-hero {
+    padding: clamp(20px, 3vw, 28px);
+    border-radius: var(--radius-dialog);
+    background: var(--bg-surface);
+    border: 1px solid var(--line);
+    display: grid;
+    gap: 16px;
+  }
+
+  .cinema-detail-hero .cinema-primary-action .toolbar {
+    margin-bottom: 0;
+    gap: 10px;
+  }
+
+  .cinema-detail-hero .cinema-primary-action .toolbar > button {
+    min-height: 44px;
+    padding: 10px 18px;
+    font-weight: 600;
+  }
+
+  .cinema-detail-hero .cinema-secondary-actions {
+    grid-column: 1 / -1;
+    margin: 0;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+    gap: 8px;
+  }
+
+  .cinema-section-block {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  /* Inset Highlight Panels (Plan A borderless --bg-surface cards) */
+  .inset {
+    padding: 20px;
+    border-radius: var(--radius-surface);
+    background: var(--bg-surface);
+    border: 0;
+  }
+
+  .cinema-parked-task, .configuration-accounts-note {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 18px;
+  }
+
+  /* Management Dashboard (#admin) & Unboxed Hairline Grammar */
+  .admin-dashboard {
+    gap: 26px;
+  }
+
+  .dash-section {
+    gap: 12px;
+  }
+
+  .dash-channel-card {
+    gap: 14px;
+  }
+
+  .dash-channel-card p {
+    margin: 0;
+  }
+
+  .admin-dash-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(260px, 31%);
+    gap: clamp(24px, 3.5vw, 50px);
+    align-items: start;
+  }
+
+  .channel-status-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 15px;
+    font-weight: 550;
+  }
+
+  .channel-manage-btn {
+    width: 100%;
+  }
+
+  /* Unboxed KPI strips across ALL management pages */
+  .workspace.is-admin-mode .metrics-strip,
+  .admin-kpis {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 20px 44px;
+    padding: 4px 0 8px;
+    background: transparent;
+    border: 0;
+  }
+
+  .workspace.is-admin-mode .metrics-strip > div,
+  .admin-kpis > div {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    min-width: 96px;
+  }
+
+  .workspace.is-admin-mode .metrics-strip dt,
+  .admin-kpis dt {
+    color: var(--ink-muted);
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .workspace.is-admin-mode .metrics-strip dd,
+  .admin-kpis dd {
+    margin: 6px 0 2px;
+    font-size: 30px;
+    font-weight: 450;
+    line-height: 1.15;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+  }
+
+  .workspace.is-admin-mode .metrics-strip small,
+  .admin-kpis small {
+    color: var(--ink-subtle);
+    font-size: 12px;
+  }
+
+  .workspace.is-admin-mode .metrics-strip > div.needs-attention dd,
+  .admin-kpis > div.needs-attention dd {
+    color: var(--warn);
+  }
+
+  /* Harmonize Underline Tabs across Management & Following */
+  .subtabs,
+  .staging-tabs,
+  .workspace.is-admin-mode .staging-page .staging-tabs,
+  .automation-tabs,
+  .configuration-jumps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 22px;
+    padding: 0;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+    background: transparent;
+    overflow: visible;
+  }
+
+  .subtabs > button,
+  .staging-tabs > button,
+  .workspace.is-admin-mode .staging-page .staging-tabs > button,
+  .automation-tabs > button,
+  .configuration-jumps > button {
+    position: relative;
+    min-height: 40px;
+    padding: 10px 2px;
+    gap: 6px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink-muted);
+    font-size: 14px;
+    font-weight: 500;
+    box-shadow: none;
+  }
+
+  .subtabs > button:hover,
+  .staging-tabs > button:hover,
+  .workspace.is-admin-mode .staging-page .staging-tabs > button:hover,
+  .automation-tabs > button:hover,
+  .configuration-jumps > button:hover {
+    background: transparent;
+    color: var(--ink);
+  }
+
+  .subtabs > button[aria-selected="true"],
+  .staging-tabs > button[aria-selected="true"],
+  .workspace.is-admin-mode .staging-page .staging-tabs > button[aria-selected="true"],
+  .automation-tabs > button[aria-selected="true"] {
+    color: var(--ink);
+    font-weight: 600;
+    background: transparent;
+  }
+
+  .subtabs > button[aria-selected="true"]::after,
+  .staging-tabs > button[aria-selected="true"]::after,
+  .workspace.is-admin-mode .staging-page .staging-tabs > button[aria-selected="true"]::after,
+  .automation-tabs > button[aria-selected="true"]::after {
+    position: absolute;
+    bottom: -1px;
+    left: 0;
+    right: 0;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--accent-action);
+    content: "";
+  }
+
+  /* Soften Heavy Management Section & Table Card Borders into Editorial Hairlines */
+  .workspace.is-admin-mode .section,
+  .workspace.is-admin-mode .surface.section {
+    padding: 8px 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .workspace.is-admin-mode .overview-attention {
+    padding: 18px 20px;
+    border: 0;
+    border-radius: var(--radius-surface);
+    background: var(--bg-surface);
+    box-shadow: none;
+  }
+
+  .workspace.is-admin-mode .table-wrap {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .workspace.is-admin-mode .table-wrap table th {
+    background: transparent;
+    border-bottom: 1px solid var(--line);
+    color: var(--ink-subtle);
+    font-size: 12px;
+  }
+
+  .workspace.is-admin-mode .table-wrap table td {
+    border-bottom: 1px solid var(--line);
+    background: transparent;
+  }
+
+  .workspace.is-admin-mode .source,
+  .workspace.is-admin-mode .automation-job {
+    padding: 16px 0;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .workspace.is-admin-mode .transfer-toolbar {
+    position: static;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+    padding: 0 0 8px;
+    border: 0;
+    background: transparent;
+    backdrop-filter: none;
+  }
+
+  .workspace.is-admin-mode .transfer-toolbar #transferFilters {
+    order: -1;
+  }
+
+  .workspace.is-admin-mode #workScopeCard,
+  .workspace.is-admin-mode .feature-filter-bar {
+    padding: 18px 20px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-surface);
+    background: var(--bg-surface);
+    box-shadow: none;
+  }
+
+  .workspace.is-admin-mode #workScopeCard .list-filter-bar,
+  .workspace.is-admin-mode #workSearch.list-filter-bar {
+    position: static;
+    padding-block: 0;
+    border-bottom: 0;
+    background: transparent;
+    backdrop-filter: none;
+  }
+
+  .section-head {
+    align-items: center;
+  }
+
+  .section-head > .button-ghost {
+    padding-inline: 10px;
+  }
+
+  .section-head h2 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 550;
+  }
+}
+
+@layer responsive {
+  .topbar.mast {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-left: max(var(--edge), env(safe-area-inset-left, 0px));
+    padding-right: max(var(--edge), env(safe-area-inset-right, 0px));
+    padding-bottom: 0;
+  }
+
+  .workspace.is-cinema-mode .workspace-content {
+    padding: 0 0 68px;
+  }
+
+  .workspace.is-admin-mode .workspace-content {
+    padding: 0;
+  }
+
+  .foot {
+    padding-left: max(var(--edge), env(safe-area-inset-left, 0px));
+    padding-right: max(var(--edge), env(safe-area-inset-right, 0px));
+  }
+
+  .cinema-tile-visual .cinema-cover-type {
+    padding: 12px;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .record-thumb .cinema-cover-type {
+    padding: 6px;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .record-thumb .cinema-cover-type > small {
+    display: none;
+  }
+
+  @media (min-width: 961px) {
+    .workspace.is-admin-mode .workspace-rail {
+      padding: 0;
+    }
+  }
+  .workspace.is-admin-mode .transfer-toolbar {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+    margin-bottom: 18px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+  }
+
+  .workspace.is-admin-mode #transferFilters {
+    flex: 0 0 auto;
+    width: 100%;
+    order: -1;
+    display: grid;
+    grid-template-columns: minmax(120px, 160px) minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: end;
+  }
+
+  .workspace.is-admin-mode #transferStatusFilters {
+    flex: 0 0 auto;
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .workspace.is-admin-mode #transferStatusFilters button {
+    min-height: 36px;
+    padding: 6px 14px;
+    font-size: 13px;
+  }
+
+  @media (max-width: 1220px) {
+    .cinema-poster-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 960px) {
+    .cinema-shelf-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .cinema-poster-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .admin-dash-split {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @media (max-width: 730px) {
+    .topbar.mast {
+      padding-left: max(16px, env(safe-area-inset-left, 0px));
+      padding-right: max(16px, env(safe-area-inset-right, 0px));
+    }
+
+    .workspace.is-cinema-mode .workspace-content {
+      padding: 0 0 calc(92px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .workspace.is-admin-mode .workspace-content {
+      padding: 0;
+    }
+
+    .foot {
+      padding-left: max(16px, env(safe-area-inset-left, 0px));
+      padding-right: max(16px, env(safe-area-inset-right, 0px));
+      padding-bottom: calc(82px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .workspace.is-admin-mode #workScopeCard,
+    .workspace.is-admin-mode .feature-filter-bar {
+      padding: 14px 16px;
+    }
+
+    .page-heading > div:first-child {
+      flex-basis: 100%;
+    }
+
+    .toast-region {
+      right: max(16px, env(safe-area-inset-right, 0px));
+      bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+    }
+
+    body:has(.activity-dock) .toast-region {
+      bottom: calc(136px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .cinema-hero {
+      min-height: 440px;
+      padding: calc(var(--topbar-height) + 28px) max(16px, env(safe-area-inset-right, 0px)) 30px max(16px, env(safe-area-inset-left, 0px));
+    }
+
+    .cinema-hero-title {
+      font-size: clamp(32px, 9vw, 44px);
+    }
+
+    .cinema-shelf-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px 12px;
+    }
+
+    .cinema-tile-visual {
+      aspect-ratio: 1.52;
+      margin-bottom: 7px;
+    }
+
+    .cinema-tile-visual .cinema-poster-saved {
+      left: auto;
+      right: 7px;
+      bottom: 7px;
+      top: auto;
+    }
+
+    .cinema-tile-visual .cinema-tile-spot {
+      padding: 20px 68px 8px 10px;
+      font-size: 11px;
+    }
+
+    .cinema-poster-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px 12px;
+    }
+
+    .library-sort {
+      width: 100%;
+      justify-content: space-between;
+    }
+
+    .record-row {
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px 14px;
+    }
+
+    .record-main {
+      flex: 1 1 0;
+      min-width: 0;
+    }
+
+    .record-actions {
+      width: 100%;
+      justify-content: flex-end;
+    }
+
+    .cinema-page .cinema-library-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      width: auto;
+      gap: 6px;
+      padding: 0;
+    }
+
+    .cinema-page .cinema-library-tabs button {
+      flex: 0 0 auto;
+      min-height: 36px;
+      padding: 6px 14px;
+      font-size: 13px;
+    }
+
+    .search-sheet-dialog #cinemaSearch.search-sheet-form {
+      display: flex;
+      padding: 0;
+      border-radius: 0;
+    }
+
+    .workspace.is-admin-mode .metrics-strip,
+    .admin-kpis {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px 28px;
+    }
+
+    .workspace.is-admin-mode #transferFilters {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+    }
+
+    .workspace.is-admin-mode #transferFilters > button {
+      grid-column: 1 / -1;
+      width: 100%;
+    }
+  }
+
+  @media (max-width: 360px) {
+    .cinema-poster-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+}

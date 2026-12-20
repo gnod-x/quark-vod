@@ -6,15 +6,13 @@ from functools import wraps
 import fcntl
 import hashlib
 import json
-import inspect
 import os
 import re
 import secrets
-
-from .transfer_runtime import TransferNotReady
 import threading
 
 from . import config, runtime_settings as private
+from .transfer_runtime import TransferNotReady
 
 FILE = "plugins.json"
 SCHEMA = 2
@@ -298,26 +296,19 @@ def operation(service):
             yield
 
 
-def guard_callable(obj, name, value):
+def guard_callable(obj, value):
+    """Guard a dynamically supplied operation without touching callable resources."""
+    # A callable supplied in a protocol slot still needs a lease once mounted.
+    # Do not copy mutable state from the implementation into a wrapper.
     handle = _object_token(obj)
-    if handle is None or name.startswith("_") or not callable(value):
-        return value
-    # Callable clients/Mock storage are resources, not drive operations.
-    protocol_methods = {
-        "is_ready", "ensure_ready", "check_write_ready", "resolve_share",
-        "list_share_children", "prepare_save", "submit_save", "wait_task",
-        "account_scope", "inventory_scope", "check_capacity", "ensure_root",
-        "mkdir", "folder_id", "list_folder", "list_path", "rename_file",
-        "exists", "direct_url", "media_url", "refresh_playback", "remove",
-        "create_folder", "remove_file",
-    }
-    if not (inspect.ismethod(value) or inspect.isfunction(value) or name in protocol_methods):
+    if handle is None:
         return value
 
-    @wraps(value)
+    @wraps(value, updated=())
     def guarded(*args, **kwargs):
         with lease(handle):
             return value(*args, **kwargs)
+
     return guarded
 
 
@@ -535,12 +526,14 @@ def build_service(ident, factory, client=None, preferred=None):
     with lease(handle):
         service = preferred if preferred is not None else factory(client)
         if isinstance(service, TransferService):
-            previous = _object_token(service)
-            if previous is not None and previous != handle:
-                raise DrivePluginError("旧驱动实例不能接管新版本", 409)
+            if service.drive_id != ident:
+                raise DrivePluginError("网盘服务与登记的驱动不符", 409)
+            for obj in (service, service.drive):
+                previous = _object_token(obj)
+                if previous is not None and previous != handle:
+                    raise DrivePluginError("旧驱动实例不能接管新版本", 409)
             service._hotplug_token = handle
-            if service.drive is not service:
-                service.drive._hotplug_token = handle
+            service.drive._hotplug_token = handle
         return service
 
 
@@ -555,21 +548,10 @@ def protect_service(function):
 def protect_row(function):
     @wraps(function)
     def protected(row, *args, **kwargs):
-        ident = str(dict(row).get("pan_type") or "quark")
+        from .drives import persisted_drive_id
+        ident = persisted_drive_id(row)
         if ident not in BUILTINS and ident not in _read()["plugins"]:
             return function(row, *args, **kwargs)
         with lease(token(ident)):
             return function(row, *args, **kwargs)
-    return protected
-
-
-def protect_share(function):
-    @wraps(function)
-    def protected(url, *args, **kwargs):
-        from .drives import parse_share
-        ident = parse_share(url).drive_id
-        if ident not in BUILTINS and ident not in _read()["plugins"]:
-            return function(url, *args, **kwargs)
-        with lease(token(ident)):
-            return function(url, *args, **kwargs)
     return protected

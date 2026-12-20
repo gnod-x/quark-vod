@@ -11,9 +11,15 @@ from quark_vod.integrations.hometheater import vod_automation as va, airing_chas
 
 class HostResultTests(unittest.TestCase):
     def chase(self,published=None,error=None):
-        row={'tmdb_id':1,'season':1,'cat':'series','title':'Fixture','metadata':{'item':{'id':1}}}
+        row = {
+            'revision': 0, 'tmdb_id': 1, 'season': 1, 'cat': 'series',
+            'title': 'Fixture', 'next_air_date': '2025-01-01', 'is_user_watching': 0,
+            'metadata': {'item': {'id': 1}}, 'metadata_json': '{"item":{"id":1}}',
+            'source_failures': 0, 'retry_after': 0,
+        }
         detail={'seasons':[{'season_number':1}],'next_episode_to_air':{'air_date':'2099-01-01'}}
         with ExitStack() as stack:
+            stack.enter_context(patch.object(va.db,'_conn'))
             stack.enter_context(patch.object(va.db,'list_airing_calendar',return_value=[row]))
             attempt=stack.enter_context(patch.object(va.db,'record_airing_attempt',return_value=123.5))
             update=stack.enter_context(patch.object(va.db,'update_airing_calendar'))
@@ -24,7 +30,7 @@ class HostResultTests(unittest.TestCase):
             stack.enter_context(patch.object(va,'publish_staged',return_value=published or {'published':0,'partial':False},side_effect=error))
             notify=stack.enter_context(patch.object(va,'notify'))
             result=va.airing_chase()
-            attempt.assert_called_once_with(1,1)
+            attempt.assert_called_once_with(row)
             return result,update.call_args_list,notify.call_args_list
 
     def test_partial_publish_preserves_due_calendar(self):
@@ -41,7 +47,8 @@ class HostResultTests(unittest.TestCase):
         result,updated,notifications=self.chase()
         self.assertFalse(result['partial']);self.assertEqual(result['errors'],0)
         self.assertEqual(len(updated),1);self.assertEqual(notifications,[])
-        self.assertEqual(updated[0].kwargs['metadata']['last_attempt_at'],123.5)
+        self.assertEqual(updated[0].kwargs['attempted_at'],123.5)
+        self.assertNotIn('last_attempt_at', updated[0].kwargs['metadata'])
 
     def test_wrapper_partial_not_suppressed_when_errors_zero(self):
         with patch.object(ac,'airing_chase',return_value={'errors':0,'partial':True}),patch.object(ac.db,'close'),redirect_stdout(io.StringIO()) as out:

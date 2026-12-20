@@ -1,6 +1,5 @@
 """V2 read-only display metadata and backwards-compatible configuration edits."""
 from contextlib import ExitStack
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,12 +14,13 @@ sys.path.insert(0, str(ROOT / 'app'))
 for name in tuple(os.environ):
     if name.startswith(('VOD_', 'QUARK_', 'OPENLIST_', 'JELLYFIN_', 'AI_PARSE_', 'SELFHEAL_')):
         del os.environ[name]
-os.environ.update(VOD_STARTUP_SCAN='0', VOD_STARTUP_WRITE_PROBE='0', SELFHEAL_ENABLED='0')
+_BASE = tempfile.TemporaryDirectory(prefix="vod-webui-v2-")
+os.environ.update(VOD_BASE_DIR=_BASE.name, VOD_STARTUP_SCAN='0', VOD_STARTUP_WRITE_PROBE='0', SELFHEAL_ENABLED='0')
 
 from quark_vod import automation_runner as runner
 from quark_vod import automation_settings as settings
 from quark_vod import config, search_plugins, workbench_features, workbench_library as library
-from quark_vod import workbench_operations, workbench_settings
+from quark_vod import workbench_settings
 
 
 class DisplayMetadata(unittest.TestCase):
@@ -173,8 +173,10 @@ class SearchConfigurationRevision(unittest.TestCase):
 class LegacyErrorCodes(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        import main
-        cls.api = main
+        from quark_vod import operations_api
+        from quark_vod import transfer_admin_api
+        cls.api = operations_api
+        cls.transfer_api = transfer_admin_api
 
     def check_response(self, response, status, error, code):
         self.assertEqual(response.status_code, status)
@@ -182,12 +184,12 @@ class LegacyErrorCodes(unittest.TestCase):
 
     def test_legacy_errors_keep_text_and_add_machine_code(self):
         api = self.api
-        with patch.object(api.legacy_srv, 'get_openlist', return_value=None):
+        with patch.object(api.playback, 'get_openlist', return_value=None):
             self.check_response(api.admin_check_quota(), 503, 'OpenList 未就绪', 'openlist_not_ready')
         with patch.object(api.db, 'get_transfer_by_id', return_value=None):
-            self.check_response(api._force_reset(42), 404, '记录不存在', 'transfer_not_found')
+            self.check_response(self.transfer_api._force_reset(42), 404, '记录不存在', 'transfer_not_found')
         with patch.object(api.db, '_conn', return_value=MagicMock()):
-            self.check_response(api.admin_lifecycle_update(api.LifecycleRequest(action='invalid')), 422, '未知操作', 'invalid_lifecycle_action')
+            self.check_response(self.transfer_api.admin_lifecycle_update(self.transfer_api.LifecycleRequest(action='invalid')), 422, '未知操作', 'invalid_lifecycle_action')
         registry = MagicMock()
         registry.path = None
         registry.snapshot.return_value.nodes = []

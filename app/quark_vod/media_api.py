@@ -1,0 +1,241 @@
+"""Streaming, range admission, playback and explicit preheating."""
+
+import threading
+import time
+import urllib.parse
+import urllib.request
+from typing import Optional
+
+from fastapi import APIRouter, Query, Request, Response
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+
+from quark_vod import (
+    cleaner,
+    config,
+    coordination,
+    db,
+    download_http,
+    media_cache,
+)
+from quark_vod import server as playback
+from quark_vod.drive_plugins import DrivePluginError
+
+router = APIRouter()
+
+
+class MediaResponse(StreamingResponse):
+    """Release capacity even when send(), the client or the iterator fails."""
+
+    def __init__(self, chunks, close_stream=None, **kwargs):
+        super().__init__(chunks, **kwargs)
+        self.chunks = chunks
+        self.close_stream = close_stream
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            try:
+                try:
+                    self.chunks.close()
+                finally:
+                    if self.close_stream:
+                        self.close_stream()
+            finally:
+                media_cache.stream_slots.release()
+
+
+@router.api_route("/play", methods=["GET", "HEAD"], tags=["Core VOD"])
+@router.api_route("/pending", methods=["GET", "HEAD"], tags=["Core VOD"])
+def pending(
+    request: Request,
+    cat: str = Query("", description="媒体库分类，如 国产电影 / 国产剧集"),
+    t: str = Query("", description="影片标题"),
+    s: int = Query(0, description="季数 (电影为 0)"),
+    e: int = Query(0, description="集数 (电影为 0)"),
+    variant: str = "",
+):
+    print(f"[{config.SERVICE_NAME}] {request.method} {request.url.path} S{s}E{e}", flush=True)
+
+    if request.method == "HEAD":
+        try:
+            with coordination.playback_lease():
+                row = db.find_done_transfer(cat, t, s, e, **({"variant": variant} if variant else {}))
+                if row and row["remote_path"]:
+                    with playback.admitted_playback(row) as service:
+                        direct = service.playback_url(row["remote_path"])
+                        url = media_cache.bind_clean_url(row, cleaner.clean_url_if_obfuscated(direct))
+                        return RedirectResponse(media_cache.player_url(row, url), status_code=302,
+                                                headers={"Cache-Control": "no-store"})
+        except playback.PlaybackUnavailable as exc:
+            return JSONResponse(status_code=503, content={"error": str(exc), "code": exc.code})
+        except (coordination.Busy, cleaner.CleanStreamError):
+            return JSONResponse(status_code=503, content={"error": "片库繁忙", "code": "busy"})
+        return Response(
+            content=b"", status_code=200, media_type="video/mp4", headers={"Accept-Ranges": "bytes"}
+        )
+
+    try:
+        from quark_vod.identity import Work
+
+        work = Work(cat, t, s, e, variant)
+        if not work.cat:
+            raise ValueError("missing cat")
+        result = playback.resolve_playback(work)
+        return RedirectResponse(result.url, status_code=302, headers={"Cache-Control": "no-store"})
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+    except playback.PlaybackUnavailable as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"error": str(exc), "code": exc.code},
+            headers={"Retry-After": "5", "Cache-Control": "no-store"},
+        )
+
+
+@router.api_route("/media/{transfer_id}", methods=["GET", "HEAD"], tags=["Core VOD"])
+def cached_media(request: Request, transfer_id: int, v: str = "", skip: int = 0):
+    return _open_registered(request, transfer_id, v, skip)
+
+
+def _open_registered(request, transfer_id, version, skip, *, clean_url=None):
+    """Hold the library and drive through validation and first upstream open."""
+    try:
+        with coordination.playback_lease():
+            row = db.get_transfer_by_id(transfer_id)
+            if not row or row["status"] != "done" or not row["remote_path"]:
+                return Response(status_code=404)
+            with playback.admitted_playback(row, local_only=True) as service:
+                if clean_url is None:
+                    valid = skip in (0, 8)
+                else:
+                    path = urllib.parse.quote(service.paths.play(row["remote_path"]))
+                    valid = clean_url == config.OPENLIST_PUBLIC + "/d" + path
+                if not valid or version != media_cache.version(row):
+                    return Response(status_code=409, headers={"Cache-Control": "no-store"})
+                if clean_url is not None:
+                    return _clean_stream_open(request, clean_url, skip, transfer_id=transfer_id)
+                return _cached_media_owned(request, version, skip, row, service)
+    except (playback.PlaybackUnavailable, coordination.Busy, DrivePluginError, cleaner.CleanStreamError):
+        return JSONResponse(
+            status_code=503, content={"error": "网盘驱动尚未就绪", "code": "drive_not_ready"}
+        )
+
+
+def _cached_media_owned(request, v, skip, row, service):
+    if not media_cache.stream_slots.acquire(timeout=10):
+        return Response(status_code=503, headers={"Retry-After": "2"})
+    try:
+        status, headers, chunks = media_cache.cache.open(
+            v, service.playback_url(row["remote_path"]), skip, request.headers.get("range", "")
+        )
+        if request.method != "HEAD":
+            _record_access_throttled(row["id"])
+        if request.method == "HEAD":
+            chunks.close()
+            media_cache.stream_slots.release()
+            return Response(status_code=status, headers=headers)
+        return MediaResponse(chunks, status_code=status, headers=headers)
+    except playback.PlaybackUnavailable as exc:
+        media_cache.stream_slots.release()
+        return JSONResponse(status_code=503, content={"error": str(exc), "code": exc.code})
+    except cleaner.CleanStreamError as exc:
+        media_cache.stream_slots.release()
+        return JSONResponse(status_code=exc.status, content={"error": str(exc)}, headers=exc.headers)
+    except Exception:
+        media_cache.stream_slots.release()
+        raise
+
+
+@router.get("/preheat", tags=["Core VOD"])
+def preheat(
+    cat: str = Query("", description="媒体库分类"),
+    t: str = Query("", description="影片标题"),
+    s: int = Query(0, description="季数"),
+    e: int = Query(0, description="集数"),
+    variant: str = "",
+):
+    try:
+        ok, status = playback.trigger_preheat_task(cat, t, s, e, variant=variant)
+        return JSONResponse(status_code=202, content={"ok": ok, "status": status})
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+    except playback.PlaybackUnavailable as exc:
+        return JSONResponse(status_code=503, content={"error": str(exc), "code": exc.code})
+
+
+def media_url_allowed(url: str) -> bool:
+    """Only configured OpenList download origins may enter the public proxy."""
+    return download_http.allowed_openlist_url(url)
+
+
+@router.api_route("/clean", methods=["GET", "HEAD"], tags=["Core VOD"])
+def clean_stream(
+    request: Request,
+    url: str = Query(..., description="原始 OpenList 直链 URL"),
+    skip: int = Query(8, ge=0, le=4096, description="需剥离的前导混淆字节数（默认 8 字节 PNG 头）"),
+    transfer_id: Optional[int] = Query(None, ge=1),
+    v: str = "",
+):
+    """流式剥离前导字节，统一处理完整请求、单区间和后缀 Range。"""
+    if not url:
+        return JSONResponse(status_code=400, content={"error": "missing url"})
+    if not media_url_allowed(url):
+        return JSONResponse(status_code=403, content={"error": "media_origin_not_allowed"})
+    if type(transfer_id) is int:
+        return _open_registered(request, transfer_id, v, skip, clean_url=url)
+    return _clean_stream_open(request, url, skip)
+
+
+def _clean_stream_open(request, url, skip, *, transfer_id=None):
+    if not media_cache.stream_slots.acquire(timeout=10):
+        return Response(status_code=503, headers={"Retry-After": "2"})
+    stream = None
+    handed_off = False
+    try:
+        stream = cleaner.open_clean_stream(
+            url, skip, request.headers.get("range", ""), request.headers, opener=download_http.urlopen
+        )
+        if request.method == "HEAD":
+            return Response(status_code=stream.status, headers=stream.headers)
+        if transfer_id is not None:
+            _record_access_throttled(transfer_id)
+        response = MediaResponse(
+            stream.chunks(),
+            close_stream=stream.close,
+            status_code=stream.status,
+            headers=stream.headers,
+        )
+        handed_off = True
+        return response
+    except cleaner.CleanStreamError as exc:
+        return JSONResponse(status_code=exc.status, content={"error": str(exc)}, headers=exc.headers)
+    except Exception as exc:
+        return JSONResponse(
+            status_code=502, content={"error": "clean proxy stream error", "type": type(exc).__name__}
+        )
+    finally:
+        if not handed_off:
+            try:
+                if stream is not None:
+                    stream.close()
+            finally:
+                media_cache.stream_slots.release()
+
+
+_access_touch_ts = {}
+_access_touch_lock = threading.Lock()
+
+
+def _record_access_throttled(transfer_id):
+    key = (config.STATE_DB, transfer_id)
+    timestamp = time.monotonic()
+    with _access_touch_lock:
+        if timestamp - _access_touch_ts.get(key, -1e9) < 120:
+            return
+        db.record_access(transfer_id)
+        _access_touch_ts[key] = timestamp
+        if len(_access_touch_ts) > 4096:
+            for old, ts in list(_access_touch_ts.items()):
+                if ts < timestamp - 120:
+                    _access_touch_ts.pop(old, None)

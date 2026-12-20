@@ -13,10 +13,43 @@ _VARIETY_RE = re.compile(
     r"\s*(?:[（(]?\s*([上中下])(?:半)?(?:集|篇|部)?\s*[）)]?)?")
 
 
+def _parse_cn_number(raw):
+    """Parse Arabic or standard Chinese numeral into 1..10000, or return None."""
+    if not raw:
+        return None
+    if raw.isdecimal():
+        number = int(raw)
+    elif re.fullmatch(
+        r'(?:[一二两三四五六七八九]百(?:[零〇][一二三四五六七八九]|'
+        r'[一二两三四五六七八九]十[一二三四五六七八九]?)?|'
+        r'[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])',
+        raw,
+    ):
+        digits = dict(zip('零〇一二两三四五六七八九', (0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9)))
+        number = current = 0
+        for char in raw:
+            if char in digits:
+                current = digits[char]
+            else:
+                number += (current or 1) * {'十': 10, '百': 100}[char]
+                current = 0
+        number += current
+    else:
+        return None
+    return number if 0 < number <= 10000 else None
+
+
 def air_date_markers(text):
     """Return date spans with validated YYYYMMDD values; invalid dates stay explicit."""
     result = []
     for match in _AIR_DATE_RE.finditer(text):
+        # Compact release year + height (e.g. 20261080p, 20262160p) is resolution, not calendar date.
+        if (
+            not match['separator']
+            and (match['month'] + match['day']) in {'1080', '1440', '2160'}
+            and text[match.end():match.end() + 1] in ('p', 'P', 'i', 'I')
+        ):
+            continue
         try:
             value = date(int(match['year']), int(match['month']), int(match['day'])).strftime('%Y%m%d')
         except ValueError:
@@ -31,25 +64,8 @@ def variety_episode_label(text):
     if len(matches) != 1:
         return None
     match = matches[0]
-    raw = match.group(1)
-    if raw.isdecimal():
-        number = int(raw)
-    else:
-        if not re.fullmatch(
-                r'(?:[一二两三四五六七八九]百(?:[零〇][一二三四五六七八九]|'
-                r'[一二两三四五六七八九]十[一二三四五六七八九]?)?|'
-                r'[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])', raw):
-            return None
-        digits = dict(zip('零〇一二两三四五六七八九', (0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9)))
-        number = current = 0
-        for char in raw:
-            if char in digits:
-                current = digits[char]
-            else:
-                number += (current or 1) * {'十': 10, '百': 100}[char]
-                current = 0
-        number += current
-    if not 0 < number <= 10000 or re.match(r'\s*[上中下]', text[match.end():]):
+    number = _parse_cn_number(match.group(1))
+    if number is None or re.match(r'\s*[上中下]', text[match.end():]):
         return None
     return number, match.group(2) or ''
 
@@ -154,12 +170,17 @@ def classify_by_rules(path_or_name, season=1):
     clean = _RESIDUE_RE.sub(" ", clean)
     clean = re.sub(r"[_\-\.\s]+", " ", clean).strip()
 
-    # 规则 C：第xx集 / 第xx话 / EPxx —— 强证据
+    # 规则 C：第xx集 / 第xx话 / EPxx / 中文数字第N集 —— 强证据
     for pat in (r"(?:第|EP|E)\s*0*(\d+)\s*(?:集|话|回|v\d+)?",
                 r"0*(\d+)\s*(?:集|话|回)"):
         m = re.search(pat, clean, re.IGNORECASE)
         if m:
             return int(m.group(1)), "strong"
+    m_cn = re.search(r"第\s*([一二两三四五六七八九十百零〇]{1,6})\s*[集话話回]", clean)
+    if m_cn:
+        cn_val = _parse_cn_number(m_cn.group(1))
+        if cn_val and cn_val <= 2500:
+            return cn_val, "strong"
 
     # 规则 D：宽松匹配 —— 这是事故来源，标记 weak 交由 AI 复核
     for pat in _WEAK_PATTERNS:

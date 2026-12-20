@@ -25,10 +25,11 @@ from fastapi.testclient import TestClient
 from quark_vod import cinema_api, config, db, name_parser, search, server, share_profile, strm_manager
 from quark_vod.auditor import VodAuditor
 from quark_vod.identity import Work
-from quark_vod.integrations.hometheater import vod_search_and_add as portal
+from quark_vod.integrations.hometheater.cinema import sources as portal
 from quark_vod.quality import (TIERS, classify_dimensions, parse_media_tags, quality_hint,
                                video_quality_hint, video_rank)
-from quark_vod.transfer import (QuarkTransfer, TransferFailed, _request_context,
+from quark_vod.quark_drive import QuarkDrive
+from quark_vod.transfer import (TransferService, TransferFailed, _request_context,
                                 _SHARE_TREE_CACHE, _SHARE_TREE_CACHE_LOCK)
 
 GIB = 1024**3
@@ -68,10 +69,10 @@ class IsolatedCase(unittest.TestCase):
         share_profile._ERROR_COOLDOWN.clear()
         _request_context.deadline = None
         _request_context.read_cookie = None
-        self.tr = QuarkTransfer(None)
-        self.tr.get_cookie = Mock(return_value='synthetic-cookie')
-        self.tr.resolve_share = Mock(return_value=('synthetic-stoken', 'syntheticshare', []))
-        self.tr._share_page_all = Mock(return_value=[])
+        self.tr = TransferService(QuarkDrive(None))
+        self.tr.drive.get_cookie = Mock(return_value='synthetic-cookie')
+        self.tr.drive.resolve_share = Mock(return_value=('synthetic-stoken', 'syntheticshare', []))
+        self.tr.drive.list_share_children = Mock(return_value=[])
 
     def inspect(self, files=(), **kwargs):
         pages = {'0': []}
@@ -85,8 +86,8 @@ class IsolatedCase(unittest.TestCase):
                     pages[fid] = []
                 parent = fid
             pages[parent].append(item)
-        self.tr._share_page_all.side_effect = lambda token, pwd, fid: pages[fid]
-        self.tr.resolve_share.return_value = ('synthetic-stoken', 'syntheticshare', pages['0'])
+        self.tr.drive.list_share_children.side_effect = lambda token, pwd, fid: pages[fid]
+        self.tr.drive.resolve_share.return_value = ('synthetic-stoken', 'syntheticshare', pages['0'])
         return share_profile.inspect_share_profile(self.tr, URL, **kwargs)
 
 
@@ -242,7 +243,7 @@ class TraversalTests(IsolatedCase):
         pages = {'work': [folder('S01-S05', 'range')], 'range': [folder('第五季', 's5')],
                  's5': [folder('4K高码', 'quality')],
                  'quality': [file('01.mp4', video_width=3840, video_height=2160)]}
-        self.tr._share_page_all.side_effect = lambda token, pwd, fid: pages[fid]
+        self.tr.drive.list_share_children.side_effect = lambda token, pwd, fid: pages[fid]
         tree = self.tr.walk_share_tree('token', 'range-id', roots, season=5)
         self.assertEqual(tree['dir_count'], 4)
         self.assertEqual(tree['files'][0]['parent_fid'], 'quality')
@@ -250,19 +251,19 @@ class TraversalTests(IsolatedCase):
         self.assertIsNotNone(self.tr.select_share_video(tree['files'], TITLE, 5, 1))
 
     def test_cache_shared_across_instances_and_full_scan_reused(self):
-        self.tr._share_page_all.return_value = [file('01.mp4')]
+        self.tr.drive.list_share_children.return_value = [file('01.mp4')]
         tree = self.tr.walk_share_tree('one', 'cache-id', [folder('S05', 's5')])
-        other = QuarkTransfer(None)
-        other.get_cookie = self.tr.get_cookie
-        other._share_page_all = Mock(side_effect=AssertionError('cached scan must not request'))
+        other = TransferService(QuarkDrive(None))
+        other.drive.get_cookie = self.tr.drive.get_cookie
+        other.drive.list_share_children = Mock(side_effect=AssertionError('cached scan must not request'))
         self.assertEqual(other.share_files('two', 'cache-id', [], season=5), tree['files'])
         tree['files'][0]['file_name'] = 'mutated'
         self.assertEqual(other.share_files('two', 'cache-id', [], season=5)[0]['file_name'], '01.mp4')
 
     def test_cache_account_isolation_ttl_and_lru(self):
         self.tr.walk_share_tree('token', 'shared', [file('a.mp4')])
-        other = QuarkTransfer(None)
-        other.get_cookie = Mock(return_value='another-synthetic-account')
+        other = TransferService(QuarkDrive(None))
+        other.drive.get_cookie = Mock(return_value='another-synthetic-account')
         self.assertEqual(other.share_files('token', 'shared', [file('b.mp4')])[0]['file_name'], 'b.mp4')
         with _SHARE_TREE_CACHE_LOCK:
             for key, (_, value) in list(_SHARE_TREE_CACHE.items()):
@@ -291,9 +292,9 @@ class TraversalTests(IsolatedCase):
     def test_priority_and_deadline_and_extras(self):
         roots = [folder('无关目录', 'unrelated'), folder('单身即地狱 S05', 'target'), folder('花絮', 'extra')]
         self.tr.walk_share_tree('token', 'priority', roots, season=5, priority_terms=(TITLE,))
-        self.assertEqual(self.tr._share_page_all.call_args_list[0].args[-1], 'target')
-        self.assertNotIn('extra', [c.args[-1] for c in self.tr._share_page_all.call_args_list])
-        self.tr._share_page_all.reset_mock()
+        self.assertEqual(self.tr.drive.list_share_children.call_args_list[0].args[-1], 'target')
+        self.assertNotIn('extra', [c.args[-1] for c in self.tr.drive.list_share_children.call_args_list])
+        self.tr.drive.list_share_children.reset_mock()
         tree = self.tr.walk_share_tree('token', 'full-extras', roots, season=None)
         self.assertIn('花絮', tree['dirs'])
         _request_context.deadline = time.monotonic() + 0.01
@@ -304,12 +305,12 @@ class TraversalTests(IsolatedCase):
     def test_full_inventory_prioritizes_target_season_without_pruning(self):
         self.tr.walk_share_tree('token', 'full-priority',
             [folder('第一季', 's1'), folder('第五季', 's5')], priority_terms=('S05',))
-        self.assertEqual([call.args[-1] for call in self.tr._share_page_all.call_args_list], ['s5', 's1'])
+        self.assertEqual([call.args[-1] for call in self.tr.drive.list_share_children.call_args_list], ['s5', 's1'])
 
     def test_paginated_partial_files_are_visible_but_never_strict_cached(self):
         error = TransferFailed('分享目录分页不完整')
         error.partial_items = [file('01.mp4')]
-        self.tr._share_page_all.side_effect = error
+        self.tr.drive.list_share_children.side_effect = error
         roots = [folder(TITLE, 'root')]
         tree = self.tr.walk_share_tree('token', 'partial-page', roots, allow_truncated=True)
         self.assertEqual(tree['truncation_reason'], 'pagination')
@@ -342,7 +343,7 @@ class PersistentProfileTests(IsolatedCase):
         share_profile._store_profile(URL, profile)
         result = self.inspect([file('01.mp4')])
         self.assertEqual(result['status'], 'ok')
-        self.tr.resolve_share.assert_called_once()
+        self.tr.drive.resolve_share.assert_called_once()
 
     def test_pending_wal_is_a_readonly_cache_miss(self):
         self.inspect([file('01.mp4')])
@@ -390,11 +391,11 @@ class PersistentProfileTests(IsolatedCase):
 
     def test_ttl_expiry_and_cross_instance_reuse(self):
         self.inspect([file('01.mp4')])
-        other = QuarkTransfer(None)
-        other.resolve_share = Mock(side_effect=AssertionError('persistent hit must not use cloud'))
+        other = TransferService(QuarkDrive(None))
+        other.drive.resolve_share = Mock(side_effect=AssertionError('persistent hit must not use cloud'))
         result = share_profile.inspect_share_profile(other, URL)
         self.assertEqual(result['status'], 'ok')
-        other.resolve_share.assert_not_called()
+        other.drive.resolve_share.assert_not_called()
         cache = self.data / 'share_profile_cache.db'
         with sqlite3.connect(cache) as con:
             remaining = con.execute('SELECT expires_at FROM profiles').fetchone()[0] - time.time()
@@ -404,17 +405,17 @@ class PersistentProfileTests(IsolatedCase):
 
     def test_dead_codes_and_transient_errors_never_persist(self):
         for marker in ('41011', '41012', '41031', '41010', '分享链接内没有文件', '已取消', '已失效', '已过期'):
-            self.tr.resolve_share.side_effect = TransferFailed(marker)
+            self.tr.drive.resolve_share.side_effect = TransferFailed(marker)
             self.assertEqual(share_profile.inspect_share_profile(self.tr, URL, force=True)['status'], 'dead')
         for marker in ('HTTP 403', 'HTTP 429', 'timeout', 'network unavailable'):
             url = URL + marker.replace(' ', '')[-6:].replace('HTTP', '')
-            self.tr.resolve_share.side_effect = TransferFailed(marker)
+            self.tr.drive.resolve_share.side_effect = TransferFailed(marker)
             profile = share_profile.inspect_share_profile(self.tr, url)
             self.assertEqual(profile['status'], 'error')
             self.assertIsNone(share_profile.get_cached_profile(url))
-            before = self.tr.resolve_share.call_count
+            before = self.tr.drive.resolve_share.call_count
             share_profile.inspect_share_profile(self.tr, url)
-            self.assertEqual(self.tr.resolve_share.call_count, before)
+            self.assertEqual(self.tr.drive.resolve_share.call_count, before)
 
     def test_archive_empty_and_partial_status(self):
         self.assertEqual(self.inspect([file('media.zip')])['status'], 'zip_only')
@@ -438,7 +439,7 @@ class PersistentProfileTests(IsolatedCase):
                     'https://pan.quark.cn:443/s/a', URL + '?path=/etc/passwd'):
             with self.assertRaises(ValueError):
                 share_profile.inspect_share_profile(self.tr, url)
-        self.tr.resolve_share.assert_not_called()
+        self.tr.drive.resolve_share.assert_not_called()
 
     def test_persistent_cache_bounded_eviction(self):
         with patch.object(share_profile, '_CACHE_LIMIT', 2):
@@ -491,14 +492,14 @@ class PersistentProfileTests(IsolatedCase):
         profile = share_profile._empty('truncated')
         profile.update(truncated=True, truncation_reason='max_dirs', files=[file('01.mp4')])
         share_profile._store_profile(URL, profile)
-        self.tr.resolve_share.side_effect = AssertionError('truncated raw cache must be reused')
+        self.tr.drive.resolve_share.side_effect = AssertionError('truncated raw cache must be reused')
         cached = share_profile.get_cached_profile(URL)
         self.assertEqual(share_profile.inspect_share_profile(self.tr, URL, season=None,
                                                            allow_truncated=True), cached)
-        self.tr.resolve_share.assert_not_called()
-        self.tr.resolve_share.side_effect = TransferFailed('incomplete strict scan')
+        self.tr.drive.resolve_share.assert_not_called()
+        self.tr.drive.resolve_share.side_effect = TransferFailed('incomplete strict scan')
         self.assertEqual(share_profile.inspect_share_profile(self.tr, URL, allow_truncated=False)['status'], 'error')
-        self.tr.resolve_share.assert_called_once()
+        self.tr.drive.resolve_share.assert_called_once()
 
     def test_tree_cap_and_partial_not_scoped_absence(self):
         profile = share_profile._empty('truncated')
@@ -550,7 +551,7 @@ class PortalTests(IsolatedCase):
                 patch.object(search, 'search_report', return_value=report), \
                 patch.object(search, 'score_search_result', return_value=100), \
                 patch.object(portal.search_ai, 'is_available', return_value=False), \
-                patch.object(QuarkTransfer, 'is_ready', return_value=True):
+                patch.object(TransferService, 'is_ready', return_value=True):
             result = portal.source_search({})
         rows = result['candidates']
         self.assertEqual(rows[0]['share_url'], good.share_url)
@@ -695,8 +696,10 @@ class IntegrationTests(IsolatedCase):
             profile['files'] = [file('单身即地狱/S05/01.mp4', video_width=w, video_height=h, size=size)]
             share_profile._store_profile(cand.share_url, profile)
         share_profile._store_profile(dead.share_url, share_profile._empty('dead'))
-        self.tr.transfer = Mock(return_value=(123, '/synthetic/video.mp4'))
-        self.tr.inspect_share_video = Mock(side_effect=AssertionError('cached profiles do not consume preview slots'))
+        save = Mock(return_value=(123, '/synthetic/video.mp4'))
+        preview = Mock(side_effect=AssertionError('cached profiles do not consume preview slots'))
+        self.tr.transfer = save
+        self.tr.inspect_share_video = preview
         with patch.object(server, 'get_transfer', return_value=self.tr), patch.object(server, '_finish', return_value='ready'), \
                 patch.object(db, 'find_done_transfer', return_value=None), patch.object(db, 'get_transfer', return_value=None), \
                 patch.object(db, 'get_locked_4k_share', return_value=('', False, '')), \
@@ -704,8 +707,8 @@ class IntegrationTests(IsolatedCase):
                 patch.object(search, 'search_report', return_value={'results': [low, high, dead], 'partial': False}), \
                 patch.object(search, 'rank_candidates', return_value=[low, high, dead]):
             self.assertEqual(server._resolve_once(work), 'ready')
-        self.assertEqual(self.tr.transfer.call_args.args[-1], high.share_url)
-        self.tr.inspect_share_video.assert_not_called()
+        self.assertEqual(save.call_args.args[-1], high.share_url)
+        preview.assert_not_called()
 
     def test_name_parser_reasoning_retry_and_remembered_endpoint(self):
         name_parser._NO_REASONING_EFFORT.clear()
@@ -735,9 +738,9 @@ class IntegrationTests(IsolatedCase):
         self.assertNotIn('reasoning_effort', sent[2])
 
     def test_schema_is_unchanged(self):
-        self.assertEqual(db.SCHEMA_VERSION, 3)
+        self.assertEqual(db.SCHEMA_VERSION, 4)
         db.init_db()
-        self.assertEqual(db._conn().execute('PRAGMA user_version').fetchone()[0], 3)
+        self.assertEqual(db._conn().execute('PRAGMA user_version').fetchone()[0], 4)
 
 
 if __name__ == '__main__':
