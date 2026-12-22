@@ -96,7 +96,7 @@ class NumberedReleaseTests(unittest.TestCase):
         for parent in (
             "",
             "其他作品",
-            "远山来信 (2024)",
+            "远山来信 (2023)",
             TITLE + "/S02",
             TITLE + "/电影版",
         ):
@@ -167,7 +167,7 @@ class RotationTests(unittest.TestCase):
             ordered = search.query_order(queries, n)
             self.assertEqual(ordered[:2], ["canonical", queries[n + 1]])
             self.assertCountEqual(ordered, queries)
-        self.assertEqual(ScanPosition.for_staging(2).window(list(range(50)), 2)[2], 22)
+        self.assertEqual(ScanPosition.for_staging(2).window(list(range(50)), 2)[2], 18)
 
     def test_invalid_resume_state_is_discarded(self):
         for invalid in (None, [True, 1], [1], {}, [-1, 2], [2**31, 2], ["0", 2]):

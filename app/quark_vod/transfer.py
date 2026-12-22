@@ -92,7 +92,8 @@ class TransferService(LeasedOperations):
 
     def inspect_share_video(self, share_url, title, season=0, episode=0, timeout=60, *,
                             aliases=(), variant="", selected_fid="", preferred_dir="",
-                            preferred_tier="", aired="", episode_title="", work_context=None):
+                            preferred_tier="", aired="", episode_title="", work_context=None,
+                            share_title=""):
         """Read-only bounded share inspection; reuse the real transfer selector."""
         previous = getattr(_request_context, 'deadline', None)
         _request_context.deadline = min(previous, time.monotonic()+timeout) if previous else time.monotonic()+timeout
@@ -101,7 +102,7 @@ class TransferService(LeasedOperations):
             files = self.share_files(token, pwd_id, roots, season=season if episode else None)
             return self.select_share_video(files, title, season, episode, aliases=aliases, variant=variant,
                                            selected_fid=selected_fid, preferred_dir=preferred_dir,
-                                           preferred_tier=preferred_tier, share_title='',
+                                           preferred_tier=preferred_tier, share_title=share_title,
                                            aired=aired, episode_title=episode_title,
                                            work_context=work_context, share_url=share_url)
         finally:
@@ -277,7 +278,7 @@ class TransferService(LeasedOperations):
 
 
     def transfer(self, cat, title, season, episode, share_url, share_pwd="", *, variant='', selected_fid='', transfer_id=None,
-                 preferred_dir="", preferred_tier=""):
+                 preferred_dir="", preferred_tier="", share_title=""):
         """Select, save and confirm a single target under the shared work lock."""
         from .coordination import playback_lease, file_lock
         from .identity import Work
@@ -290,7 +291,7 @@ class TransferService(LeasedOperations):
             try:
                 return self._do_transfer(*work.args, share_url, share_pwd, variant=variant, selected_fid=selected_fid,
                                          _transfer_id=transfer_id, preferred_dir=preferred_dir,
-                                         preferred_tier=preferred_tier)
+                                         preferred_tier=preferred_tier, share_title=share_title)
             finally:
                 _request_context.deadline = prior_deadline
 
@@ -458,12 +459,20 @@ class TransferService(LeasedOperations):
         resolution = resolve_inventory(self, files, context, selected_fid=selected_fid,
             share_title=share_title, preferred_dir=preferred_dir, preferred_tier=preferred_tier,
             bindings=bindings, inventory_revision=inventory_revision)
+        if not resolution.matches and not selected_fid:
+            try:
+                from .source_identity_ai import adjudicate_identity
+                resolution = adjudicate_identity(self, files, context, resolution,
+                    share_title=share_title, preferred_dir=preferred_dir,
+                    preferred_tier=preferred_tier, bindings=bindings)
+            except Exception:
+                pass  # Optional identity assistance must never interrupt playback.
         _request_context.last_match_resolution = resolution
         return resolution.matches
 
 
     def _do_transfer(self, cat, title, season, episode, share_url, share_pwd='', *, variant='', selected_fid='',
-                     _transfer_id=None, preferred_dir='', preferred_tier=''):
+                     _transfer_id=None, preferred_dir='', preferred_tier='', share_title=''):
         """Save one selected video into a deterministic work/source directory.
 
         A durable save intent plus task ID prevents blind duplicate saves after a
@@ -555,7 +564,7 @@ class TransferService(LeasedOperations):
             episode_offset,_=strm_manager.episode_context(work.cat,work.title,season,episode) if episode else (0,'')
             best = self.select_share_video(files, search_title, season, episode, aliases=aliases, variant=variant,
                 selected_fid=selected_fid, episode_offset=episode_offset, **episode_metadata,
-                preferred_dir=preferred_dir, preferred_tier=preferred_tier, share_title='',
+                preferred_dir=preferred_dir, preferred_tier=preferred_tier, share_title=share_title,
                 work_context=strm_manager.library_work_context(work.cat, work.title, season, episode, variant=variant),
                 share_url=share_url,
             )

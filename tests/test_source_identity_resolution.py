@@ -90,6 +90,210 @@ class IdentityResolutionTests(unittest.TestCase):
                 result = self.resolve([item(name=prefix+'.2011.E01.4K.mp4')])
                 self.assertEqual(result.state, 'matched')
 
+    def test_obfuscated_cjk_and_neutral_bracket_decorations_match_consistently(self):
+        context = identity.WorkContext('偏爱之恋', 2, 1)
+        row = item(
+            name='E01.mkv',
+            parent='P【亻扁!@愛!#之!&恋】/【4K高码】S02【完结】',
+            fid='obfuscated',
+        )
+        result = identity.resolve_inventory(self.transfer, [row], context)
+        self.assertEqual(result.state, 'matched')
+        self.assertTrue(identity.label_identity('【4K高码】偏爱之恋【完结】', context, parent=True).matched)
+        self.assertTrue(identity.label_identity('偏爱之恋【公众号资源同步更新中】', context, parent=True).matched)
+        self.assertEqual(identity._compact('亻扁!@愛!#之!&恋'), identity._compact('偏爱之恋'))
+        for decoration in (
+            '4K', '4K高码', '高码60帧', 'HDR', '杜比视界', '杜比视界高码', '官方中字',
+            '全集', '完结', '更新中', '同步更新中', '更至12集', '夸克', '建议转存',
+            '防走丢资源站', '公众号资源站', '关注资源站', '无水印',
+        ):
+            with self.subTest(decoration=decoration):
+                self.assertTrue(identity.label_identity(
+                    f'【{decoration}】偏爱之恋【{decoration}】', context, parent=True
+                ).matched)
+
+    def test_neutral_subdirectories_allow_metadata_only_and_preserve_conflicts(self):
+        from quark_vod.transfer_runtime import _is_structural_subdir
+
+        context = identity.WorkContext('目标剧 (2024)', 1, 1)
+        for directory in (
+            '高码60帧', '4K高码', '杜比视界高码', '原盘画质', '同步更新中', '资源防失联',
+            '无水印版', '【公众号xxx】', '【关注xxx】', '【防走丢xxx】',
+        ):
+            row = item(name='E01.mkv', parent=f'目标剧 (2024)/{directory}', fid=directory)
+            with self.subTest(directory=directory):
+                self.assertTrue(_is_structural_subdir(directory, 1))
+                self.assertEqual(identity.resolve_inventory(self.transfer, [row], context).state, 'matched')
+        for directory in (
+            '高码60帧其他作品', '原盘画质其他作品', '花絮', '真人版', '剪辑版', '番外', '预告',
+            '特辑', 'OVA', 'Special', 'Part 2', '第2部', 'S02-S03', 'S01(其他作品)',
+            '【公众号真人版】', '【关注xxx S02】',
+        ):
+            row = item(name='E01.mkv', parent=f'目标剧 (2024)/{directory}', fid=directory)
+            with self.subTest(conflict=directory):
+                self.assertFalse(_is_structural_subdir(directory, 1))
+                self.assertFalse(identity.resolve_inventory(
+                    self.transfer, [row], context, share_title='目标剧 (2024)'
+                ).matches)
+
+    def test_trusted_share_title_inherits_only_over_structural_paths(self):
+        context = identity.WorkContext('目标剧 (2024)', 1, 1, media_type='tv')
+        cases = (
+            (item(name='01.mp4', parent='S01', fid='s01'), '目标剧 (2024) [4K]'),
+            (item(name='E01.mkv', parent='4K', fid='quality'), '目标剧 (2024)【夸克】'),
+            (item(name='20251127.mp4', parent='S1(8)', fid='aired'), '目标剧 (2025)【同步更新中】'),
+        )
+        for row, label in cases:
+            episode_context = context
+            if row['fid'] == 'aired':
+                episode_context = identity.WorkContext(
+                    context.title, 1, 1, media_type='tv', aired='2025-11-27'
+                )
+            with self.subTest(fid=row['fid']):
+                result = identity.resolve_inventory(
+                    self.transfer, [row], episode_context, share_title=label
+                )
+                self.assertEqual(result.state, 'matched')
+
+        context_movie = identity.WorkContext('目标电影 (2026)', media_type='movie')
+        for name in ('2160p.HEVC.mkv', '4K.mp4', '正片.mkv'):
+            row = item(name=name, parent='4K', fid='movie-' + name)
+            with self.subTest(movie=name):
+                result = identity.resolve_inventory(
+                    self.transfer, [row], context_movie, share_title='目标电影 (2026)'
+                )
+                self.assertEqual(result.state, 'matched')
+        titled = item(name='目标电影.2026.1080p.mkv', parent='', fid='explicit-movie')
+        unknown = item(name='4K.mp4', parent='4K', fid='unknown-movie')
+        result = identity.resolve_inventory(
+            self.transfer, [unknown, titled], context_movie, share_title='目标电影 (2026)'
+        )
+        self.assertEqual([row['share']['fid'] for row in result.matches], ['explicit-movie'])
+
+    def test_share_title_inheritance_rejects_conflicting_identity_and_movie_ambiguity(self):
+        context = identity.WorkContext('目标剧 (2024)', 1, 1)
+        invalid_titles = (
+            '目标剧 (2022)',
+            '目标剧 S02',
+            '目标剧 Part 2',
+            '目标剧 剧场版',
+            '目标剧 (2024)【动画版】',
+            '目标剧 (2024)【导演剪辑版】',
+            '目标剧 (2024)【番外】',
+            '目标剧 (2024)【花絮】',
+            '目标剧 (2024)【OVA】',
+            '目标剧 (2024)【Special】',
+            '目标剧 (2024)【第2部】',
+            '目标剧 (2024)【公众号 Part 2】',
+            '目标剧 (2024)【关注真!人!版】',
+        )
+        row = item(name='E01.mp4', parent='S01')
+        for label in invalid_titles:
+            with self.subTest(label=label):
+                self.assertFalse(identity.resolve_inventory(
+                    self.transfer, [row], context, share_title=label
+                ).matches)
+
+        for parent, name in (
+            ('其他作品', 'E01.mp4'),
+            ('其他作品/4K', 'E01.mp4'),
+            ('4K/其他作品/S01', '01.mp4'),
+            ('S01', '其他作品.S01E01.mkv'),
+            ('S01', 'E01.真人版.mp4'),
+            ('S01', 'E01.OVA.mp4'),
+            ('S02', '01.mp4'),
+            ('S01', 'E02.mp4'),
+            ('S01', 'E01.2022.mp4'),
+        ):
+            conflict = item(name=name, parent=parent, fid='conflict-' + parent + name)
+            with self.subTest(parent=parent, name=name):
+                self.assertFalse(identity.resolve_inventory(
+                    self.transfer, [conflict], context, share_title='目标剧 (2024)'
+                ).matches)
+
+        movie_context = identity.WorkContext('目标电影 (2026)', media_type='movie')
+        multi = [
+            item(name='4K.mp4', parent='4K', fid='unknown-a'),
+            item(name='2160p.HEVC.mkv', parent='2160p', fid='unknown-b'),
+        ]
+        with self.assertRaisesRegex(identity.TransferFailed, '多个无法确认身份的正片'):
+            identity.resolve_inventory(
+                self.transfer, multi, movie_context, share_title='目标电影 (2026)'
+            )
+        for label in ('目标电影 (2025)', '目标电影 Part 2', '目标电影 真人版'):
+            with self.subTest(movie_label=label):
+                self.assertFalse(identity.resolve_inventory(
+                    self.transfer, multi[:1], movie_context, share_title=label
+                ).matches)
+        for parent, name in (('其他电影', '4K.mkv'), ('4K', '其他电影.mkv')):
+            with self.subTest(movie_parent=parent, movie_name=name):
+                self.assertFalse(identity.resolve_inventory(
+                    self.transfer, [item(name=name, parent=parent)], movie_context,
+                    share_title='目标电影 (2026)',
+                ).matches)
+
+    def test_season_profile_cache_keys_share_title_and_tv_year_tolerance(self):
+        context = identity.WorkContext('跨年剧 (2024)', 1, 1)
+        generic = item(name='E01.mp4', parent='S01', fid='same-inventory')
+        first = identity.resolve_inventory(self.transfer, [generic], context)
+        self.assertFalse(first.matches)
+        second = identity.resolve_inventory(
+            self.transfer, [generic], context, share_title='跨年剧 (2024)'
+        )
+        self.assertEqual(second.state, 'matched')
+
+        for year in (2023, 2025):
+            cross_year = item(
+                name=f'跨年剧.{year}.S01E01.1080p.mkv',
+                parent=f'跨年剧 ({year})',
+                fid=f'cross-year-{year}',
+            )
+            with self.subTest(tv_year=year):
+                self.assertEqual(identity.resolve_inventory(
+                    self.transfer, [cross_year], context
+                ).state, 'matched')
+        too_far = dict(cross_year, fid='too-far', file_name='跨年剧.2026.S01E01.1080p.mkv',
+                       relative_path='跨年剧 (2026)/跨年剧.2026.S01E01.1080p.mkv')
+        self.assertEqual(identity.resolve_inventory(self.transfer, [too_far], context).state, 'conflict')
+
+        movie = identity.WorkContext('跨年电影 (2024)', media_type='movie')
+        movie_row = item(
+            name='跨年电影.2025.1080p.mkv', parent='跨年电影 (2024)', fid='movie-cross-year'
+        )
+        self.assertEqual(identity.resolve_inventory(
+            self.transfer, [movie_row], movie, share_title='跨年电影 (2024)'
+        ).state, 'conflict')
+        self.assertTrue(identity._share_title_trusted('跨年剧 S01 (2025)',
+                         identity.WorkContext('跨年剧 (2024)', 1, 0)))
+
+    def test_season_profile_fast_rejections_agree_with_uncached_selector(self):
+        context = identity.WorkContext('跨年剧 (2024)', 1, 1)
+        files = [
+            item(name='E01.mkv', parent='4K', fid='inherit'),
+            item(name='跨年剧.2025.S01E01.mkv', parent='跨年剧 (2025)', fid='year'),
+            item(name='E01.mkv', parent='跨年剧/高码60帧', fid='directory'),
+            item(name='E01.mkv', parent='跨年剧/其他作品', fid='wrong-directory'),
+            item(name='跨年剧.2026.S01E01.mkv', parent='跨年剧 (2026)', fid='wrong-year'),
+            item(name='E01.mkv', parent='跨年剧/S02', fid='wrong-season'),
+        ]
+        index = identity.directory_index(files, context, transfer=self.transfer)
+        for share_title in ('', '跨年剧 (2024)', '跨年剧 S02'):
+            with self.subTest(share_title=share_title):
+                normal = identity.resolve_inventory(
+                    self.transfer, files, context, share_title=share_title
+                )
+                rejected = {}
+                with patch.object(identity, '_season_profile', return_value=None):
+                    slow = identity._select_candidates(
+                        self.transfer, files, context.title, context.season, context.episode,
+                        share_title=share_title, _context=context, _index=index,
+                        _rejected=rejected, _bindings={},
+                    )
+                self.assertEqual(
+                    {row['share']['fid'] for row in normal.matches},
+                    {row['share']['fid'] for row in slow},
+                )
+
     def test_missing_is_different_from_unresolved_and_truncated(self):
         self.assertEqual(self.resolve([item(number) for number in (10, 14, 42, 56, 76)]).state, 'missing')
         unknown = item(name='陌生标题.E01.mp4', parent='未知分享')
@@ -229,7 +433,7 @@ class IdentityResolutionTests(unittest.TestCase):
               'relative_path': '目标电影 (2025)/目标电影.2026.1080p.mkv', 'size': 2 * 1024**3}),
             (identity.WorkContext('目标剧 (2026)', 1, 1),
              {'fid': 'tv-parent-year', 'file_name': '目标剧.2026.S01E01.mkv',
-              'relative_path': '目标剧 (2025)/Season 01/目标剧.2026.S01E01.mkv', 'size': 2 * 1024**3}),
+              'relative_path': '目标剧 (2024)/Season 01/目标剧.2026.S01E01.mkv', 'size': 2 * 1024**3}),
         )
         for context, row in cases:
             with self.subTest(title=context.title):

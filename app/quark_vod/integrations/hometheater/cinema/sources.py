@@ -165,27 +165,46 @@ def source_search(payload):
             "configured": None,
             "configuration_error": "source_search_failed",
         }
-    passed = []
-    ambiguous = []
-    _cov_fn = getattr(search, "_extract_season_coverage", None)
-    for candidate in report["results"]:
-        if not search.matches_kind(candidate, item["cat"]):
-            continue
-        score = source_selection.score_candidate(
-            candidate, work["folder"], season, episode, aliases, year=item.get("year") or ""
-        )
-        if score >= 30:
-            passed.append([score, candidate, False, "", False])
-        elif _looks_plausible_ambiguous(candidate.name, item["title"], aliases) and len(ambiguous) < 20:
-            # Skip obvious single-wrong-season mismatches even from ambiguous pool.
-            covered = (
-                _cov_fn(candidate.name, item["title"], int(season or 0))
-                if _cov_fn is not None
-                else None
-            )
-            if (season or episode) and covered is not None and int(season or 0) not in covered:
+    def filter_candidates(report):
+        passed = []
+        ambiguous = []
+        _cov_fn = getattr(search, "_extract_season_coverage", None)
+        for candidate in report["results"]:
+            if not search.matches_kind(candidate, item["cat"]):
                 continue
-            ambiguous.append([score, candidate, False, "", False])
+            score = source_selection.score_candidate(
+                candidate, work["folder"], season, episode, aliases, year=item.get("year") or ""
+            )
+            if score >= 30:
+                passed.append([score, candidate, False, "", False])
+            elif _looks_plausible_ambiguous(candidate.name, item["title"], aliases) and len(ambiguous) < 20:
+                # Skip obvious single-wrong-season mismatches even from ambiguous pool.
+                covered = (
+                    _cov_fn(candidate.name, item["title"], int(season or 0))
+                    if _cov_fn is not None
+                    else None
+                )
+                if (season or episode) and covered is not None and int(season or 0) not in covered:
+                    continue
+                ambiguous.append([score, candidate, False, "", False])
+        return passed, ambiguous
+
+    deep = bool(payload.get("deep"))
+    deep_searched = False
+    passed, ambiguous = filter_candidates(report)
+    if (deep or not (passed or ambiguous)) and search.deep_search_allowed(report):
+        deep_searched = True
+        try:
+            report = search.search_report_with_deep(
+                work["folder"], aliases=aliases, season=season, episode=episode,
+                first_report=report, force=True, use_cache=False,
+            )
+            passed, ambiguous = filter_candidates(report)
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "portal_deep_search_failed error_type=%s", type(exc).__name__
+            )
+            report = {**report, "partial": True}
 
     ai_reranked = False
     if (passed or ambiguous) and search_ai.is_available():
@@ -414,6 +433,8 @@ def source_search(payload):
         "configured": report.get("configured"),
         "configuration_error": report.get("configuration_error"),
         "ai_reranked": ai_reranked,
+        "deep_searched": deep_searched,
+        "can_deep_search": not deep_searched and search.deep_search_allowed(report),
         "batch_inspect_available": any(
             _candidate_ready(row["share_url"]) for row in candidates if row.get("share_url")
         ),
@@ -520,6 +541,7 @@ def _inspect(selected):
             work["season"],
             work["episode"],
             aliases=aliases,
+            share_title=candidate.name,
             work_context=context,
             **_options(work),
             **episode_options,
@@ -533,6 +555,7 @@ def _inspect(selected):
                 work["season"],
                 work["episode"],
                 aliases=aliases,
+                share_title=candidate.name,
                 selected_fid=selected["selected_fid"],
                 work_context=context,
                 share_url=candidate.share_url,
@@ -781,6 +804,7 @@ def list_source_files(payload):
 
 def _source_identity_options(selected, summary):
     from quark_vod import source_bindings
+    from quark_vod.source_identity_ai import _display_relative
 
     resolution = summary.get("_resolution")
     if resolution is None or summary.get("truncated"):
@@ -789,6 +813,8 @@ def _source_identity_options(selected, summary):
     if not profile or profile.get("status") != "ok" or profile.get("truncated"):
         return []
     context = _source_context(selected["work"])
+    ai_identity = summary.get("ai_identity") or {}
+    ai_directory = ai_identity.get("matched_dir") if isinstance(ai_identity, dict) else ""
     revision, rows = source_bindings.binding_status(
         selected["candidate"].share_url, context, profile["files"]
     )
@@ -836,6 +862,9 @@ def _source_identity_options(selected, summary):
                 "files": len(files),
                 "bound": bool(bound and bound["valid"]),
                 "stale": bool(bound and not bound["valid"]),
+                "ai_recommended": bool(ai_directory and (
+                    directory == ai_directory or _display_relative(directory) == ai_directory
+                )),
             }
         )
         for item in pending[:8]:
@@ -862,6 +891,7 @@ def _source_identity_options(selected, summary):
                     "name": item["file_name"],
                     "bound": False,
                     "stale": False,
+                    "ai_recommended": False,
                 }
             )
     return options

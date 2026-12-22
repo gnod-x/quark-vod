@@ -185,7 +185,7 @@ def _season_title_matches(cat, stored_title, season, variant, title):
         return False
 
 
-def get_season_sticky_shares(cat, title, season, *, variant="", limit=3):
+def get_season_sticky_shares(cat, title, season, *, variant="", limit=4):
     """Return live same-work season sources in evidence-first order."""
     if int(season or 0) <= 0:
         return []

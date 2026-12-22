@@ -55,7 +55,7 @@ class PlaybackTests(unittest.TestCase):
     def source_report(*results, partial=False):
         return {'results': list(results), 'partial': partial, 'nodes': [], 'queries': [], 'cached': False}
 
-    def save(self,*args):
+    def save(self,*args, **kwargs):
         tid=db.upsert_transfer(*args[:4],status='done',remote_path=self.remote)
         return tid,self.remote
 
@@ -72,7 +72,7 @@ class PlaybackTests(unittest.TestCase):
 
     def test_preheat_and_two_gets_share_one_reserved_task(self):
         entered,release=threading.Event(),threading.Event()
-        def save(*args):
+        def save(*args, **kwargs):
             entered.set();self.assertTrue(release.wait(3));return self.save(*args)
         tr = Mock(drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=save
         with patch.object(server,'get_transfer',return_value=tr), patch.object(search,'search_report',return_value=self.source_report(self.candidate())) as lookup:
@@ -87,6 +87,7 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual(lookup.call_count,1)
         self.assertEqual(tr.transfer.call_args.args[:4],self.work.args)
         self.assertEqual(len(tr.transfer.call_args.args),5) # pan_type is NOT a password
+        self.assertEqual(tr.transfer.call_args.kwargs['share_title'], self.candidate().name)
 
     def test_locked_source_works_without_search(self):
         cand=self.candidate()
@@ -104,7 +105,7 @@ class PlaybackTests(unittest.TestCase):
             year='',poster='',episodes=[],share_url='https://pan.quark.cn/s/fallback',pan_type='quark')
         self.assertLess(search.score_search_result(locked,work.title,season=1,episode=1),30)
         db.save_source_audit(*work.args,True,False,locked.share_url,locked.name,'valid_hd')
-        def transfer(*args):
+        def transfer(*args, **kwargs):
             if args[-1] == locked.share_url:
                 raise TransferFailed('upstream HTTP 404')
             return self.save(*args)
@@ -130,7 +131,7 @@ class PlaybackTests(unittest.TestCase):
         fallback=search.SearchResult(engine='panshare',source='fixture',name='各取所需',
             year='',poster='',episodes=[],share_url='https://pan.quark.cn/s/legacy-fallback',pan_type='quark')
 
-        def transfer(*args):
+        def transfer(*args, **kwargs):
             if args[-1]==locked:
                 db.upsert_transfer(*work.args,status='failed',share_url=locked,
                     error='TransferFailed: upstream HTTP 404')
@@ -197,7 +198,7 @@ class PlaybackTests(unittest.TestCase):
     def test_retry_after_transient_failure_is_not_negative_cached(self):
         tr = Mock(drive_id="quark", is_ready=Mock(return_value=True))
         attempt={'n':0}
-        def transfer(*args):
+        def transfer(*args, **kwargs):
             attempt['n']+=1
             if attempt['n']==1:raise TransferFailed('temporary network error')
             return self.save(*args)
@@ -272,7 +273,7 @@ class PlaybackTests(unittest.TestCase):
         second_lock_requested=threading.Event();lock_requests={'work':0}
         first=Work('国产剧集','串行剧 (2026)',1,1)
         second=Work('国产剧集','串行剧 (2026)',1,2)
-        def save(*args, preferred_dir="", preferred_tier=""):
+        def save(*args, preferred_dir="", preferred_tier="", share_title=""):
             with guard:
                 count['active']+=1;count['peak']=max(count['peak'],count['active'])
             entered.set();release.wait(3)

@@ -110,7 +110,7 @@ export default function CinemaPage() {
   const replaceWasBusy = useRef(false);
   const {
     discovery, searchResults, searchMeta, rawPan, keyword, setKeyword,
-    work, catalogue, selectedItem, variant, setVariant, sources, files, sourceLookup, sourceInspection,
+    work, catalogue, selectedItem, variant, setVariant, canDeepSearch, deepSearched, sources, files, sourceLookup, sourceInspection,
     replacement, setReplacement, filesDialogOpen, setFilesDialogOpen,
     inspections, activeInspectionToken, batchInspectAvailable, batchBusy, onlyMatched, setOnlyMatched,
     inspectMoreSources, sortSourcesByQuality,
@@ -906,6 +906,10 @@ export default function CinemaPage() {
                 <h2>候选分享 <span class="quiet">{sources.length || ''}</span></h2>
                 <p class="quiet cinema-source-explainer">搜索只确认分享存在；包内检查才会显示是否找到当前作品和季集的文件。</p>
               </div>
+              {sources.length > 0 && canDeepSearch &&
+                <button type="button" class="button-secondary" disabled={blocked || unavailable}
+                  onClick={() => void findSources(true)}>深度查源</button>}
+              {deepSearched && <span class="chip">已深度查源</span>}
               {sourceLookup === 'partial' && <span class="chip partial">部分搜索源未完成</span>}
             </div>
 
@@ -938,6 +942,8 @@ export default function CinemaPage() {
                     : sourceLookup === 'empty' ? '当前搜索范围没有返回分享链接。可重试搜索，或检查搜索节点状态。找到分享也不代表其中包含当前集文件。'
                       : sourceLookup === 'error' ? '查看上方错误说明，修复搜索问题后重试。'
                         : '先选择作品、季集和版本，再查找片源。找到分享仍不代表其中包含可点播文件。'}</p>
+                  {canDeepSearch && <button type="button" class="button-secondary" disabled={blocked || unavailable}
+                    onClick={() => void findSources(true)}>深度查源</button>}
                 </div>}
             </div>
           </section>
@@ -955,6 +961,12 @@ export default function CinemaPage() {
                     : inspectionLabels[sourceInspection.state]}
               </span>
             </div>
+            {sourceInspection.summary?.ai_identity && <p class="cinema-ai-identity" role="status">
+              <span class="chip found">{sourceInspection.summary.ai_identity.mode === 'auto' ? 'AI 自动识别' : 'AI 建议核对'}</span>
+              <span class="muted">目录：{sourceInspection.summary.ai_identity.matched_dir || '根目录'} · {
+                sourceInspection.summary.ai_identity.reason || sourceInspection.summary.ai_identity.anti_censor_note || '反审核命名已纳入判断'
+              }</span>
+            </p>}
             {scopeWork.media_type === 'tv' && !sourceInspection.source.reuse_saved && !cannotPlay(sourceInspection.state) &&
               <div class="toolbar cinema-season-actions">
                 <button type="button" class="button-secondary" disabled={blocked || sourceBusy}

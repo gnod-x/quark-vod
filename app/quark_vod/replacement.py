@@ -269,7 +269,8 @@ def _replace_with_service(work, req, transfer, finish, invalidate,
         try:
             search_title, aliases = strm_manager.library_search_identity(*work.args[:3])
             checked = new_service.inspect_share_video(req.share_url, search_title, req.season, req.episode,
-                aliases=aliases, selected_fid=req.selected_fid, **work.options,
+                aliases=aliases, selected_fid=req.selected_fid,
+                share_title=getattr(req, "share_title", ""), **work.options,
                 work_context=strm_manager.library_work_context(*work.args, **work.options))
         except Exception as exc:
             raise ReplacementUnavailable("新片源尚未通过身份与季集校验", status=422) from exc
@@ -316,7 +317,7 @@ def _replace_with_service(work, req, transfer, finish, invalidate,
                 _restore(state, remote, new_service)
             if not remote or pending_save(candidate):
                 tid, remote = new_service.transfer(*work.args, req.share_url, selected_fid=req.selected_fid,
-                                                transfer_id=tid, **work.options)
+                                                transfer_id=tid, share_title=getattr(req, "share_title", ""), **work.options)
             # This row must not supersede the still-live source until activation.
             current = dict(db.get_transfer_by_id(tid) or {})
             if not current or current["remote_path"] != remote or pending_save(current):
@@ -413,7 +414,7 @@ def _apply_season_hint(work, req, transfer, checked, quality):
     from .quality import video_quality_hint
     if checked is None:
         checked = transfer.inspect_share_video(req.share_url, work.title, work.season, work.episode,
-            selected_fid=req.selected_fid, **work.options,
+            selected_fid=req.selected_fid, share_title=getattr(req, "share_title", ""), **work.options,
             work_context=strm_manager.library_work_context(*work.args, **work.options))
     if not checked:
         return

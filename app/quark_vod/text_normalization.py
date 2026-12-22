@@ -1,5 +1,6 @@
 """Shared, deterministic text normalization for work identity and search."""
 
+import re
 import unicodedata
 from functools import lru_cache
 
@@ -8,6 +9,22 @@ from opencc import OpenCC
 
 _ZERO_WIDTH = dict.fromkeys((0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF), None)
 _GLYPH_FIXES = str.maketrans({"亰": "京", "裏": "里", "説": "说", "髮": "发"})
+_DECORATION_CONFLICT = re.compile(
+    r"(?i)剧场版|真人版|电影版|动画版|美版|导演|剪辑|翻拍|重拍|删减|加长|番外|花絮|预告|特辑|幕后|"
+    r"(?<![A-Za-z0-9])(?:OVA|OAD|SP|Special|Part[ ._-]*\d+|Season\s*\d+|S\d{1,2}|"
+    r"Movie|Anime|Live[ ._-]*Action|Theatrical|Extended|Uncut|Unrated)(?![A-Za-z0-9])|"
+    r"第\s*[0-9一二两三四五六七八九十]+\s*[部季]|(?<!\d)(?:19|20)\d{2}(?!\d)"
+)
+_DECORATION_TECH = re.compile(
+    r"(?:4k|2k|2160p|1440p|1080p|720p|uhd|hdr10|hdr|杜比视界|杜比全景声|杜比音效|"
+    r"高码率|高码版|高码|(?:24|25|30|50|60|120)(?:fps|帧)|原盘画质|原盘|无水印版|无水印|"
+    r"官方中字|官方字幕|全集|完结|同步更新中|更新中|夸克|建议转存|建议保存|正片|超清|高清|"
+    r"夸克网盘|网盘|高帧率|杜比|中字|中英双字|中英字幕|简繁|繁简|简中|繁中|"
+    r"内封|内嵌|外挂|国语|粤语|双语|国粤双语|帧率版|蓝光|无损|臻彩|完整版)+"
+)
+_DECORATION_BLOCK = re.compile(
+    r"\[([^\[\]]{1,80})\]|【([^【】]{1,80})】|\(([^()]{1,80})\)|（([^（）]{1,80})）"
+)
 
 
 @lru_cache(maxsize=4)
@@ -40,6 +57,40 @@ def normalize_title_text(value, *, direction="t2s"):
     if direction == "t2s":
         text = text.translate(_GLYPH_FIXES)
     return unicodedata.normalize("NFKC", text)
+
+
+def _decoration_key(value):
+    return "".join(char.casefold() for char in normalize_title_text(value) if char.isalnum())
+
+
+def is_neutral_decoration(value):
+    """Recognize a small allowlist of bracket labels that carry no work identity."""
+    text = normalize_title_text(value).strip()
+    key = _decoration_key(text)
+    if not text or _DECORATION_CONFLICT.search(text) or _DECORATION_CONFLICT.search(key):
+        return False
+    if re.match(r"^(?:防走丢|防失联|公众号|关注)\s*", text):
+        return True
+    if re.fullmatch(r"更(?:至|新至)\s*[0-9一二两三四五六七八九十百]+\s*集?", text):
+        return True
+    return _DECORATION_TECH.fullmatch(key) is not None
+
+
+def strip_neutral_decorations(value):
+    """Remove only allowlisted leading/trailing bracket decorations."""
+    text = normalize_title_text(value).strip()
+    while True:
+        changed = False
+        for match in tuple(_DECORATION_BLOCK.finditer(text)):
+            if match.start() != 0 and match.end() != len(text):
+                continue
+            label = next(group for group in match.groups() if group is not None)
+            if is_neutral_decoration(label):
+                text = (text[:match.start()] + " " + text[match.end():]).strip()
+                changed = True
+                break
+        if not changed:
+            return text
 
 
 def is_low_information_alias(value):

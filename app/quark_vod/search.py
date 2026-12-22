@@ -354,7 +354,7 @@ def deep_search_allowed(report):
 
 def search_report_with_deep(title, *, aliases=(), season=0, episode=0, category=None,
                             use_cache=False, retry_round=0, first_report=None,
-                            force=False):
+                            force=False, deadline_seconds=SEARCH_DEEP_DEADLINE_SECONDS):
     """Run the fast pass, then search only uncompleted terms within a fresh 22s budget."""
     first = first_report or search_report(
         title, aliases=aliases, season=season, episode=episode, category=category,
@@ -374,7 +374,7 @@ def search_report_with_deep(title, *, aliases=(), season=0, episode=0, category=
         completed = set(first.get("queries", ()))
     second = search_report(
         title, aliases=aliases, season=season, episode=episode, category=category,
-        use_cache=use_cache, deadline_seconds=SEARCH_DEEP_DEADLINE_SECONDS,
+        use_cache=use_cache, deadline_seconds=min(SEARCH_DEEP_DEADLINE_SECONDS, max(0, deadline_seconds)),
         retry_round=retry_round, skip_queries=completed, prefer_aliases=True,
     )
     from .panshare_matrix import merge_items

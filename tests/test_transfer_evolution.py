@@ -327,6 +327,39 @@ class EvolutionTests(unittest.TestCase):
         self.assertEqual(captured[0]['fid_token_list'],['main-file-token'])
         self.assertEqual(tr.drive.resolve_share.call_args.kwargs,{'account':'main'})
 
+    def test_trusted_share_title_reaches_save_time_identity_selection(self):
+        tr = TransferService(QuarkDrive(Mock()))
+        row = self.item('E01.mkv', parent='S01')
+        context = WorkContext('样例 (2026)', 1, 1)
+        tr.drive.ensure_ready = Mock()
+        tr.drive.resolve_share = Mock(return_value=('fixture-session', 'fixture-share', [row]))
+        tr.share_files = Mock(return_value=[row])
+        tr.drive.prepare_save = Mock(return_value=('fixture-session', 'fixture-share', row))
+        with patch.object(strm_manager, 'library_search_identity', return_value=(context.title, ())), \
+                patch.object(strm_manager, 'library_work_context', return_value=context), \
+                patch.object(strm_manager, 'episode_metadata', return_value={}), \
+                patch.object(strm_manager, 'episode_context', return_value=(0, '')), \
+                patch('quark_vod.transfer.SaveConfirmation.confirm', return_value=(99, '/fixture/E01.mkv')), \
+                patch('quark_vod.subtitles.queue_companions'):
+            result = tr.transfer('剧集', context.title, 1, 1, 'https://pan.quark.cn/s/fixture',
+                                 share_title='【4K】样例 (2026)【完结】')
+        self.assertEqual(result, (99, '/fixture/E01.mkv'))
+        self.assertEqual(tr.drive.prepare_save.call_args.args[-1]['fid'], row['fid'])
+
+    def test_inspection_with_share_title_still_rejects_unknown_parent_and_wrong_year(self):
+        tr = TransferService(QuarkDrive(Mock()))
+        tr.drive.resolve_share = Mock(return_value=('fixture-session', 'fixture-share', []))
+        for parent, label, matched in (
+            ('S01', '样例 (2026)', True),
+            ('其他作品/S01', '样例 (2026)', False),
+            ('S01', '样例 (2024)', False),
+        ):
+            tr.share_files = Mock(return_value=[self.item('E01.mkv', parent=parent)])
+            with self.subTest(parent=parent, label=label):
+                result = tr.inspect_share_video('https://pan.quark.cn/s/fixture', '样例 (2026)', 1, 1,
+                                               share_title=label)
+                self.assertEqual(result is not None, matched)
+
     def test_official_11001_rejection_clears_unaccepted_save_intent(self):
         from quark_vod.quark_official import OfficialQuarkError
         tr=TransferService(QuarkDrive(Mock()))

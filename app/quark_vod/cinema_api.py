@@ -15,7 +15,7 @@ from .source_resolution import IdentityResolutionError
 
 _OPERATIONS = {
     'catalogue': ('catalogue', {'id', 'media_type', 'season', 'episode', 'variant', 'refresh_variety'}),
-    'sources': ('source_search', {'id', 'media_type', 'season', 'episode', 'variant'}),
+    'sources': ('source_search', {'id', 'media_type', 'season', 'episode', 'variant', 'deep'}),
     'files': ('list_source_files', {'token'}),
     'inspect-batch': ('inspect_batch', {'tokens', 'force'}),
     'raw-files': ('inspect_raw_share', {'token'}),
@@ -118,6 +118,8 @@ def _valid_payload(operation, payload):
     if type(payload.get('id')) is not int or not 0 < payload['id'] < 2**53:
         return False
     if payload.get('media_type') not in ('movie', 'tv'):
+        return False
+    if 'deep' in payload and type(payload['deep']) is not bool:
         return False
     if 'refresh_variety' in payload and type(payload['refresh_variety']) is not bool:
         return False

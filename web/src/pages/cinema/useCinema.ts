@@ -9,7 +9,7 @@ import { getQualityBadge, qualityTiers } from './quality';
 import type {
   Activity, BatchInspectResultItem, CandidateInspection, Catalogue, CinemaItem, Discovery, Envelope, Episode, InspectionState, IdentityOption,
   Job, JobData, QualityHint, RawInspection, RawPanItem, RawPanResponse, RetainedTask, SearchMeta, ShareSummary,
-  Source, SourceInspection, SourceLookupState, TreeDirGroup, Work, FollowScope,
+  Source, SourcesResponse, SourceInspection, SourceLookupState, TreeDirGroup, Work, FollowScope,
 } from './types';
 
 let retainedTask: RetainedTask | null = null;
@@ -46,6 +46,8 @@ export function useCinema() {
   const [follow, setFollow] = useState<FollowScope>(initial?.catalogue.programme?.follow || 'main');
   const [selectedItem, setSelectedItem] = useState<CinemaItem | null>(initial?.catalogue.item || null);
   const [variant, setVariant] = useState(initial?.work.variant || '');
+  const [canDeepSearch, setCanDeepSearch] = useState(false);
+  const [deepSearched, setDeepSearched] = useState(false);
   const [sources, setSources] = useState<Source[]>([]);
   const [sourceLookup, setSourceLookup] = useState<SourceLookupState>('idle');
   const [inspections, setInspections] = useState<Record<string, CandidateInspection>>({});
@@ -147,6 +149,8 @@ export function useCinema() {
     generation.current++;
     resetInspections();
     setSources([]);
+    setCanDeepSearch(false);
+    setDeepSearched(false);
     setFilesDialogOpen(false);
     setSourceLookup('idle');
     setReplacement(null);
@@ -434,15 +438,21 @@ export function useCinema() {
   async function requestSources(
     active: Activity,
     waitForBatch = false,
-  ): Promise<{ rows: Source[]; batchInspectionAvailable: boolean }> {
+    deep = false,
+  ): Promise<{ rows: Source[]; batchInspectionAvailable: boolean; canDeepSearch?: boolean }> {
     setFilesDialogOpen(false);
     setSourceLookup('searching');
     resetInspections();
     setSources([]);
+    setCanDeepSearch(false);
+    setDeepSearched(false);
     setSourceNotice({ text: '' });
-    const data = await cinemaRequest<{ candidates: Source[]; partial?: boolean; batch_inspect_available?: boolean }>('sources', work, 'sources');
+    const data = await cinemaRequest<SourcesResponse>('sources', { ...work, ...(deep ? { deep: true } : {}) }, 'sources');
     if (!owns(active)) return { rows: [], batchInspectionAvailable: false };
     const rows = data.candidates || [];
+    const canDeepSearch = data.can_deep_search === true;
+    setCanDeepSearch(canDeepSearch);
+    setDeepSearched(data.deep_searched === true);
     updateInspections(() => Object.fromEntries(rows.filter(row => row.inspection_state || row.summary).map(row => [row.token, {
       state: row.inspection_state || (row.summary?.match_count ? 'matched' : 'missing'),
       matchCount: row.match_count ?? row.summary?.match_count ?? 0, summary: row.summary,
@@ -455,7 +465,7 @@ export function useCinema() {
       if (waitForBatch) {
         if (rows.some(isSmartReady)) {
           void runBatchInspect(uncheckedTokens(rows), active.scope);
-          return { rows: rows.map(withInspection), batchInspectionAvailable: true };
+          return { rows: rows.map(withInspection), batchInspectionAvailable: true, canDeepSearch };
         }
         for (let round = 0; round < 3; round += 1) {
           const next = uncheckedTokens(rows);
@@ -464,11 +474,11 @@ export function useCinema() {
           if (!owns(active)) return { rows: [], batchInspectionAvailable: true };
           if (rows.some(isSmartReady)) break;
         }
-        return { rows: rows.map(withInspection), batchInspectionAvailable: true };
+        return { rows: rows.map(withInspection), batchInspectionAvailable: true, canDeepSearch };
       }
       void runBatchInspect(uncheckedTokens(rows), active.scope);
     }
-    return { rows, batchInspectionAvailable: data.batch_inspect_available === true };
+    return { rows, batchInspectionAvailable: data.batch_inspect_available === true, canDeepSearch };
   }
   function uncheckedTokens(rows: Source[]) {
     return rows.filter(row => !row.reuse_saved && !inspectionRef.current[row.token] && !row.inspection_state).slice(0, 5).map(row => row.token);
@@ -529,10 +539,10 @@ export function useCinema() {
     };
     setSources(previous => previous.slice().sort((a, b) => rank(a) - rank(b)));
   }
-  async function findSources(): Promise<Source[]> {
+  async function findSources(deep = false): Promise<Source[]> {
     const active = begin('sources', 'searching');
     if (!active) return [];
-    try { return (await requestSources(active)).rows; }
+    try { return (await requestSources(active, false, deep)).rows; }
     catch (error) { operationError(error, active); return []; }
     finally { finish(active); }
   }
@@ -565,7 +575,11 @@ export function useCinema() {
     const active = begin('smart', 'searching');
     if (!active) return;
     try {
-      const result = await requestSources(active, true);
+      let result = await requestSources(active, true);
+      if (!owns(active)) return;
+      if (!result.rows.some(isSmartReady) && result.canDeepSearch) {
+        result = await requestSources(active, true, true);
+      }
       const rows = result.rows;
       if (!owns(active)) return;
       const selected = result.batchInspectionAvailable
@@ -930,7 +944,7 @@ export function useCinema() {
     discovery, libraryTab, setLibraryTab, searchResults, searchMeta, rawPan, keyword, setKeyword,
     inspections, activeInspectionToken, batchInspectAvailable, batchBusy, onlyMatched, setOnlyMatched, inspectMoreSources, sortSourcesByQuality,
     inspectRaw, rawInspection, rawFilesDialogOpen, setRawFilesDialogOpen,
-    work, catalogue, selectedItem, variant, setVariant, follow, setFollow, sources, files, sourceLookup, sourceInspection, replacement, setReplacement, filesDialogOpen, setFilesDialogOpen,
+    work, catalogue, selectedItem, variant, setVariant, canDeepSearch, deepSearched, follow, setFollow, sources, files, sourceLookup, sourceInspection, replacement, setReplacement, filesDialogOpen, setFilesDialogOpen,
     reason, setReason, applySeason, setApplySeason, job, parked, playerUrl, player, loading, catalogueBusy, sourceBusy, actionBusy,
     notice, sourceNotice, playerNotice, setPlayerNotice, activity, generation, browse, loadDiscovery, search, rawSearch, runCinemaSearch,
     loadCatalogue, choose, chooseEpisode, findSources, smartPlay, start, expand, subscribe, populateSeason, poll, restoreTask, preview, copyShare,

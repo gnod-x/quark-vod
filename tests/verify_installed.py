@@ -26,7 +26,7 @@ def main():
                    "quark_drive", "transfer", "transfer_confirmation", "transfer_runtime",
                    "drive_owners", "storage_status", "state_schema", "season_queue", "source_selection", "variety",
                    "playback_jobs", "playback_ready", "playback_candidates", "metadata_cleanup",
-                   "text_normalization", "nfo_aliases",
+                   "text_normalization", "nfo_aliases", "source_identity_ai",
                    "settings_api", "operations_api", "media_api", "transfer_admin_api"):
         implementation = importlib.import_module("quark_vod." + module)
         assert Path(implementation.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())

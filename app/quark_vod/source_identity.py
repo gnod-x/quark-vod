@@ -13,7 +13,11 @@ import re
 import threading
 import unicodedata
 
-from .text_normalization import is_low_information_alias, normalize_title_text
+from .text_normalization import (
+    is_low_information_alias,
+    normalize_title_text,
+    strip_neutral_decorations,
+)
 
 PARSER_VERSION = 3
 _INDEX_LOCK = threading.RLock()
@@ -146,7 +150,7 @@ def _strip_zero_width(value):
 
 @lru_cache(maxsize=8192)
 def _compact_cached(value):
-    value = normalize_identity_text(value).casefold()
+    value = strip_neutral_decorations(normalize_identity_text(value)).casefold()
     value = value.replace('亻扁', '偏').translate(_GLYPHS)
     return _SEPARATORS.sub('', value)
 
@@ -155,14 +159,15 @@ def _compact(value):
     raw = value or ''
     if len(raw) <= 512:
         return _compact_cached(raw)
-    text = normalize_identity_text(raw).casefold()
+    text = strip_neutral_decorations(normalize_identity_text(raw)).casefold()
     text = text.replace('亻扁', '偏').translate(_GLYPHS)
     return _SEPARATORS.sub('', text)
 
 
 @lru_cache(maxsize=8192)
 def _normalize_identity_cached(value):
-    return normalize_title_text(_strip_zero_width(value)).translate(_GLYPHS)
+    text = normalize_title_text(_strip_zero_width(value))
+    return re.sub(r'亻[\W_]*扁', '偏', text).translate(_GLYPHS)
 
 
 def normalize_identity_text(value):
@@ -170,7 +175,8 @@ def normalize_identity_text(value):
     raw = value or ''
     if len(raw) <= 512:
         return _normalize_identity_cached(raw)
-    return normalize_title_text(_strip_zero_width(raw)).translate(_GLYPHS)
+    text = normalize_title_text(_strip_zero_width(raw))
+    return re.sub(r'亻[\W_]*扁', '偏', text).translate(_GLYPHS)
 
 
 def fingerprint(value):
@@ -287,21 +293,42 @@ def _without_release_years(value, names):
     )
 
 
+def _year_conflict(value, context, *, season_evidence=False):
+    """Apply exact movie years, TV ±1 drift and the existing later-season rule."""
+    from .identity import split_title
+    from .search import _extract_season_coverage
+
+    wanted_year = split_title(context.title)[1]
+    years = _release_years(value, context.names)
+    if not wanted_year or not years or all(year == wanted_year for year in years):
+        return False
+    if context.season <= 0 or _edition_conflict(value, context):
+        return True
+    coverage = _extract_season_coverage(normalize_identity_text(value))
+    explicit_tv_evidence = bool(
+        context.episode > 0
+        or season_evidence
+        or coverage is not None and context.season in coverage
+    )
+    if not explicit_tv_evidence:
+        return True
+    target = int(wanted_year)
+    # Preserve the existing later-season release-year rule, with explicit
+    # target-season evidence and its original modern-year/distance bounds.
+    if context.season > 1 and (season_evidence or coverage and context.season in coverage):
+        if all(int(found) >= 2010 and abs(int(found) - target) <= 10 for found in years):
+            return False
+    return any(abs(int(found) - target) > 1 for found in years)
+
+
 def _same_work_parent_year_conflict(value, context, *, season_evidence=False):
     from .episode_rules import air_date_markers
-    from .identity import split_title
     text = normalize_identity_text(value)
     for match, valid in reversed(air_date_markers(text)):
         if valid:
             text = text[:match.start()] + text[match.end():]
-    wanted_year = split_title(context.title)[1]
-    years = _release_years(text, context.names)
-    if not wanted_year or not any(year != wanted_year for year in years):
+    if not _year_conflict(text, context, season_evidence=season_evidence):
         return False
-    if context.season > 1:
-        from .search import _extract_season_from_name
-        if season_evidence or _extract_season_from_name(text) == context.season:
-            return False
     title_only = _without_release_years(text, context.names)
     evidence = _label_identity(
         title_only, context.title, context.season, context.names, True
@@ -310,7 +337,7 @@ def _same_work_parent_year_conflict(value, context, *, season_evidence=False):
 
 
 @lru_cache(maxsize=4096)
-def _label_identity_core(value, title, season, names, parent):
+def _label_identity_core(value, title, season, names, parent, episode=0):
     """Consume whole known title/alias spans, in any language or order.
 
     Unknown prefix/suffix text is retained. No substring/fuzzy acceptance occurs.
@@ -318,7 +345,7 @@ def _label_identity_core(value, title, season, names, parent):
     from .episode_rules import air_date_markers
     from .identity import split_title
     from .search import _extract_season_coverage
-    text = normalize_identity_text(value)
+    text = strip_neutral_decorations(normalize_identity_text(value))
     while True:
         prev = text
         numbered = re.match(r'^\d+[、._\- ]+', text)
@@ -348,11 +375,14 @@ def _label_identity_core(value, title, season, names, parent):
             if valid:
                 text = text[:match.start()] + text[match.end():]
     year = split_title(title)[1]
+    context = WorkContext(title, season, episode, names[1:] if names else ())
     years = _release_years(text, names)
     coverage = _extract_season_coverage(text)
-    if year and years and any(found != year for found in years):
-        if not (season > 1 and coverage and season in coverage):
-            return TitleEvidence(False, remainder=text), False, text
+    if year and years and _year_conflict(
+        text, context,
+        season_evidence=bool(coverage is not None and season in coverage),
+    ):
+        return TitleEvidence(False, remainder=text), False, text
     identity_evidence_text = text
     text = _without_release_years(text, names)
     text = re.sub(r'(?i)(?<![A-Za-z])S\d{1,2}(?:[ ._-]*EP?\d{1,4})?|Season\s*\d{1,2}|'
@@ -383,7 +413,7 @@ def _label_identity_core(value, title, season, names, parent):
 
 def _label_identity(value, title, season, names, parent, episode=0, *, evidence_text=''):
     evidence, low_alias_only, identity_evidence_text = _label_identity_core(
-        value, title, season, names, parent
+        value, title, season, names, parent, episode
     )
     if low_alias_only and not _low_alias_has_identity_evidence(
         evidence_text or identity_evidence_text, title, season, episode
@@ -550,6 +580,7 @@ class Resolution:
     decisions: dict
     state: str
     inventory_revision: str
+    ai_identity: dict | None = None
 
 
 def file_key(item):
@@ -588,6 +619,37 @@ def _edition_conflict(value, context):
     # Known work names can legitimately contain an adaptation label. Additional
     # labels elsewhere in the release remain conflicting identity evidence.
     return _edition_conflict_cached(value, context.names)
+
+
+def _part_conflict(value, context):
+    from .identity import split_title
+
+    text = normalize_identity_text(value)
+    title_part = re.search(r'(?i)\bPart[ ._-]*(\d+)\b', split_title(context.title)[0])
+    for start, end in sorted(_known_name_spans(text, context.names), reverse=True):
+        text = text[:start] + ' ' * (end - start) + text[end:]
+    found_parts = [int(number) for number in re.findall(r'(?i)\bPart[ ._-]*(\d+)\b', text)]
+    wanted = int(title_part.group(1)) if title_part else None
+    if found_parts and any(number != wanted for number in found_parts):
+        return True
+    if re.search(r'第\s*[0-9一二两三四五六七八九十]+\s*部|(?i:\b(?:sequel|续集)\b)', text):
+        return True
+    return False
+
+
+def _share_title_trusted(share_title, context):
+    """Accept only deterministic, same-work outer labels after harmless decoration."""
+    text = strip_neutral_decorations(normalize_identity_text(share_title)).strip()
+    if not text or _edition_conflict(text, context) or _part_conflict(text, context):
+        return False
+    if _year_conflict(text, context):
+        return False
+    if context.season > 0:
+        from .search import _extract_season_coverage
+        coverage = _extract_season_coverage(text)
+        if coverage is not None and context.season not in coverage:
+            return False
+    return label_identity(text, context, parent=True).matched
 
 
 _NUMBERED_EPISODE = re.compile(
@@ -649,16 +711,22 @@ def _release_suffix_known(value, context):
     return True
 
 
-def _movie_parent_tech_match(video, context):
+def _movie_parent_tech_match(video, context, share_title=''):
     """Allow pure-tech movie leaves under an unambiguously trusted work parent."""
     parent_labels = (video.get('path') or '').split('/')[:-1]
     trusted_indexes = [
         i for i, parent in enumerate(parent_labels)
         if label_identity(parent, context, parent=True).matched
     ]
-    if not trusted_indexes:
+    share_trusted = _share_title_trusted(share_title, context)
+    share_path_safe = share_trusted and all(
+        not parent.strip() or label_identity(parent, context, parent=True).matched
+        or _is_structural_subdir(parent, 0)
+        for parent in parent_labels
+    )
+    if not trusted_indexes and not share_path_safe:
         return False
-    identity_parents = parent_labels[trusted_indexes[-1] + 1:]
+    identity_parents = parent_labels[trusted_indexes[-1] + 1:] if trusted_indexes else parent_labels
     if any(
         not _is_structural_subdir(parent, 0)
         and not label_identity(parent, context, parent=True).matched
@@ -666,6 +734,8 @@ def _movie_parent_tech_match(video, context):
     ):
         return False
     stem = os.path.splitext(video['name'])[0]
+    if not trusted_indexes and _part_conflict(stem, context):
+        return False
     cleaned = _without_release_years(stem, context.names)
     cleaned = re.sub(r'\[[0-9A-Fa-f]{8}\]\s*$', '', cleaned.strip())
     cleaned = re.sub(r'\(\d+\)\s*$', '', cleaned.strip())
@@ -753,22 +823,20 @@ class _SeasonProfile:
     facts: dict
 
 
-def _season_profile(files, context, index, variant, structure):
+def _season_profile(files, context, index, variant, structure, share_trusted=False):
     """Precompute episode-independent gates once per (inventory, work-context)."""
-    profile_key = (context.revision, variant)
+    profile_key = (context.revision, variant, bool(share_trusted))
     with _INDEX_LOCK:
         cached = index.season_profiles.get(profile_key)
         if cached is not None:
             index.season_profiles.move_to_end(profile_key)
             return cached
     from .search import _extract_season_from_name, _extract_season_coverage
-    from .identity import split_title
     from .episode_rules import air_date_markers, has_variety_label, _parse_cn_number
     from .quality import parse_media_tags, matches_variant, _positive
 
     season = context.season
     title = context.title
-    wanted_year = split_title(title)[1]
     wanted_part = re.search(r'(?i)\bPart[ ._-]*(\d+)\b', title)
     parent_trusted = {}
 
@@ -808,7 +876,7 @@ def _season_profile(files, context, index, variant, structure):
         ancestors = path.split('/')[:-1]
         explicit_season = _extract_season_from_name(file_name)
         indicated = [_extract_season_from_name(parent) for parent in ancestors]
-        season_evidence = season > 1 and (explicit_season == season or season in indicated)
+        season_evidence = season > 0 and (explicit_season == season or season in indicated)
         if any(_same_work_parent_year_conflict(parent, context, season_evidence=season_evidence)
                for parent in ancestors):
             facts[fk] = _StaticFileFact('year')
@@ -849,16 +917,12 @@ def _season_profile(files, context, index, variant, structure):
         if re.match(r'^[【\[]([^】\]]+)[】\]](?=(?i:S\d+E\d+|EP?\d+)|第\d+集)', file_name):
             # Group-prefixed files mutate file_title before episode matching.
             continue
-        named_years = _release_years(file_name, context.names)
-        season_year_allowed = season > 1 and (explicit_season == season or season in indicated)
-        if wanted_year and named_years and any(value != wanted_year for value in named_years) and not season_year_allowed:
+        if _year_conflict(
+            file_name, context,
+            season_evidence=season > 0 and (explicit_season == season or season in indicated),
+        ):
             facts[fk] = _StaticFileFact('year')
             continue
-        if wanted_year and named_years and wanted_year not in named_years and season_year_allowed:
-            file_years = {int(value) for value in named_years}
-            if max(file_years) < 2010 or abs(max(file_years) - int(wanted_year)) > 10:
-                facts[fk] = _StaticFileFact('year')
-                continue
         if explicit_season is not None and explicit_season != season:
             facts[fk] = _StaticFileFact('season')
             continue
@@ -918,6 +982,7 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
                                 replace_variety_label)
 
     target_issue = variety_episode_label(episode_title)
+    wanted_year = split_title(title)[1]
     aired_dates = air_date_markers(aired)
     aired_date = aired_dates[0][1] if len(aired_dates) == 1 else ''
 
@@ -934,8 +999,9 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
         for item in files
     }
     has_local_number = any(number == episode for number in episode_numbers.values())
+    share_trusted = bool(_context and _share_title_trusted(share_title, _context))
     profile = (
-        _season_profile(files, _context, _index, variant, structure)
+        _season_profile(files, _context, _index, variant, structure, share_trusted)
         if episode and _index is not None and _context is not None
         else None
     )
@@ -994,7 +1060,7 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
         episode_name=file_title
         binding = _bindings.get(file_key(item))
         ancestors = path.split('/')[:-1]
-        season_evidence = season > 1 and (
+        season_evidence = season > 0 and (
             _extract_season_from_name(file_title) == season
             or any(_extract_season_from_name(parent) == season for parent in ancestors)
         )
@@ -1133,6 +1199,10 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
             reject(item, 'extras')
             continue
         trusted_indexes = [i for i, parent in enumerate(parent_labels) if trusted_parent(parent)]
+        share_inherited = bool(episode and share_trusted and all(
+            not parent.strip() or trusted_parent(parent) or _is_structural_subdir(parent, season)
+            for parent in parent_labels
+        ))
         if binding and parent_labels and not trusted_indexes:
             # A confirmed exact directory is a scoped identity, never an alias
             # for neighbouring or newly introduced directories.
@@ -1153,7 +1223,9 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
             continue
         group = re.match(r'^[【\[]([^】\]]+)[】\]](?=(?i:S\d+E\d+|EP?\d+)|第\d+集)', file_title)
         if group:
-            if not trusted_indexes or not any(_extract_season_from_name(p) == season for p in parent_labels):
+            if not (trusted_indexes or share_inherited) or not any(
+                _extract_season_from_name(p) == season for p in parent_labels
+            ):
                 reject(item, 'directory')
                 continue
             tag = group.group(1)
@@ -1177,21 +1249,15 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
             episode_name=re.sub(r'(?i)(?:EP?|第)?0*'+str(absolute)+r'(?:集|话)?',f'S{season:02d}E{episode:02d}',file_title,count=1)
             file_title=episode_name
             confirmed_episode=episode
-        wanted_year=split_title(title)[1]
-        named_years=_release_years(item['file_name'], _context.names)
-        # Later seasons may carry their own release year, distinct from series premiere.
         parents=path.split('/')[:-1]
         indicated=[_extract_season_from_name(parent) for parent in parents]
         explicit_season = _extract_season_from_name(item['file_name'])
-        season_year_allowed = season > 1 and (explicit_season == season or season in indicated)
-        if wanted_year and named_years and any(value != wanted_year for value in named_years) and not season_year_allowed:
+        if _year_conflict(
+            item['file_name'], _context,
+            season_evidence=season > 0 and (explicit_season == season or season in indicated),
+        ):
             reject(item, 'year')
             continue
-        if wanted_year and named_years and wanted_year not in named_years and season_year_allowed:
-            file_years = {int(value) for value in named_years}
-            if max(file_years) < 2010 or abs(max(file_years) - int(wanted_year)) > 10:
-                reject(item, 'year')
-                continue
         if episode and any((covered := _extract_season_coverage(parent)) is not None and season not in covered for parent in parents):
             reject(item, 'season')
             continue
@@ -1233,7 +1299,7 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
                 if season > 1 and not season_evidence:
                     reject(item, 'season_unknown')
                     continue
-                if not binding and (not trusted_indexes or target_issue or technical is None):
+                if not binding and (not (trusted_indexes or share_inherited) or target_issue or technical is None):
                     reject(item, 'identity')
                     continue
                 # Continue through the same episode, edition, extras, parent
@@ -1310,7 +1376,7 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
             file_title = _without_release_years(file_title, _context.names)
             file_title = re.sub(r'(?i)(?:\b4k\b|\b2160p?\b|\b1080p?\b|\b720p?\b|\bhdr\d*\b|\bweb[- ]?dl\b|\bbluray\b|\bremux\b)', '', file_title)
             file_title = file_title.strip(' ._-()[]')
-            parent_identity = any(trusted_parent(p) for p in parents)
+            parent_identity = any(trusted_parent(p) for p in parents) or share_inherited
             conflicting_parent = any(
                 re.search(r'[一-龥]', p) and not trusted_parent(p)
                 and not _is_structural_subdir(p, season)
@@ -1391,7 +1457,10 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
             if (
                 label_identity(stem, _context).matched
                 or file_key(video['share']) in _bindings
-                or _movie_parent_tech_match(video, _context)
+                or _movie_parent_tech_match(
+                    # An outer share label cannot disambiguate multiple features.
+                    video, _context, share_title if len(features) == 1 else ''
+                )
             ):
                 matched.append(video)
             else:

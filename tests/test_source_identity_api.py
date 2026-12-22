@@ -124,6 +124,7 @@ class SourceIdentityApiTests(unittest.TestCase):
         self.assertFalse(Path(self.temp.name, 'source-bindings.json').exists())
 
     def test_root_directory_confirmation_reuses_episodes_and_stays_scoped(self):
+        self.selected['candidate'].name = '合成剧 未核验标签'
         for row in self.profile['files']:
             row['relative_path'] = row['file_name']
         nested = dict(self.profile['files'][0], fid='nested', relative_path='邻居/E01.mp4')
@@ -141,6 +142,21 @@ class SourceIdentityApiTests(unittest.TestCase):
         self.assertEqual(option['files'], 2)
         self.assertEqual(self.post('identity-revoke', option['token']).status_code, 200)
         self.assertEqual(self.post('files', self.token).json()['state'], 'needs_resolution')
+        self.assertFalse(Path(self.temp.name, 'quark_plays.db').exists())
+
+    def test_trusted_share_title_matches_root_leaves_without_lending_identity_to_neighbours(self):
+        for row in self.profile['files']:
+            row['relative_path'] = row['file_name']
+        self.profile['files'].append(dict(
+            self.profile['files'][0], fid='neighbour', relative_path='邻居/E01.mp4'
+        ))
+        self.profile['dirs'] = ['邻居']
+        for episode in (1, 2):
+            self.selected['work']['episode'] = episode
+            result = self.post('files', self.token).json()
+            self.assertEqual(result['state'], 'matched')
+            self.assertEqual([row['path'] for row in result['files']], [f'E{episode:02}.mp4'])
+        self.assertFalse(Path(self.temp.name, 'source-bindings.json').exists())
         self.assertFalse(Path(self.temp.name, 'quark_plays.db').exists())
 
     def test_confirmation_survives_independent_worker_process_restarts(self):
@@ -280,10 +296,10 @@ print(json.dumps([row['name'] for row in matches]))
             self.assertEqual(response.status_code, 400)
 
     def test_wrong_year_cannot_be_confirmed_as_current_work(self):
-        self.profile['files'][0].update(file_name='未知.2025.E01.mp4', relative_path='未知分享/未知.2025.E01.mp4')
+        self.profile['files'][0].update(file_name='未知.2024.E01.mp4', relative_path='未知分享/未知.2024.E01.mp4')
         result = self.post('files', self.token).json()
         for option in result.get('identity_options', []):
-            if option.get('name', '').startswith('未知.2025'):
+            if option.get('name', '').startswith('未知.2024'):
                 self.assertEqual(self.post('identity-preview', option['token']).status_code, 400)
 
 

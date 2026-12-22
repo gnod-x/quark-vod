@@ -508,7 +508,7 @@ class LibraryAuditToolTests(unittest.TestCase):
         budget = audit_tool.CandidateBudget()
         for _ in range(audit_tool.MAX_VIABLE_TOTAL):
             self.assertTrue(budget.can_check())
-            budget.record('viable')
+            budget.record('matched')
         deep_round_calls = 0
         while budget.can_check():
             deep_round_calls += 1

@@ -123,7 +123,7 @@ class SearchTests(unittest.TestCase):
         good='Joy.of.Life.2019.S01.EP01.WEB-DL.4K.mp4'
         cases=[
             ('其他作品 (2019)',good),
-            ('庆余年 (2020)',good),
+            ('庆余年 (2021)',good),
             ('庆余年2 (2019)',good),
             ('庆余年 真人版 (2019)',good),
             ('庆余年 (2019) 其他作品',good),
@@ -138,10 +138,10 @@ class SearchTests(unittest.TestCase):
             ('庆余年 (2019)','Joy.of.Life.2019.S01.EP01.Movie.4K.mp4'),
             ('庆余年 (2019)','Joy.of.Life.2019.S01.EP01-02.4K.mp4'),
             ('庆余年 (2019)','Joy.of.Life.2019.EP01.EP02.4K.mp4'),
-            ('庆余年 (2019) (2020)',good),
+            ('庆余年 (2019) (2021)',good),
             ('庆余年 (2019)','错误剧名.2019.S01.EP01.4K.mp4'),
             ('庆余年 (2019)','庆余年2.2019.S01.EP01.4K.mp4'),
-            ('庆余年 (2019)','Joy.of.Life.2020.S01.EP01.4K.mp4'),
+            ('庆余年 (2019)','Joy.of.Life.2021.S01.EP01.4K.mp4'),
             ('庆余年 (2019)','Joy.of.Life.2019.S02.EP01.4K.mp4'),
             ('庆余年 (2019)','Joy.of.Life.2019.S01.EP02.4K.mp4'),
             ('庆余年 (2019)','Joy.of.Life.2019.S01.EP01.EP02.4K.mp4'),
@@ -157,7 +157,7 @@ class SearchTests(unittest.TestCase):
         selected=TransferService(QuarkDrive(None)).select_share_video(files,'各取所需 (2026)',1,1)
         self.assertIsNotNone(selected)
         self.assertEqual(selected['name'],'01.mp4')
-        for parent in ('其他作品（2026）德剧','各取所需2（2026）德剧','各取所需（2025）德剧','各取所需（2026）真人版',''):
+        for parent in ('其他作品（2026）德剧','各取所需2（2026）德剧','各取所需（2024）德剧','各取所需（2026）真人版',''):
             with self.subTest(parent=parent):
                 bad=[dict(f,relative_path=parent+'/'+f['file_name'] if parent else f['file_name']) for f in files]
                 self.assertIsNone(TransferService(QuarkDrive(None)).select_share_video(bad,'各取所需 (2026)',1,1))
@@ -341,13 +341,15 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(tr.select_share_video.call_count, 500)
         self.assertEqual(save.call_count, 500)
 
-    def test_auditor_skips_deep_search_when_candidate_budget_already_exhausted(self):
+    def test_auditor_skips_deep_search_when_matched_candidate_budget_exhausted(self):
         from contextlib import nullcontext
         cands = [candidate('样例 S01 4K', url=f'https://pan.quark.cn/s/budget{i:02d}') for i in range(8)]
         tr = Mock(drive_id='quark')
         tr.resolve_share.return_value = ('token', 'id', [{}])
-        tr.share_files.return_value = [{'file_name': 'other.mkv', 'size': 2 * 1024**3}]
-        tr.select_share_video.return_value = None
+        tr.share_files.return_value = [{'file_name': '样例.S01E01.1080p.mkv', 'size': 2 * 1024**3}]
+        tr.select_share_video.side_effect = lambda files, title, season, ep, **kwargs: (
+            {'name': '样例.S01E01.1080p.mkv', 'size': 2 * 1024**3} if ep == 1 else None
+        )
         first_report = {
             'results': cands, 'configured': True, 'partial': False,
             'queries': ['样例'], 'query_reports': [{'query': '样例', 'status': 'completed', 'partial': False}],
@@ -358,10 +360,12 @@ class SearchTests(unittest.TestCase):
                 patch('quark_vod.drives.driver_for_share', return_value=tr), \
                 patch('quark_vod.drive_plugins.operation', side_effect=lambda *_: nullcontext()), \
                 patch.object(db, 'save_source_audit') as save:
-            result = VodAuditor(tr).audit_tv_season('剧集', '样例', 1, [1], force=True)
+            result = VodAuditor(tr).audit_tv_season('剧集', '样例', 1, [1, 2], force=True)
         self.assertFalse(result[0])
         deep_search.assert_not_called()
-        save.assert_not_called()
+        self.assertEqual(tr.resolve_share.call_count, 6)
+        self.assertEqual(save.call_count, 1)
+        self.assertEqual(save.call_args.args[3], 1)
 
     def test_partial_episode_coverage_never_claims_whole_season_4k(self):
         tr = Mock(drive_id="quark");tr.resolve_share.return_value=('token','id',[{}]);tr.share_files.return_value=[]

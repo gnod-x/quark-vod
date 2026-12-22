@@ -107,10 +107,14 @@ export function SourceIdentityPanel({ sourceToken, options, disabled, onRefresh 
         setNotice({ text: '', tone: 'info' });
       }}>
       {options.map(option => <option key={option.token} value={option.token}>
+        {option.ai_recommended ? 'AI 建议核对 · ' : ''}
         {option.name ? `单文件：${option.name}` : `${option.directory}（${option.files} 个文件）`}
         {option.bound ? ' · 已确认' : option.stale ? ' · 文件已变化' : ''}
       </option>)}
     </select></label>
+    {selected?.ai_recommended && <p class="cinema-ai-identity" role="status">
+      <span class="chip found">AI 建议核对</span><span class="muted">已高亮推荐目录，可继续使用现有预览和确认。</span>
+    </p>}
     <div class="toolbar">
       <button type="button" id="cinemaIdentityPreview" class="button-secondary" disabled={busy || polling || disabled || !choice}
         onClick={() => void run('preview')}>预览分集映射</button>

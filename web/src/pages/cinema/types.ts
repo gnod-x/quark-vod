@@ -113,6 +113,14 @@ export interface ShareSummary {
   truncated: boolean;
   truncation_reason: string;
   checked_at: number;
+  ai_identity?: AIIdentity;
+}
+export interface AIIdentity {
+  mode: 'auto' | 'hint';
+  matched_dir: string;
+  confidence: number;
+  anti_censor_note?: string;
+  reason?: string;
 }
 export interface TreeFileItem {
   name: string;
@@ -135,6 +143,7 @@ export interface IdentityOption {
   name?: string;
   bound: boolean;
   stale: boolean;
+  ai_recommended?: boolean;
 }
 export interface IdentityPreview {
   preview_token: string;
@@ -256,4 +265,13 @@ export interface Activity {
   phase: 'searching' | 'submitting' | 'expanding' | 'subscribing' | 'confirming' | 'populating';
   startedAt: number;
   sourceName?: string;
+}
+
+
+export interface SourcesResponse {
+  candidates: Source[];
+  partial?: boolean;
+  batch_inspect_available?: boolean;
+  can_deep_search?: boolean;
+  deep_searched?: boolean;
 }

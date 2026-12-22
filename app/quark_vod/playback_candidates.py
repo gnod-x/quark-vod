@@ -3,6 +3,9 @@
 from concurrent.futures import TimeoutError as FutureTimeout, as_completed
 import os
 import sqlite3
+import time
+
+from .drives import parse_share
 
 from . import config, search, share_profile, source_selection, season_preferences
 from .quality import video_quality_hint, video_rank
@@ -23,6 +26,9 @@ def plan_candidates(
     inspection_executor,
     inspection_slots,
     close_database,
+    precomputed_report=None,
+    skip_scope_keys=(),
+    deadline=None,
 ):
     """Return the search receipt and inspection-ranked candidate list.
 
@@ -30,9 +36,12 @@ def plan_candidates(
     bounded to three unchecked shares, and only the downstream TransferService
     can admit a save.
     """
-    report = search.search_report(title, aliases=aliases, season=work.season, episode=work.episode)
+    report = precomputed_report if precomputed_report is not None else search.search_report(
+        title, aliases=aliases, season=work.season, episode=work.episode)
     candidates = source_selection.ranked(report, title, work.season, work.episode, work.cat, aliases)
-    candidates = [candidate for candidate in candidates if candidate_supported(candidate, "inspect")]
+    candidates = [candidate for candidate in candidates
+                  if candidate_supported(candidate, "inspect")
+                  and parse_share(candidate.share_url).scope_key not in skip_scope_keys]
 
     ranked = []
     previews = {}
@@ -116,7 +125,10 @@ def plan_candidates(
         finally:
             close_database()
 
+    preview_timeout = min(9, max(0, deadline - time.monotonic())) if deadline is not None else 9
     for candidate in unchecked[:3]:
+        if preview_timeout <= 0:
+            break
         if not inspection_slots.acquire(blocking=False):
             break
         try:
@@ -127,7 +139,7 @@ def plan_candidates(
             inspection_slots.release()
 
     try:
-        for future in as_completed(previews, timeout=9):
+        for future in as_completed(previews, timeout=preview_timeout):
             try:
                 checked = future.result()
                 if isinstance(checked, dict):

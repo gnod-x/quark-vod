@@ -170,7 +170,8 @@ class VodAuditor:
                         is4k = hint['level'] == '4k'
                         if ep not in best or (is4k and not best[ep][0]):
                             best[ep] = (is4k, url, label)
-                    return 'viable' if (files or matched_here) else 'empty'
+                    has_files = any(not file.get('dir') for file in files)
+                    return 'matched' if matched_here else ('unmatched' if has_files else 'empty')
             except Exception as exc:
                 if _confirmed_dead(exc):
                     db.mark_dead_source(url, 'panshare', str(exc)[:200])
@@ -180,7 +181,7 @@ class VodAuditor:
                 return 'error'
 
         # Existing file evidence is independent of search coverage. Recheck up
-        # to two locked shares, even when the current search cannot find them.
+        # to four locked shares, even when the current search cannot find them.
         locked = {}
         if preference and preference.get('share_url') and not db.is_dead_source(preference['share_url']):
             locked[preference['share_url']] = preference.get('share_title') or title
@@ -188,9 +189,10 @@ class VodAuditor:
             if (row and row['has_quark_source'] and row['best_share_url'] and
                     str(row['check_status'] or '').lower() not in invalid_status):
                 locked.setdefault(row['best_share_url'], row['best_share_title'] or title)
-        for url, label in list(locked.items())[:2]:
+        for url, label in list(locked.items())[:4]:
             inspect_source(url, label)
         if not all(ep in best and best[ep][0] for ep in targets):
+            report = {}
             try:
                 report = search_mod.search_report(search_title, season=season,
                     episode=targets[0] if targets else 0, aliases=aliases)
@@ -201,35 +203,37 @@ class VodAuditor:
             except Exception:
                 search_complete = False
                 candidates = []
-            viable_checked = 0
+            can_deep_search = search_mod.deep_search_allowed(report)
+            matched_checked = 0
             raw_checked = 0
-            total_candidates_checked = 0
 
             def budget_remaining():
-                return viable_checked < 6 and raw_checked < 12 and total_candidates_checked < 12
+                return matched_checked < 6 and raw_checked < 18
 
-            def inspect_candidates(rows):
-                nonlocal viable_checked, raw_checked, total_candidates_checked
+            def inspect_candidates(rows, *, batch_limit=18):
+                nonlocal matched_checked, raw_checked
                 checked = 0
+                batch_checked = 0
                 for idx, candidate in enumerate(rows):
-                    if not budget_remaining():
+                    if not budget_remaining() or batch_checked >= batch_limit:
                         break
                     status = inspect_source(candidate.share_url, candidate.name)
                     checked = idx + 1
-                    total_candidates_checked += 1
                     if status != 'skipped':
                         raw_checked += 1
-                    if status in ('viable', 'error'):
-                        viable_checked += 1
+                        batch_checked += 1
+                    if status == 'matched':
+                        matched_checked += 1
                     if all(ep in best and best[ep][0] for ep in targets):
                         break
                 return checked
 
-            checked_idx = inspect_candidates(candidates)
+            fast_limit = 12 if can_deep_search else 18
+            checked_idx = inspect_candidates(candidates, batch_limit=fast_limit)
             covered = all(ep in best and best[ep][0] for ep in targets)
             if checked_idx < len(candidates) and not covered:
                 search_complete = False
-            if not covered and budget_remaining() and search_mod.deep_search_allowed(report):
+            if not covered and budget_remaining() and can_deep_search:
                 try:
                     deep_report = search_mod.search_report_with_deep(
                         search_title, aliases=aliases, season=season,
@@ -242,9 +246,13 @@ class VodAuditor:
                         cat, aliases)
                     deep_candidates = [entry for entry in deep_candidates
                                        if entry.share_url not in attempted]
-                    checked_deep = inspect_candidates(deep_candidates)
+                    fast_urls = {entry.share_url for entry in candidates}
+                    deep_candidates.sort(key=lambda entry: entry.share_url in fast_urls)
+                    checked_deep = inspect_candidates(deep_candidates, batch_limit=18)
                     if checked_deep < len(deep_candidates) and not all(
                             ep in best and best[ep][0] for ep in targets):
+                        search_complete = False
+                    if any(entry.share_url not in attempted for entry in candidates):
                         search_complete = False
                 except Exception:
                     search_complete = False

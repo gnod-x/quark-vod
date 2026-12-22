@@ -279,8 +279,75 @@ class SourceMatchAndSearchAuditFixesTests(unittest.TestCase):
         self.assertEqual(mark_dead.call_count, 5)
         self.assertEqual(panshare_matrix._search_slots._initial_value, 4)
 
+    def test_auditor_unmatched_video_packages_do_not_starve_eighth_candidate(self):
+        cands = [
+            search.SearchResult('panshare', 'fixture', '目标剧 (2024)', '', '', [],
+                                f'https://pan.quark.cn/s/unmatched{i:03d}')
+            for i in range(7)
+        ] + [search.SearchResult('panshare', 'fixture', '目标剧 (2024)', '', '', [],
+                                'https://pan.quark.cn/s/matched008')]
+        result, checked, deep, _ = self._audit_budget_fixture(cands)
+        self.assertTrue(result[0])
+        self.assertEqual(result[2], cands[7].share_url)
+        self.assertEqual(len(checked), 8)
+        deep.assert_not_called()
+
+    def test_auditor_fast_pass_reserves_checks_for_new_deep_candidates(self):
+        fast = [
+            search.SearchResult('panshare', 'fixture', '目标剧 (2024)', '', '', [],
+                                f'https://pan.quark.cn/s/unmatched{i:03d}')
+            for i in range(18)
+        ]
+        good = search.SearchResult('panshare', 'fixture', '目标剧 (2024)', '', '', [],
+                                   'https://pan.quark.cn/s/matcheddeep')
+        result, checked, deep, _ = self._audit_budget_fixture(fast, [*fast, good])
+        self.assertTrue(result[0])
+        self.assertEqual(result[2], good.share_url)
+        self.assertEqual(checked, [row.share_url for row in fast[:12]] + [good.share_url])
+        deep.assert_called_once()
+
+    def test_auditor_raw_limit_never_persists_unchecked_targets_as_no_source(self):
+        fast = [
+            search.SearchResult('panshare', 'fixture', '目标剧 (2024)', '', '', [],
+                                f'https://pan.quark.cn/s/unmatched{i:03d}')
+            for i in range(19)
+        ]
+        with patch('quark_vod.source_selection.select_file', return_value=(None, 'conflict')):
+            result, checked, _, saved = self._audit_budget_fixture(fast)
+        self.assertFalse(result[0])
+        self.assertEqual(len(checked), 18)
+        self.assertEqual(saved, [[]])
+
+    def _audit_budget_fixture(self, fast, deep=None):
+        context = identity.WorkContext('目标剧 (2024)', 1, 1)
+        aud = auditor.VodAuditor(transfer=self.tr)
+        checked = []
+
+        def read(_service, url, season):
+            checked.append(url)
+            if '/matched' in url:
+                return [make_item('目标剧.S01E01.2160p.mkv', parent='4K')]
+            return [make_item('其他作品.S01E01.2160p.mkv', parent='其他作品')]
+
+        report = {'results': fast, 'configured': True, 'partial': False}
+        deep_report = {'results': deep or [], 'configured': True, 'partial': False}
+        with patch.object(auditor.db, 'get_source_audit', return_value=None), \
+                patch.object(auditor.db, 'is_dead_source', return_value=False), \
+                patch.object(auditor.db, 'save_source_audit_batch') as save, \
+                patch.object(auditor.strm_manager, 'library_search_identity', return_value=(context.title, ())), \
+                patch.object(auditor.strm_manager, 'library_work_context', return_value=context), \
+                patch.object(auditor.search_mod, 'search_report', return_value=report), \
+                patch.object(auditor.search_mod, 'deep_search_allowed', return_value=deep is not None), \
+                patch.object(auditor.search_mod, 'search_report_with_deep', return_value=deep_report) as deep_call, \
+                patch('quark_vod.source_selection.preference', return_value=None), \
+                patch('quark_vod.source_selection.complete_search', return_value=True), \
+                patch('quark_vod.source_selection.ranked', side_effect=lambda report, *args: report['results']), \
+                patch('quark_vod.drives.driver_for_share', return_value=self.tr), \
+                patch('quark_vod.source_selection.share_inventory', side_effect=read):
+            result = aud.audit_tv_season('剧集', context.title, 1, [1])
+        return result, checked, deep_call, [call.args[3] for call in save.call_args_list]
+
     def test_server_resolve_once_skips_dead_and_empty_beyond_8_candidates(self):
-        from quark_vod.identity import Work
         cands = [
             search.SearchResult('panshare', 'p', f'目标剧-{i}', '', '', [], f'https://pan.quark.cn/s/sdead{i:03d}')
             for i in range(6)
@@ -290,6 +357,42 @@ class SourceMatchAndSearchAuditFixesTests(unittest.TestCase):
         ] + [
             search.SearchResult('panshare', 'p', '目标剧-ok', '', '', [], 'https://pan.quark.cn/s/sok00001')
         ]
+        result, checked = self._server_budget_fixture(cands)
+        self.assertEqual(result.transfer_id, 99)
+        self.assertEqual(result.remote_path, '/vod/目标剧/S01E01.mkv')
+        self.assertEqual(len(checked), 11)
+
+    def test_server_unmatched_video_packages_do_not_starve_candidates(self):
+        for count in (7, 19):
+            cands = [
+                search.SearchResult('panshare', 'fixture', '目标剧', '', '', [],
+                                    f'https://pan.quark.cn/s/unmatched{i:03d}')
+                for i in range(count)
+            ] + [search.SearchResult('panshare', 'fixture', '目标剧', '', '', [],
+                                    'https://pan.quark.cn/s/sok00001')]
+            with self.subTest(position=count + 1):
+                result, checked = self._server_budget_fixture(cands)
+                self.assertEqual(result.transfer_id, 99)
+                self.assertEqual(len(checked), count + 1)
+
+    def test_server_preserves_twenty_raw_and_eight_viable_attempt_limits(self):
+        for prefix, limit in (('unmatched', 20), ('viable', 8)):
+            cands = [
+                search.SearchResult('panshare', 'fixture', '目标剧', '', '', [],
+                                    f'https://pan.quark.cn/s/{prefix}{i:03d}')
+                for i in range(limit)
+            ] + [search.SearchResult('panshare', 'fixture', '目标剧', '', '', [],
+                                    'https://pan.quark.cn/s/sok00001')]
+            checked = []
+            with self.subTest(limit=limit):
+                with self.assertRaises(server.PlaybackUnavailable):
+                    self._server_budget_fixture(cands, checked)
+                self.assertEqual(len(checked), limit)
+
+    def _server_budget_fixture(self, cands, checked=None):
+        from quark_vod.identity import Work
+        if checked is None:
+            checked = []
 
         class FakeDriver:
             drive_id = 'quark'
@@ -298,13 +401,27 @@ class SourceMatchAndSearchAuditFixesTests(unittest.TestCase):
             def is_ready(self):
                 return True
             def transfer(self, cat, title, season, ep, url, **kw):
-                from quark_vod.source_identity import Resolution
+                from quark_vod.source_identity import Resolution, MatchDecision
                 from quark_vod.transfer_runtime import _request_context
+                if kw.get('share_title') != '目标剧' and not str(kw.get('share_title', '')).startswith('目标剧-'):
+                    raise AssertionError('share title was not forwarded to save-time selection')
+                checked.append(url)
                 if 'sdead' in url:
                     raise TransferFailed('upstream HTTP 404 [bcode=41010]')
                 if 'semp' in url:
                     _request_context.last_match_resolution = Resolution([], {}, 'missing', 'rev')
                     raise TransferFailed('分享内没有匹配的正片或目标集')
+                if 'unmatched' in url:
+                    _request_context.last_match_resolution = Resolution(
+                        [], {('other', '其他作品.mkv'): MatchDecision('conflict', 'identity', '')},
+                        'conflict', 'rev',
+                    )
+                    raise TransferFailed('分享内没有匹配的正片或目标集')
+                if 'viable' in url:
+                    _request_context.last_match_resolution = Resolution(
+                        [{'name': '目标剧.S01E01.mkv'}], {}, 'matched', 'rev'
+                    )
+                    raise TransferFailed('合成保存失败')
                 return 99, '/vod/目标剧/S01E01.mkv'
 
         work = Work('国产剧集', '目标剧', 1, 1)
@@ -328,8 +445,7 @@ class SourceMatchAndSearchAuditFixesTests(unittest.TestCase):
                 patch('quark_vod.server.coordination.task', create=True) if False else patch('quark_vod.drives.parse_share', return_value=type('Ref', (), {'drive_id': 'quark', 'scope_key': 'k'})()), \
                 patch.object(server, '_supported_candidate', side_effect=lambda c, cap: type('Ref', (), {'drive_id': 'quark', 'scope_key': c.share_url})()):
             res = server._resolve_once(work)
-        self.assertEqual(res.transfer_id, 99)
-        self.assertEqual(res.remote_path, '/vod/目标剧/S01E01.mkv')
+        return res, checked
 
     def test_episode_title_fullwidth_and_prefix_and_range_regressions(self):
         # 1. Fullwidth punctuation in episode_title normalized identically to filename

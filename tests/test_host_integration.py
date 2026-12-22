@@ -131,13 +131,14 @@ class HostMigrationTests(unittest.TestCase):
                     base=portal._api_base()
                     assert base == "http://127.0.0.1:" + str(httpd.server_port)
                 selected={"work":{"item":{"cat":"Movies"},"folder":"Synthetic (2026)","season":0,"episode":0},
-                          "candidate":SimpleNamespace(share_url="https://pan.quark.cn/s/synthetic"),
+                          "candidate":SimpleNamespace(share_url="https://pan.quark.cn/s/synthetic", name="Synthetic (2026)"),
                           "selected_fid":"exact-synthetic-file"}
                 with patch.object(portal, "VOD_API", base), patch.object(config, "get_admin_token", return_value="synthetic-only"):
                     assert portal._core_resolve(selected)["ok"] is True
                 path, body, auth=received[0]
                 assert path == "/api/admin/resolve"
                 assert body["selected_fid"] == "exact-synthetic-file"
+                assert body["share_title"] == "Synthetic (2026)"
                 assert auth == "Bearer synthetic-only"
             finally:
                 httpd.shutdown(); httpd.server_close(); thread.join()

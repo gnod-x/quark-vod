@@ -4,6 +4,7 @@ import re
 import threading
 import unicodedata
 from collections import OrderedDict
+from .text_normalization import strip_neutral_decorations
 from . import config
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -111,7 +112,8 @@ _STRUCTURAL_TECH_RE = re.compile(
     r'h\.?26[45]|x26[45]|hevc|avc|10bit|8bit|12bit|(?:\d{2,3})\s*(?:fps|帧(?:率版?)?)|'
     r'dts(?:[- .]?hd)?(?:[- .]?ma)?(?:\s*\d(?:\.\d)?)?|'
     r'truehd(?:\s*\d(?:\.\d)?)?|ddp?(?:\s*\d(?:\.\d)?)?|eac3|ac3|aac(?:\s*\d(?:\.\d)?)?|flac(?:\s*\d(?:\.\d)?)?|av3a(?:\s*\d(?:\.\d)?)?|atmos|'
-    r'高码率|高码版|高码|臻彩|超清|高清完整版|高清|蓝光|原盘|源码|无损|纯净版|完整版|最新|'
+    r'高码率|高码版|高码|臻彩|超清|高清完整版|高清|蓝光|原盘画质|原盘|画质|源码|无损|纯净版|完整版|最新|无水印版?|'
+    r'资源防失联|资源防走丢|防失联|防走丢|'
     r'杜比视界|杜比全景声|杜比音效|杜比|'
     r'官方中字|官方|官中|繁转简|简体内嵌|繁体内嵌|简繁内封字幕|简繁内嵌字幕|简日内嵌|简日双语|'
     r'中文字幕|国英双音轨|国粤双语|中英双字|中英字幕|中英|简繁|繁简|简中|繁中|简日|繁日|'
@@ -125,7 +127,16 @@ _STRUCTURAL_TECH_RE = re.compile(
 def _is_structural_subdir(parent, season):
     """Only a fully consumed structural label may inherit a work identity."""
     from .search import _extract_season_coverage
-    cleaned_parent = re.sub(r'[\u200b-\u200f\ufeff]+', '', unicodedata.normalize('NFKC', parent or ''))
+    cleaned_parent = strip_neutral_decorations(
+        re.sub(r'[\u200b-\u200f\ufeff]+', '', unicodedata.normalize('NFKC', parent or ''))
+    )
+    if re.search(
+        r'(?i)剧场版|真人版|电影版|动画版|美版|翻拍|重拍|导演|剪辑|删减|加长|番外|花絮|预告|特辑|'
+        r'(?<![A-Za-z0-9])(?:OVA|OAD|SP|Special|Part\s*\d+|Director.?s?.?Cut|'
+        r'Theatrical|Extended|Uncut|Unrated|Movie|Anime|Live[ ._-]*Action)(?![A-Za-z0-9])|'
+        r'第\s*[0-9一二两三四五六七八九十]+\s*部', cleaned_parent,
+    ):
+        return False
     if season != 0 and _EXTRAS_RE.search(cleaned_parent):
         return False
     coverage = _extract_season_coverage(cleaned_parent)
@@ -138,6 +149,12 @@ def _is_structural_subdir(parent, season):
         conflict = re.search(r'(?i)番外|花絮|预告|特辑|幕后|电影|剧场版|真人版|OVA|OAD|SP|Movie|Anime', contents)
         covered = _extract_season_coverage(contents)
         if conflict or covered is not None and covered != {season}:
+            return False
+        safe_note = re.fullmatch(
+            r'(?i)\d{1,4}|持续更新|complete|completed|(?:[01]?\d|2[0-3])点后?上传',
+            contents.strip(),
+        )
+        if not safe_note and not _is_structural_subdir(contents, season):
             return False
         text = note.group(1)
     has_group = bool(_STRUCTURAL_GROUP_RE.search(text))

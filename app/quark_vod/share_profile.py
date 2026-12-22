@@ -303,7 +303,12 @@ def public_summary(summary):
             'scope_best_quality', 'matched_best_quality', 'seasons', 'match_count',
             'total_videos', 'banned_videos', 'archive_count', 'subtitle_count',
             'dir_count', 'max_depth_seen', 'truncated', 'truncation_reason', 'checked_at')
-    return {key: copy.deepcopy(summary[key]) for key in keys if key in summary}
+    result = {key: copy.deepcopy(summary[key]) for key in keys if key in summary}
+    from .source_identity_ai import public_identity
+    ai_identity = public_identity(summary.get('ai_identity'))
+    if ai_identity is not None:
+        result['ai_identity'] = ai_identity
+    return result
 
 
 def summarize_profile(profile, *, transfer=None, title='', season=0, episode=0,
@@ -403,6 +408,10 @@ def summarize_profile(profile, *, transfer=None, title='', season=0, episode=0,
         summary['resolution_state'] = ('matched' if matched else 'incomplete' if profile.get('truncated')
                                        else resolution.state)
         summary['_resolution'] = resolution
+        from .source_identity_ai import public_identity
+        ai_identity = public_identity(resolution.ai_identity)
+        if ai_identity is not None:
+            summary['ai_identity'] = ai_identity
     if include_tree:
         directories = OrderedDict((directory, []) for directory in profile.get('dirs', [])[:120])
         by_path = {item['relative_path']: item for item in videos}

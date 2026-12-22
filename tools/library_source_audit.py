@@ -22,8 +22,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 MAX_WORKERS = 2
 MAX_VIABLE_TOTAL = 6
-MAX_RAW_TOTAL = 12
-MAX_CANDIDATES_TOTAL = 12
+MAX_RAW_TOTAL = 18
+MAX_CANDIDATES_TOTAL = 18
 VIDEO_EXTS = frozenset({
     ".mkv", ".mp4", ".avi", ".mov", ".wmv", ".flv", ".ts", ".m2ts", ".rmvb", ".webm", ".m4v", ".iso",
 })
@@ -311,20 +311,20 @@ class CandidateBudget:
     """One shared fast/deep candidate budget, matching the production auditor."""
 
     def __init__(self):
-        self.viable = 0
+        self.matched = 0
         self.raw = 0
         self.total = 0
 
     def can_check(self):
-        return (self.viable < MAX_VIABLE_TOTAL and self.raw < MAX_RAW_TOTAL
+        return (self.matched < MAX_VIABLE_TOTAL and self.raw < MAX_RAW_TOTAL
                 and self.total < MAX_CANDIDATES_TOTAL)
 
     def record(self, status):
-        self.total += 1
         if status != "skipped":
             self.raw += 1
-        if status in ("viable", "error"):
-            self.viable += 1
+            self.total += 1
+        if status == "matched":
+            self.matched += 1
 
 
 def _audit_one(unit, *, root, cache, offline_only, deep_search, config_fingerprint,
@@ -403,12 +403,10 @@ def _audit_one(unit, *, root, cache, offline_only, deep_search, config_fingerpri
                 has_videos = _has_video_files(files)
                 if not files or not has_videos:
                     empty_video_count += 1
-                    return "empty"
+                    return "unmatched" if any(not item.get("dir") for item in files) else "empty"
                 viable_with_videos += 1
                 matched_here = False
                 for episode in unit["episodes"]:
-                    if episode in selected:
-                        continue
                     context = strm_manager.library_work_context(
                         unit["cat"], unit["title"], season, episode, variant="")
                     from quark_vod.source_bindings import get_bindings
@@ -425,6 +423,8 @@ def _audit_one(unit, *, root, cache, offline_only, deep_search, config_fingerpri
                         )
                     if video:
                         matched_here = True
+                        if episode in selected:
+                            continue
                         file_row = video.get("share") or {}
                         selected[episode] = {
                             "episode": episode,
@@ -437,7 +437,8 @@ def _audit_one(unit, *, root, cache, offline_only, deep_search, config_fingerpri
                             "origin": origin,
                         }
                         selected_sources.add(origin)
-                return "viable" if (has_videos or matched_here) else "empty"
+                has_files = any(not item.get("dir") for item in files)
+                return "matched" if matched_here else ("unmatched" if has_files else "empty")
             except Exception as exc:
                 if _confirmed_dead(exc):
                     dead_count += 1
@@ -482,7 +483,7 @@ def _audit_one(unit, *, root, cache, offline_only, deep_search, config_fingerpri
                     effective_fp = str(first.get("config_fingerprint") or config_fingerprint)
                     cache.put_report(unit["unit_id"], effective_fp, False, first, canonical_share, identity_hash=id_hash)
 
-            def run_round(current_report):
+            def run_round(current_report, *, batch_limit=18, previous_urls=()):
                 nonlocal raw_result_count, ranked_candidate_count, cap_hit
                 raw_result_count = max(raw_result_count, len(current_report.get("results", ())))
                 candidates = source_selection.ranked(
@@ -492,20 +493,29 @@ def _audit_one(unit, *, root, cache, offline_only, deep_search, config_fingerpri
                 )
                 ranked_candidate_count = max(ranked_candidate_count, len(candidates))
                 unattempted = [c for c in candidates if canonical_share(c.share_url) not in attempted]
+                unattempted.sort(key=lambda c: canonical_share(c.share_url) in previous_urls)
                 checked = 0
+                batch_checked = 0
                 for idx, candidate in enumerate(unattempted):
-                    if len(selected) == total or not candidate_budget.can_check():
+                    if (len(selected) == total or not candidate_budget.can_check()
+                            or batch_checked >= batch_limit):
                         break
                     st = inspect_one(candidate.share_url, candidate.name, origin="searched")
                     checked = idx + 1
                     candidate_budget.record(st)
+                    if st != 'skipped':
+                        batch_checked += 1
                 if checked < len(unattempted) and len(selected) < total:
                     cap_hit = True
+                return {canonical_share(candidate.share_url) for candidate in candidates}
 
             if first is not None:
                 report = first
                 search_complete = source_selection.complete_search(first)
-                run_round(first)
+                deep_allowed = bool(
+                    deep_search and search.deep_search_allowed(first)
+                )
+                fast_urls = run_round(first, batch_limit=12 if deep_allowed else 18)
 
             # 3) Escalate to deep search ONLY when enabled, uncovered, and budget remains.
             if len(selected) < total and deep_search and first is not None and candidate_budget.can_check():
@@ -524,7 +534,7 @@ def _audit_one(unit, *, root, cache, offline_only, deep_search, config_fingerpri
                 if deep_report is not None:
                     report = deep_report
                     search_complete = source_selection.complete_search(deep_report)
-                    run_round(deep_report)
+                    run_round(deep_report, batch_limit=18, previous_urls=fast_urls)
 
         matched = sorted(selected)
         if len(matched) == total:
@@ -572,10 +582,10 @@ def _audit_one(unit, *, root, cache, offline_only, deep_search, config_fingerpri
             "empty_video_shares": empty_video_count,
             "viable_video_shares": viable_with_videos,
             "candidate_budget": {
-                "viable": candidate_budget.viable,
+                "matched": candidate_budget.matched,
                 "raw": candidate_budget.raw,
                 "total": candidate_budget.total,
-                "max_viable": MAX_VIABLE_TOTAL,
+                "max_matched": MAX_VIABLE_TOTAL,
                 "max_raw": MAX_RAW_TOTAL,
                 "max_total": MAX_CANDIDATES_TOTAL,
             },

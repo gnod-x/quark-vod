@@ -1,6 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ShareProfileSummary } from '../src/pages/cinema/ShareProfile';
 import { SourceIdentityPanel } from '../src/pages/cinema/SourceIdentityPanel';
+import type { ShareSummary } from '../src/pages/cinema/types';
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock('../src/core/http', () => ({ api: request }));
@@ -17,6 +19,34 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('source directory identity confirmation', () => {
+  it('shows the recommended directory and AI identity mode, directory, and reason', () => {
+    const panel = render(<SourceIdentityPanel sourceToken="share-one"
+      options={[{ ...options[0], ai_recommended: true }]} disabled={false} onRefresh={() => {}} />);
+    expect(screen.getByRole('option', { name: 'AI 建议核对 · 未知目录（2 个文件）' })).toBeTruthy();
+    expect(within(screen.getByRole('status')).getByText('AI 建议核对')).toBeTruthy();
+    panel.unmount();
+
+    const counts = { '4k': 0, '2k': 0, '1080p': 0, '720p': 0, sd: 0, unknown: 2 };
+    const summary: ShareSummary = {
+      status: 'ok', quality_counts: counts, scope_quality_counts: counts,
+      best_quality: {}, scope_best_quality: {}, matched_best_quality: {}, seasons: [],
+      match_count: 0, total_videos: 2, banned_videos: 0, archive_count: 0, subtitle_count: 0,
+      dir_count: 1, max_depth_seen: 1, truncated: false, truncation_reason: '', checked_at: 0,
+    };
+    const view = render(<ShareProfileSummary summary={summary} />);
+    expect(screen.queryByRole('status')).toBeNull();
+    for (const mode of ['auto', 'hint'] as const) {
+      view.rerender(<ShareProfileSummary summary={{ ...summary, ai_identity: {
+        mode, matched_dir: '未知目录', confidence: mode === 'auto' ? 0.99 : 0.72, reason: '目录作品名为同一作品',
+      } }} />);
+      const status = within(screen.getByRole('status'));
+      expect(status.getByText(mode === 'auto' ? 'AI 自动识别' : 'AI 建议核对')).toBeTruthy();
+      expect(status.queryByText(mode === 'auto' ? 'AI 建议核对' : 'AI 自动识别')).toBeNull();
+      expect(status.getByText('目录：未知目录 · 目录作品名为同一作品')).toBeTruthy();
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it('requires a frozen preview, saves once, and never sends a cloud save request', async () => {
     const refresh = vi.fn();
     request.mockImplementation(async (path: string) => path.endsWith('/identity-preview')

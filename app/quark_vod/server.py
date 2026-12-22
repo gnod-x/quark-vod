@@ -423,6 +423,7 @@ def _resolve_once(work):
                 try:
                     # transfer validates the target file before saving it.
                     kwargs = dict(work.options)
+                    kwargs['share_title'] = candidate.name
                     if preferred_dir or preferred_tier:
                         kwargs.update(preferred_dir=preferred_dir, preferred_tier=preferred_tier)
                     _request_context.last_selected_video = None
@@ -442,7 +443,7 @@ def _resolve_once(work):
                     is_dead = _mark_dead_source_if_unavailable(candidate.share_url, exc)
                     match_res = getattr(_request_context, 'last_match_resolution', None)
                     empty_media = isinstance(exc, ConfirmedNonVideo) or (
-                        match_res is not None and not match_res.decisions
+                        match_res is not None and not getattr(match_res, 'matches', None)
                     )
                     if is_dead or empty_media:
                         non_viable_keys.add(candidate.share_url)
@@ -493,7 +494,7 @@ def _resolve_once(work):
 
         if work.season > 0:
             sticky = source_selection.season_candidates(*work.args[:3], work.variant, pref)
-            for candidate in sticky[:2]:
+            for candidate in sticky[:4]:
                 key = canonical_share(candidate.share_url)
                 if key in tried or db.is_dead_source(candidate.share_url):
                     continue
@@ -529,6 +530,7 @@ def _resolve_once(work):
                         except Exception:
                             pass
                     return result
+        search_deadline = time.monotonic() + config.TRANSFER_TIMEOUT
         try:
             report, candidates = playback_candidates.plan_candidates(
                 work, title, aliases, pref, source_context, episode_metadata, tr,
@@ -540,9 +542,8 @@ def _resolve_once(work):
             )
         except Exception as exc:
             raise PlaybackUnavailable('片源搜索暂不可用，请稍后重试', 'search_unavailable') from exc
-        search_deadline = time.monotonic() + config.TRANSFER_TIMEOUT
         viable_attempts = 0
-        for candidate in candidates[:16]:
+        for candidate in candidates[:20]:
             if viable_attempts >= 8 or time.monotonic() > search_deadline:
                 break
             result = attempt(candidate, preferred_tier=(pref.get('preferred_tier', '') if pref else ''))
@@ -550,6 +551,35 @@ def _resolve_once(work):
                 return result
             if candidate.share_url not in non_viable_keys:
                 viable_attempts += 1
+        remaining = search_deadline - time.monotonic()
+        if remaining >= 15 and search.deep_search_allowed(report):
+            try:
+                report = search.search_report_with_deep(
+                    title, aliases=aliases, season=work.season, episode=work.episode,
+                    first_report=report, force=True, use_cache=False,
+                    deadline_seconds=remaining,
+                )
+                report, candidates = playback_candidates.plan_candidates(
+                    work, title, aliases, pref, source_context, episode_metadata, tr,
+                    get_openlist=get_openlist, driver_for_share=driver_for_share,
+                    candidate_supported=_supported_candidate,
+                    inspection_executor=_inspection_executor,
+                    inspection_slots=_inspection_slots, close_database=db.close,
+                    precomputed_report=report, skip_scope_keys=tried,
+                    deadline=search_deadline,
+                )
+            except Exception:
+                report = {**report, 'partial': True}
+                candidates = []
+            viable_attempts = 0
+            for candidate in candidates[:12]:
+                if viable_attempts >= 6 or time.monotonic() >= search_deadline:
+                    break
+                result = attempt(candidate, preferred_tier=(pref.get('preferred_tier', '') if pref else ''))
+                if result:
+                    return result
+                if candidate.share_url not in non_viable_keys:
+                    viable_attempts += 1
         if last_error is not None:
             if isinstance(last_error, PlaybackUnavailable) and last_error.code == 'not_configured':
                 raise last_error

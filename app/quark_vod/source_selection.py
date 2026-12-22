@@ -131,7 +131,7 @@ def season_candidates(cat, title, season, variant, pref, *, include_history=True
         )
     if include_history:
         for row in db.get_season_sticky_shares(
-            cat, title, season, variant=variant, limit=2
+            cat, title, season, variant=variant, limit=4
         ):
             rows.append(
                 (row["share_url"], row.get("share_title") or title, "season_audit")
@@ -150,7 +150,7 @@ def season_candidates(cat, title, season, variant, pref, *, include_history=True
             for url, name, origin in rows
             if not db.is_dead_source(url)
         ]
-    )
+    )[:4]
 
 
 def unique(candidates):
@@ -276,8 +276,8 @@ class ScanPosition:
     @classmethod
     def for_staging(cls, retries):
         # Staging has a single retry counter across seasons. Advance by the
-        # minimum number of ordinary slots even when two hints are present.
-        return cls((INSPECTION_LIMIT - 2) * retries, retries)
+        # minimum number of ordinary slots even when four hints are present.
+        return cls((INSPECTION_LIMIT - 4) * retries, retries)
 
     @classmethod
     def resume(cls, row):
@@ -349,20 +349,36 @@ def inspect_candidates(
         report, title, season, episodes[0] if episodes else 0, cat, aliases
     )
     pref = preference(cat, title, season)
-    hints = season_candidates(cat, title, season, "", pref)[:2] if include_hints else []
+    hints = season_candidates(cat, title, season, "", pref)[:4] if include_hints else []
     candidates = unique([*hints, *candidates])
     if skipped_keys:
         candidates = [c for c in candidates if _scope_key(c.share_url) not in skipped_keys]
         hints = [h for h in hints if _scope_key(h.share_url) not in skipped_keys]
+    candidate_count = len(candidates)
+    live_candidates = []
+    live_hints = []
+    dead_keys = set()
+    for candidate in candidates:
+        if db.is_dead_source(candidate.share_url):
+            dead_keys.add(_scope_key(candidate.share_url))
+            continue
+        live_candidates.append(candidate)
+    for hint in hints:
+        if _scope_key(hint.share_url) not in dead_keys:
+            live_hints.append(hint)
+    candidates = live_candidates
+    hints = live_hints
     complete = complete_search(report) and (matrix or not require_matrix)
     reasons = set()
+    if dead_keys:
+        reasons.add("source_unavailable")
     if not complete:
         reasons.add(
             "source_search_partial"
             if report.get("configured")
             else "source_not_configured"
         )
-    if len(candidates) > INSPECTION_LIMIT:
+    if candidate_count > INSPECTION_LIMIT:
         reasons.add("source_candidate_limit")
     found = {}
     contexts = {}
@@ -373,9 +389,6 @@ def inspect_candidates(
             reasons.add("source_budget")
             break
         inspected += 1
-        if db.is_dead_source(candidate.share_url):
-            reasons.add("source_unavailable")
-            continue
         try:
             service = driver_for_share(
                 candidate.share_url,

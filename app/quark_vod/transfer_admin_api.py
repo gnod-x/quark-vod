@@ -5,7 +5,7 @@ import time
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from . import cleanup, config, coordination, db, strm_manager
 from . import server as playback
@@ -280,12 +280,20 @@ class ResolveRequest(BaseModel):
     episode: int = Field(default=0, ge=0, le=10000)
     variant: str = Field(default="", pattern="^(hdr|sdr|dubbed|remux)?$")
     share_url: str = Field(max_length=500)
+    share_title: str = Field(default="", max_length=256, strict=True)
     selected_fid: str = Field(default="", max_length=200)
     apply_season: bool = False
     reason: str = Field(
         default="corrupted",
         pattern="^(dv_color_issue|wrong_audio|wrong_episode|hardcoded_ad|corrupted|quality_upgrade)$",
     )
+
+    @field_validator("share_title")
+    @classmethod
+    def validate_share_title(cls, value):
+        if any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value):
+            raise ValueError("share_title must not contain control characters")
+        return value
 
 
 @router.post("/api/admin/resolve")
@@ -308,6 +316,8 @@ def admin_resolve(req: ResolveRequest):
             content={"error": "分享所属网盘当前不支持转存", "code": "unsupported_drive"},
         )
     options = {"variant": req.variant} if req.variant else {}
+    if req.share_title:
+        options["share_title"] = req.share_title
     if req.selected_fid:
         options["selected_fid"] = req.selected_fid
     try:

@@ -32,6 +32,7 @@ export function InventoryMeta({ summary }: { summary?: ShareSummary }) {
 
 export function ShareProfileSummary({ summary, television = false }: { summary: ShareSummary; television?: boolean }) {
   const seasons = formatSeasons(summary.seasons);
+  const ai = summary.ai_identity;
   return <section class="cinema-profile-summary" aria-label="分享包内汇总">
     <p class="cinema-profile-totals">视频 {summary.total_videos} · 目录 {summary.dir_count} · 最深 {summary.max_depth_seen} 层
       {summary.banned_videos > 0 && <span> · 已封禁 {summary.banned_videos}</span>}
@@ -42,6 +43,10 @@ export function ShareProfileSummary({ summary, television = false }: { summary: 
     <div class="cinema-profile-counts"><span class="muted">全包清晰度</span><QualityCountsChips counts={summary.quality_counts} /></div>
     {television && <div class="cinema-profile-counts"><span class="muted">本季清晰度</span><QualityCountsChips counts={summary.scope_quality_counts} /></div>}
     {seasons && <p class="muted">覆盖季：{seasons}</p>}
+    {ai && <p class="cinema-ai-identity" role="status">
+      <span class="chip found">{ai.mode === 'auto' ? 'AI 自动识别' : 'AI 建议核对'}</span>
+      <span class="muted">目录：{ai.matched_dir || '根目录'} · {ai.reason || ai.anti_censor_note || '反审核命名已纳入判断'}</span>
+    </p>}
   </section>;
 }
 

@@ -1,12 +1,16 @@
 """Shared deterministic ordering for inspected playback candidates."""
 import unittest
 from types import SimpleNamespace
+from contextlib import nullcontext
+from unittest.mock import patch
 
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 from quark_vod.source_selection import order_ranked_candidates
+from quark_vod import source_selection
+from quark_vod.source_identity import WorkContext
 
 
 class CandidateOrderingTests(unittest.TestCase):
@@ -40,6 +44,42 @@ class CandidateOrderingTests(unittest.TestCase):
     def test_empty_preview_keeps_original_candidate_order(self):
         result = order_ranked_candidates([self.low, self.high], [], None)
         self.assertEqual(result, [self.low, self.high])
+
+    def test_dead_shares_do_not_consume_window_and_unmatched_shares_do_not_stop_it(self):
+        rows = [
+            SimpleNamespace(share_url=f'https://pan.quark.cn/s/dead{i:03d}', name='目标剧')
+            for i in range(12)
+        ] + [
+            SimpleNamespace(share_url=f'https://pan.quark.cn/s/unmatched{i:03d}', name='目标剧')
+            for i in range(7)
+        ] + [SimpleNamespace(share_url='https://pan.quark.cn/s/matched008', name='目标剧')]
+        service = SimpleNamespace()
+        selected = {'name': '目标剧.S01E01.2160p.mkv', 'size': 2 * 1024**3}
+
+        def inspect_file(_service, files, context, url, **kwargs):
+            if url == rows[-1].share_url:
+                return selected, 'matched'
+            return None, 'conflict'
+
+        with patch.object(source_selection, 'ranked', return_value=rows), \
+                patch.object(source_selection, 'preference', return_value=None), \
+                patch.object(source_selection, 'season_candidates', return_value=[]), \
+                patch.object(source_selection.db, 'is_dead_source', side_effect=lambda url: '/dead' in url), \
+                patch('quark_vod.drives.driver_for_share', return_value=service), \
+                patch.object(source_selection, 'operation', side_effect=lambda service: nullcontext()), \
+                patch.object(source_selection, 'share_inventory', return_value=[]) as inventory, \
+                patch.object(source_selection.strm_manager, 'library_work_context', return_value=None), \
+                patch.object(source_selection, 'work_context', return_value=WorkContext('目标剧', 1, 1)), \
+                patch.object(source_selection, 'select_file', side_effect=inspect_file), \
+                patch.object(source_selection._request_context, 'deadline', None, create=True):
+            result = source_selection.inspect_candidates(
+                '剧集', '目标剧', 1, [1], (), {'configured': True}, factory=lambda: None
+            )
+        self.assertTrue(result['covered'])
+        self.assertEqual(result['found'][1]['share_url'], rows[-1].share_url)
+        self.assertEqual(result['inspected'], 8)
+        self.assertEqual(inventory.call_count, 8)
+        self.assertEqual(source_selection.INSPECTION_LIMIT, 12)
 
 
 if __name__ == '__main__':

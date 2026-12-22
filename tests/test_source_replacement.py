@@ -124,6 +124,14 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertFalse(db.is_dead_source(self.old_share))
         self.delete_remote.assert_not_called()
 
+    def test_share_title_reaches_replacement_inspection_and_transfer(self):
+        self.req.share_title = '换源剧 S01 (2026)'
+        with patch.object(self.tr, 'inspect_share_video', wraps=self.tr.inspect_share_video) as inspect, \
+             patch.object(self.tr, 'transfer', wraps=self.tr.transfer) as transfer:
+            self.run_replace()
+        self.assertEqual(inspect.call_args.kwargs['share_title'], self.req.share_title)
+        self.assertEqual(transfer.call_args.kwargs['share_title'], self.req.share_title)
+
     def test_empty_activation_paths_rejects_before_cloud_save(self):
         with patch.object(strm_manager,'activation_paths',return_value=[]):
             with self.assertRaises(replacement.ReplacementUnavailable):self.run_replace()

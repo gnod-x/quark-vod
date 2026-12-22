@@ -68,6 +68,7 @@ def _core_resolve(selected, replace=False, reason="corrupted", apply_season=Fals
         "season": work["season"],
         "episode": work["episode"],
         "share_url": candidate.share_url,
+        "share_title": candidate.name[:256],
         "reason": reason,
         "selected_fid": selected.get("selected_fid", ""),
         **_options(work),

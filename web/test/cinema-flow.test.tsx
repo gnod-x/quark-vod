@@ -971,3 +971,72 @@ describe('profile dialogs and strictly read-only recursive trees', () => {
     expect(count('/add')).toBe(0);
   });
 });
+
+describe('on-demand deep source search', () => {
+  it.each([false, true])('offers deep search for empty or populated results: %s', async populated => {
+    fixture((path, options) => {
+      if (path.endsWith('/sources')) {
+        const deep = JSON.parse(String(options?.body)).deep === true;
+        return { candidates: deep || populated ? [source] : [], can_deep_search: !deep, deep_searched: deep };
+      }
+      return {};
+    });
+    await openWork();
+    click('cinemaSourcesButton');
+    fireEvent.click(await screen.findByRole('button', { name: '深度查源' }));
+    await screen.findByText('已深度查源');
+    expect(count('/sources')).toBe(2);
+    expect(screen.queryByRole('button', { name: '深度查源' })).toBeNull();
+    const calls = request.mock.calls.filter(([path]) => String(path).endsWith('/sources'));
+    expect(JSON.parse(calls[0][1].body).deep).toBeUndefined();
+    expect(JSON.parse(calls[1][1].body).deep).toBe(true);
+  });
+
+  it('automatically deep searches after failed batch checks and submits the new match', async () => {
+    fixture((path, options) => {
+      const payload = options?.body ? JSON.parse(String(options.body)) : {};
+      if (path.endsWith('/sources')) return {
+        candidates: [{ ...source, token: payload.deep ? 'deep-source' : 'fast-source' }],
+        batch_inspect_available: true, can_deep_search: !payload.deep, deep_searched: Boolean(payload.deep),
+      };
+      if (path.endsWith('/inspect-batch')) return { results: payload.tokens.map((token: string) => ({
+        token, state: token === 'deep-source' ? 'matched' : 'missing', match_count: token === 'deep-source' ? 1 : 0,
+      })) };
+      if (path.endsWith('/add')) return { job: 'deep-ready' };
+      return {};
+    });
+    await openWork();
+    click('cinemaSmart');
+    await waitFor(() => expect(count('/add')).toBe(1));
+    expect(count('/sources')).toBe(2);
+    expect(count('/inspect-batch')).toBe(2);
+    const add = request.mock.calls.find(([path]) => String(path).endsWith('/add'));
+    expect(JSON.parse(add![1].body).token).toBe('deep-source');
+  });
+
+  it('does not deep search when the fast batch finds a match', async () => {
+    fixture(path => path.endsWith('/sources') ? {
+      candidates: [{ ...source, inspection_state: 'matched', match_count: 1 }],
+      batch_inspect_available: true, can_deep_search: true,
+    } : path.endsWith('/add') ? { job: 'fast-ready' } : {});
+    await openWork();
+    click('cinemaSmart');
+    await waitFor(() => expect(count('/add')).toBe(1));
+    expect(count('/sources')).toBe(1);
+  });
+
+  it('ignores a deep response after changing episode and clears deep capability', async () => {
+    const pending = deferred<unknown>();
+    fixture((path, options) => path.endsWith('/sources')
+      ? JSON.parse(String(options?.body)).deep ? pending.promise : { candidates: [], can_deep_search: true }
+      : {});
+    await openWork();
+    click('cinemaSourcesButton');
+    fireEvent.click(await screen.findByRole('button', { name: '深度查源' }));
+    fireEvent.click(screen.getByRole('button', { name: '第 2 集 第二集' }));
+    pending.resolve({ candidates: [source], deep_searched: true, can_deep_search: true });
+    await waitFor(() => expect(screen.queryByText('已深度查源')).toBeNull());
+    expect(screen.queryByRole('button', { name: '深度查源' })).toBeNull();
+    expect(count('/add')).toBe(0);
+  });
+});
