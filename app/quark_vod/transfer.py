@@ -432,20 +432,21 @@ class TransferService(LeasedOperations):
     def select_share_video(self, files, title, season, episode, *, aliases=(), variant="",
                            selected_fid="", episode_offset=0, aired="", share_title="",
                            preferred_dir="", preferred_tier="", episode_title="",
-                           work_context=None, share_url=""):
+                           work_context=None, share_url="", inventory_revision=None):
         matches = self.match_share_videos(files, title, season, episode, aliases=aliases,
                                          variant=variant, selected_fid=selected_fid,
                                          episode_offset=episode_offset, aired=aired,
                                          share_title=share_title, preferred_dir=preferred_dir,
                                          preferred_tier=preferred_tier, episode_title=episode_title,
-                                         work_context=work_context, share_url=share_url)
+                                         work_context=work_context, share_url=share_url,
+                                         inventory_revision=inventory_revision)
         return matches[0] if matches else None
 
 
     def match_share_videos(self, files, title, season, episode, *, aliases=(), variant="",
                            selected_fid="", episode_offset=0, aired="", share_title="",
                            preferred_dir="", preferred_tier="", episode_title="",
-                           work_context=None, share_url=""):
+                           work_context=None, share_url="", inventory_revision=None):
         from .source_identity import WorkContext, resolve_inventory
         context = work_context or WorkContext(title, season, episode, tuple(aliases), variant,
                                               aired, episode_title, episode_offset=episode_offset)
@@ -456,7 +457,7 @@ class TransferService(LeasedOperations):
         bindings = source_bindings.get_bindings(share_url, context, files) if share_url else {}
         resolution = resolve_inventory(self, files, context, selected_fid=selected_fid,
             share_title=share_title, preferred_dir=preferred_dir, preferred_tier=preferred_tier,
-            bindings=bindings)
+            bindings=bindings, inventory_revision=inventory_revision)
         _request_context.last_match_resolution = resolution
         return resolution.matches
 

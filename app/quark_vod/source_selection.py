@@ -177,16 +177,9 @@ def ranked(report, title, season, episode, cat, aliases):
 
 def score_candidate(candidate, title, season, episode, aliases=(), *, year=""):
     """One deterministic title/episode score shared by portal and playback."""
-    score = search.score_search_result(candidate, title, season=season, episode=episode)
-    for alias in aliases:
-        candidate_title = alias + (f" ({year})" if year else "")
-        score = max(
-            score,
-            search.score_search_result(
-                candidate, candidate_title, season=season, episode=episode
-            ),
-        )
-    return score
+    return search.score_search_result(
+        candidate, title, year=year, season=season, episode=episode, aliases=aliases
+    )
 
 
 def order_ranked_candidates(candidates, ranked, preference=None):
@@ -241,7 +234,7 @@ def complete_search(report):
     )
 
 
-def select_file(service, files, context, url, *, pref=None, label=""):
+def select_file(service, files, context, url, *, pref=None, label="", inventory_revision=None):
     """Apply optional preferences only to the same share. Preserve legacy drivers."""
     options = {
         "aliases": context.aliases,
@@ -251,6 +244,8 @@ def select_file(service, files, context, url, *, pref=None, label=""):
         "episode_title": context.episode_title,
         "share_title": label,
     }
+    if inventory_revision is not None:
+        options["inventory_revision"] = inventory_revision
     if context.variant:
         options["variant"] = context.variant
     if pref and canonical_share(url) == pref.get("share_url"):
@@ -378,6 +373,8 @@ def inspect_candidates(
             )
             with operation(service):
                 files = share_inventory(service, candidate.share_url, season)
+                from .source_identity import inventory_fingerprint
+                inventory_revision = inventory_fingerprint(files)
                 for ep in episodes:
                     if ep in found and found[ep]["is_4k"]:
                         continue
@@ -403,6 +400,7 @@ def inspect_candidates(
                         candidate.share_url,
                         pref=pref,
                         label=candidate.name,
+                        inventory_revision=inventory_revision,
                     )
                     if not selected:
                         if state in ("needs_resolution", "incomplete"):

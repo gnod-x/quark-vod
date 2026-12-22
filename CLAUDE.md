@@ -12,6 +12,8 @@
 
 ## 4.0 本机部署与验收
 
+2026-12-20 Phase 1 搜索召回、低信息量别名保护、OpenCC 繁简归一、TMDB NFO 别名回填、后台 22 秒深搜及全库隔离审计目前仅在工作台源码，尚未打包或部署到现役 `4.0.0-source-match-20261220`。本阶段变更不得改生产容器、worker、生产搜索配置或影院 NFO。实现入口与 Phase 2 配对评测命令见 `docs/search-recall.md`。
+
 来源匹配与搜索净化修订版本 `4.0.0-source-match-20261220` 于 2026-12-20T10:44:06+08:00 完成停写快照与双代隔离恢复演练、2026-12-20T10:44:44.780+08:00 完成本机切换（耗时 38.07 秒，Asia/Shanghai）。现役镜像为 `quark-vod:4.0.0-source-match-20261220`（ID `sha256:ad023846e2606b2eafb53ed437dbc81383057e1696db776509c6e717401612bf`），发行目录为 `/home/dong/releases/quark-vod/4.0.0-source-match-20261220`，唯一 worker PID `3472307`；源码基线 `7d57a7b10f1981253f5ecabbaa2482f58ff48770`，相对前序 UI 精修版 `4.0.0-ui-polish-20261220` 仅调整 8 个后端模块（`auditor.py`、`episode_rules.py`、`panshare_matrix.py`、`search_providers.py`、`search.py`、`server.py`、`source_identity.py`、`transfer_runtime.py`），SQLite schema 4 与 drive-runtime schema 2 保持不变；源码、wheel、sdist、sdist 独立安装、独立 venv 与容器镜像六端 `app/quark_vod` 全部 152 个文件逐文件 SHA-256 一致。4.0.0 已提交并推送至 dev 分支（尚未打标签公开发布 Release）。
 
 在保持“身份先于画质”红线的前提下，本轮针对全量 2,029 条（22,800 集/片）只读盘点发现的零宽/繁体异体字、前缀与年份/CRC32 尾注、movie 信任父目录纯规格叶文件、`YYYY1080p`/`2160p` 误拆日期、中文数字集号、结构化子目录白名单、`plugin:miosou` 有声书投毒过滤、死链错误码 `41010`/`41031` 识别以及 8 个有效候选补位循环进行修复，108 个离线单测文件全通、隔离全库评估可转存率由 48.8%（990/2,029）提升至 65.9%（1,338/2,029）且 0 回归。
@@ -26,7 +28,7 @@
 
 历史验证见[分页修复](docs/quark-inventory-metadata-fix.md)、[深度审计](docs/audit-recheck-20261212.md)、
 [剩余问题修复](docs/remaining-audit-fixes-20261212.md)、[第二轮审计](docs/post-fix-audit-20261212.md)和[回归](docs/post-fix-audit-fixes-20261212.md)。
-解析器版本为 2，旧版本的人工确认须重新预览确认。真实云写、设备播放和自然调度须分别验收。
+解析器版本为 3，解析器 2 及更早版本的人工确认须重新预览确认。真实云写、设备播放和自然调度须分别验收。
 
 包统一拥有点播协调、影院管理、可选 hometheater jobs、工作台与源码版 Jellyfin wrappers。每项能力只保留一个实现，不导入相邻 hometheater checkout，不恢复旧 `app/jobs` 镜像。旧宿主目录是部署，不是源码依赖。
 

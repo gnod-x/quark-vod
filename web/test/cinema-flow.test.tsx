@@ -705,16 +705,25 @@ describe('candidate inventory and independent background inspection', () => {
     expect(sent()[1]).toEqual(rows.slice(5, 10).map(row => row.token));
     expect(sourceTable().querySelectorAll('.source-inventory-meta')).toHaveLength(11);
   });
-  it('submits smart playback while the automatic batch remains pending', async () => {
+  it('waits for batch inspection and submits a confirmed candidate', async () => {
     const batch = deferred<unknown>();
-    fixture(path => path.endsWith('/sources') ? { candidates: [source], batch_inspect_available: true }
-      : path.endsWith('/inspect-batch') ? batch.promise : path.endsWith('/add') ? { job: 'nonblocking-batch' } : {});
+    const rows = sourceRows(2);
+    fixture((path, options) => path.endsWith('/sources') ? { candidates: rows, batch_inspect_available: true }
+      : path.endsWith('/inspect-batch') ? batch.promise
+      : path.endsWith('/add') ? { job: 'confirmed-batch' } : {});
     await openWork();
     click('cinemaSmart');
-    await waitFor(() => expect(count('/add')).toBe(1));
+    await waitFor(() => expect(count('/inspect-batch')).toBe(1));
+    expect(count('/add')).toBe(0);
     expect(document.querySelector('.cinema-inspect-bar')?.textContent).toContain('正在预检');
-    batch.resolve({ results: [{ token: source.token, state: 'matched', match_count: 1 }] });
-    await waitFor(() => expect(document.querySelector('.cinema-inspect-bar')?.textContent).toContain('已预检 1/1'));
+    batch.resolve({ results: rows.map((row, index) => ({
+      token: row.token, state: index === 0 ? 'missing' : 'matched',
+      match_count: index === 0 ? 0 : 1, summary: shareSummary,
+    })) });
+    await waitFor(() => expect(count('/add')).toBe(1));
+    const add = request.mock.calls.find(([path]) => String(path).endsWith('/add'));
+    expect(JSON.parse(String(add?.[1]?.body)).token).toBe(rows[1].token);
+    await waitFor(() => expect(document.querySelector('.cinema-inspect-bar')?.textContent).toContain('已预检 2/2'));
   });
   it('allows foreground inspection and prevents an older batch from replacing its files or summary', async () => {
     const batch = deferred<unknown>();

@@ -303,6 +303,44 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(heal.call_args.kwargs['existing_episodes'],[3,7])
         self.assertTrue(db.is_dead_source(url))
 
+    def test_locked_share_healing_is_scoped_to_variant(self):
+        url = 'https://pan.quark.cn/s/variant-scope'
+        default_url = 'https://pan.quark.cn/s/default-scope'
+        db.save_source_audit('剧集', '样例', 1, 1, 1, 1, url, 'HDR', 'valid_4k', variant='hdr')
+        db.save_source_audit('剧集', '样例', 1, 1, 1, 0, default_url, 'Default', 'selected_file', variant='')
+        tr = Mock(drive_id='quark')
+        def resolve(share_url, **kwargs):
+            if share_url == url:
+                raise TransferFailed('分享已取消')
+            return 'token', 'id', [{}]
+        tr.resolve_share.side_effect = resolve
+        auditor = VodAuditor(tr)
+        with patch('quark_vod.auditor.time.sleep'), patch.object(
+                auditor, 'audit_tv_season', return_value=(False, False, '', 'unconfirmed')) as heal:
+            auditor.check_and_heal_locked_shares()
+        self.assertEqual(heal.call_args.kwargs['variant'], 'hdr')
+        self.assertEqual(db.get_source_audit('剧集', '样例', 1, 1, variant='')['check_status'], 'selected_file')
+
+    def test_audit_limit_never_claims_unchecked_episodes_complete(self):
+        from contextlib import nullcontext
+        tr = Mock(drive_id='quark')
+        tr.resolve_share.return_value = ('token', 'id', [{}])
+        tr.share_files.return_value = [{'file_name': '样例.S01E01.2160p.mkv'}]
+        tr.select_share_video.return_value = {
+            'name': '样例.S01E01.2160p.mkv', 'size': 2 * 1024**3,
+        }
+        with patch.object(search, 'search_report', return_value={
+                'results': [candidate('样例 4K')], 'configured': True, 'partial': False}), \
+                patch('quark_vod.drives.driver_for_share', return_value=tr), \
+                patch('quark_vod.drive_plugins.operation', side_effect=lambda *_: nullcontext()), \
+                patch.object(db, 'save_source_audit') as save:
+            result = VodAuditor(tr).audit_tv_season(
+                '剧集', '样例', 1, list(range(1, 502)), force=True)
+        self.assertEqual(result[:2], (False, False))
+        self.assertIn('500/501', result[3])
+        self.assertEqual(tr.select_share_video.call_count, 500)
+        self.assertEqual(save.call_count, 500)
+
     def test_partial_episode_coverage_never_claims_whole_season_4k(self):
         tr = Mock(drive_id="quark");tr.resolve_share.return_value=('token','id',[{}]);tr.share_files.return_value=[]
         tr.select_share_video.side_effect=lambda files,title,season,ep,**kwargs:{'name':'样例.S01E01.2160p.mkv','size':1024**3} if ep==1 else None

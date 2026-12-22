@@ -198,6 +198,17 @@ class AutomationTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertEqual(r.runs()['worker']['status'],'stopped')
 
+    def test_episode_entry_requires_valid_matching_nfo(self):
+        from quark_vod.integrations.hometheater.vod_automation import _episode_nfo_present
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'episode.nfo'
+            self.assertFalse(_episode_nfo_present(path, 1, 2))
+            path.write_text('<episodedetails><season>1</season><episode>2</episode></episodedetails>')
+            self.assertTrue(_episode_nfo_present(path, 1, 2))
+            self.assertFalse(_episode_nfo_present(path, 1, 3))
+            path.write_text('<broken')
+            self.assertFalse(_episode_nfo_present(path, 1, 2))
+
     def test_history_is_bounded_and_settings_changes_affect_next_run(self):
         self.enable()
         for _ in range(40):

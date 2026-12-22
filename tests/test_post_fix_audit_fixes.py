@@ -419,6 +419,8 @@ class PostFixAuditTests(unittest.TestCase):
             path.parent.mkdir(parents=True,exist_ok=True)
             tm.add_pending_strm(str(path),'series','Fixture (2026)',1,ep)
             db.save_strm_map('series','Fixture (2026)',1,ep,str(path))
+            path.with_suffix('.nfo').write_text(
+                f'<episodedetails><season>1</season><episode>{ep}</episode></episodedetails>')
         with patch.object(tm,'read_tmdb_key',return_value='synthetic'), patch.object(
                 tm,'tmdb_object',return_value=body), patch.object(
                 tm,'is_episode_aired',return_value=True), patch.object(va,'gate_media',return_value=({1:set()},True)):

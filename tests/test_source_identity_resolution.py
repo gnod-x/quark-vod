@@ -46,6 +46,19 @@ class IdentityResolutionTests(unittest.TestCase):
             result = self.resolve(files, number)
             self.assertEqual([video['share']['fid'] for video in result.matches], [str(number)])
 
+    def test_episode_parser_runs_once_per_inventory_not_once_per_target(self):
+        files = [item(number) for number in range(1, 81)]
+        original = self.transfer.extract_episode_num
+        with patch.object(self.transfer, 'extract_episode_num', wraps=original) as parser:
+            for number in range(1, 81):
+                self.resolve(files, number)
+        self.assertEqual(parser.call_count, len(files))
+
+    def test_explicit_episode_survives_1080p_audio_suffix_cleanup(self):
+        for number in (1, 5, 7, 15, 25, 57):
+            result = self.resolve([item(name=f'甄嬛传.S01E{number:02d}.1080p.mkv', fid=str(number))], number)
+            self.assertEqual([video['share']['fid'] for video in result.matches], [str(number)])
+
     def test_title_languages_order_punctuation_and_alias_repetition(self):
         for prefix in ('后宫·甄嬛传.Empresses.in.the.Palace',
                        'Empresses in the Palace - 后宫·甄嬛传',

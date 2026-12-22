@@ -43,6 +43,55 @@ def source_evidence(cat, title, season, episodes, aliases=(), *, require_matrix=
         cat, title, season, episodes, aliases, report, factory=OpenListClient,
         preferred=transfer, table=table, tmdb_id=tmdb_id, require_matrix=require_matrix,
         matrix=matrix, scan=scan)
+    needs_deep = (
+        not search.report_has_high_score(
+            report, title, aliases=aliases, season=season,
+            episode=episodes[0] if episodes else 0,
+        ) or not evidence['covered']
+    )
+    if needs_deep and search.deep_search_allowed(report):
+        deep_report = search.search_report_with_deep(
+            title, aliases=aliases, season=season,
+            episode=episodes[0] if episodes else 0, use_cache=False,
+            first_report=report, force=True,
+        )
+        first_urls = {candidate.share_url for candidate in source_selection.ranked(
+            report, title, season, episodes[0] if episodes else 0, cat, aliases)}
+        deep_only_report = {
+            **deep_report,
+            'results': [candidate for candidate in deep_report.get('results', ())
+                        if candidate.share_url not in first_urls],
+        }
+        deep_evidence = source_selection.inspect_candidates(
+            cat, title, season, episodes, aliases, deep_only_report, factory=OpenListClient,
+            preferred=transfer, table=table, tmdb_id=tmdb_id,
+            require_matrix=require_matrix, matrix=matrix, scan=scan,
+        )
+        found = dict(evidence['found'])
+        for episode, row in deep_evidence['found'].items():
+            if episode not in found or (row['is_4k'] and not found[episode]['is_4k']):
+                found[episode] = row
+        covered = bool(episodes) and set(episodes).issubset(found)
+        complete = (
+            evidence.get('complete', False)
+            and deep_evidence.get('complete', False)
+            and not deep_report.get('partial')
+            and not evidence.get('errors')
+            and not deep_evidence.get('errors')
+        )
+        evidence = {
+            **deep_evidence,
+            'found': found,
+            'covered': covered,
+            'complete': complete,
+            'no_source': complete and bool(episodes) and not found,
+            'errors': evidence.get('errors', 0) + deep_evidence.get('errors', 0),
+            'inspected': evidence.get('inspected', 0) + deep_evidence.get('inspected', 0),
+            'candidates': evidence.get('candidates', 0) + deep_evidence.get('candidates', 0),
+            'reasons': sorted(set(evidence.get('reasons', ())) |
+                              set(deep_evidence.get('reasons', ()))),
+            'deep_triggered': deep_report.get('deep_triggered', False),
+        }
     found = evidence['found']
     for ep, row in found.items():
         db.save_source_audit(cat, title, season, ep, has_quark_source=1, is_4k=int(row['is_4k']),
@@ -146,9 +195,24 @@ def refresh_series(tmdb_id, title, cat):
     return notify_library(cat, title, tmdb_id, series_only=True)
 
 
+def _episode_nfo_present(path, season, episode):
+    try:
+        if (path.is_symlink() or not path.is_file() or path.stat().st_size > 128 * 1024
+                or path.stat().st_nlink != 1):
+            return False
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError, ValueError):
+        return False
+    return (root.tag == 'episodedetails'
+            and root.findtext('season') == str(season)
+            and root.findtext('episode') == str(episode))
+
+
 def _present_entry(path, cat, title, season, episode):
     """Accept only a local entry for this exact work, episode and default variant."""
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 16384:
+        return False
+    if not _episode_nfo_present(path.with_suffix('.nfo'), season, episode):
         return False
     current = strm_manager.read_strm(str(path))
     if strm_manager.is_pending(current):
@@ -321,8 +385,11 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
                         created.append(ep)
                     db.save_strm_map(cat, title, season, ep, path)
                     info = maps[season][ep]
-                    if not Path(path).with_suffix('.nfo').exists():
+                    if not _episode_nfo_present(Path(path).with_suffix('.nfo'), season, ep):
                         tm.gen_episode_nfo(str(Path(path).with_suffix('.nfo')), info.get('name'), season, ep, info)
+                    if not _episode_nfo_present(Path(path).with_suffix('.nfo'), season, ep):
+                        complete = False
+                        issues.add('episode_nfo_incomplete')
                     if info.get('still_path'):
                         tm.download_image(tm.IMG_BASE + '/w500' + info['still_path'], str(Path(path).with_suffix('')) + '-thumb.jpg')
         tm.download_poster(str(directory), item, kind)
@@ -734,42 +801,75 @@ def quality_upgrade(limit=10):
             if not old_quality:
                 stats['deferred'] += 1
                 continue
-            report = search.search_report(row['title'], season=row['season'], episode=row['episode'], use_cache=False)
+            search_title, aliases = strm_manager.library_search_identity(
+                row['cat'], row['title'], row['season'])
+            report = search.search_report(
+                search_title, aliases=aliases, season=row['season'],
+                episode=row['episode'], use_cache=False)
+            if not search.report_has_high_score(
+                    report, search_title, aliases=aliases, season=row['season'],
+                    episode=row['episode']):
+                report = search.search_report_with_deep(
+                    search_title, aliases=aliases, season=row['season'],
+                    episode=row['episode'], use_cache=False, first_report=report)
             if report['partial']:
                 stats['deferred'] += 1
                 continue
-            candidates = search.rank_candidates(report['results'], row['title'], row['season'], row['episode'], row['cat'])
+            candidates = search.rank_candidates(
+                report['results'], search_title, row['season'], row['episode'], row['cat'],
+                aliases=aliases)
             variant = dict(row).get('variant', '')
             best = None
-            for proposed in candidates[:8]:
-                if proposed.share_url == row['best_share_url']:
-                    continue
-                try:
-                    service = driver_for_share(proposed.share_url, OpenListClient(),
-                                               capability='inspect')
-                    with operation(service):
-                        token, pwd, roots = service.resolve_share(proposed.share_url)
-                        files = service.share_files(token, pwd, roots, season=row['season'] if row['episode'] else None)
-                        selected = service.select_share_video(files, row['title'], row['season'], row['episode'], variant=variant,
-                            work_context=strm_manager.library_work_context(row['cat'], row['title'], row['season'],
-                                                                         row['episode'], variant=variant),
-                            share_url=proposed.share_url)
-                        if not selected:
-                            continue
-                        exact = selected.get('share') or {}
-                        name = exact.get('file_name') or selected.get('name', '')
-                        size = exact.get('size') or selected.get('size') or 0
-                        fid = str(exact.get('fid') or '')
-                        quality = _upgrade_file_quality(name, size, 'tv' if row['episode'] else 'movie')
-                        if (not fid or not quality or quality['level'] != '4k'
-                                or not matches_variant(quality, variant)
-                                or quality['dv_requires_support'] and variant in ('', 'sdr')
-                                or quality['score'] <= old_quality['score']):
-                            continue
-                        if best is None or quality['score'] > best[0]:
-                            best = (quality['score'], proposed, fid)
-                except Exception:
-                    continue
+            attempted = set()
+
+            def inspect_upgrade_candidates(proposals):
+                nonlocal best
+                for proposed in proposals[:8]:
+                    if proposed.share_url == row['best_share_url'] or proposed.share_url in attempted:
+                        continue
+                    attempted.add(proposed.share_url)
+                    try:
+                        service = driver_for_share(proposed.share_url, OpenListClient(),
+                                                   capability='inspect')
+                        with operation(service):
+                            token, pwd, roots = service.resolve_share(proposed.share_url)
+                            files = service.share_files(
+                                token, pwd, roots,
+                                season=row['season'] if row['episode'] else None)
+                            context = strm_manager.library_work_context(
+                                row['cat'], row['title'], row['season'], row['episode'],
+                                variant=variant)
+                            selected = service.select_share_video(
+                                files, search_title, row['season'], row['episode'],
+                                aliases=aliases, variant=variant, work_context=context,
+                                share_url=proposed.share_url)
+                            if not selected:
+                                continue
+                            exact = selected.get('share') or {}
+                            name = exact.get('file_name') or selected.get('name', '')
+                            size = exact.get('size') or selected.get('size') or 0
+                            fid = str(exact.get('fid') or '')
+                            quality = _upgrade_file_quality(
+                                name, size, 'tv' if row['episode'] else 'movie')
+                            if (not fid or not quality or quality['level'] != '4k'
+                                    or not matches_variant(quality, variant)
+                                    or quality['dv_requires_support'] and variant in ('', 'sdr')
+                                    or quality['score'] <= old_quality['score']):
+                                continue
+                            if best is None or quality['score'] > best[0]:
+                                best = (quality['score'], proposed, fid)
+                    except Exception:
+                        continue
+
+            inspect_upgrade_candidates(candidates)
+            if best is None and not report.get('deep_triggered') and search.deep_search_allowed(report):
+                deep_report = search.search_report_with_deep(
+                    search_title, aliases=aliases, season=row['season'],
+                    episode=row['episode'], use_cache=False, first_report=report, force=True)
+                deep_candidates = search.rank_candidates(
+                    deep_report['results'], search_title, row['season'], row['episode'],
+                    row['cat'], aliases=aliases)
+                inspect_upgrade_candidates(deep_candidates)
             if best:
                 _, candidate, selected_fid = best
                 result = replace_source(row['cat'], row['title'], row['season'], row['episode'],

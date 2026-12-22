@@ -291,8 +291,8 @@ def saved_url(row):
         return transfer.playback_url(row["remote_path"])
 
 
-def _finish(work, tid, remote):
-    row = db.get_transfer_by_id(tid)
+def validate_saved_identity(work, row, remote):
+    """Apply the same canonical work check to saved GET and HEAD paths."""
     if row is None:
         raise PlaybackUnavailable("转存记录不存在", "transfer_missing")
     mapped_title = db.library_title(
@@ -301,9 +301,16 @@ def _finish(work, tid, remote):
     )
     saved_work = Work(row["cat"], mapped_title, row["season"], row["episode"],
                       row["variant"] or "")
-    if saved_work != work or row["remote_path"] != remote:
+    if (saved_work.cat != work.cat or saved_work.season != work.season
+            or saved_work.episode != work.episode or saved_work.variant != work.variant
+            or not same_title(saved_work.title, work.title) or row["remote_path"] != remote):
         raise PlaybackUnavailable("转存结果与当前任务不一致，已保留原记录",
                                   "transfer_result_changed")
+    return row
+
+
+def _finish(work, tid, remote):
+    row = validate_saved_identity(work, db.get_transfer_by_id(tid), remote)
     with admitted_playback(row) as transfer:
         return _finish_owned(work, tid, remote, row, transfer)
 

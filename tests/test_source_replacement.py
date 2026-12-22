@@ -239,11 +239,11 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertEqual(self.candidate()['status'],'failed')
         self.assertEqual(self.submit_count,1)
 
-    def test_success_commits_new_audit_ban_and_strm_before_exact_old_leaf_delete(self):
+    def test_success_commits_new_audit_and_strm_before_exact_old_leaf_delete(self):
         observed=[]
         def delete(remote):
             self.assertEqual(remote,self.old_remote)
-            self.assertTrue(db.is_dead_source(self.old_share))
+            self.assertFalse(db.is_dead_source(self.old_share))
             self.assertEqual(db.get_source_audit(*self.work.args)['best_share_url'],self.new_share)
             candidate=self.candidate()
             self.assertEqual(candidate['status'],'done')
@@ -263,7 +263,7 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertEqual(observed,[self.old_remote])
         self.assertEqual(db.get_transfer_by_id(self.old_id)['status'],'cleaned')
         self.assertIsNone(db.get_transfer_by_id(self.old_id)['remote_path'])
-        self.assertEqual(db._conn().execute('SELECT reason FROM dead_sources').fetchone()[0],'wrong_audio')
+        self.assertEqual(db._conn().execute('SELECT COUNT(*) FROM dead_sources').fetchone()[0],0)
         self.assertFalse(replacement._journal_path(self.work).exists())
 
     def test_delete_failure_keeps_new_live_and_retry_only_retires_old(self):
@@ -284,6 +284,22 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertEqual(self.submit_count,1)
         self.assertEqual(self.delete_remote.call_args_list[0].args,(self.old_remote,))
         self.assertEqual(self.delete_remote.call_args_list[1].args,(self.old_remote,))
+
+    def test_cleaned_replacement_never_resurrects_replaced_old_transfer(self):
+        self.delete_remote.side_effect = OSError('fixture delete unavailable')
+        self.assertTrue(self.run_replace()['cleanup_pending'])
+        candidate = self.candidate()
+        self.assertEqual(db.get_transfer_by_id(self.old_id)['status'], 'done')
+        with db._conn() as con:
+            con.execute("UPDATE transfers SET status='cleaned',remote_path=NULL WHERE id=?", (candidate['id'],))
+        self.assertIsNone(db.find_done_transfer(*self.work.args))
+
+    def test_season_replacement_bans_old_share(self):
+        self.req.apply_season = True
+        with patch.object(replacement, '_apply_season_hint'):
+            result = self.run_replace()
+        self.assertTrue(result['ok'])
+        self.assertTrue(db.is_dead_source(self.old_share))
 
     def test_cleanup_retry_retains_old_leaf_if_entry_no_longer_confirms_candidate(self):
         self.delete_remote.side_effect=OSError('fixture delete unavailable')
@@ -327,6 +343,12 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertEqual(self.candidate()['share_url'],self.old_share)
         self.delete_remote.assert_called_once_with(self.old_remote)
         self.assertEqual(db.get_source_audit(*self.work.args)['best_share_url'],self.old_share)
+
+    def test_single_episode_replacement_does_not_ban_old_share(self):
+        self.req.apply_season = False
+        result = self.run_replace()
+        self.assertTrue(result['ok'])
+        self.assertFalse(db.is_dead_source(self.old_share))
         with self.assertRaises(replacement.ReplacementUnavailable):
             self.run_replace()
         self.assertEqual(self.submit_count,1)
@@ -403,10 +425,10 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertEqual(db.get_source_audit(*self.work.args)['best_share_title'],'')
         self.assertEqual(self.submit_count,1)
 
-    def test_sqlite_publish_failure_rolls_back_receipt_audit_ban_and_restores_strm(self):
+    def test_sqlite_publish_failure_rolls_back_receipt_audit_and_restores_strm(self):
         with db._conn() as con:
-            # Fail after the receipt/audit writes in the same real SQLite transaction.
-            con.execute("CREATE TRIGGER reject_replacement_ban BEFORE INSERT ON dead_sources "
+            # Fail after the staged audit write, inside the real publish transaction.
+            con.execute("CREATE TRIGGER reject_replacement_receipt BEFORE INSERT ON replacement_commits "
                         "BEGIN SELECT RAISE(ABORT,'fixture publish failure'); END")
         with self.assertRaises(sqlite3.IntegrityError):self.run_replace()
         self.assert_old_preserved()
@@ -414,14 +436,14 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertEqual(candidate['status'],'failed')
         self.assertIsNone(db._conn().execute('SELECT 1 FROM replacement_commits WHERE candidate_id=?',
                                             (candidate['id'],)).fetchone())
-        with db._conn() as con:con.execute('DROP TRIGGER reject_replacement_ban')
+        with db._conn() as con:con.execute('DROP TRIGGER reject_replacement_receipt')
         result=self.run_replace()
         self.assertEqual(result['transfer_id'],candidate['id'])
         self.assertEqual(self.submit_count,1)
         receipt=db._conn().execute('SELECT old_transfer_id FROM replacement_commits WHERE candidate_id=?',
                                   (candidate['id'],)).fetchone()
         self.assertEqual(receipt['old_transfer_id'],self.old_id)
-        self.assertTrue(db.is_dead_source(self.old_share))
+        self.assertFalse(db.is_dead_source(self.old_share))
 
     def test_process_exit_after_sqlite_commit_recognizes_committed_candidate(self):
         write=replacement._write
@@ -436,7 +458,7 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertIsNotNone(db._conn().execute('SELECT 1 FROM replacement_commits WHERE candidate_id=?',
                                                (candidate['id'],)).fetchone())
         self.assertEqual(db.get_source_audit(*self.work.args)['best_share_url'],self.new_share)
-        self.assertTrue(db.is_dead_source(self.old_share))
+        self.assertFalse(db.is_dead_source(self.old_share))
         self.assertEqual(db.get_transfer_by_id(self.old_id)['remote_path'],self.old_remote)
         self.delete_remote.assert_not_called()
         finish=Mock(side_effect=AssertionError('committed operation cannot reactivate or resave'))

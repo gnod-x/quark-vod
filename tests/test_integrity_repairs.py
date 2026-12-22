@@ -111,6 +111,8 @@ class IntegrityRepairTests(unittest.TestCase):
         path = tm.episode_strm_path(str(season), title, 1, 1)
         tm.add_pending_strm(path, '剧集', title, 1, 1)
         db.save_strm_map('剧集', title, 1, 1, path)
+        Path(path).with_suffix('.nfo').write_text(
+            '<episodedetails><season>1</season><episode>1</episode></episodedetails>')
         before = Path(path).read_bytes()
         body = {'season_number': 1, 'episodes': [
             {'episode_number': n, 'season_number': 1, 'air_date': '2020-01-01'} for n in (1, 2, 3)]}

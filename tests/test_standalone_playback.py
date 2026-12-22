@@ -68,6 +68,12 @@ class StandaloneTests(unittest.TestCase):
         self.assertFalse(list(Path(config.CINEMA2_DIR).rglob('*.strm')))
         self.assertEqual(db._conn().execute('SELECT COUNT(*) FROM playback_access WHERE transfer_id=?', (self.tid,)).fetchone()[0], 1)
 
+    def test_saved_identity_accepts_casefold_equivalent_title_for_head_and_get(self):
+        from quark_vod.identity import Work
+        row = db.get_transfer_by_id(self.tid)
+        equivalent = Work(self.work.cat, self.work.title.upper(), self.work.season, self.work.episode)
+        self.assertIs(server.validate_saved_identity(equivalent, row, self.remote), row)
+
     def test_existing_symlink_and_outside_mapping_are_never_written(self):
         outside = Path(TMP.name)/'outside.strm'
         outside.write_text('preserve me')

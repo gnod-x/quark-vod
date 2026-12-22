@@ -82,7 +82,9 @@ _NOISE_RE = re.compile(
     r"(?<!\d)(?:19|20)\d{2}(?!\d)|"
     r"[dD][dD][pP]?\s?\d(?:\.\d|\s\d)?|"
     r"(?:aac|ac3|eac3|truehd|dts(?:-?hd)?|flac|atmos)\s?\d(?:\.\d|\s\d)?|"
-    r"[57]\.1|"
+    # Do not treat the trailing digit in explicit episode labels such as E05
+    # as the start of an audio channel suffix in E05.1080p.
+    r"(?<![Ee]\d)(?<!\d)[57]\.1(?!\d)|"
     r"\d{2,3}\s?[fF][pP][sS]|"
     r"8bit|10bit|12bit|"
     r"hdr1[04][pP]?|dv|hdr|dolby\s?vision|sdr|"

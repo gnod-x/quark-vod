@@ -26,6 +26,7 @@ def main():
                    "quark_drive", "transfer", "transfer_confirmation", "transfer_runtime",
                    "drive_owners", "storage_status", "state_schema", "season_queue", "source_selection", "variety",
                    "playback_jobs", "playback_ready", "playback_candidates", "metadata_cleanup",
+                   "text_normalization", "nfo_aliases",
                    "settings_api", "operations_api", "media_api", "transfer_admin_api"):
         implementation = importlib.import_module("quark_vod." + module)
         assert Path(implementation.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
@@ -83,7 +84,10 @@ def main():
 
         assert cli("--version").strip() == "Quark VOD " + expected
         assert "jobs" in cli("--help")
+        assert "nfo" in cli("--help")
         assert "rebind-locks" in cli("drives", *common, "--help")
+        nfo_help = cli("nfo", "backfill-aliases", "--help")
+        assert "--root" in nfo_help and "--apply" in nfo_help and "--output-json" in nfo_help
         jobs = json.loads(cli("jobs", *common, "list"))
         assert len(jobs["jobs"]) == 9
         settings = jobs["settings"]

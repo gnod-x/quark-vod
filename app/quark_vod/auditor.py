@@ -34,6 +34,13 @@ def _confirmed_dead(message):
     text = str(message).lower()
     if any(word in text for word in ('cookie', 'token', '登录', '身份', '鉴权', '权限')):
         return False
+    dead_codes = {41010, 41011, 41012, 41031}
+    if (getattr(message, 'business_code', None) in dead_codes
+            or getattr(message, 'code', None) in dead_codes):
+        return True
+    diagnostic = getattr(message, 'diagnostic', None)
+    if isinstance(diagnostic, dict) and diagnostic.get('rejection') == 'share_unavailable':
+        return True
     return ('分享链接内没有文件' in text or
             any(code in text for code in ('41010', '41011', '41012', '41031')) or
             (any(word in text for word in ('分享', '链接')) and
@@ -81,7 +88,12 @@ def _advance_audit_cursor(cat, title, season):
 
 def _locked_share_key(row):
     # Persist stable ordering without exposing a public-share URL in a 0644 file.
-    digest = hashlib.sha256(row['best_share_url'].encode('utf-8')).hexdigest()
+    keys = row.keys() if hasattr(row, 'keys') else ()
+    variant = row['variant'] if 'variant' in keys else ''
+    identity = row['best_share_url']
+    if variant:
+        identity += '\0' + str(variant)
+    digest = hashlib.sha256(identity.encode('utf-8')).hexdigest()
     return row['cat'], row['title'], row['season'], digest
 
 
@@ -90,12 +102,14 @@ class VodAuditor:
         self.ol = transfer.ol if transfer is not None else OpenListClient()
         self.tr = transfer
 
-    def _audit_targets(self, cat, title, season, episodes, force):
+    def _audit_targets(self, cat, title, season, episodes, force, variant=''):
         """Use the same recursive file/identity selection as actual transfer."""
-        targets = sorted(set(episodes))[:500]
-        cached = {ep: db.get_source_audit(cat, title, season, ep) for ep in targets}
+        requested = sorted(set(episodes))
+        targets = requested[:500]
+        truncated = len(requested) > len(targets)
+        cached = {ep: db.get_source_audit(cat, title, season, ep, variant=variant) for ep in targets}
         invalid_status = {'dead', 'not_found', 'invalid', 'expired'}
-        if not force and targets and all(row and row['check_status'] == 'no_source'
+        if not force and not truncated and targets and all(row and row['check_status'] == 'no_source'
                 and db.now() - row['checked_at'] < 86400 for row in cached.values()):
             return False, False, '', 'cached scoped no_source'
         def hint_available(row):
@@ -106,14 +120,14 @@ class VodAuditor:
                 return False
             return True
 
-        if not force and all(row and row['has_quark_source'] and row['best_share_url']
+        if not force and not truncated and all(row and row['has_quark_source'] and row['best_share_url']
                 and str(row['check_status'] or '').lower() not in invalid_status
                 and db.now()-row['checked_at'] < 86400 and not db.is_dead_source(row['best_share_url'])
                 and hint_available(row) for row in cached.values()):
             return True, all(bool(row['is_4k']) for row in cached.values()), '', 'cached hints'
         search_title, aliases = strm_manager.library_search_identity(cat, title, season)
         from . import source_selection
-        preference = source_selection.preference(cat,title,season)
+        preference = source_selection.preference(cat, title, season, variant=variant)
         best = {}
         missing = set()
         attempted = set()
@@ -132,12 +146,16 @@ class VodAuditor:
                 transfer = driver_for_share(url, self.ol, preferred=self.tr)
                 with operation(transfer):
                     files = source_selection.share_inventory(transfer, url, season)
+                    from .source_identity import inventory_fingerprint
+                    inventory_revision = inventory_fingerprint(files)
                     matched_here = False
                     for ep in targets:
                         if ep not in episode_contexts:
-                            episode_contexts[ep] = strm_manager.library_work_context(cat,title,season,ep)
+                            episode_contexts[ep] = strm_manager.library_work_context(
+                                cat, title, season, ep, variant=variant)
                         video, state = source_selection.select_file(
-                            transfer, files, episode_contexts[ep], url, pref=preference, label=label)
+                            transfer, files, episode_contexts[ep], url, pref=preference,
+                            label=label, inventory_revision=inventory_revision)
                         if not video:
                             if state in ('needs_resolution', 'incomplete'):
                                 inspection_errors.append('source_identity_unresolved')
@@ -185,20 +203,48 @@ class VodAuditor:
                 candidates = []
             viable_checked = 0
             raw_checked = 0
-            checked_idx = 0
-            for idx, candidate in enumerate(candidates):
-                if viable_checked >= 6 or raw_checked >= 12:
-                    break
-                status = inspect_source(candidate.share_url, candidate.name)
-                checked_idx = idx + 1
-                if status != 'skipped':
-                    raw_checked += 1
-                if status in ('viable', 'error'):
-                    viable_checked += 1
-                if all(ep in best and best[ep][0] for ep in targets):
-                    break
-            if checked_idx < len(candidates) and not all(ep in best and best[ep][0] for ep in targets):
+            total_candidates_checked = 0
+
+            def inspect_candidates(rows):
+                nonlocal viable_checked, raw_checked, total_candidates_checked
+                checked = 0
+                for idx, candidate in enumerate(rows):
+                    if viable_checked >= 6 or raw_checked >= 12 or total_candidates_checked >= 12:
+                        break
+                    status = inspect_source(candidate.share_url, candidate.name)
+                    checked = idx + 1
+                    total_candidates_checked += 1
+                    if status != 'skipped':
+                        raw_checked += 1
+                    if status in ('viable', 'error'):
+                        viable_checked += 1
+                    if all(ep in best and best[ep][0] for ep in targets):
+                        break
+                return checked
+
+            checked_idx = inspect_candidates(candidates)
+            covered = all(ep in best and best[ep][0] for ep in targets)
+            if checked_idx < len(candidates) and not covered:
                 search_complete = False
+            if not covered and search_mod.deep_search_allowed(report):
+                try:
+                    deep_report = search_mod.search_report_with_deep(
+                        search_title, aliases=aliases, season=season,
+                        episode=targets[0] if targets else 0, use_cache=False,
+                        first_report=report, force=True,
+                    )
+                    search_complete = source_selection.complete_search(deep_report)
+                    deep_candidates = source_selection.ranked(
+                        deep_report, search_title, season, targets[0] if targets else 0,
+                        cat, aliases)
+                    deep_candidates = [entry for entry in deep_candidates
+                                       if entry.share_url not in attempted]
+                    checked_deep = inspect_candidates(deep_candidates)
+                    if checked_deep < len(deep_candidates) and not all(
+                            ep in best and best[ep][0] for ep in targets):
+                        search_complete = False
+                except Exception:
+                    search_complete = False
         batch_entries = []
         if search_complete and not inspection_errors:
             for ep in set(targets) - best.keys() - missing:
@@ -221,27 +267,31 @@ class VodAuditor:
                     is_4k=entry.get('is_4k', 0),
                     best_share_url=entry.get('best_share_url', ''),
                     best_share_title=entry.get('best_share_title', ''),
-                    check_status=entry.get('check_status', 'unknown'))
+                    check_status=entry.get('check_status', 'unknown'),
+                    variant=variant, preserve_manual=True)
         else:
-            db.save_source_audit_batch(cat, title, season, batch_entries, preserve_manual=True)
+            db.save_source_audit_batch(cat, title, season, batch_entries,
+                                       variant=variant, preserve_manual=True)
         # A season is usable only when every requested episode has an exact file.
         # Partial enumeration must not be reported as a complete HD/4K source.
-        complete = bool(targets) and len(best) == len(targets)
-        status = f'checked files {len(best)}/{len(targets)}' if best else 'unconfirmed'
+        complete = bool(targets) and len(best) == len(targets) and not truncated
+        checked_status = f'checked files {len(best)}/{len(requested)}'
+        status = checked_status + (' (limit 500)' if truncated else '') if best else (
+            'target limit 500 reached' if truncated else 'unconfirmed')
         return complete, complete and all(x[0] for x in best.values()), \
             next(iter(best.values()))[1] if best else '', status
 
-    def audit_tv_season(self, cat, title, season=1, existing_episodes=None, force=False):
-        return self._audit_targets(cat, title, season, existing_episodes or [1], force)
+    def audit_tv_season(self, cat, title, season=1, existing_episodes=None, force=False, variant=''):
+        return self._audit_targets(cat, title, season, existing_episodes or [1], force, variant=variant)
 
-    def audit_single_item(self, cat, title, season=0, episode=0, force=False):
+    def audit_single_item(self, cat, title, season=0, episode=0, force=False, variant=''):
         if season:
-            return self.audit_tv_season(cat, title, season, [episode], force)
-        done = db.find_done_transfer(cat, title, 0, 0)
+            return self.audit_tv_season(cat, title, season, [episode], force, variant=variant)
+        done = db.find_done_transfer(cat, title, 0, 0, variant=variant)
         if done and done['remote_path']:
             is4k = quality_hint(os.path.basename(done['remote_path']))['level'] == '4k'
             return True, is4k, '', 'saved; resolution hint only'
-        return self._audit_targets(cat, title, 0, [0], force)
+        return self._audit_targets(cat, title, 0, [0], force, variant=variant)
 
     def check_and_heal_locked_shares(self, limit=None, yield_fn=None, timeout_fn=None):
         """Rotate root checks separately from per-episode file evidence.
@@ -251,11 +301,11 @@ class VodAuditor:
         """
         con = db._conn()
         rows = con.execute("""
-            SELECT cat, title, season, best_share_url,
+            SELECT cat, title, season, variant, best_share_url,
                    GROUP_CONCAT(episode) AS episodes
             FROM source_audits
             WHERE has_quark_source = 1 AND best_share_url != ''
-            GROUP BY cat, title, season, best_share_url
+            GROUP BY cat, title, season, variant, best_share_url
         """).fetchall()
         available = len(rows)
         rows.sort(key=_locked_share_key)
@@ -298,8 +348,10 @@ class VodAuditor:
 
     def _check_locked_share(self, row):
         cat, title, season = row['cat'], row['title'], row['season']
+        keys = row.keys() if hasattr(row, 'keys') else ()
+        variant = (row['variant'] if 'variant' in keys else '') or ''
         share_url = row['best_share_url']
-        tag = f'S{season:02d}' if season else '电影'
+        tag = (f'S{season:02d}' if season else '电影') + (f'/{variant}' if variant else '')
         confirmed_dead = False
         unknown_reason = ''
         try:
@@ -318,16 +370,18 @@ class VodAuditor:
             print(f" - [待确认] 【{cat}】《{title}》({tag}) 探测未能判定源状态: {unknown_reason}，保留原锁源")
             return 'unknown'
 
-        db.purge_audit_locked_share(cat, title, season, share_url)
+        db.purge_audit_locked_share(cat, title, season, share_url, variant=variant)
         if not db.is_dead_source(share_url):
             db.mark_dead_source(share_url, 'panshare', '分享链接已失效或取消')
         print(f" - [死链检测] 【{cat}】《{title}》({tag}) 已确认失效，检查原目标的替代源。")
         if season > 0:
             episodes = sorted({int(x) for x in str(row['episodes'] or '').split(',') if x.isdigit()})
             ok, is_4k, new_url, status = self.audit_tv_season(
-                cat, title, season=season, existing_episodes=episodes or [1], force=True)
+                cat, title, season=season, existing_episodes=episodes or [1],
+                force=True, variant=variant)
         else:
-            ok, is_4k, new_url, status = self.audit_single_item(cat, title, 0, 0, force=True)
+            ok, is_4k, new_url, status = self.audit_single_item(
+                cat, title, 0, 0, force=True, variant=variant)
         if ok and new_url:
             print(f"   [自动换源] 已确认原目标的替代文件 ({status})")
             return 'healed_4k' if is_4k else 'healed_hd'

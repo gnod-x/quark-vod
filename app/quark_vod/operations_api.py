@@ -226,6 +226,7 @@ def admin_search_debug(
     season: int = Query(0, description="季数 (0=电影)"),
     episode: int = Query(0, description="集数 (0=电影)"),
     aliases: list[str] = Query(default=[]),
+    deep: bool = Query(False, description="显式启用 22 秒深搜"),
 ):
     """白盒搜索与五维打分调试器：展示所有盘搜候选、得分高低与淘汰原因。"""
     t0 = time.time()
@@ -241,11 +242,15 @@ def admin_search_debug(
         ),
         season=season,
         episode=episode,
-        deadline_seconds=7.5,
+        deep=deep,
     )
     raw_results = report["results"]
     for r in raw_results:
-        sc = search_mod.score_search_result(r, title, season=season, episode=episode)
+        sc = search_mod.score_search_result(
+            r, title, season=season, episode=episode,
+            aliases=tuple(dict.fromkeys([*library_aliases,
+                                         *(aliases if isinstance(aliases, list) else [])])),
+        )
         candidates.append(
             {
                 "name": r.name,
@@ -271,6 +276,8 @@ def admin_search_debug(
         "elapsed_sec": elapsed,
         "configured": report.get("configured", True),
         "partial": report.get("partial", False),
+        "deep": deep,
+        "deep_triggered": report.get("deep_triggered", False),
         "locked_share": {"url": locked_url, "is_4k": bool(is_4k), "title": l_title}
         if locked_url
         else None,

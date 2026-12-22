@@ -15,6 +15,7 @@ os.environ.update(VOD_BASE_DIR=TMP.name,VOD_DATA_DIR=TMP.name+'/data',
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from quark_vod import config,db,strm_manager,server,cleaner,selfheal,cleanup
 from quark_vod.identity import Work
+from quark_vod.source_identity import WorkContext
 from quark_vod.quality import parse_media_tags
 from quark_vod.quark_drive import QuarkDrive
 from quark_vod.transfer import TransferService,TransferFailed,TransferNotReady,ConfirmedNonVideo,is_candidate_video
@@ -116,6 +117,35 @@ class EvolutionTests(unittest.TestCase):
         self.assertEqual(tr.select_share_video(files,'样例 (2026)',1,1,variant='hdr')['share']['fid'],'hdr')
         self.assertIsNone(tr.select_share_video(files,'样例 (2026)',1,1,selected_fid='outside'))
         self.assertIsNone(tr.select_share_video(files,'样例 (2026)',1,1,variant='hdr',selected_fid='dub'))
+
+    def test_movie_trailer_directory_is_not_selected_as_feature(self):
+        tr = TransferService(QuarkDrive())
+        files = [
+            {**self.item('样例.2020.1080p.mkv', parent='样例 (2020)', fid='feature'),
+             'size': 3 * 1024**3, 'duration': 7200},
+            {**self.item('样例.2020.2160p-Trailer.mkv', parent='样例 (2020)/预告片', fid='trailer'),
+             'size': 650 * 1024**2, 'duration': 115},
+        ]
+        selected = tr.select_share_video(
+            files, '样例 (2020)', 0, 0,
+            work_context=WorkContext('样例 (2020)', media_type='movie'))
+        self.assertEqual(selected['share']['fid'], 'feature')
+
+    def test_unavailable_cleanup_rows_back_off_and_release_next_due_slot(self):
+        ids = []
+        for episode in range(1, 102):
+            title = f'清理队列样例{episode:03d} (2026)'
+            remote = f'{config.QUARK_VOD_ROOT}/queue/{episode:03d}.mkv'
+            ids.append(db.complete_transfer('剧集', title, 1, 1, remote, 1024, db.now() - 1))
+        with db._conn() as con:
+            con.execute('UPDATE cleanup_queue SET due_at=?', (db.now() - 1,))
+        with patch.object(cleanup, 'OpenListClient', return_value=Mock()), \
+                patch.object(cleanup, 'get_protected_titles', return_value=set()), \
+                patch.object(cleanup, 'driver_for_row', side_effect=RuntimeError('synthetic drive unavailable')):
+            result = cleanup.run_cleanup.__wrapped__(dry_run=False, verbose=False)
+        self.assertEqual(result[2], 100)
+        remaining = db.due_cleanups(limit=200)
+        self.assertEqual([row['transfer_id'] for row in remaining], [ids[-1]])
 
     def test_share_tree_prunes_other_seasons_and_lru_reuses_complete_snapshot(self):
         tr=TransferService(QuarkDrive())

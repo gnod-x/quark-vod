@@ -774,6 +774,8 @@ def run_cleanup(dry_run=False, verbose=True):
             except Exception:
                 reasons["drive_unavailable"] += 1
                 skipped += 1
+                if not dry_run:
+                    db.defer_cleanup(queue["id"], seconds=3600)
                 continue
             remote = service.paths.write(queue["remote_path"])
             if any(drive == service.drive_id and _overlap(remote, prior)

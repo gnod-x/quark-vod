@@ -398,7 +398,8 @@ def _publish(work, req, state, staged, service, old, checked, quality):
                     "has_quark_source,is_4k,best_share_url,best_share_title,checked_at,check_status) "
                     "VALUES(?,?,?,?,?,1,?,?,?,?,'selected_file')",
                     (*work.args, work.variant, is_4k, req.share_url, (checked or {}).get("name", ""), timestamp))
-        if old and old["share_url"] and not _same_share(old["share_url"], req.share_url):
+        if (getattr(req, 'apply_season', False) is True and old and old["share_url"]
+                and not _same_share(old["share_url"], req.share_url)):
             con.execute("INSERT OR REPLACE INTO dead_sources(source_url,source_type,reason,created_at,expires_at) "
                         "VALUES(?,'panshare',?,?,?)",
                         (old["share_url"], state["reason"], timestamp, timestamp + 7*86400))

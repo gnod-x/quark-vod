@@ -414,14 +414,17 @@ export function useCinema() {
     setSourceNotice({ text: errorMessage(error), tone: 'error' });
     notify(errorMessage(error), 'error');
   }
-  async function requestSources(active: Activity): Promise<Source[]> {
+  async function requestSources(
+    active: Activity,
+    waitForBatch = false,
+  ): Promise<{ rows: Source[]; batchInspectionAvailable: boolean }> {
     setFilesDialogOpen(false);
     setSourceLookup('searching');
     resetInspections();
     setSources([]);
     setSourceNotice({ text: '' });
     const data = await cinemaRequest<{ candidates: Source[]; partial?: boolean; batch_inspect_available?: boolean }>('sources', work, 'sources');
-    if (!owns(active)) return [];
+    if (!owns(active)) return { rows: [], batchInspectionAvailable: false };
     const rows = data.candidates || [];
     updateInspections(() => Object.fromEntries(rows.filter(row => row.inspection_state || row.summary).map(row => [row.token, {
       state: row.inspection_state || (row.summary?.match_count ? 'matched' : 'missing'),
@@ -432,9 +435,28 @@ export function useCinema() {
     setSourceLookup(rows.length ? data.partial ? 'partial' : 'found' : 'empty');
     setReplacement(null);
     if (data.batch_inspect_available === true) {
-      void runBatchInspect(uncheckedTokens(rows), active.scope);
+      const batch = runBatchInspect(uncheckedTokens(rows), active.scope);
+      if (waitForBatch) {
+        await batch;
+        if (!owns(active)) return { rows: [], batchInspectionAvailable: true };
+        for (let round = 1; round < 3; round += 1) {
+          const next = uncheckedTokens(rows);
+          if (!next.length) break;
+          await runBatchInspect(next, active.scope);
+          if (!owns(active)) return { rows: [], batchInspectionAvailable: true };
+        }
+        return { rows: rows.map(row => {
+          const checked = inspectionRef.current[row.token];
+          return checked ? {
+            ...row,
+            inspection_state: checked.state,
+            match_count: checked.matchCount,
+            summary: checked.summary || row.summary,
+          } : row;
+        }), batchInspectionAvailable: true };
+      }
     }
-    return rows;
+    return { rows, batchInspectionAvailable: data.batch_inspect_available === true };
   }
   function uncheckedTokens(rows: Source[]) {
     return rows.filter(row => !row.reuse_saved && !inspectionRef.current[row.token] && !row.inspection_state).slice(0, 5).map(row => row.token);
@@ -498,7 +520,7 @@ export function useCinema() {
   async function findSources(): Promise<Source[]> {
     const active = begin('sources', 'searching');
     if (!active) return [];
-    try { return await requestSources(active); }
+    try { return (await requestSources(active)).rows; }
     catch (error) { operationError(error, active); return []; }
     finally { finish(active); }
   }
@@ -531,8 +553,20 @@ export function useCinema() {
     const active = begin('smart', 'searching');
     if (!active) return;
     try {
-      const rows = await requestSources(active);
-      if (rows.length && owns(active)) await submit(rows[0], active, false);
+      const result = await requestSources(active, true);
+      const rows = result.rows;
+      if (!owns(active)) return;
+      const selected = result.batchInspectionAvailable ? rows.map(row => {
+        const checked = inspectionRef.current[row.token];
+        return checked ? { ...row, inspection_state: checked.state, match_count: checked.matchCount,
+          summary: checked.summary || row.summary } : row;
+      }).find(row => row.reuse_saved || row.inspection_state === 'matched'
+        && (row.match_count ?? row.summary?.match_count ?? 0) > 0) : rows[0];
+      if (selected && owns(active)) {
+        await submit(selected, active, false);
+      } else if (owns(active)) {
+        setSourceNotice({ text: '暂未确认可用片源；可检查更多候选后再点播。', tone: 'warning' });
+      }
     }
     catch (error) { operationError(error, active); }
     finally { finish(active); }

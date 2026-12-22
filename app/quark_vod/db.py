@@ -335,18 +335,22 @@ def bump_audit_checked_at(cat, title, season, share_url, ts=None):
         raise
 
 
-def purge_audit_locked_share(cat, title, season, share_url):
-    """作废某季下所有锁定了指定分享源的审计行（剧集回退为待补源）。"""
+def purge_audit_locked_share(cat, title, season, share_url, *, variant=None):
+    """作废指定分享锁定的审计行，可将失效版本限制在一个 variant。"""
     if not share_url:
         return
     con = _conn()
     try:
         con = _conn()
-        con.execute(
+        sql = (
             "UPDATE source_audits SET has_quark_source=0, is_4k=0, best_share_url='', best_share_title='', "
-            "check_status='dead', checked_at=? WHERE cat=? AND title=? AND season=? AND best_share_url=?",
-            (now(), cat, title, season, share_url)
+            "check_status='dead', checked_at=? WHERE cat=? AND title=? AND season=? AND best_share_url=?"
         )
+        params = [now(), cat, title, season, share_url]
+        if variant is not None:
+            sql += " AND variant=?"
+            params.append(validate_variant(variant))
+        con.execute(sql, params)
         con.commit()
     except Exception as exc:
         con.rollback()
@@ -536,6 +540,7 @@ def find_done_transfer(cat, title, season, episode, *, variant=""):
         "AND m.season=t.season AND m.episode=t.episode AND m.variant=t.variant "
         "WHERE t.season=? AND t.episode=? AND t.variant=? AND t.status='done' "
         "AND t.remote_path IS NOT NULL AND t.remote_path<>'' "
+        "AND NOT EXISTS (SELECT 1 FROM replacement_commits rc WHERE rc.old_transfer_id=t.id) "
         "ORDER BY t.updated_at DESC,t.id DESC", (season, episode, validate_variant(variant))).fetchall()
     candidates = []
     root = os.path.abspath(config.CINEMA2_DIR)

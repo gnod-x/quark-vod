@@ -8,6 +8,8 @@ import time
 from concurrent.futures import wait, FIRST_COMPLETED
 import unicodedata
 
+from .text_normalization import is_low_information_alias, normalize_title_text
+
 
 class SearchResult:
     """统一的搜索结果。"""
@@ -61,12 +63,12 @@ def sanitize_title(text):
     return s.strip()
 
 
-def normalize_keyword(kw):
+def normalize_keyword(kw, *, direction="t2s"):
     """Normalize full-width/Unicode and standalone ASCII Roman numerals."""
     text = str(kw or "")
     for roman, number in ROMAN_NUM_MAP.items():
         text = text.replace(roman, number)
-    text = unicodedata.normalize("NFKC", text)
+    text = normalize_title_text(text, direction=direction)
     romans = {"II": "2", "III": "3", "IV": "4", "V": "5",
               "VI": "6", "VII": "7", "VIII": "8", "IX": "9", "X": "10"}
     return re.sub(r"(?<![A-Za-z])(?:VIII|VII|III|VI|IV|IX|II|V|X)(?![A-Za-z])",
@@ -82,9 +84,18 @@ def _chinese_number(number):
     return str(number)
 
 
-def query_variants(title, aliases=(), season=0):
+def query_variants(title, aliases=(), season=0, *, prefer_aliases=False):
     core = normalize_keyword(sanitize_title(title))
     variants = [core]
+    original_core = sanitize_title(title)
+    simplified = normalize_title_text(original_core)
+    if simplified and simplified.casefold() != core.casefold():
+        variants.append(normalize_keyword(simplified))
+    traditional_variants = []
+    if re.search(r"[\u3400-\u9fff]", original_core):
+        traditional = normalize_title_text(original_core, direction="s2t")
+        if traditional and traditional.casefold() != core.casefold():
+            traditional_variants.append(normalize_keyword(traditional, direction="s2t"))
     if season > 1:
         variants.extend((f"{core} 第{_chinese_number(season)}季",
                          f"{core}第{_chinese_number(season)}季",
@@ -94,9 +105,12 @@ def query_variants(title, aliases=(), season=0):
     year = re.search(r"[(（](\d{4})[)）]\s*$", title)
     if year:
         variants.append(core + year.group(1))
+    alias_variants = []
     for alias in aliases:
         if alias:
-            variants.append(normalize_keyword(sanitize_title(alias)))
+            cleaned = normalize_keyword(sanitize_title(alias))
+            if cleaned:
+                alias_variants.append(cleaned)
     # Add compact forms without dropping the verified full title.
     for value in tuple(variants):
         if re.search(r"[一-龥]", value) and " " in value:
@@ -105,7 +119,12 @@ def query_variants(title, aliases=(), season=0):
     parts = re.split(r"[:：]", core, maxsplit=1)
     if len(parts) > 1 and len(parts[1].strip()) >= 3:
         variants.append(parts[1].strip())
-    return list(dict.fromkeys(q for q in variants if q))[:16]
+    if prefer_aliases:
+        variants = [core, *alias_variants, *traditional_variants, *variants[1:]]
+    else:
+        variants.extend(traditional_variants)
+        variants.extend(alias_variants)
+    return list(dict.fromkeys(q for q in variants if q))[:48]
 
 
 def trusted_initial_alias(title, candidate, *, year=None, season=0, episode=0):
@@ -136,8 +155,14 @@ SEARCH_DEADLINE_SECONDS = 7.5
 SEARCH_DEEP_DEADLINE_SECONDS = 22.0
 
 
-def query_order(queries, retry_round):
+def query_order(queries, retry_round, *, skip_queries=(), prefer_aliases=False):
     """Keep the canonical title. Give each alternate term a turn before early stop."""
+    skipped = set(skip_queries or ())
+    queries = [query for query in queries if query not in skipped]
+    if prefer_aliases and len(queries) > 1:
+        # Alias names, original title and subtitle variants have already been
+        # arranged by query_variants. Keep the primary query at the head.
+        queries = queries[:1] + queries[1:]
     if len(queries) <= 2 or not retry_round:
         return queries
     index = 1 + retry_round % (len(queries) - 1)
@@ -145,10 +170,13 @@ def query_order(queries, retry_round):
 
 
 def search_report(title, *, aliases=(), season=0, episode=0, use_cache=True, category=None,
-                  deadline_seconds=None, retry_round=0):
+                  deadline_seconds=None, retry_round=0, deep=False,
+                  skip_queries=(), prefer_aliases=False):
     from .panshare_matrix import PanshareMatrix, merge_items, source_snapshot, _start_task
     from .quality import quality_hint
-    budget = SEARCH_DEADLINE_SECONDS if deadline_seconds is None else deadline_seconds
+    if type(deep) is not bool:
+        raise ValueError("deep must be a boolean")
+    budget = (SEARCH_DEEP_DEADLINE_SECONDS if deep else SEARCH_DEADLINE_SECONDS) if deadline_seconds is None else deadline_seconds
     if (isinstance(budget, bool) or not isinstance(budget, (int, float))
             or not math.isfinite(budget) or not .05 <= budget <= SEARCH_DEEP_DEADLINE_SECONDS):
         raise ValueError("search deadline must be between 0.05 and 22 seconds")
@@ -157,7 +185,11 @@ def search_report(title, *, aliases=(), season=0, episode=0, use_cache=True, cat
     snapshot, configuration_error = source_snapshot()
     node_ids = {node.id for node in snapshot.enabled_nodes
                 if not category or not node.categories or category in node.categories}
-    queries = query_order(query_variants(title, aliases, season), retry_round)
+    prefer_aliases = bool(prefer_aliases or deep)
+    queries = query_order(
+        query_variants(title, aliases, season, prefer_aliases=prefer_aliases), retry_round,
+        skip_queries=skip_queries, prefer_aliases=prefer_aliases,
+    )
     reports, executed, query_reports = [], [], []
     early_stopped = False
     deadline_exhausted = False
@@ -210,7 +242,7 @@ def search_report(title, *, aliases=(), season=0, episode=0, use_cache=True, cat
         return PanshareMatrix.search_report(query, use_cache=use_cache, snapshot=snapshot,
             configuration_error=configuration_error, category=category,
             deadline_seconds=stage_budget, deadline_at=deadline-.01, stop_when=sufficient,
-            reuse_partial_cache=budget <= SEARCH_DEADLINE_SECONDS)
+                reuse_partial_cache=budget <= SEARCH_DEADLINE_SECONDS)
 
     # All stages share one round budget; aliases never obtain a fresh round.
     for stage, stage_queries in enumerate((queries[:2], queries[2:])):
@@ -289,6 +321,7 @@ def search_report(title, *, aliases=(), season=0, episode=0, use_cache=True, cat
             "early_stopped": early_stopped, "seconds": round(time.monotonic()-started, 3),
             "partial": deadline_exhausted or any(report["partial"] for report in reports) or not bool(snapshot.enabled_nodes),
             "cached": bool(reports) and all(report["cached"] for report in reports),
+            "deep_triggered": bool(deep),
             "configured": bool(snapshot.enabled_nodes), "configuration_error": configuration_error,
             "config_fingerprint": snapshot.fingerprint}
 
@@ -298,6 +331,103 @@ def search(keyword, prefer_panshare=False, season=0, episode=0, *, aliases=()):
     if not prefer_panshare:
         return []
     return search_report(keyword, aliases=aliases, season=season, episode=episode)['results']
+
+
+def report_has_high_score(report, title, *, aliases=(), season=0, episode=0, threshold=85):
+    return any(
+        score_search_result(row, title, season=season, episode=episode, aliases=aliases) >= threshold
+        for row in report.get("results", ())
+    )
+
+
+def deep_search_allowed(report):
+    if (report.get("configuration_error") or not report.get("configured")
+            or "queries" not in report or "query_reports" not in report):
+        return False
+    nodes = [row for row in report.get("nodes", ()) if not row.get("skipped")]
+    fatal = {"rate_limited", "challenge", "http_5xx", "timeout", "dns_error",
+             "connect_error", "tls_error"}
+    if nodes and all(row.get("error_class") in fatal for row in nodes):
+        return False
+    return True
+
+
+def search_report_with_deep(title, *, aliases=(), season=0, episode=0, category=None,
+                            use_cache=False, retry_round=0, first_report=None,
+                            force=False):
+    """Run the fast pass, then search only uncompleted terms within a fresh 22s budget."""
+    first = first_report or search_report(
+        title, aliases=aliases, season=season, episode=episode, category=category,
+        use_cache=use_cache, retry_round=retry_round,
+    )
+    if not force and report_has_high_score(
+        first, title, aliases=aliases, season=season, episode=episode
+    ):
+        return first
+    if not deep_search_allowed(first):
+        return first
+    completed = {
+        row["query"] for row in first.get("query_reports", ())
+        if row.get("status") == "completed" and not row.get("partial")
+    }
+    if not completed and not first.get("query_reports"):
+        completed = set(first.get("queries", ()))
+    second = search_report(
+        title, aliases=aliases, season=season, episode=episode, category=category,
+        use_cache=use_cache, deadline_seconds=SEARCH_DEEP_DEADLINE_SECONDS,
+        retry_round=retry_round, skip_queries=completed, prefer_aliases=True,
+    )
+    from .panshare_matrix import merge_items
+    from .drives import parse_share
+
+    rows = merge_items([
+        *[{
+            "source": result.source, "name": result.name, "names": result.names,
+            "sources": result.sources, "share_url": result.share_url,
+        } for result in first.get("results", ())],
+        *[{
+            "source": result.source, "name": result.name, "names": result.names,
+            "sources": result.sources, "share_url": result.share_url,
+        } for result in second.get("results", ())],
+    ])
+    combined_results = [SearchResult(
+        engine="panshare", source=row["source"], name=row["name"], year="", poster="", episodes=[],
+        share_url=row["share_url"], pan_type=parse_share(row["share_url"]).drive_id,
+        names=row["names"], sources=row["sources"],
+    ) for row in rows]
+    all_query_reports = [*first.get("query_reports", ()), *second.get("query_reports", ())]
+    latest_status = {}
+    for row in all_query_reports:
+        latest_status[row["query"]] = row.get("status")
+    planned = list(dict.fromkeys([
+        *first.get("planned_queries", ()), *second.get("planned_queries", ())
+    ]))
+    unresolved = [query for query in planned if latest_status.get(query) != "completed"]
+    return {
+        **second,
+        "results": combined_results,
+        "queries": list(dict.fromkeys([*first.get("queries", ()), *second.get("queries", ())])),
+        "planned_queries": list(dict.fromkeys([
+            *first.get("planned_queries", ()), *second.get("planned_queries", ())
+        ])),
+        "unexecuted_queries": unresolved,
+        "query_reports": all_query_reports,
+        "incomplete_queries": list(dict.fromkeys([
+            *first.get("incomplete_queries", ()), *second.get("incomplete_queries", ())
+        ])),
+        "nodes": [*first.get("nodes", ()), *second.get("nodes", ())],
+        "degraded_nodes": sorted(set(first.get("degraded_nodes", ())) |
+                                  set(second.get("degraded_nodes", ()))),
+        "partial": bool(first.get("partial") or second.get("partial")),
+        "deadline_exhausted": bool(first.get("deadline_exhausted") or
+                                    second.get("deadline_exhausted")),
+        "deep_triggered": True,
+        "deep_report": second,
+        "fast_report": first,
+        "seconds": round(float(first.get("seconds") or 0) +
+                          float(second.get("seconds") or 0), 3),
+        "cached": bool(first.get("cached") and second.get("cached")),
+    }
 
 
 def matches_kind(result, cat):
@@ -389,7 +519,8 @@ def _strip_template_noise(text):
 
 
 def _clean_title_text(text):
-    return re.sub(r"[\s\.\-_:：~～!！?？\(\)\[\]（）【】\'\"`]+", "", text or "").lower()
+    return re.sub(r"[\s\.\-_:：~～!！?？\(\)\[\]（）【】\'\"`]+", "",
+                  normalize_title_text(text)).lower()
 
 
 CN_NUM = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
@@ -487,9 +618,9 @@ _RELEASE_MARKER = re.compile(r'(?:19\d{2}|20\d{2}|[0-9]{3,4}[pi]|[48]k|uhd|hdr\d
                              r'第\d{1,3}[季集]|全\d{1,3}集|remux|bluray|bdrip|webrip|webdl|web)')
 
 
-def _matches_full_alias(name, alias):
+def _matches_full_alias(name, alias, *, year="", season=0, episode=0, metadata_year=""):
     def words(text):
-        normalized = unicodedata.normalize('NFKC', text).casefold()
+        normalized = normalize_title_text(text).casefold()
         normalized = re.sub(r"(?<=[a-z])['’](?=s\b)", '', normalized)
         return ''.join(c if unicodedata.category(c)[0] in 'LMN' else ' ' for c in normalized).split()
 
@@ -497,7 +628,39 @@ def _matches_full_alias(name, alias):
     if not target or actual[:len(target)] != target:
         return False
     tail = actual[len(target):]
-    return not tail or bool(_RELEASE_MARKER.fullmatch(tail[0]))
+    if tail and not _RELEASE_MARKER.fullmatch(tail[0]):
+        return False
+    if not is_low_information_alias(alias):
+        return True
+    years = set(re.findall(r"(?<!\d)((?:19|20)\d{2})(?!\d)", name or ""))
+    if str(metadata_year or "").isdigit():
+        years.add(str(metadata_year))
+    if year and str(year) in years:
+        return True
+    if not season:
+        return False
+    text = normalize_title_text(name).casefold()
+    evidence = []
+    for pattern in (
+        r"(?i)(?<![a-z0-9])s0*(\d{1,2})[ ._-]*e(?:p)?0*(\d{1,4})(?!\d)",
+        r"(?i)season\s*(\d{1,2})\s*episode\s*(\d{1,4})",
+    ):
+        evidence.extend((int(match.group(1)), int(match.group(2)))
+                        for match in re.finditer(pattern, text))
+    evidence.extend(
+        (_parse_cn_or_int(match.group(1)), _parse_cn_or_int(match.group(2)))
+        for match in re.finditer(
+            r"第\s*([0-9一二两三四五六七八九十]+)\s*季.*?第\s*([0-9一二两三四五六七八九十]+)\s*[集话話回]",
+            text,
+        )
+    )
+    if any(found_season == int(season) and
+           (not episode or found_episode == int(episode))
+           for found_season, found_episode in evidence if found_season is not None):
+        return True
+    return bool(not episode and re.search(
+        rf"(?i)(?<![a-z0-9])s0*{int(season)}(?![a-z0-9])", text
+    ))
 
 
 def _parse_cn_or_int(token):
@@ -597,13 +760,18 @@ def score_search_result(r, title, year=None, season=0, episode=0, *, aliases=())
     import copy
     from .identity import split_title
     year = year or split_title(title)[1]
+    primary_key = _clean_title_text(sanitize_title(title))
+    distinct_aliases = [
+        alias for alias in aliases
+        if alias and _clean_title_text(sanitize_title(alias)) != primary_key
+    ]
     scores = []
     for raw_name in getattr(r, 'names', [r.name]):
         candidate = copy.copy(r)
         candidate.name = raw_name
         scores.append(_score_name(candidate, title, year, season, episode))
         scores.extend(_score_name(candidate, alias, year, season, episode, full_alias=True)
-                      for alias in aliases if alias)
+                      for alias in distinct_aliases)
         # Support slash-separated aliases in PanSou/TG titles (e.g. "哪吒2 / 哪吒之魔童闹海 (2025) 4K...")
         # while inheriting full-string year/season constraints to preserve anti-misrouting safety.
         if "/" in (raw_name or ""):
@@ -629,7 +797,7 @@ def score_search_result(r, title, year=None, season=0, episode=0, *, aliases=())
                             sub.name = part if re.search(r"(?:19|20)\d{2}", part) else (part + spec_tail).strip()
                             scores.append(_score_name(sub, title, year, season, episode))
                             scores.extend(_score_name(sub, alias, year, season, episode, full_alias=True)
-                                          for alias in aliases if alias)
+                                          for alias in distinct_aliases)
     return max(scores, default=-1)
 
 
@@ -714,7 +882,10 @@ def _score_name(r, title, year=None, season=0, episode=0, *, full_alias=False):
             rn = _strip_season_phrases(rn, core, req_season)
 
     if full_alias:
-        return 100.0 if _matches_full_alias(r.name, core) else -1
+        return 100.0 if _matches_full_alias(
+            r.name, core, year=want_year, season=season, episode=episode,
+            metadata_year=getattr(r, "year", ""),
+        ) else -1
 
     # 剥离网页抓取模板噪音（如 "剧情介绍-"、"4K[臻彩]"、"高码率"、"杜比视界" 等）
     clean_core = _strip_template_noise(core)
@@ -822,7 +993,7 @@ def _score_name(r, title, year=None, season=0, episode=0, *, full_alias=False):
             else:
                 return -1
 
-    if year and str(year) == str(r.year):
+    if year and str(year) == str(getattr(r, "year", "")):
         s += 30.0
-    s += min(len(r.episodes), 50) / 100.0
+    s += min(len(getattr(r, "episodes", ()) or ()), 50) / 100.0
     return s

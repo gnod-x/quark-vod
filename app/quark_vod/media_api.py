@@ -19,6 +19,7 @@ from quark_vod import (
 )
 from quark_vod import server as playback
 from quark_vod.drive_plugins import DrivePluginError
+from quark_vod.identity import Work
 
 router = APIRouter()
 
@@ -62,6 +63,8 @@ def pending(
             with coordination.playback_lease():
                 row = db.find_done_transfer(cat, t, s, e, **({"variant": variant} if variant else {}))
                 if row and row["remote_path"]:
+                    playback.validate_saved_identity(
+                        Work(cat, t, s, e, variant), row, row["remote_path"])
                     with playback.admitted_playback(row) as service:
                         direct = service.playback_url(row["remote_path"])
                         url = media_cache.bind_clean_url(row, cleaner.clean_url_if_obfuscated(direct))
@@ -76,8 +79,6 @@ def pending(
         )
 
     try:
-        from quark_vod.identity import Work
-
         work = Work(cat, t, s, e, variant)
         if not work.cat:
             raise ValueError("missing cat")

@@ -5,14 +5,20 @@ from quark_vod import config as host_config
 import os
 import stat
 import tempfile
+import hashlib
 from quark_vod.coordination import playback_lease, file_lock
 
 
-def atomic_write_text(path, text):
+def atomic_write_text(path, text, *, expected_identity=None, expected_sha256=None):
     path = os.fspath(path)
     with playback_lease(), file_lock("host-metadata:" + os.path.abspath(path), timeout=2):
         if os.path.lexists(path):
-            return _replace_existing(path, text)
+            return _replace_existing(
+                path, text, expected_identity=expected_identity,
+                expected_sha256=expected_sha256,
+            )
+        if expected_identity is not None or expected_sha256 is not None:
+            raise RuntimeError('source file disappeared before replacement')
         descriptor, temporary = tempfile.mkstemp(prefix=".metadata-", dir=os.path.dirname(path))
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
@@ -27,7 +33,7 @@ def atomic_write_text(path, text):
             os.unlink(temporary)
 
 
-def _replace_existing(path, text):
+def _replace_existing(path, text, *, expected_identity=None, expected_sha256=None):
     """Commit local text only if file identity, permissions and ACL stay intact."""
     original = os.lstat(path)
     if not stat.S_ISREG(original.st_mode):
@@ -39,6 +45,26 @@ def _replace_existing(path, text):
     def identity(info):
         return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
                 info.st_ctime_ns, info.st_uid, info.st_gid, info.st_mode)
+    current_identity = identity(original)
+    if expected_identity is not None and current_identity != tuple(expected_identity):
+        raise RuntimeError('source file changed before replacement')
+    if expected_sha256 is not None:
+        source_fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            before = os.fstat(source_fd)
+            digest = hashlib.sha256()
+            while True:
+                chunk = os.read(source_fd, 65536)
+                if not chunk:
+                    break
+                digest.update(chunk)
+            after = os.fstat(source_fd)
+            if identity(before) != identity(original) or identity(after) != identity(before):
+                raise RuntimeError('source file changed while reading')
+            if digest.hexdigest() != expected_sha256:
+                raise RuntimeError('source file content changed before replacement')
+        finally:
+            os.close(source_fd)
     fd, temporary = tempfile.mkstemp(prefix='.night-write-', dir=os.path.dirname(path))
     try:
         fresh = os.fstat(fd)
@@ -65,6 +91,11 @@ def _replace_existing(path, text):
         if identity(os.lstat(path)) != identity(original) or attributes(path) != original_attrs:
             raise RuntimeError('source file changed before replacement')
         os.replace(temporary, path)
+        directory = os.open(os.path.dirname(path), os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
     finally:
         if fd is not None:
             os.close(fd)
