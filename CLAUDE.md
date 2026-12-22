@@ -12,19 +12,13 @@
 
 ## 4.0 本机部署与验收
 
-2026-12-22 Search Recall Phase 1、OpenCC 繁简归一、TMDB NFO 别名回填、后台深搜及深度代码复核的 16 项修复已部署为 `4.0.0-deep-review-20261222`。工作树提交 `ef1123f70c5fe2b4ee55de34fed8c1111f74b2dc` 已推送至 `dev`；实现与评测见 `docs/search-recall.md`，逐项证据见 `docs/deep-code-review-20261222.md`。
+2026-12-22 深度代码复核二次修正（关闭 R1–R16 回归与遗漏，含 Search Recall Phase 1）已部署为 `4.0.0-deep-review-r2-20261222`。对应源码提交 `0b29c65698121997624f243b026c1328a14a0ee9` 已推送至 `dev`；实现与评测见 `docs/search-recall.md`，逐项证据与二次修正见 `docs/deep-code-review-20261222.md`。
 
-现役镜像为 `quark-vod:4.0.0-deep-review-20261222`（ID `sha256:0d4cf10cc9a6e1da4f928dd26373cdc435208422d7709b6d6f422172abb99793`），发行目录 `/home/dong/releases/quark-vod/4.0.0-deep-review-20261222`，唯一 worker PID `1121282`。Python 离线回归 108 个测试文件 / 1,665 项通过；Node 22 前端门禁 13 个文件 / 209 项通过，TypeScript、格式、10 个内容寻址资源的构建与检查均通过。wheel、sdist、worker venv 与容器的 154 个应用文件逐文件 SHA-256 一致；wheel、sdist 与非 root / 只读根 / 无外网容器均通过 19 项安装校验与 `pip check`。详见[2026-12-22 本机部署记录](/home/dong/projects/hometheater/docs/quark-vod-4-deployment.md#深度复核修复与搜索召回-phase-1-本机部署与验收)。未执行云端写入、实体设备播放或自然计划专项验收，未打公开 Release 标签。
+现役镜像为 `quark-vod:4.0.0-deep-review-r2-20261222`（ID `sha256:a36c95face4365cc2a81234cf9e02cfe8d5cc59a7e37bd3fab7db4189bc5ef56`），发行目录 `/home/dong/releases/quark-vod/4.0.0-deep-review-r2-20261222`，唯一 worker PID `1179850`。Python 离线回归 108 个 unittest 文件 / 1,675 项及 `test_name_parser.py` 39 项通过；Node 22 断网前端门禁 13 个文件 / 212 项通过，TypeScript、格式、10 个内容寻址资源的构建与检查均通过。源码、wheel、sdist、worker venv 与容器的 154 个应用文件逐文件 SHA-256 一致（`37c237997cf3cce57bddb21bf7390fe3c4c32e89affa8282bea443bbd36803e8`）；wheel、sdist 与非 root / 只读根 / 无外网容器均通过 19 项安装校验与 `pip check`。详见[2026-12-22 本机部署记录](/home/dong/projects/hometheater/docs/quark-vod-4-deployment.md#深度复核二次修正本机部署与验收)。未执行云端写入、实体设备播放或自然计划专项验收，未打公开 Release 标签。
 
-上一代来源匹配与搜索净化版 `4.0.0-source-match-20261220` 于 2026-12-20 完成本机部署。它相对 UI 精修版更新 8 个匹配/搜索/审计模块，SQLite schema 4 与 drive-runtime schema 2 不变，六端 `app/quark_vod` 共 152 个文件一致；现作为应用回滚目标。历史快照及验收见[本机部署与恢复材料](/home/dong/projects/hometheater/docs/artifact-recovery.md)。
+应用回滚目标保持为 `4.0.0-source-match-20261220`（上一代 `4.0.0-deep-review-20261222` 含已修复回归，不作为首选回滚目标），步骤以[现役发行回滚说明](/home/dong/releases/quark-vod/4.0.0-deep-review-r2-20261222/ROLLBACK.md)为准。停写快照 `/home/dong/backups/quark-vod/4.0.0-deep-review-r2-20261222-state-before-switch` 含 31,102 个常规文件、主库及附属 SQLite 库、私有运行配置、owner 与 drive-runtime。主库 schema 4、完整性检查通过且无外键错误。新版本与回滚目标分别在独立副本完成 `drives rebind-locks` 离线重绑演练；14 张业务表逻辑摘要和 5 项序列与停写快照及线上主库逐项一致。
 
-上一代来源匹配与搜索净化修订版在保持“身份先于画质”红线的前提下，针对全量 2,029 条（22,800 集/片）只读盘点发现的零宽/繁体异体字、前缀与年份/CRC32 尾注、movie 信任父目录纯规格叶文件、`YYYY1080p`/`2160p` 误拆日期、中文数字集号、结构化子目录白名单、`plugin:miosou` 有声书投毒过滤、死链错误码 `41010`/`41031` 识别以及 8 个有效候选补位循环进行修复，108 个离线单测文件全通、隔离全库评估可转存率由 48.8%（990/2,029）提升至 65.9%（1,338/2,029）且 0 回归。
-
-应用回滚目标为 `4.0.0-source-match-20261220`，步骤以[现役深度复核版回滚说明](/home/dong/releases/quark-vod/4.0.0-deep-review-20261222/ROLLBACK.md)为准。停写快照 `/home/dong/backups/quark-vod/4.0.0-deep-review-20261222-state-before-switch` 含 31,136 个常规文件、主库及 4 个附属 SQLite 库、私有运行配置、owner 与 drive-runtime。主库 schema 4、完整性检查通过且无外键错误。新版本和回滚目标分别在独立副本完成 drive-runtime 离线重绑及 API 恢复演练；14 张业务表逻辑摘要和 5 项序列保持一致，线上主库也与快照逐项相同。
-
-切换保留 23,776 条 `strm_map`、108 条 `transfers`（56 条 `done`）、168 条 `plays` 与 32 条自动化历史；14 张业务表、5 项序列的 SHA-256 逻辑摘要切换前后相同。`data/search.json` 未改变，与上一代相同的禁用检索节点和 PanSou 插件过滤设置保持原样。
-
-线上验收覆盖容器健康与限额、`8099/admin` 与 `8091/services/vod/admin` 双入口、20 个逐字节一致的静态资源及安全头、管理 API 鉴权和 worker heartbeat、数据库完整性与逻辑摘要。未执行真实云写、实体设备播放和自然调度专项验收。
+切换保留 23,776 条 `strm_map`、108 条 `transfers`（56 条 `done`）、168 条 `plays` 与 32 条自动化历史；`data/search.json` 未改变（`d71aa5b477f6136479912de9e59186d2ab8d47ad89cb1b051a7d2bc4887ebbe7`）。线上只读验收覆盖容器健康与限额、`8099/admin` 与 `8091/services/vod/admin` 双入口、20 个逐字节一致的静态资源及安全头、管理 API 401/200 鉴权与唯一 worker 心跳。
 
 ## 职责与事实来源
 
