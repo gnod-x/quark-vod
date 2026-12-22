@@ -12,17 +12,19 @@
 
 ## 4.0 本机部署与验收
 
-2026-12-20 Phase 1 搜索召回、低信息量别名保护、OpenCC 繁简归一、TMDB NFO 别名回填、后台 22 秒深搜及全库隔离审计目前仅在工作台源码，尚未打包或部署到现役 `4.0.0-source-match-20261220`。本阶段变更不得改生产容器、worker、生产搜索配置或影院 NFO。实现入口与 Phase 2 配对评测命令见 `docs/search-recall.md`。
+2026-12-22 Search Recall Phase 1、OpenCC 繁简归一、TMDB NFO 别名回填、后台深搜及深度代码复核的 16 项修复已部署为 `4.0.0-deep-review-20261222`。工作树提交 `ef1123f70c5fe2b4ee55de34fed8c1111f74b2dc` 已推送至 `dev`；实现与评测见 `docs/search-recall.md`，逐项证据见 `docs/deep-code-review-20261222.md`。
 
-来源匹配与搜索净化修订版本 `4.0.0-source-match-20261220` 于 2026-12-20T10:44:06+08:00 完成停写快照与双代隔离恢复演练、2026-12-20T10:44:44.780+08:00 完成本机切换（耗时 38.07 秒，Asia/Shanghai）。现役镜像为 `quark-vod:4.0.0-source-match-20261220`（ID `sha256:ad023846e2606b2eafb53ed437dbc81383057e1696db776509c6e717401612bf`），发行目录为 `/home/dong/releases/quark-vod/4.0.0-source-match-20261220`，唯一 worker PID `3472307`；源码基线 `7d57a7b10f1981253f5ecabbaa2482f58ff48770`，相对前序 UI 精修版 `4.0.0-ui-polish-20261220` 仅调整 8 个后端模块（`auditor.py`、`episode_rules.py`、`panshare_matrix.py`、`search_providers.py`、`search.py`、`server.py`、`source_identity.py`、`transfer_runtime.py`），SQLite schema 4 与 drive-runtime schema 2 保持不变；源码、wheel、sdist、sdist 独立安装、独立 venv 与容器镜像六端 `app/quark_vod` 全部 152 个文件逐文件 SHA-256 一致。4.0.0 已提交并推送至 dev 分支（尚未打标签公开发布 Release）。
+现役镜像为 `quark-vod:4.0.0-deep-review-20261222`（ID `sha256:0d4cf10cc9a6e1da4f928dd26373cdc435208422d7709b6d6f422172abb99793`），发行目录 `/home/dong/releases/quark-vod/4.0.0-deep-review-20261222`，唯一 worker PID `1121282`。Python 离线回归 108 个测试文件 / 1,665 项通过；Node 22 前端门禁 13 个文件 / 209 项通过，TypeScript、格式、10 个内容寻址资源的构建与检查均通过。wheel、sdist、worker venv 与容器的 154 个应用文件逐文件 SHA-256 一致；wheel、sdist 与非 root / 只读根 / 无外网容器均通过 19 项安装校验与 `pip check`。详见[2026-12-22 本机部署记录](/home/dong/projects/hometheater/docs/quark-vod-4-deployment.md#深度复核修复与搜索召回-phase-1-本机部署与验收)。未执行云端写入、实体设备播放或自然计划专项验收，未打公开 Release 标签。
 
-在保持“身份先于画质”红线的前提下，本轮针对全量 2,029 条（22,800 集/片）只读盘点发现的零宽/繁体异体字、前缀与年份/CRC32 尾注、movie 信任父目录纯规格叶文件、`YYYY1080p`/`2160p` 误拆日期、中文数字集号、结构化子目录白名单、`plugin:miosou` 有声书投毒过滤、死链错误码 `41010`/`41031` 识别以及 8 个有效候选补位循环进行修复，108 个离线单测文件全通、隔离全库评估可转存率由 48.8%（990/2,029）提升至 65.9%（1,338/2,029）且 0 回归。
+上一代来源匹配与搜索净化版 `4.0.0-source-match-20261220` 于 2026-12-20 完成本机部署。它相对 UI 精修版更新 8 个匹配/搜索/审计模块，SQLite schema 4 与 drive-runtime schema 2 不变，六端 `app/quark_vod` 共 152 个文件一致；现作为应用回滚目标。历史快照及验收见[本机部署与恢复材料](/home/dong/projects/hometheater/docs/artifact-recovery.md)。
 
-应用回滚目标为 `4.0.0-ui-polish-20261220`，步骤以 [4.0.0-source-match-20261220 回滚说明](/home/dong/releases/quark-vod/4.0.0-source-match-20261220/ROLLBACK.md) 为准。停写快照（`/home/dong/backups/quark-vod/4.0.0-source-match-20261220-state-before-switch`，172 个常规文件）与 `4.0.0-ui-polish-20261220` / `4.0.0-source-match-20261220` 双代独立只读恢复演练均通过；切换前后 SQLite 14 张业务表与 5 项序列严格相等。
+上一代来源匹配与搜索净化修订版在保持“身份先于画质”红线的前提下，针对全量 2,029 条（22,800 集/片）只读盘点发现的零宽/繁体异体字、前缀与年份/CRC32 尾注、movie 信任父目录纯规格叶文件、`YYYY1080p`/`2160p` 误拆日期、中文数字集号、结构化子目录白名单、`plugin:miosou` 有声书投毒过滤、死链错误码 `41010`/`41031` 识别以及 8 个有效候选补位循环进行修复，108 个离线单测文件全通、隔离全库评估可转存率由 48.8%（990/2,029）提升至 65.9%（1,338/2,029）且 0 回归。
 
-切换完整保留 22,874 条 `strm_map`、101 条 `transfers`、11 条未决 `user_pinned`、371 条 `airing_calendar`、1,703 条 `staging_media`、156 条 `plays`、55,212 序列 / 17,503 条 `source_audits`、13 份 owner，以及自动化配置 revision 3 和运行设置 revision 15；同时按实测将 3 个失效/并发重复检索节点（`panws_labi_mmpanpan`、`panws_labi_fmcf`、`huanjuan`）置为禁用并从 `quark-vod-pansou` 移除 `miosou` 插件。
+应用回滚目标为 `4.0.0-source-match-20261220`，步骤以[现役深度复核版回滚说明](/home/dong/releases/quark-vod/4.0.0-deep-review-20261222/ROLLBACK.md)为准。停写快照 `/home/dong/backups/quark-vod/4.0.0-deep-review-20261222-state-before-switch` 含 31,136 个常规文件、主库及 4 个附属 SQLite 库、私有运行配置、owner 与 drive-runtime。主库 schema 4、完整性检查通过且无外键错误。新版本和回滚目标分别在独立副本完成 drive-runtime 离线重绑及 API 恢复演练；14 张业务表逻辑摘要和 5 项序列保持一致，线上主库也与快照逐项相同。
 
-本次线上验收为只读验收，覆盖容器健康与隔离运行契约、`8099/admin` 与 `8091/services/vod/admin` 双入口管理视图（HTTP 200）、唯一 worker 心跳、数据库完整性与表计数一致性，以及典型片源只读检索匹配冒烟（无云写、无自然调度或完整实播）。历史纯前端 `4.0.0-ui-polish-20261220` 验收收据保留于对应发行目录。
+切换保留 23,776 条 `strm_map`、108 条 `transfers`（56 条 `done`）、168 条 `plays` 与 32 条自动化历史；14 张业务表、5 项序列的 SHA-256 逻辑摘要切换前后相同。`data/search.json` 未改变，与上一代相同的禁用检索节点和 PanSou 插件过滤设置保持原样。
+
+线上验收覆盖容器健康与限额、`8099/admin` 与 `8091/services/vod/admin` 双入口、20 个逐字节一致的静态资源及安全头、管理 API 鉴权和 worker heartbeat、数据库完整性与逻辑摘要。未执行真实云写、实体设备播放和自然调度专项验收。
 
 ## 职责与事实来源
 

@@ -1,6 +1,6 @@
 # 搜索召回与全库对照
 
-本工作台包含 NFO TMDB 别名回填、第二阶段深搜和 `tools/library_source_audit.py`。这些改动当前只存在于工作台源码，尚未部署到现役生产。NFO 回填默认 dry-run，所有审计文件建议写到 `/tmp/ai-work/`。
+本阶段的 NFO TMDB 别名回填、第二阶段深搜、低信息量别名保护与 `tools/library_source_audit.py` 已随 `4.0.0-deep-review-20261222` 部署到本机。2026-12-22 的完整回归、构建、独立安装、恢复演练和线上只读验收见[深度代码复核报告](deep-code-review-20261222.md)与[本机部署收据](/home/dong/releases/quark-vod/4.0.0-deep-review-20261222/verification/)。NFO 回填仍默认 dry-run；隔离审计文件写到 `/tmp/ai-work/`。
 
 ## NFO 别名回填
 
