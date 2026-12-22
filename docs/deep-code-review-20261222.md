@@ -283,4 +283,4 @@ _identity_signature 只含 work_title、year、season、episode。候选报告�
 
 ## 当前交付边界
 
-二次修正提交 `0b29c65698121997624f243b026c1328a14a0ee9` 已推送至 `dev` 并部署为本机现役 `4.0.0-deep-review-r2-20261222`（发行目录 `/home/dong/releases/quark-vod/4.0.0-deep-review-r2-20261222`，唯一 worker PID `1179850`，回滚目标 `4.0.0-source-match-20261220`）。离线 109 个 Python 测试文件（1,675 项 unittest + 39 项解析脚本）、Node 22 前端 13 文件 / 212 项 Vitest、三端 19 项安装校验、双代隔离恢复演练及双入口线上只读验收全部通过；未执行真实云端写入、实体设备播放与自然调度专项验收，未打公开 Release 标签。
+二次修正提交 `0b29c65698121997624f243b026c1328a14a0ee9` 已推送至 `dev` 并部署为本机现役 `4.0.0-deep-review-r2-20261222`（发行目录 `/home/dong/releases/quark-vod/4.0.0-deep-review-r2-20261222`，唯一 worker PID `1179850`，现存完整回滚目标 `4.0.0-deep-review-20261222` / `4.0.0-ui-polish-20261220`）。离线 109 个 Python 测试文件（1,675 项 unittest + 39 项解析脚本）、Node 22 前端 13 文件 / 212 项 Vitest、三端 19 项安装校验、双代隔离恢复演练及双入口线上只读验收全部通过；未执行真实云端写入、实体设备播放与自然调度专项验收，未打公开 Release 标签。
