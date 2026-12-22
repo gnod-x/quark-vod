@@ -2,11 +2,9 @@
 
 ## 范围与结论
 
-本报告先记录 2026-12-22 的源码复核；随后用户授权修复，以下各项已按当时工作树完成修复并更新回归。修复覆盖此前未提交的 Search Recall Phase 1 与本报告列出的 16 项问题。最终提交 `ef1123f70c5fe2b4ee55de34fed8c1111f74b2dc` 已部署为本机现役 `4.0.0-deep-review-20261222`；独立构建、恢复和线上收据位于该发行的 `verification/`。
+本报告先记录 2026-12-22 的源码复核与第一轮修复（`ef1123f`，已部署为 `4.0.0-deep-review-20261222`），随后针对独立深度 review 发现的修复回归与遗漏完成二次修正（当前工作树尚未提交/部署）。
 
-Python 离线回归 108 个测试文件、1,665 项通过。Node 22 隔离前端门禁的 TypeScript、格式检查、13 个测试文件 / 209 项 Vitest、10 个内容寻址资源构建与确定性检查通过。wheel 和 sdist 分别在独立安装环境通过 `pip check` 与 19 项 `verify_installed.py`。这些检查使用合成状态与 mock 云接口；不代表真实网盘写入、设备播放、自然调度或生产故障率。
-
-复核确认了三个会造成错误匹配或错误完成结论的高风险点：1080p 清洗会改坏显式集号；追更发布会把 STRM 映射当成 NFO 已完成；超过 500 集的审计会把被截断的目标集称作整季完成。另有一条当前工作树专属的来源审计问题：深搜去重后，首轮目录枚举错误仍可能被合成成“完整无源”。这条还没有跑到 ghosts 退库全链路，因此不能据此断言会退掉生产目录。
+一轮复核确认了三个会造成错误匹配或错误完成结论的高风险点：1080p 清洗会改坏显式集号；追更发布会把 STRM 映射当成 NFO 已完成；超过 500 集的审计会把被截断的目标集称作整季完成。另有一条工作树专属的来源审计问题：深搜去重后，首轮目录枚举错误仍可能被合成成“完整无源”。二次修正进一步关闭了以下回归与漏项：live STRM 缺 NFO 引发 `entry_conflict` 死锁与补写 NFO 不触发刷新/预热（R3）、Smart Play 无早停硬跑 3 轮批检（R6）、电影换源不再拉黑坏源（R5）、预告片过滤误杀含词片名并漏中文/编号预告（R2）、大小写等价标题写脏 `strm_map`（R8）、整季扫描主循环仍为 $O(E \times N)$ 且 `DirectoryIndex` 跨解析器串用缓存（R11）、清理队列其余非瞬态阻塞项（R10）、深搜预算耗尽仍空跑 22s 与重复扫描锁源 hints（R12/R16），以及全库工具未按 `expires_at` 过滤过期死链与默认 `variant`（R13）。
 
 ### 证据等级
 
@@ -23,24 +21,22 @@ Python 离线回归 108 个测试文件、1,665 项通过。Node 22 隔离前端
 
 | 项目 | 修复结果 | 回归收据 |
 | --- | --- | --- |
-| R1 | 保留显式集号，不再把 E05/E07 等误当音频后缀 | `test_explicit_episode_survives_1080p_audio_suffix_cleanup` |
-| R2 | 电影候选过滤独立预告片/teaser/预告路径和名称 | `test_movie_trailer_directory_is_not_selected_as_feature` |
-| R3 | STRM 条目完整性要求精确、有效的剧集 NFO；缺失或无效会重试生成 | `test_episode_entry_requires_valid_matching_nfo` |
+| R1 | 保留显式集号（含单位数 `E5.1` 与 `E05.1080p`），移除冗余回溯断言 | `test_explicit_episode_survives_1080p_audio_suffix_cleanup` |
+| R2 | 电影预告片过滤先剥离作品自身标题，防误杀正片并覆盖常见中英文/编号预告 | `test_movie_trailer_directory_is_not_selected_as_feature`、`test_movie_title_containing_trailer_or_teaser_is_not_rejected` |
+| R3 | 区分 STRM 与 NFO 完整性：live STRM 缺 NFO 直接补写不报 `entry_conflict`，补写后仍触发刷新/预热 | `test_episode_entry_requires_valid_matching_nfo`、`test_publish_staged_repairs_missing_nfo_on_live_strm_without_entry_conflict`、`test_airing_chase_nfo_recovery_still_triggers_refresh_and_preheat` |
 | R4 | 播放查询排除已被替代收据指向的旧 transfer | `test_cleaned_replacement_never_resurrects_replaced_old_transfer` |
-| R5 | 单集换源不全局拉黑旧分享；整季替换仍按原策略处理 | `test_single_episode_replacement_does_not_ban_old_share`、`test_season_replacement_bans_old_share` |
-| R6 | 智能点播等待分批核验，并只提交已确认可用候选 | Vitest `cinema-flow.test.tsx` 97 项通过；本轮前端 13 文件 / 209 项通过 |
+| R5 | 剧集单集换源与 `quality_upgrade` 不拉黑旧分享；整季替换与电影损坏换源仍拉黑旧分享 | `test_single_episode_replacement_does_not_ban_old_share`、`test_season_replacement_bans_old_share`、`test_movie_replacement_still_bans_bad_old_share`、`test_quality_upgrade_replacement_never_bans_working_old_share` |
+| R6 | 智能点播对 `reuse_saved` 立即提交、首批命中即早停，最多等 3 轮批检，空候选不误提示 | Vitest `cinema-flow.test.tsx`（含 `reuse_saved`、早停与空候选回归） |
 | R7 | 锁源自愈按 variant 隔离，保留有效人工选片并修复对应版本 | `test_locked_share_healing_is_scoped_to_variant` |
-| R8 | HEAD 与 GET 共用保存身份校验，标题大小写比较一致 | `test_saved_identity_accepts_casefold_equivalent_title_for_head_and_get`、`test_fastapi_get_and_head_use_same_saved_work` |
+| R8 | HEAD 与 GET 共用保存身份校验并回落规范库标题激活，不写脏 `strm_map`；HEAD 非法参数返回 400 | `test_saved_identity_accepts_casefold_equivalent_title_for_head_and_get`、`test_casefold_get_and_head_activate_canonical_title_without_duplicate_strm_map` |
 | R9 | 请求超过 500 集时返回不完整，不报告整季完成 | `test_audit_limit_never_claims_unchecked_episodes_complete` |
-| R10 | 驱动不可用的到期清理任务延后重试，释放批次名额 | `test_unavailable_cleanup_rows_back_off_and_release_next_due_slot` |
-| R11 | 同一目录清单解析和结构信息按 inventory 缓存复用 | `test_episode_parser_runs_once_per_inventory_not_once_per_target` |
-| R12 | 深搜合并保留首轮目录错误，错误存在时禁止写 no_source | `test_deep_duplicate_cannot_erase_first_inventory_error_for_no_source` |
-| R13 | 全库工具改用 schema 4 字段，并将 SQL/schema 错误显式报错 | `test_locked_share_reads_schema_four_columns_and_filters_dead_source` |
+| R10 | 清理队列退避驱动不可用及非瞬态跳过项，并关闭孤儿已清理队列行 | `test_unavailable_cleanup_rows_back_off_and_release_next_due_slot`、`test_retired_cleanup_rows_do_not_starve_due_queue` |
+| R11 | 目录索引按解析器隔离并预计算季级静态画像，整季扫描降为线性 | `test_episode_parser_runs_once_per_inventory_not_once_per_target`、`test_directory_index_isolates_different_transfer_parsers` |
+| R12 | 深搜跳过首轮锁源 hints 与已查候选，保留首轮错误且预算耗尽不空跑深搜 | `test_deep_duplicate_cannot_erase_first_inventory_error_for_no_source`、`test_source_evidence_deep_round_skips_first_round_hints_and_candidates`、`test_auditor_skips_deep_search_when_candidate_budget_already_exhausted` |
+| R13 | 全库工具改用 schema 4 字段，按 `expires_at` 过滤有效死链并限定默认 variant | `test_locked_share_reads_schema_four_columns_and_filters_dead_source` |
 | R14 | 缺失候选单位纳入严格回归，并明确对照分母 | `test_compare_reports_counts_missing_candidates_and_records_source_changes` |
 | R15 | 单独比较选中文件/路径/分享/来源变化，不把合法换源伪装成作品回归 | 同上 |
-| R16 | fast/deep 共用候选预算对象 | `test_candidate_budget_is_shared_across_fast_and_deep_rounds` |
-
-Python 离线套件全部通过。R6 的 Vitest、TypeScript、构建和浏览器检查受当前环境缺少 Node/npm 阻塞，不能据静态代码和新增测试宣称已执行通过。
+| R16 | fast/deep 共用候选预算对象，预算耗尽后不再发起深搜 | `test_candidate_budget_is_shared_across_fast_and_deep_rounds` |
 
 ## 问题清单
 
@@ -127,9 +123,7 @@ replacement.py 对应函数与安装版相同。没有真实分享使用率或�
 
 requestSources 返回候选后以后台任务启动 runBatchInspect；smartPlay 不等待结果，直接提交 rows[0]。因此失效候选、缺集候选或尚未消除身份歧义的第一名可能先进入点播任务，后端仍会再次核验，所以这不是绕过服务端保护。用户实际会看到失败或等待，而界面不会自动跳到随后通过检查的候选。
 
-旧记录里关于多种候选状态的 Vitest 演示不属于本轮验证。Node、npm 和 web/node_modules/vitest 当前均不可用；没有运行浏览器或前端测试。
-
-**修复结果：** 智能点播等待首批并最多继续两轮批检，按 `reuse_saved` 或 `matched` 且 `match_count > 0` 选择；预算内没有合格候选时提示检查更多，不提交首项。Vitest 回归见 `web/test/cinema-flow.test.tsx`；Node 22 容器中的完整前端门禁已执行，13 个测试文件 / 209 项、TypeScript、lint-format 和 10 个内容寻址静态资源构建检查均通过。未做浏览器实测。
+**修复结果：** 智能点播对 `reuse_saved` 或已确认 `matched` 候选立即提交并异步预检其余候选；其余情况按批次等待并最多继续两轮批检，任一批次命中即早停，空候选不误提示。已通过 Node 22 隔离容器完整前端门禁（TypeScript、lint-format、Vitest、静态资源构建与检查）；未做浏览器实测。
 
 ### R7 — 锁源自愈未按 variant 分组，并以默认版本强制重审
 
@@ -283,12 +277,10 @@ _identity_signature 只含 work_title、year、season、episode。候选报告�
 
 ## 验证收据与边界
 
-- 项目约定入口是 Makefile 的逐文件独立执行。修复后按该逐文件独立方式串行执行；用隔离的临时 venv 硬链接副本给子进程提供仅测试用 OpenCC，不改发行 venv。`VOD_ENV_FILE` 指向空配置，AI parse 和 self-heal 关闭。当前 `tests/test_portal_vod.py` 与 `tests/test_probe_wrapper.py` 不存在，109 个现有测试文件均执行。
-- 109/109 文件退出成功；108 个 unittest 文件合计 1,665 项；`tests/test_name_parser.py` 的手写脚本另有 39 项 PASS、0 项 FAIL。
-- `tests/test_web_build.py` 的 Python wrapper 运行 3 项、跳过 1 项。环境没有 `node` 或 `npm`，`web/node_modules` 为空；没有运行 Vitest、TypeScript 检查、前端构建或浏览器回归。前端改动目前只有静态检查与新增测试源码，不能标记为前端门禁通过。
-- 合成复现不访问真实云 API。未运行完整 require_matrix=true → retire_ghosts 退库链；未做真实网盘读写、设备播放、自然调度、生产库全量统计或生产影响率判断。
-- 本文同时记录修复后的源码证据与离线回归边界；没有作部署验收结论。
+- Python 离线回归按项目 `Makefile` 逐文件独立进程运行（使用含 `opencc` 的现役发行只读 venv 解释器与源码 `PYTHONPATH`、`VOD_ENV_FILE=""`、`AI_PARSE_ENABLED=false`、`SELFHEAL_ENABLED=false`），覆盖全部 109 个现有测试文件（108 个 unittest 文件 + `tests/test_name_parser.py`）。
+- 前端门禁在断网 `node:22-bookworm-slim` 容器内执行 `npm run typecheck`、`npm run lint-format`、`npm test`、`npm run build`、`npm run check`，并验证内容寻址静态资源产物与后端白名单一致。
+- 合成复现与离线回归不访问真实云 API；未运行完整 `require_matrix=true → retire_ghosts` 退库链，未做真实网盘读写、设备播放、自然调度或生产故障率判断。
 
-## 修复后边界
+## 当前交付边界
 
-所有 R1–R16 均已在开发工作树修复并有针对性 Python 回归；全库 Python 离线入口 109/109 文件通过。R6 仍缺 Vitest/typecheck/build/browser 收据。未运行完整 `require_matrix=true → retire_ghosts` 退库链；未做真实网盘读写、设备播放、自然调度、生产库全量统计或生产影响率判断。修复没有部署，不能据此推断现役发行包行为已经改变。
+二次修正均已完成工作树实现并通过离线前后端全量门禁，但尚未提交、推送或重新部署到本机现役容器（现役仍为上一轮 `ef1123f` 构建的 `4.0.0-deep-review-20261222`），需待明确授权后提交发版。

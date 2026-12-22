@@ -256,16 +256,23 @@ def _locked_shares(connection, unit):
     locked = {}
     tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     dead_urls = set()
+    now_ts = int(time.time())
     if "dead_sources" in tables:
         try:
-            dead_urls = {str(r[0]) for r in connection.execute("SELECT source_url FROM dead_sources")}
+            dead_urls = {
+                str(r[0]) for r in connection.execute(
+                    "SELECT source_url FROM dead_sources WHERE expires_at > ?", (now_ts,)
+                )
+            }
         except sqlite3.Error as exc:
             raise RuntimeError("state DB dead_sources schema is unsupported") from exc
     if "source_audits" in tables:
         try:
+            audit_cols = {row[1] for row in connection.execute("PRAGMA table_info(source_audits)")}
+            variant_clause = " AND (variant='' OR variant IS NULL)" if "variant" in audit_cols else ""
             rows = connection.execute(
                 "SELECT best_share_url, best_share_title, check_status, has_quark_source "
-                "FROM source_audits WHERE cat=? AND title=? AND season=? "
+                f"FROM source_audits WHERE cat=? AND title=? AND season=?{variant_clause} "
                 "ORDER BY checked_at DESC",
                 (unit["cat"], unit["title"], unit["season"]),
             ).fetchall()
@@ -500,8 +507,8 @@ def _audit_one(unit, *, root, cache, offline_only, deep_search, config_fingerpri
                 search_complete = source_selection.complete_search(first)
                 run_round(first)
 
-            # 3) Escalate to deep search ONLY when enabled and still uncovered.
-            if len(selected) < total and deep_search and first is not None:
+            # 3) Escalate to deep search ONLY when enabled, uncovered, and budget remains.
+            if len(selected) < total and deep_search and first is not None and candidate_budget.can_check():
                 stored_deep = cache.get_report(unit["unit_id"], config_fingerprint, True, identity_hash=id_hash)
                 deep_report = None
                 if stored_deep is not None:

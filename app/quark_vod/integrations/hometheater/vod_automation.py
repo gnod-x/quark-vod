@@ -55,28 +55,34 @@ def source_evidence(cat, title, season, episodes, aliases=(), *, require_matrix=
             episode=episodes[0] if episodes else 0, use_cache=False,
             first_report=report, force=True,
         )
-        first_urls = {candidate.share_url for candidate in source_selection.ranked(
-            report, title, season, episodes[0] if episodes else 0, cat, aliases)}
-        deep_only_report = {
-            **deep_report,
-            'results': [candidate for candidate in deep_report.get('results', ())
-                        if candidate.share_url not in first_urls],
-        }
+        pref = source_selection.preference(cat, title, season)
+        first_hints = source_selection.season_candidates(cat, title, season, '', pref)[:2]
+        first_ranked = source_selection.ranked(
+            report, title, season, episodes[0] if episodes else 0, cat, aliases)
+        first_urls = {candidate.share_url for candidate in (*first_hints, *first_ranked)}
         deep_evidence = source_selection.inspect_candidates(
-            cat, title, season, episodes, aliases, deep_only_report, factory=OpenListClient,
+            cat, title, season, episodes, aliases, deep_report, factory=OpenListClient,
             preferred=transfer, table=table, tmdb_id=tmdb_id,
             require_matrix=require_matrix, matrix=matrix, scan=scan,
+            include_hints=False, skip_urls=first_urls,
         )
         found = dict(evidence['found'])
         for episode, row in deep_evidence['found'].items():
             if episode not in found or (row['is_4k'] and not found[episode]['is_4k']):
                 found[episode] = row
         covered = bool(episodes) and set(episodes).issubset(found)
+        first_blocking_reasons = set(evidence.get('reasons', ())) - {
+            'source_missing', 'source_partial_coverage', 'source_search_partial',
+        }
+        first_inspection_clean = (
+            not evidence.get('errors')
+            and not first_blocking_reasons
+            and (evidence.get('complete', False) or 'source_search_partial' in set(evidence.get('reasons', ())))
+        )
         complete = (
-            evidence.get('complete', False)
+            first_inspection_clean
             and deep_evidence.get('complete', False)
-            and not deep_report.get('partial')
-            and not evidence.get('errors')
+            and source_selection.complete_search(deep_report)
             and not deep_evidence.get('errors')
         )
         evidence = {
@@ -197,22 +203,19 @@ def refresh_series(tmdb_id, title, cat):
 
 def _episode_nfo_present(path, season, episode):
     try:
-        if (path.is_symlink() or not path.is_file() or path.stat().st_size > 128 * 1024
-                or path.stat().st_nlink != 1):
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 128 * 1024:
             return False
         root = ET.parse(path).getroot()
     except (OSError, ET.ParseError, ValueError):
         return False
     return (root.tag == 'episodedetails'
-            and root.findtext('season') == str(season)
-            and root.findtext('episode') == str(episode))
+            and (root.findtext('season') or '').strip() == str(season)
+            and (root.findtext('episode') or '').strip() == str(episode))
 
 
-def _present_entry(path, cat, title, season, episode):
-    """Accept only a local entry for this exact work, episode and default variant."""
+def _present_strm(path, cat, title, season, episode):
+    """Accept only a local STRM for this exact work, episode and default variant."""
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 16384:
-        return False
-    if not _episode_nfo_present(path.with_suffix('.nfo'), season, episode):
         return False
     current = strm_manager.read_strm(str(path))
     if strm_manager.is_pending(current):
@@ -233,6 +236,12 @@ def _present_entry(path, cat, title, season, episode):
     saved = db.find_done_transfer(cat, title, season, episode)
     remote = strm_manager.parse_live_remote_path(current)
     return bool(saved and remote and remote == saved['remote_path'])
+
+
+def _present_entry(path, cat, title, season, episode):
+    """Accept only a local entry for this exact work, episode and default variant."""
+    return (_present_strm(path, cat, title, season, episode)
+            and _episode_nfo_present(path.with_suffix('.nfo'), season, episode))
 
 
 def publish_staged(row, *, max_episodes=500, only_season=None):
@@ -312,21 +321,30 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
 
     if repairing and only_season not in finished_seasons:
         raise ValueError('finished season is not fully confirmed as aired')
-    missing = {n: [e for e in eps if not n or not _present_entry(
+    missing_strm = {n: [e for e in eps if not n or not _present_strm(
         episode_path(n, e), cat, title, n, e)] for n, eps in targets.items()}
+    missing_nfo_only = {
+        n: [e for e in eps if n and _present_strm(episode_path(n, e), cat, title, n, e)
+            and not _episode_nfo_present(episode_path(n, e).with_suffix('.nfo'), n, e)]
+        for n, eps in targets.items()
+    }
+    missing = {n: sorted(set(missing_strm[n]) | set(missing_nfo_only[n])) for n in targets}
     issues = set()
     scans = {}
     if row.get('calendar'):
         scans[only_season] = row['scan']
     elif row.get('retry_count'):
         retries = max(0, int(row['retry_count']))
-        for season in missing:
+        for season in missing_strm:
             scans[season] = source_selection.ScanPosition.for_staging(retries)
-    if any(missing.values()):
-        proven, complete = gate_media(item, detail, cat, title, kind, missing,
+    if any(missing_strm.values()):
+        proven, complete = gate_media(item, detail, cat, title, kind, missing_strm,
                                       episode_maps=maps, issues=issues, scans=scans)
     else:
         proven, complete = {}, True
+    for season, nfo_eps in missing_nfo_only.items():
+        if nfo_eps:
+            proven[season] = set(proven.get(season, ())) | set(nfo_eps)
     if not any(proven.values()):
         finished = season_complete()
         if (repairing or row.get('calendar')) and any(missing.values()):
@@ -337,6 +355,8 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
         return {'published': 0, 'partial': not complete, 'season_complete': finished,
                 'reasons': sorted(issues), 'next_scan': scans.get(only_season)}
     created = []
+    nfo_repaired = []
+    pending_nfo_repaired = []
     added = 0
     with playback_lease(), ExitStack() as locks:
         for season in sorted(proven):
@@ -375,19 +395,30 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
                         complete = False
                         issues.add('entry_conflict')
                         continue
-                    outcome = tm.add_pending_strm(path, cat, title, season, ep)
-                    if outcome is tm.PendingWrite.REJECTED:
-                        complete = False
-                        issues.add('entry_conflict')
-                        continue
-                    added += int(outcome)
-                    if outcome is tm.PendingWrite.CREATED:
-                        created.append(ep)
-                    db.save_strm_map(cat, title, season, ep, path)
+                    strm_already_valid = _present_strm(Path(path), cat, title, season, ep)
+                    is_pending_entry = False
+                    if strm_already_valid:
+                        is_pending_entry = strm_manager.is_pending(strm_manager.read_strm(path))
+                    else:
+                        outcome = tm.add_pending_strm(path, cat, title, season, ep)
+                        if outcome is tm.PendingWrite.REJECTED:
+                            complete = False
+                            issues.add('entry_conflict')
+                            continue
+                        added += int(outcome)
+                        if outcome is tm.PendingWrite.CREATED:
+                            created.append(ep)
+                        db.save_strm_map(cat, title, season, ep, path)
+                        is_pending_entry = True
                     info = maps[season][ep]
-                    if not _episode_nfo_present(Path(path).with_suffix('.nfo'), season, ep):
-                        tm.gen_episode_nfo(str(Path(path).with_suffix('.nfo')), info.get('name'), season, ep, info)
-                    if not _episode_nfo_present(Path(path).with_suffix('.nfo'), season, ep):
+                    nfo_path = Path(path).with_suffix('.nfo')
+                    if not _episode_nfo_present(nfo_path, season, ep):
+                        tm.gen_episode_nfo(str(nfo_path), info.get('name'), season, ep, info)
+                        if _episode_nfo_present(nfo_path, season, ep):
+                            nfo_repaired.append(ep)
+                            if is_pending_entry and ep not in created:
+                                pending_nfo_repaired.append(ep)
+                    if not _episode_nfo_present(nfo_path, season, ep):
                         complete = False
                         issues.add('episode_nfo_incomplete')
                     if info.get('still_path'):
@@ -403,7 +434,9 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
     if added:
         notify('media_published', '新片已入库', title, 'P2')
     return {'published': added, 'partial': retry, 'season_complete': season_complete(),
-            'created_episodes': created, 'reasons': sorted(issues), 'next_scan': scans.get(only_season)}
+            'created_episodes': created, 'nfo_repaired': nfo_repaired,
+            'pending_nfo_repaired': pending_nfo_repaired,
+            'reasons': sorted(issues), 'next_scan': scans.get(only_season)}
 
 
 def _partial_series_identity_matches(row, season):
@@ -683,11 +716,14 @@ def airing_chase(limit=20):
                                            if variety.follows(v['kind'], staged['variety_follow'])],
                     )
             stats['added'] += result['published']
-            if result['published'] or programme_delivery:
+            repaired_nfos = result.get('nfo_repaired') or []
+            if result['published'] or repaired_nfos or programme_delivery:
                 delivery = {'refresh_pending': True}
                 created = result.get('created_episodes') or []
-                if row.get('is_user_watching') and created:
-                    delivery['preheat_episode'] = max(created)
+                pending_repaired = result.get('pending_nfo_repaired') or []
+                preheat_targets = created or pending_repaired
+                if row.get('is_user_watching') and preheat_targets:
+                    delivery['preheat_episode'] = max(preheat_targets)
                 db.update_airing_delivery(row['tmdb_id'], row['season'], attempted_at=attempted_at, revision=row['revision'], **delivery)
                 row.update(delivery)
                 _deliver_airing(row, attempted_at)

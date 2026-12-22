@@ -363,6 +363,34 @@ class PlaybackTests(unittest.TestCase):
             self.assertEqual(head.status_code,302)
         bad=main.media_api.pending(req('GET'),self.work.cat,self.work.title,1,0)
         self.assertEqual(bad.status_code,400)
+        bad_head=main.media_api.pending(req('HEAD'),self.work.cat,self.work.title,1,0)
+        self.assertEqual(bad_head.status_code,400)
+
+    def test_casefold_get_and_head_activate_canonical_title_without_duplicate_strm_map(self):
+        import main
+        from starlette.requests import Request
+        cat, title = '电影', 'Summer (2020)'
+        mdir = Path(config.CINEMA2_DIR) / cat / title
+        mdir.mkdir(parents=True, exist_ok=True)
+        strm_path = mdir / f'{title}.strm'
+        strm_path.write_text(f'{config.PENDING_BASE_URL}/pending?cat={cat}&t={title}&s=0&e=0')
+        db.save_strm_map(cat, title, 0, 0, str(strm_path))
+        remote = f'{config.QUARK_VOD_ROOT}/Summer.mkv'
+        db.upsert_transfer(cat, title, 0, 0, status='done', remote_path=remote)
+        def req(method):
+            return Request({'type':'http','method':method,'scheme':'http','path':'/play',
+                            'query_string':b'','headers':[],'client':('127.0.0.1',1234),'server':('test',80)})
+        upper_title = title.upper()
+        get_resp = main.media_api.pending(req('GET'), cat, upper_title, 0, 0)
+        self.assertEqual(get_resp.status_code, 302)
+        with patch.object(server, 'resolve_playback', side_effect=AssertionError('HEAD must not transfer')):
+            head_resp = main.media_api.pending(req('HEAD'), cat, upper_title, 0, 0)
+            self.assertEqual(head_resp.status_code, 302)
+        rows = db._conn().execute(
+            "SELECT title, strm_path FROM strm_map WHERE cat=? AND season=0 AND episode=0 AND strm_path=?",
+            (cat, str(strm_path)),
+        ).fetchall()
+        self.assertEqual([(r['title'], r['strm_path']) for r in rows], [(title, str(strm_path))])
 
     def test_concurrent_state_inserts_keep_one_row(self):
         with concurrent.futures.ThreadPoolExecutor(8) as pool:

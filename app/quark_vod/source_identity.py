@@ -20,8 +20,37 @@ _INDEX_LOCK = threading.RLock()
 _INDEXES = OrderedDict()
 _MAX_INDEXES = 8
 _MOVIE_TRAILER_RE = re.compile(
-    r"(?i)(?:^|[/\\ ._-])(?:trailer|teaser|预告片?)(?:$|[/\\ ._-])"
+    r"(?i)(?<![A-Za-z0-9])(?:trailers?\d*|teasers?\d*|promos?\d*|previews?\d*"
+    r"|featurettes?|pv\d*|cm\d*)(?![A-Za-z0-9])"
+    r"|(?:官方|终极|先导|定档|首支|最新|国际版?|中文版?|剧场版?)?预告片?"
+    r"|宣传片|花絮|特辑|幕后|片花|彩蛋"
 )
+
+
+@lru_cache(maxsize=4096)
+def _is_movie_trailer_cached(path, names):
+    norm_names = sorted(
+        (normalize_identity_text(name) for name in names if name),
+        key=len, reverse=True,
+    )
+    name_patterns = []
+    for name in norm_names:
+        parts = [re.escape(part) for part in re.split(r'[\s._\-:：]+', name.strip()) if part]
+        if parts:
+            name_patterns.append(re.compile(r'[\s._\-:：]+'.join(parts), re.I))
+    for segment in (path or '').split('/'):
+        if not segment:
+            continue
+        text = normalize_identity_text(os.path.splitext(segment)[0])
+        for pat in name_patterns:
+            text = pat.sub(' ', text)
+        if _MOVIE_TRAILER_RE.search(text):
+            return True
+    return False
+
+
+def _is_movie_trailer(path, context):
+    return _is_movie_trailer_cached(path, context.names)
 _ZERO_WIDTH_RE = re.compile(r'[\u200b\u200c\u200d\u200e\u200f\ufeff]+')
 _GLYPH_PAIRS = (
     ('愛', '爱'), ('戀', '恋'), ('傳', '传'), ('宮', '宫'), ('後', '后'),
@@ -423,6 +452,14 @@ class DirectoryIndex:
     episode_numbers: dict = field(default_factory=dict)
     structure: frozenset = field(default_factory=frozenset)
     decisions: OrderedDict = field(default_factory=OrderedDict)
+    season_profiles: OrderedDict = field(default_factory=OrderedDict)
+
+
+def _transfer_parser_key(transfer):
+    if transfer is None:
+        return None
+    fn = getattr(transfer, 'extract_episode_num', None)
+    return getattr(fn, '__func__', fn)
 
 
 def inventory_fingerprint(files):
@@ -443,17 +480,12 @@ def inventory_fingerprint(files):
 
 def directory_index(files, context, *, transfer=None, revision=None):
     revision = revision or inventory_fingerprint(files)
-    key = (revision, context.season)
+    parser_key = _transfer_parser_key(transfer)
+    key = (revision, context.season, parser_key)
     with _INDEX_LOCK:
         cached = _INDEXES.get(key)
         if cached is not None:
             _INDEXES.move_to_end(key)
-            if transfer is not None and not cached.episode_numbers:
-                cached.episode_numbers = {
-                    file_key(item): transfer.extract_episode_num(
-                        item.get('file_name', ''), context.season)
-                    for item in files
-                }
             return cached
     parsed = {item.get('file_name', ''): parse_release(item.get('file_name', ''), context.season)
               for item in files}
@@ -473,8 +505,12 @@ def directory_index(files, context, *, transfer=None, revision=None):
             structure.update(_extract_season_coverage(part) or ())
     index = DirectoryIndex(revision, parsed, episodes, episode_numbers, frozenset(structure))
     with _INDEX_LOCK:
+        existing = _INDEXES.get(key)
+        if existing is not None:
+            _INDEXES.move_to_end(key)
+            return existing
         _INDEXES[key] = index
-        while len(_INDEXES) > _MAX_INDEXES or sum(len(index.parsed) for index in _INDEXES.values()) > 12000:
+        while len(_INDEXES) > _MAX_INDEXES or sum(len(idx.parsed) for idx in _INDEXES.values()) > 12000:
             _INDEXES.popitem(last=False)
     return index
 
@@ -704,6 +740,174 @@ def _resolution_state(matches, decisions, complete):
 # emits its real decision through the shared resolution result.
 from .transfer_runtime import TransferFailed, SUBTITLE_EXTS, _EXTRAS_RE, _is_structural_subdir, is_candidate_video
 
+
+@dataclass(frozen=True)
+class _StaticFileFact:
+    static_reject: str | None = None
+    exact_episode: int | None = None
+
+
+@dataclass(frozen=True)
+class _SeasonProfile:
+    parent_trusted: dict
+    facts: dict
+
+
+def _season_profile(files, context, index, variant, structure):
+    """Precompute episode-independent gates once per (inventory, work-context)."""
+    profile_key = (context.revision, variant)
+    with _INDEX_LOCK:
+        cached = index.season_profiles.get(profile_key)
+        if cached is not None:
+            index.season_profiles.move_to_end(profile_key)
+            return cached
+    from .search import _extract_season_from_name, _extract_season_coverage
+    from .identity import split_title
+    from .episode_rules import air_date_markers, has_variety_label, _parse_cn_number
+    from .quality import parse_media_tags, matches_variant, _positive
+
+    season = context.season
+    title = context.title
+    wanted_year = split_title(title)[1]
+    wanted_part = re.search(r'(?i)\bPart[ ._-]*(\d+)\b', title)
+    parent_trusted = {}
+
+    def is_trusted_parent(parent):
+        hit = parent_trusted.get(parent)
+        if hit is None:
+            hit = label_identity(parent, context, parent=True).matched
+            parent_trusted[parent] = hit
+        return hit
+
+    facts = {}
+    for item in files:
+        fk = file_key(item)
+        if item.get('dir') or item.get('ban') is True or item.get('bad_content') is True:
+            facts[fk] = _StaticFileFact('blocked')
+            continue
+        file_name = item.get('file_name', '')
+        size = item.get('size') or 0
+        if not is_candidate_video(file_name, size):
+            facts[fk] = _StaticFileFact('not_video')
+            continue
+        duration = _positive(item.get('duration') or item.get('video_duration'))
+        if season > 0 and 0 < duration < 300 and size < 200 * 1024**2:
+            facts[fk] = _StaticFileFact('short')
+            continue
+        if os.path.splitext(file_name)[1].lower() in SUBTITLE_EXTS:
+            facts[fk] = _StaticFileFact('not_video')
+            continue
+        if variant and not matches_variant(
+            parse_media_tags(file_name, size, 'tv', meta=item,
+                             relative_path=item.get('relative_path', '')),
+            variant,
+        ):
+            facts[fk] = _StaticFileFact('variant')
+            continue
+        path = item.get('relative_path') or file_name
+        ancestors = path.split('/')[:-1]
+        explicit_season = _extract_season_from_name(file_name)
+        indicated = [_extract_season_from_name(parent) for parent in ancestors]
+        season_evidence = season > 1 and (explicit_season == season or season in indicated)
+        if any(_same_work_parent_year_conflict(parent, context, season_evidence=season_evidence)
+               for parent in ancestors):
+            facts[fk] = _StaticFileFact('year')
+            continue
+        if season != 0 and _edition_conflict(file_name, context):
+            facts[fk] = _StaticFileFact('edition')
+            continue
+        if air_date_markers(file_name) or has_variety_label(file_name):
+            # Date/variety files depend on per-episode aired date or issue label.
+            continue
+        parent_labels = (item.get('relative_path') or '').split('/')[:-1]
+        if any((covered := _extract_season_coverage(parent)) is not None
+               and season not in covered for parent in parent_labels):
+            facts[fk] = _StaticFileFact('season')
+            continue
+        stem = os.path.splitext(file_name)[0]
+        if _NUMBERED_EPISODE.fullmatch(stem):
+            # Numbered prefix files may consult episode_title.
+            continue
+        if season != 0 and _EXTRAS_RE.search(path):
+            facts[fk] = _StaticFileFact('extras')
+            continue
+        trusted_indexes = [i for i, parent in enumerate(parent_labels) if is_trusted_parent(parent)]
+        identity_parents = parent_labels[trusted_indexes[-1] + 1:] if trusted_indexes else parent_labels
+        if any(re.match(r'(?i)^(?:S\d{1,2}|Season\s*\d{1,2})\s*[（(]', p)
+               and not _is_structural_subdir(p, season) for p in parent_labels):
+            facts[fk] = _StaticFileFact('edition')
+            continue
+        if trusted_indexes and any(not _is_structural_subdir(p, season)
+                                   and not is_trusted_parent(p) for p in identity_parents):
+            facts[fk] = _StaticFileFact('directory')
+            continue
+        if (season > 1 and re.fullmatch(r'0*\d{1,4}(?:中字)?', stem)
+                and not any(_extract_season_from_name(p) == season for p in (*parent_labels, file_name))
+                and any(value != season for value in structure)):
+            facts[fk] = _StaticFileFact('season_unknown')
+            continue
+        if re.match(r'^[【\[]([^】\]]+)[】\]](?=(?i:S\d+E\d+|EP?\d+)|第\d+集)', file_name):
+            # Group-prefixed files mutate file_title before episode matching.
+            continue
+        named_years = _release_years(file_name, context.names)
+        season_year_allowed = season > 1 and (explicit_season == season or season in indicated)
+        if wanted_year and named_years and any(value != wanted_year for value in named_years) and not season_year_allowed:
+            facts[fk] = _StaticFileFact('year')
+            continue
+        if wanted_year and named_years and wanted_year not in named_years and season_year_allowed:
+            file_years = {int(value) for value in named_years}
+            if max(file_years) < 2010 or abs(max(file_years) - int(wanted_year)) > 10:
+                facts[fk] = _StaticFileFact('year')
+                continue
+        if explicit_season is not None and explicit_season != season:
+            facts[fk] = _StaticFileFact('season')
+            continue
+        variant_parent = False
+        for parent in ancestors:
+            if season != 0 and _edition_conflict(parent, context):
+                variant_parent = True
+            if re.search(r'(?i)(?<![A-Za-z])(?:Anime|Movie|OVA|OAD|Special|Live[ ._-]*Action)(?![A-Za-z])', parent):
+                variant_parent = True
+            sequel_parent = re.sub(r'(?i)(?<!\d)(?:19|20)\d{2}(?!\d)|\b(?:Season\s*\d+|S\d+|2160p?|1080p?|720p?|4k)\b', '', parent)
+            if re.search(r'(?i)[A-Za-z][ ._-]+[1-9]\d?\s*$', sequel_parent):
+                variant_parent = True
+        if variant_parent and season != 0:
+            facts[fk] = _StaticFileFact('edition')
+            continue
+        if wanted_part:
+            parts_found = re.findall(r'(?i)\bPart[ ._-]*(\d+)\b', path)
+            if any(int(value) != int(wanted_part.group(1)) for value in parts_found):
+                facts[fk] = _StaticFileFact('edition')
+                continue
+        episode_tokens = re.findall(r'(?i)(?<![A-Za-z])EP?0*\d{1,4}\b|(?<=\d)EP?0*\d{1,4}\b', stem)
+        if len(episode_tokens) > 1:
+            facts[fk] = _StaticFileFact('ambiguous_episode')
+            continue
+        token = re.search(r'(?i)S0*(\d{1,2})[ ._-]*EP?0*(\d{1,4})\b', stem)
+        if token:
+            if int(token.group(1)) != season:
+                facts[fk] = _StaticFileFact('episode')
+            elif re.match(r'(?i)[ ._-]*EP?0*\d{1,4}\b', stem[token.end():]):
+                facts[fk] = _StaticFileFact('ambiguous_episode')
+            else:
+                facts[fk] = _StaticFileFact(exact_episode=int(token.group(2)))
+            continue
+        episode_match = re.search(r'(?i)\bEP?0*(\d{1,4})\b', stem)
+        if episode_match:
+            facts[fk] = _StaticFileFact(exact_episode=int(episode_match.group(1)))
+            continue
+        cn_match = re.search(r'第\s*([0-9零〇一二两三四五六七八九十百]{1,6})\s*[集话話回]', stem)
+        cn_ep = _parse_cn_number(cn_match.group(1)) if cn_match else None
+        if cn_match and cn_ep:
+            facts[fk] = _StaticFileFact(exact_episode=cn_ep)
+    profile = _SeasonProfile(parent_trusted, facts)
+    with _INDEX_LOCK:
+        index.season_profiles[profile_key] = profile
+        while len(index.season_profiles) > 8:
+            index.season_profiles.popitem(last=False)
+    return profile
+
+
 def _select_candidates(self, files, title, season, episode, *, aliases=(), variant="",
                        selected_fid="", episode_offset=0, aired="", share_title="",
                        preferred_dir="", preferred_tier="", episode_title="", _rejected=None,
@@ -716,12 +920,6 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
     target_issue = variety_episode_label(episode_title)
     aired_dates = air_date_markers(aired)
     aired_date = aired_dates[0][1] if len(aired_dates) == 1 else ''
-
-    def trusted_parent(parent):
-        return label_identity(parent, _context, parent=True).matched
-
-    def reject(item, code):
-        _rejected[file_key(item)] = code
 
     structure = _index.structure if _index is not None else set()
     if _index is None:
@@ -736,7 +934,40 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
         for item in files
     }
     has_local_number = any(number == episode for number in episode_numbers.values())
+    profile = (
+        _season_profile(files, _context, _index, variant, structure)
+        if episode and _index is not None and _context is not None
+        else None
+    )
+    can_fast_reject = bool(
+        profile is not None
+        and not selected_fid
+        and not target_issue
+        and not (episode_title and episode_title.startswith('幕后'))
+        and not (episode_offset > 0 and not has_local_number)
+    )
+
+    def trusted_parent(parent):
+        if profile is not None:
+            hit = profile.parent_trusted.get(parent)
+            if hit is not None:
+                return hit
+        return label_identity(parent, _context, parent=True).matched
+
+    def reject(item, code):
+        _rejected[file_key(item)] = code
+
     for item in files:
+        fk = file_key(item)
+        if can_fast_reject and fk not in _bindings:
+            fact = profile.facts.get(fk)
+            if fact is not None:
+                if fact.static_reject is not None:
+                    reject(item, fact.static_reject)
+                    continue
+                if fact.exact_episode is not None and fact.exact_episode != episode:
+                    reject(item, 'episode')
+                    continue
         if item.get('dir') or item.get('ban') is True or item.get('bad_content') is True:
             reject(item, 'blocked')
             continue
@@ -898,7 +1129,7 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
                 and numbered['prefix'] and path.split('/')[-1] == item['file_name']):
             extras_path = '/'.join((*parent_labels, technical))
         if ((season != 0 and _EXTRAS_RE.search(extras_path))
-                or (season == 0 and _MOVIE_TRAILER_RE.search(extras_path))):
+                or (season == 0 and _is_movie_trailer(extras_path, _context))):
             reject(item, 'extras')
             continue
         trusted_indexes = [i for i, parent in enumerate(parent_labels) if trusted_parent(parent)]

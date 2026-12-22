@@ -341,6 +341,28 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(tr.select_share_video.call_count, 500)
         self.assertEqual(save.call_count, 500)
 
+    def test_auditor_skips_deep_search_when_candidate_budget_already_exhausted(self):
+        from contextlib import nullcontext
+        cands = [candidate('样例 S01 4K', url=f'https://pan.quark.cn/s/budget{i:02d}') for i in range(8)]
+        tr = Mock(drive_id='quark')
+        tr.resolve_share.return_value = ('token', 'id', [{}])
+        tr.share_files.return_value = [{'file_name': 'other.mkv', 'size': 2 * 1024**3}]
+        tr.select_share_video.return_value = None
+        first_report = {
+            'results': cands, 'configured': True, 'partial': False,
+            'queries': ['样例'], 'query_reports': [{'query': '样例', 'status': 'completed', 'partial': False}],
+        }
+        with patch.object(search, 'search_report', return_value=first_report), \
+                patch.object(search, 'deep_search_allowed', return_value=True), \
+                patch.object(search, 'search_report_with_deep') as deep_search, \
+                patch('quark_vod.drives.driver_for_share', return_value=tr), \
+                patch('quark_vod.drive_plugins.operation', side_effect=lambda *_: nullcontext()), \
+                patch.object(db, 'save_source_audit') as save:
+            result = VodAuditor(tr).audit_tv_season('剧集', '样例', 1, [1], force=True)
+        self.assertFalse(result[0])
+        deep_search.assert_not_called()
+        save.assert_not_called()
+
     def test_partial_episode_coverage_never_claims_whole_season_4k(self):
         tr = Mock(drive_id="quark");tr.resolve_share.return_value=('token','id',[{}]);tr.share_files.return_value=[]
         tr.select_share_video.side_effect=lambda files,title,season,ep,**kwargs:{'name':'样例.S01E01.2160p.mkv','size':1024**3} if ep==1 else None

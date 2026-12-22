@@ -203,11 +203,109 @@ class AutomationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'episode.nfo'
             self.assertFalse(_episode_nfo_present(path, 1, 2))
-            path.write_text('<episodedetails><season>1</season><episode>2</episode></episodedetails>')
+            path.write_text('<episodedetails><season> 1 </season><episode>\n2\n</episode></episodedetails>')
             self.assertTrue(_episode_nfo_present(path, 1, 2))
             self.assertFalse(_episode_nfo_present(path, 1, 3))
+            hardlink = Path(temp) / 'episode-link.nfo'
+            os.link(path, hardlink)
+            self.assertTrue(_episode_nfo_present(path, 1, 2))
             path.write_text('<broken')
             self.assertFalse(_episode_nfo_present(path, 1, 2))
+
+    def test_publish_staged_repairs_missing_nfo_on_live_strm_without_entry_conflict(self):
+        from quark_vod.integrations.hometheater import vod_automation as va, tmdb_populate as tm
+        from quark_vod import config, db, source_selection
+        lib_dir = self.root / 'cinema2'
+        state_db = self.root / 'state.db'
+        db.close()
+        self.addCleanup(db.close)
+        with patch.object(config, 'CINEMA2_DIR', str(lib_dir)), \
+                patch.object(config, 'STATE_DB', str(state_db)):
+            db.init_db()
+            cat, title = '国产剧集', 'LiveNfoRepair (2025)'
+            show_dir = lib_dir / cat / title
+            sdir = show_dir / 'Season 01'
+            sdir.mkdir(parents=True, exist_ok=True)
+            (show_dir / 'tvshow.nfo').write_text('<tvshow><tmdbid>9101</tmdbid></tvshow>')
+            (sdir / 'season.nfo').write_text('<season><seasonnumber>1</seasonnumber></season>')
+            strm_path = Path(tm.episode_strm_path(str(sdir), 'LiveNfoRepair', 1, 1))
+            remote = f'{config.QUARK_VOD_ROOT}/LiveNfoRepair/S01E01.mkv'
+            db.complete_transfer(cat, title, 1, 1, remote, 1024**3, db.now() + 86400)
+            strm_path.write_text(f'{config.PENDING_BASE_URL}/play?cat={cat}&t={title}&s=1&e=1&r={remote}')
+            db.save_strm_map(cat, title, 1, 1, str(strm_path))
+            row = {
+                'tmdb_id': 9101, 'cat': cat, 'title': title, 'media_type': 'tv',
+                'calendar': True, 'scan': source_selection.ScanPosition(),
+                'metadata': {
+                    'item': {'id': 9101, 'name': 'LiveNfoRepair', 'first_air_date': '2025-01-01'},
+                    'detail': {'id': 9101, 'name': 'LiveNfoRepair', 'status': 'Ended',
+                               'seasons': [{'season_number': 1, 'episode_count': 1}]},
+                },
+            }
+            body = {'season_number': 1, 'episodes': [
+                {'episode_number': 1, 'season_number': 1, 'air_date': '2025-01-01', 'name': '第1集'},
+            ]}
+            with patch.object(tm, 'read_tmdb_key', return_value='synthetic'), \
+                    patch.object(tm, 'tmdb_object', return_value=body), \
+                    patch.object(tm, 'is_episode_aired', return_value=True), \
+                    patch.object(tm, 'download_poster'), patch.object(tm, 'download_fanart'), \
+                    patch.object(va, 'gate_media', side_effect=AssertionError('live STRM NFO repair must not re-search')):
+                result = va.publish_staged(row, only_season=1)
+            self.assertFalse(result['partial'])
+            self.assertTrue(result['season_complete'])
+            self.assertEqual(result['nfo_repaired'], [1])
+            self.assertEqual(result['pending_nfo_repaired'], [])
+            self.assertNotIn('entry_conflict', result['reasons'])
+            self.assertTrue(va._episode_nfo_present(strm_path.with_suffix('.nfo'), 1, 1))
+
+    def test_airing_chase_nfo_recovery_still_triggers_refresh_and_preheat(self):
+        from quark_vod.integrations.hometheater import vod_automation as va, tmdb_populate as tm
+        from quark_vod import config, db
+        lib_dir = self.root / 'cinema2'
+        state_db = self.root / 'state.db'
+        db.close()
+        self.addCleanup(db.close)
+        with patch.object(config, 'CINEMA2_DIR', str(lib_dir)), \
+                patch.object(config, 'STATE_DB', str(state_db)):
+            db.init_db()
+            cat, title = '国产剧集', 'AiringNfoRecovery (2025)'
+            item = {'id': 9102, 'name': 'AiringNfoRecovery', 'first_air_date': '2025-01-01'}
+            detail = {'id': 9102, 'name': 'AiringNfoRecovery', 'status': 'Ended',
+                      'seasons': [{'season_number': 1, 'episode_count': 1}]}
+            body = {'season_number': 1, 'episodes': [
+                {'episode_number': 1, 'season_number': 1, 'air_date': '2025-01-01', 'name': '第1集'},
+            ]}
+            db.upsert_airing_calendar(
+                9102, cat, title, 1, '2025-01-01', is_user_watching=True,
+                metadata={'item': item, 'detail': detail}, insert_only=True,
+            )
+            orig_gen = tm.gen_episode_nfo
+            attempts = {'n': 0}
+            def flaky_nfo(*args, **kwargs):
+                attempts['n'] += 1
+                if attempts['n'] == 1:
+                    raise OSError('disk full during first nfo write')
+                return orig_gen(*args, **kwargs)
+            with patch.object(tm, 'read_tmdb_key', return_value='synthetic'), \
+                    patch.object(tm, 'tmdb_object', side_effect=[detail, body, detail, body]), \
+                    patch.object(tm, 'is_episode_aired', return_value=True), \
+                    patch.object(tm, 'gen_episode_nfo', side_effect=flaky_nfo), \
+                    patch.object(tm, 'download_poster'), patch.object(tm, 'download_fanart'), \
+                    patch.object(va, 'gate_media', return_value=({1: {1}}, True)), \
+                    patch.object(va, 'refresh_series') as refresh, \
+                    patch('quark_vod.server.resolve_playback') as preheat:
+                first = va.airing_chase(limit=5)
+                self.assertEqual(first['errors'], 1)
+                refresh.assert_not_called()
+                preheat.assert_not_called()
+                with db._conn() as con:
+                    con.execute('UPDATE airing_calendar SET retry_after=0 WHERE tmdb_id=9102')
+                second = va.airing_chase(limit=5)
+            self.assertEqual(second['errors'], 0)
+            refresh.assert_called_once_with(9102, title, cat)
+            preheat.assert_called_once()
+            cal = db._conn().execute('SELECT next_air_date FROM airing_calendar WHERE tmdb_id=9102').fetchone()
+            self.assertEqual(cal['next_air_date'], '9999-12-31')
 
     def test_history_is_bounded_and_settings_changes_affect_next_run(self):
         self.enable()

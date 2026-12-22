@@ -414,6 +414,23 @@ export function useCinema() {
     setSourceNotice({ text: errorMessage(error), tone: 'error' });
     notify(errorMessage(error), 'error');
   }
+  function withInspection(row: Source): Source {
+    const checked = inspectionRef.current[row.token];
+    return checked ? {
+      ...row,
+      inspection_state: checked.state,
+      match_count: checked.matchCount,
+      summary: checked.summary || row.summary,
+    } : row;
+  }
+  function isSmartReady(row: Source): boolean {
+    const resolved = withInspection(row);
+    return Boolean(
+      resolved.reuse_saved
+      || (resolved.inspection_state === 'matched'
+          && (resolved.match_count ?? resolved.summary?.match_count ?? 0) > 0),
+    );
+  }
   async function requestSources(
     active: Activity,
     waitForBatch = false,
@@ -435,26 +452,21 @@ export function useCinema() {
     setSourceLookup(rows.length ? data.partial ? 'partial' : 'found' : 'empty');
     setReplacement(null);
     if (data.batch_inspect_available === true) {
-      const batch = runBatchInspect(uncheckedTokens(rows), active.scope);
       if (waitForBatch) {
-        await batch;
-        if (!owns(active)) return { rows: [], batchInspectionAvailable: true };
-        for (let round = 1; round < 3; round += 1) {
+        if (rows.some(isSmartReady)) {
+          void runBatchInspect(uncheckedTokens(rows), active.scope);
+          return { rows: rows.map(withInspection), batchInspectionAvailable: true };
+        }
+        for (let round = 0; round < 3; round += 1) {
           const next = uncheckedTokens(rows);
           if (!next.length) break;
           await runBatchInspect(next, active.scope);
           if (!owns(active)) return { rows: [], batchInspectionAvailable: true };
+          if (rows.some(isSmartReady)) break;
         }
-        return { rows: rows.map(row => {
-          const checked = inspectionRef.current[row.token];
-          return checked ? {
-            ...row,
-            inspection_state: checked.state,
-            match_count: checked.matchCount,
-            summary: checked.summary || row.summary,
-          } : row;
-        }), batchInspectionAvailable: true };
+        return { rows: rows.map(withInspection), batchInspectionAvailable: true };
       }
+      void runBatchInspect(uncheckedTokens(rows), active.scope);
     }
     return { rows, batchInspectionAvailable: data.batch_inspect_available === true };
   }
@@ -556,15 +568,12 @@ export function useCinema() {
       const result = await requestSources(active, true);
       const rows = result.rows;
       if (!owns(active)) return;
-      const selected = result.batchInspectionAvailable ? rows.map(row => {
-        const checked = inspectionRef.current[row.token];
-        return checked ? { ...row, inspection_state: checked.state, match_count: checked.matchCount,
-          summary: checked.summary || row.summary } : row;
-      }).find(row => row.reuse_saved || row.inspection_state === 'matched'
-        && (row.match_count ?? row.summary?.match_count ?? 0) > 0) : rows[0];
+      const selected = result.batchInspectionAvailable
+        ? rows.map(withInspection).find(isSmartReady)
+        : rows[0];
       if (selected && owns(active)) {
         await submit(selected, active, false);
-      } else if (owns(active)) {
+      } else if (rows.length && owns(active)) {
         setSourceNotice({ text: '暂未确认可用片源；可检查更多候选后再点播。', tone: 'warning' });
       }
     }

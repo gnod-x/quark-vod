@@ -446,6 +446,37 @@ class DeepIntegrationAndAliasForwardingTests(unittest.TestCase):
         self.assertFalse(result["no_source"])
         save.assert_not_called()
 
+    def test_source_evidence_deep_round_skips_first_round_hints_and_candidates(self):
+        hint = _candidate("Locked Hint", "locked-hint-1")
+        first_cand = _candidate("First Cand", "first-cand-1")
+        deep_cand = _candidate("Deep Cand", "deep-cand-2")
+        first = _node_report(results=[first_cand])
+        deep = {**_node_report(results=[first_cand, deep_cand]), "deep_triggered": True}
+        initial = {"found": {}, "covered": False, "complete": False,
+                   "no_source": False, "errors": 0, "inspected": 2,
+                   "candidates": 2, "next_scan": source_selection.ScanPosition(),
+                   "reasons": ["source_search_partial"]}
+        deep_ev = {"found": {}, "covered": False, "complete": True,
+                   "no_source": True, "errors": 0, "inspected": 1,
+                   "candidates": 1, "next_scan": source_selection.ScanPosition(),
+                   "reasons": ["source_missing"]}
+        with patch.object(search, "search_report", return_value=first), \
+                patch.object(search, "report_has_high_score", return_value=False), \
+                patch.object(search, "deep_search_allowed", return_value=True), \
+                patch.object(search, "search_report_with_deep", return_value=deep), \
+                patch.object(source_selection, "preference", return_value=None), \
+                patch.object(source_selection, "season_candidates", return_value=[hint]), \
+                patch.object(source_selection, "ranked", side_effect=lambda report, *a, **kw: report["results"]), \
+                patch.object(source_selection, "inspect_candidates", side_effect=[initial, deep_ev]) as inspect_call, \
+                patch.object(vod_automation.db, "save_source_audit"):
+            result = vod_automation.source_evidence("剧集", "Sample", 1, [1])
+        self.assertEqual(inspect_call.call_count, 2)
+        deep_kwargs = inspect_call.call_args_list[1].kwargs
+        self.assertFalse(deep_kwargs["include_hints"])
+        self.assertEqual(deep_kwargs["skip_urls"], {hint.share_url, first_cand.share_url})
+        self.assertTrue(result["complete"])
+        self.assertTrue(result["no_source"])
+
     def test_quality_upgrade_passes_library_aliases_to_search_and_ranking(self):
         row = {"saved_id": 9, "cat": "电影", "title": "样例 (2020)", "season": 0,
                "episode": 0, "best_share_url": "https://pan.quark.cn/s/old", "variant": ""}
@@ -493,21 +524,28 @@ class LibraryAuditToolTests(unittest.TestCase):
                                       created_at INTEGER, expires_at INTEGER);
             CREATE TABLE source_audits(cat TEXT, title TEXT, season INTEGER,
                 best_share_url TEXT, best_share_title TEXT, check_status TEXT,
-                has_quark_source INTEGER, checked_at INTEGER);
+                has_quark_source INTEGER, checked_at INTEGER, variant TEXT DEFAULT '');
             CREATE TABLE transfers(id INTEGER, cat TEXT, title TEXT, season INTEGER,
                 share_url TEXT, status TEXT);
         """)
         dead = "https://pan.quark.cn/s/dead-audit-fixture"
+        expired_dead = "https://pan.quark.cn/s/expired-dead-fixture"
         live = "https://pan.quark.cn/s/live-audit-fixture"
+        hdr_only = "https://pan.quark.cn/s/hdr-only-fixture"
         transfer = "https://pan.quark.cn/s/transfer-audit-fixture"
-        database.execute("INSERT INTO dead_sources VALUES(?,?,?,?,?)", (dead, "panshare", "dead", 1, 9999999999))
-        database.executemany("INSERT INTO source_audits VALUES(?,?,?,?,?,?,?,?)", [
-            ("剧集", "Fixture", 1, dead, "dead", "valid_hd", 1, 2),
-            ("剧集", "Fixture", 1, live, "live", "valid_hd", 1, 1),
+        database.executemany("INSERT INTO dead_sources VALUES(?,?,?,?,?)", [
+            (dead, "panshare", "dead", 1, 9999999999),
+            (expired_dead, "panshare", "expired", 1, 100),
+        ])
+        database.executemany("INSERT INTO source_audits VALUES(?,?,?,?,?,?,?,?,?)", [
+            ("剧集", "Fixture", 1, dead, "dead", "valid_hd", 1, 4, ""),
+            ("剧集", "Fixture", 1, hdr_only, "hdr", "valid_4k", 1, 3, "hdr"),
+            ("剧集", "Fixture", 1, expired_dead, "revived", "valid_hd", 1, 2, ""),
+            ("剧集", "Fixture", 1, live, "live", "valid_hd", 1, 1, ""),
         ])
         database.execute("INSERT INTO transfers VALUES(1,'剧集','Fixture',1,?,'done')", (transfer,))
         rows = audit_tool._locked_shares(database, {"cat": "剧集", "title": "Fixture", "season": 1})
-        self.assertEqual(dict(rows), {live: "live", transfer: "Fixture"})
+        self.assertEqual(dict(rows), {expired_dead: "revived", live: "live"})
         database.close()
 
     def test_sqlite_unit_enumeration_is_read_only_and_groups_all_episodes(self):

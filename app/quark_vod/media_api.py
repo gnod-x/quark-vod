@@ -60,16 +60,23 @@ def pending(
 
     if request.method == "HEAD":
         try:
+            work = Work(cat, t, s, e, variant)
+            if not work.cat:
+                raise ValueError("missing cat")
             with coordination.playback_lease():
-                row = db.find_done_transfer(cat, t, s, e, **({"variant": variant} if variant else {}))
+                row = db.find_done_transfer(
+                    work.cat, work.title, work.season, work.episode,
+                    **({"variant": work.variant} if work.variant else {}),
+                )
                 if row and row["remote_path"]:
-                    playback.validate_saved_identity(
-                        Work(cat, t, s, e, variant), row, row["remote_path"])
+                    playback.validate_saved_identity(work, row, row["remote_path"])
                     with playback.admitted_playback(row) as service:
                         direct = service.playback_url(row["remote_path"])
                         url = media_cache.bind_clean_url(row, cleaner.clean_url_if_obfuscated(direct))
                         return RedirectResponse(media_cache.player_url(row, url), status_code=302,
                                                 headers={"Cache-Control": "no-store"})
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content={"error": str(exc)})
         except playback.PlaybackUnavailable as exc:
             return JSONResponse(status_code=503, content={"error": str(exc), "code": exc.code})
         except (coordination.Busy, cleaner.CleanStreamError):

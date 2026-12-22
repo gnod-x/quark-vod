@@ -332,16 +332,28 @@ def inspect_candidates(
     require_matrix=False,
     matrix=False,
     scan=ScanPosition(),
+    include_hints=True,
+    skip_urls=(),
 ):
     """Inspect at most twelve distinct shares. Unknown scans never prove absence."""
     from .drives import driver_for_share
 
+    def _scope_key(url):
+        try:
+            return parse_share(url).scope_key
+        except (ValueError, TypeError, AttributeError):
+            return url
+
+    skipped_keys = {_scope_key(url) for url in skip_urls if url}
     candidates = ranked(
         report, title, season, episodes[0] if episodes else 0, cat, aliases
     )
     pref = preference(cat, title, season)
-    hints = season_candidates(cat, title, season, "", pref)[:2]
+    hints = season_candidates(cat, title, season, "", pref)[:2] if include_hints else []
     candidates = unique([*hints, *candidates])
+    if skipped_keys:
+        candidates = [c for c in candidates if _scope_key(c.share_url) not in skipped_keys]
+        hints = [h for h in hints if _scope_key(h.share_url) not in skipped_keys]
     complete = complete_search(report) and (matrix or not require_matrix)
     reasons = set()
     if not complete:

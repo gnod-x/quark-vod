@@ -766,6 +766,12 @@ def run_cleanup(dry_run=False, verbose=True):
         if not row or row["status"] != "done":
             reasons["retired"] += 1
             skipped += 1
+            if not dry_run:
+                if not row or row["status"] == "cleaned":
+                    with db._conn() as con:
+                        con.execute("UPDATE cleanup_queue SET cleaned=1 WHERE id=? AND cleaned=0", (queue["id"],))
+                else:
+                    db.defer_cleanup(queue["id"], seconds=3600)
             continue
         with ExitStack() as runtime:
             try:
@@ -797,6 +803,11 @@ def run_cleanup(dry_run=False, verbose=True):
                 skipped += 1
                 if not dry_run and result.reason in {"protected", "recent", "identity"}:
                     db.defer_cleanup(queue["id"])
+                elif not dry_run and result.reason in {
+                    "retired", "queue_conflict", "invalid_path", "overlap",
+                    "restore_disabled", "shared_directory",
+                }:
+                    db.defer_cleanup(queue["id"], seconds=3600)
     return ExpiryResult(ok, failed, skipped, released, dict(reasons))
 
 

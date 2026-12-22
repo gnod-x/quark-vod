@@ -301,6 +301,41 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertTrue(result['ok'])
         self.assertTrue(db.is_dead_source(self.old_share))
 
+    def test_quality_upgrade_replacement_never_bans_working_old_share(self):
+        self.req.apply_season = True
+        self.req.reason = 'quality_upgrade'
+        with patch.object(replacement, '_apply_season_hint'):
+            result = self.run_replace()
+        self.assertTrue(result['ok'])
+        self.assertFalse(db.is_dead_source(self.old_share))
+
+    def test_movie_replacement_still_bans_bad_old_share(self):
+        movie_work = Work('电影', '换源电影 (2026)', 0, 0)
+        movie_dir = Path(config.CINEMA2_DIR) / movie_work.cat / movie_work.title
+        movie_dir.mkdir(parents=True, exist_ok=True)
+        movie_strm = movie_dir / f'{movie_work.title}.strm'
+        old_remote = f'{config.QUARK_VOD_ROOT}/old/movie.mkv'
+        movie_strm.write_text(self.url(old_remote))
+        db.save_strm_map(*movie_work.args, str(movie_strm))
+        old_id = db.upsert_transfer(
+            *movie_work.args, status='done', remote_path=old_remote,
+            file_size=2 * 1024**3, share_url=self.old_share,
+        )
+        drive_owners.bind(old_id, self.tr)
+        drive_owners.remember_file(old_id, self.tr, old_remote,
+                                   {'fid': f'old-{old_id}', 'size': 2 * 1024**3})
+        self.files = [{'fid': 'movie-new', 'file_name': '换源电影.2026.2160p.mkv',
+                       'relative_path': '换源电影 (2026)/换源电影.2026.2160p.mkv',
+                       'size': 4 * 1024**3, 'duration': 6000, 'dir': False}]
+        self.req = SimpleNamespace(
+            cat=movie_work.cat, title=movie_work.title, season=0, episode=0,
+            variant='', share_url=self.new_share, selected_fid='movie-new',
+            reason='corrupted', apply_season=False,
+        )
+        result = self.run_replace()
+        self.assertTrue(result['ok'])
+        self.assertTrue(db.is_dead_source(self.old_share))
+
     def test_cleanup_retry_retains_old_leaf_if_entry_no_longer_confirms_candidate(self):
         self.delete_remote.side_effect=OSError('fixture delete unavailable')
         first=self.run_replace()

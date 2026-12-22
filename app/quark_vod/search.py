@@ -421,6 +421,8 @@ def search_report_with_deep(title, *, aliases=(), season=0, episode=0, category=
         "partial": bool(first.get("partial") or second.get("partial")),
         "deadline_exhausted": bool(first.get("deadline_exhausted") or
                                     second.get("deadline_exhausted")),
+        "early_stopped": bool(second.get("early_stopped") or (first.get("early_stopped") and bool(unresolved))),
+        "configuration_error": first.get("configuration_error") or second.get("configuration_error"),
         "deep_triggered": True,
         "deep_report": second,
         "fast_report": first,

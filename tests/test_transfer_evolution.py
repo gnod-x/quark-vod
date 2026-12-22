@@ -125,11 +125,29 @@ class EvolutionTests(unittest.TestCase):
              'size': 3 * 1024**3, 'duration': 7200},
             {**self.item('样例.2020.2160p-Trailer.mkv', parent='样例 (2020)/预告片', fid='trailer'),
              'size': 650 * 1024**2, 'duration': 115},
+            {**self.item('样例.2020.官方预告.2160p.mkv', parent='样例 (2020)', fid='cn-trailer'),
+             'size': 700 * 1024**2, 'duration': 120},
+            {**self.item('样例.2020.Trailer1.2160p.mkv', parent='样例 (2020)', fid='num-trailer'),
+             'size': 680 * 1024**2, 'duration': 110},
         ]
         selected = tr.select_share_video(
             files, '样例 (2020)', 0, 0,
             work_context=WorkContext('样例 (2020)', media_type='movie'))
         self.assertEqual(selected['share']['fid'], 'feature')
+
+    def test_movie_title_containing_trailer_or_teaser_is_not_rejected(self):
+        tr = TransferService(QuarkDrive())
+        for title, fname in (
+            ('Trailer Park Boys (2006)', 'Trailer.Park.Boys.2006.1080p.mkv'),
+            ('The Teaser (2020)', 'The.Teaser.2020.1080p.mkv'),
+            ('预告犯 (2015)', '预告犯.2015.1080p.mkv'),
+        ):
+            files = [{**self.item(fname, parent=title, fid='main'),
+                      'size': 2 * 1024**3, 'duration': 6000}]
+            selected = tr.select_share_video(
+                files, title, 0, 0, work_context=WorkContext(title, media_type='movie'))
+            self.assertIsNotNone(selected, title)
+            self.assertEqual(selected['share']['fid'], 'main')
 
     def test_unavailable_cleanup_rows_back_off_and_release_next_due_slot(self):
         ids = []
@@ -142,6 +160,22 @@ class EvolutionTests(unittest.TestCase):
         with patch.object(cleanup, 'OpenListClient', return_value=Mock()), \
                 patch.object(cleanup, 'get_protected_titles', return_value=set()), \
                 patch.object(cleanup, 'driver_for_row', side_effect=RuntimeError('synthetic drive unavailable')):
+            result = cleanup.run_cleanup.__wrapped__(dry_run=False, verbose=False)
+        self.assertEqual(result[2], 100)
+        remaining = db.due_cleanups(limit=200)
+        self.assertEqual([row['transfer_id'] for row in remaining], [ids[-1]])
+
+    def test_retired_cleanup_rows_do_not_starve_due_queue(self):
+        ids = []
+        for episode in range(1, 102):
+            title = f'清理队列退休样例{episode:03d} (2026)'
+            remote = f'{config.QUARK_VOD_ROOT}/retired/{episode:03d}.mkv'
+            ids.append(db.complete_transfer('剧集', title, 1, 1, remote, 1024, db.now() - 1))
+        with db._conn() as con:
+            con.execute('UPDATE cleanup_queue SET due_at=?', (db.now() - 1,))
+            con.executemany("UPDATE transfers SET status='failed' WHERE id=?", [(tid,) for tid in ids[:100]])
+        with patch.object(cleanup, 'OpenListClient', return_value=Mock()), \
+                patch.object(cleanup, 'get_protected_titles', return_value=set()):
             result = cleanup.run_cleanup.__wrapped__(dry_run=False, verbose=False)
         self.assertEqual(result[2], 100)
         remaining = db.due_cleanups(limit=200)

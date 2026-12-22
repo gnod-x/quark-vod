@@ -311,8 +311,14 @@ def validate_saved_identity(work, row, remote):
 
 def _finish(work, tid, remote):
     row = validate_saved_identity(work, db.get_transfer_by_id(tid), remote)
+    mapped_title = db.library_title(
+        row["cat"], row["title"], row["season"], row["episode"],
+        variant=row["variant"] or "",
+    )
+    canonical_work = Work(row["cat"], mapped_title, row["season"], row["episode"],
+                          row["variant"] or "")
     with admitted_playback(row) as transfer:
-        return _finish_owned(work, tid, remote, row, transfer)
+        return _finish_owned(canonical_work, tid, remote, row, transfer)
 
 
 def _finish_owned(work, tid, remote, row, transfer):

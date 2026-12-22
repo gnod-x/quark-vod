@@ -48,16 +48,38 @@ class IdentityResolutionTests(unittest.TestCase):
 
     def test_episode_parser_runs_once_per_inventory_not_once_per_target(self):
         files = [item(number) for number in range(1, 81)]
-        original = self.transfer.extract_episode_num
-        with patch.object(self.transfer, 'extract_episode_num', wraps=original) as parser:
+        original_parse = self.transfer.extract_episode_num
+        original_vid = identity.is_candidate_video
+        original_lbl = identity.label_identity
+        inv_rev = identity.inventory_fingerprint(files)
+        with patch.object(self.transfer, 'extract_episode_num', wraps=original_parse) as parser, \
+                patch.object(identity, 'is_candidate_video', wraps=original_vid) as video_check, \
+                patch.object(identity, 'label_identity', wraps=original_lbl) as label_check:
             for number in range(1, 81):
-                self.resolve(files, number)
+                result = self.resolve(files, number, inventory_revision=inv_rev)
+                self.assertEqual([v['share']['fid'] for v in result.matches], [str(number)])
         self.assertEqual(parser.call_count, len(files))
+        self.assertLessEqual(video_check.call_count, len(files) * 2)
+        self.assertLessEqual(label_check.call_count, len(files) * 3)
+
+    def test_directory_index_isolates_different_transfer_parsers(self):
+        files = [item(1), item(2)]
+        inv_rev = identity.inventory_fingerprint(files)
+        class CustomTransfer:
+            def extract_episode_num(self, name, season=1):
+                return 999
+        idx_default = identity.directory_index(files, self.context(1), transfer=self.transfer, revision=inv_rev)
+        idx_custom = identity.directory_index(files, self.context(1), transfer=CustomTransfer(), revision=inv_rev)
+        self.assertIsNot(idx_default, idx_custom)
+        self.assertEqual(set(idx_custom.episode_numbers.values()), {999})
 
     def test_explicit_episode_survives_1080p_audio_suffix_cleanup(self):
         for number in (1, 5, 7, 15, 25, 57):
             result = self.resolve([item(name=f'甄嬛传.S01E{number:02d}.1080p.mkv', fid=str(number))], number)
             self.assertEqual([video['share']['fid'] for video in result.matches], [str(number)])
+        for name, expected in (('甄嬛传.S01E5.1080p.mkv', 5), ('甄嬛传.S01E5.1.mkv', 5), ('甄嬛传.S01E7.1080p.mkv', 7)):
+            from quark_vod.episode_rules import classify_by_rules
+            self.assertEqual(classify_by_rules(name, 1), (expected, 'strong'))
 
     def test_title_languages_order_punctuation_and_alias_repetition(self):
         for prefix in ('后宫·甄嬛传.Empresses.in.the.Palace',

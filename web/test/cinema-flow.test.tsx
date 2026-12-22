@@ -725,6 +725,48 @@ describe('candidate inventory and independent background inspection', () => {
     expect(JSON.parse(String(add?.[1]?.body)).token).toBe(rows[1].token);
     await waitFor(() => expect(document.querySelector('.cinema-inspect-bar')?.textContent).toContain('已预检 2/2'));
   });
+  it('submits immediately for reuse_saved without waiting for batch inspection rounds', async () => {
+    const batch = deferred<unknown>();
+    const rows = sourceRows(12).map((row, index) => index === 0 ? { ...row, reuse_saved: true } : row);
+    fixture(path => path.endsWith('/sources') ? { candidates: rows, batch_inspect_available: true }
+      : path.endsWith('/inspect-batch') ? batch.promise
+      : path.endsWith('/add') ? { job: 'instant-saved' } : {});
+    await openWork();
+    click('cinemaSmart');
+    await waitFor(() => expect(count('/add')).toBe(1));
+    const add = request.mock.calls.find(([path]) => String(path).endsWith('/add'));
+    expect(JSON.parse(String(add?.[1]?.body)).token).toBe(rows[0].token);
+    expect(count('/inspect-batch')).toBe(1);
+  });
+  it('stops batch inspection early once the first batch finds a matched candidate', async () => {
+    const rows = sourceRows(15);
+    fixture((path, options) => {
+      if (path.endsWith('/sources')) return { candidates: rows, batch_inspect_available: true };
+      if (path.endsWith('/inspect-batch')) {
+        const tokens: string[] = JSON.parse(String(options?.body)).tokens;
+        return { results: tokens.map((token, index) => ({
+          token, state: index === 0 ? 'matched' : 'missing',
+          match_count: index === 0 ? 1 : 0, summary: shareSummary,
+        })) };
+      }
+      if (path.endsWith('/add')) return { job: 'early-stop-batch' };
+      return {};
+    });
+    await openWork();
+    click('cinemaSmart');
+    await waitFor(() => expect(count('/add')).toBe(1));
+    expect(count('/inspect-batch')).toBe(1);
+    const add = request.mock.calls.find(([path]) => String(path).endsWith('/add'));
+    expect(JSON.parse(String(add?.[1]?.body)).token).toBe(rows[0].token);
+  });
+  it('does not show check-more warning when smart playback finds zero candidates', async () => {
+    fixture(path => path.endsWith('/sources') ? { candidates: [], batch_inspect_available: true } : {});
+    await openWork();
+    click('cinemaSmart');
+    await waitFor(() => expect(count('/sources')).toBe(1));
+    expect(count('/add')).toBe(0);
+    expect(document.body.textContent).not.toContain('可检查更多候选后再点播');
+  });
   it('allows foreground inspection and prevents an older batch from replacing its files or summary', async () => {
     const batch = deferred<unknown>();
     fixture(path => path.endsWith('/sources') ? { candidates: [source], batch_inspect_available: true }

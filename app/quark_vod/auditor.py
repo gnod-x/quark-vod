@@ -205,11 +205,14 @@ class VodAuditor:
             raw_checked = 0
             total_candidates_checked = 0
 
+            def budget_remaining():
+                return viable_checked < 6 and raw_checked < 12 and total_candidates_checked < 12
+
             def inspect_candidates(rows):
                 nonlocal viable_checked, raw_checked, total_candidates_checked
                 checked = 0
                 for idx, candidate in enumerate(rows):
-                    if viable_checked >= 6 or raw_checked >= 12 or total_candidates_checked >= 12:
+                    if not budget_remaining():
                         break
                     status = inspect_source(candidate.share_url, candidate.name)
                     checked = idx + 1
@@ -226,7 +229,7 @@ class VodAuditor:
             covered = all(ep in best and best[ep][0] for ep in targets)
             if checked_idx < len(candidates) and not covered:
                 search_complete = False
-            if not covered and search_mod.deep_search_allowed(report):
+            if not covered and budget_remaining() and search_mod.deep_search_allowed(report):
                 try:
                     deep_report = search_mod.search_report_with_deep(
                         search_title, aliases=aliases, season=season,
