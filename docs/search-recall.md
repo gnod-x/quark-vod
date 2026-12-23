@@ -13,6 +13,8 @@ quark-vod nfo backfill-aliases --root /path/to/cinema2 --category 国产剧集 -
 
 ## 深搜行为（Phase 2 Ticket B，源码未部署）
 
+2026-12-23 源码在原预算内对低分候选作有限补查。常规候选少于 12 个时，影院和 `source_selection.ranked` 各自最多补入两个符合来源类型、精确年份及别名或完整拼音首字母线索的分享。剧集另需证明季号覆盖。检索模型可以调整顺序，保留已有确定性命中。只有完整文件身份核验成功才可用于转存。
+
 首轮 `search_report` 维持 7.5 秒快搜，快搜命中的实时点播立即继续转存，不增加深搜等待。实时 `/play` 在快搜候选为空或全部失败后，仅当总搜索预算剩余至少 15 秒且 `deep_search_allowed(report)` 允许时升级一次。深搜以 `first_report=report, force=True, use_cache=False` 调用，默认最多 22 秒，实时调用会按剩余预算进一步缩短；不会突破原有节点健康门禁。
 
 快搜和深搜共用 `playback_candidates.plan_candidates` 的缓存裁剪、最多三个有界预览与画质排序。深搜传入已有 report，并按分享 scope_key 排除已经尝试的源；它有独立的最多 12 个候选 / 6 次真实尝试预算，仍受同一个绝对 deadline 约束。最终错误使用深搜报告的 partial 状态；深搜异常保留首轮结果并标记未完成，不冒充查无片源。

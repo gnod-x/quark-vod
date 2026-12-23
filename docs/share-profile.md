@@ -10,7 +10,7 @@
 
 画像允许在深度、条目、目录数、分页或 deadline 边界返回已发现文件，明确标记 `truncated`。不完整枚举不能证明目标不存在，也不写入完整树缓存。原有 `share_files` 保持严格接口，默认 3000 条目、8 层；遇到截断仍抛 `TransferFailed`，转存和审计不会消费不完整枚举作为完整证明。
 
-进程树缓存最多 128 项、TTL 10 分钟，按分享 ID、账号 Cookie 的 SHA-256 和季号隔离。缓存返回深拷贝；完整未剪枝树可以复用于限定季请求，较宽的扫描不会使用较窄的快照。显式强制检查会清除对应账号/分享的旧树快照。
+进程树缓存最多 128 项、TTL 10 分钟，按分享 ID、账号 Cookie 的 SHA-256 和季号隔离。缓存返回深拷贝；完整未剪枝树可以复用于限定季请求，较宽的扫描不会使用较窄的快照。显式强制检查会清除对应账号/分享的旧树快照。新转存会跳过进程树缓存，重新枚举并复查文件。已有未决意图只核对其持久目标。
 
 ## 身份先于画质
 
@@ -76,11 +76,14 @@
 
 - 状态与计数：`status`、`match_count`、`total_videos`（含封禁视频）、`banned_videos`、`archive_count`、`subtitle_count`、`dir_count`、`max_depth_seen`。
 - 画质与季覆盖：`quality_counts`、`scope_quality_counts`、`best_quality`、`scope_best_quality`、`matched_best_quality`、`seasons`。计数的六个 key 固定为 `4k|2k|1080p|720p|sd|unknown`；各季含 `season/videos/episodes/quality_counts`。
-- 完整性与时间：`truncated`、`truncation_reason`、`checked_at`（Unix 秒）。
+- `coverage`、`truncated`、`truncation_reason` 表示枚举完整性和截断原因，`checked_at` 使用 Unix 秒。完整命中才允许 `can_auto_select`。截断的匹配可供预览，自动选择必须跳过。
+- `pending_count` 和 `reasons` 统计各类待确认文件。已匹配和待确认可以并存。文件树按精确身份映射中文原因。电影具备参考片长时，`runtime_minutes` 与 `duration_warnings` 提示已匹配文件中时长偏差超过 5 分钟且超过参考片长 5% 的数量。时长不会授予身份或改变指定版本。
 
 HTTP 的 `summary` 不包含 `matched_files`、原始 `share` 或重复的 `tree`。`summarize_profile` 仍向内部调用者提供匹配文件身份；`/files` 按原始精确 fid 签发新的叶文件 token。`/files` 与 `/raw-files` 的顶层 `tree` 是 `{dir, files}` 数组，每个文件仅允许 `name/relative_path/size/duration/quality/ban/matched/filter_reason/season_hint/episode_hint`，不输出 fid、parent_fid、season_structure 或 file_name 副本。
 
 ## 影院与点播集成
+
+同包有多个未确认的电影文件时只允许逐个确认。明示选择在预览时绑定文件签名，跨进程交接和保存前复查见[选片与保存](source-identity.md#选片复查和保存)。
 
 画像中的全部当前集匹配文件用于定位人工精确 fid 与同季画质/目录轨道；缓存不会覆写实际转存文件。有效季锁优先尝试，但完整证明缺当前集的分享沉底。占位同步、历史锁源兜底、偏好保存和 WebUI 三态协议见[同季锁源与零空间占位](season-consistency.md)。
 

@@ -24,7 +24,7 @@
 
 历史验证见[分页修复](docs/quark-inventory-metadata-fix.md)、[深度审计](docs/audit-recheck-20261212.md)、
 [剩余问题修复](docs/remaining-audit-fixes-20261212.md)、[第二轮审计](docs/post-fix-audit-20261212.md)和[回归](docs/post-fix-audit-fixes-20261212.md)。
-解析器版本为 3，解析器 2 及更早版本的人工确认须重新预览确认。真实云写、设备播放和自然调度须分别验收。
+2026-12-22 本机发行的解析器版本为 3。当前源码的解析器版本为 4，升级后版本 3 及更早的人工确认须重新预览确认。真实云写、设备播放和自然调度须分别验收。
 
 包统一拥有点播协调、影院管理、可选 hometheater jobs、工作台与源码版 Jellyfin wrappers。每项能力只保留一个实现，不导入相邻 hometheater checkout，不恢复旧 `app/jobs` 镜像。旧宿主目录是部署，不是源码依赖。
 
@@ -68,7 +68,9 @@
 
 `cleanup.py` 的 `_delete_registered` 统一配额、到期和错配清理。在维护锁和驱动租约内核对保护、活跃队列、共享引用、未决意图和对象身份。Jellyfin 集成必须能还原 STRM。还原为 pending 后再查入口、保护、引用和云端清单。原生删除锁定目标 ID 和大小，OpenList 路径删除关闭重登重放（`retry=False`）。只有后端确认成功，才在事务中复核原行、标记 `cleaned` 并结束活动队列。证据不足即保留，禁止清空回收站。
 
-资源身份以 `source_identity.py` 为唯一判断内核；查包、审计、保存、换源与恢复共用可信作品上下文。多语别名组合、准确状态、冻结确认/撤销及跨进程记忆见 `docs/source-identity.md`；未知尾注不作为技术规格忽略，明确改编冲突不能被确认或 AI 推翻。人工记忆位于独立 0600 文件，按账号/分享/目录/作品/元数据及精确文件隔离，与主库迁移独立。实现、安装验收、dev CI 与本机部署分别记录在 `docs/source-identity-validation.md`。
+2026-12-23 匹配修复见[验证记录](docs/source-identity-validation.md)。实际目录用 `work_metadata.py` 在分类内按唯一目录定位，标准化名称只用于比较。全包判定先于精确文件选择，电影平台和音轨由 `release_tokens.py` 分段解释。服务端短期选片引用由 `selection_snapshot.py` 持有，新增转存复查当前文件，已有未决保存先接续原目标。旧确认须重新预览。未部署时仍以本机部署记录为准。
+
+资源身份以 `source_identity.py` 为唯一判断内核，查包、审计、保存、换源与恢复共用可信作品上下文。多语别名组合、准确状态、冻结确认/撤销及跨进程记忆见 `docs/source-identity.md`；未知尾注不作为技术规格忽略，明确改编冲突不能被确认或 AI 推翻。人工记忆位于独立 0600 文件，按账号/分享/目录/作品/元数据及精确文件隔离，与主库迁移独立。实现、安装验收、dev CI 与本机部署分别记录在 `docs/source-identity-validation.md`。
 
 综艺分类与期数映射见 `docs/unified-cinema.md`、`docs/share-profile.md`：TV Reality/Talk 新作品进入 `综艺`，已有作品通过精确 TMDB ID 复用原存储分类，不自动搬库。期数/上下段使用已核验 TMDB 分集名或精确本地 NFO，带日期文件必须一致，不能按上下期倍数猜集数；有限拆字/繁体转换仍须完整作品身份。回归为 `tests/test_variety_episode_identity.py`。
 
