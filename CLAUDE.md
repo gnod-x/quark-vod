@@ -12,19 +12,15 @@
 
 ## 4.0 本机部署与验收
 
-2026-12-22 匹配率彻底修复 Phase 2（反审核插针/装饰标签与中性子目录、可信 `share_title` 身份继承、剧集 S01 ±1 年容忍与电影严格年份隔离、候选预算防饥饿、实时 `/play` 与 WebUI 按需深搜、4 源粘性多包分季补齐、受控 AI 身份裁决器 `source_identity_ai.py`，配合本机 931 篇 NFO TMDB `<aka>` 别名回填与 PanSou 12 插件切换）已部署为 `4.0.0-match-phase2-20261222`。对应源码提交 `07e0362bd2bf6649311c69856b3452662e5cbb07` 已推送至 `dev`；实现与验收见 `docs/source-identity.md`、`docs/search-recall.md`、`docs/season-consistency.md`、`docs/automation.md`。
+2026-12-23 18:25（上海时间）起，本机 API 和唯一 worker 使用 `4.0.0-identity-v4-20261223`。部署提交为 `be5f3d6`，包含影院搜索与样式修订、匹配器 4 和保存前精确复核。[GitHub CI](https://github.com/gnod-x/quark-vod/actions/runs/51277566540) 已通过，未创建公开发布标签。
 
-现役镜像为 `quark-vod:4.0.0-match-phase2-20261222`（ID `sha256:2b45145a3c7910dc3cb1cf3a61149a80a69eb2f92b591032423630a3ed44d073`），发行目录 `/home/dong/releases/quark-vod/4.0.0-match-phase2-20261222`，唯一 worker PID `1339168`。Python 离线回归 111 个 unittest 文件 / 1,733 项及 `test_name_parser.py` 39 项全部通过；Node 22 断网前端门禁 13 个文件 / 218 项通过，TypeScript、格式、10 个内容寻址资源的构建与检查均通过。源码、wheel、sdist、worker venv 与容器的 155 个应用文件逐文件 SHA-256 一致（`dc4fbd708431a510ae42cebebe500c6fa3da97c519f90e644cfdf2f5cec8d243`）；wheel、sdist 与非 root / 只读根 / 无外网容器均通过 19 项安装校验与 `pip check`。详见[2026-12-22 本机部署记录](/home/dong/projects/hometheater/docs/quark-vod-4-deployment.md#匹配率-phase-2-本机部署与验收)。未执行真实云端写入、实体设备播放或自然计划专项验收，未打公开 Release 标签。
-
-应用回滚目标为 `4.0.0-deep-review-r2-20261222`（镜像 `sha256:a36c95face4365cc2a81234cf9e02cfe8d5cc59a7e37bd3fab7db4189bc5ef56`，目录与镜像均完整保留），步骤以[现役发行回滚说明](/home/dong/releases/quark-vod/4.0.0-match-phase2-20261222/ROLLBACK.md)为准。停写快照 `/home/dong/backups/quark-vod/4.0.0-match-phase2-20261222-state-before-switch` 含 32,088 个常规文件、主库及附属 SQLite 库、私有运行配置、owner 与 drive-runtime。主库 schema 4、完整性检查通过且无外键错误。新版本与切换前 `4.0.0-deep-review-r2-20261222` 分别在独立副本完成 `drives rebind-locks` 离线重绑演练；14 张业务表逻辑摘要和 5 项序列与停写快照及线上主库逐项一致。
-
-切换保留 23,829 条 `strm_map`、108 条 `transfers` 与 168 条 `plays`；`data/search.json` 未改变（`d71aa5b477f6136479912de9e59186d2ab8d47ad89cb1b051a7d2bc4887ebbe7`）。线上只读验收覆盖容器健康与限额、`8099/admin` 与 `8091/services/vod/admin` 双入口、20 个逐字节一致的静态资源及安全头、管理 API 401/200 鉴权与唯一 worker 心跳。
+本机镜像为 `quark-vod:4.0.0-identity-v4-20261223`，发行目录为 `/home/dong/releases/quark-vod/4.0.0-identity-v4-20261223`。应用回滚目标为 `4.0.0-match-phase2-20261222`。保持 SQLite schema 4、drive-runtime schema 2、原数据与挂载。详见[部署和核验范围](docs/source-identity-validation.md#本机上线与验证)。
 
 ## 职责与事实来源
 
 历史验证见[分页修复](docs/quark-inventory-metadata-fix.md)、[深度审计](docs/audit-recheck-20261212.md)、
 [剩余问题修复](docs/remaining-audit-fixes-20261212.md)、[第二轮审计](docs/post-fix-audit-20261212.md)和[回归](docs/post-fix-audit-fixes-20261212.md)。
-2026-12-22 本机发行的解析器版本为 3。当前源码的解析器版本为 4，升级后版本 3 及更早的人工确认须重新预览确认。真实云写、设备播放和自然调度须分别验收。
+解析器 4 保留旧记录。版本 3 及更早的人工确认须重新预览确认。真实云写、设备播放和自然调度须分别验收。
 
 包统一拥有点播协调、影院管理、可选 hometheater jobs、工作台与源码版 Jellyfin wrappers。每项能力只保留一个实现，不导入相邻 hometheater checkout，不恢复旧 `app/jobs` 镜像。旧宿主目录是部署，不是源码依赖。
 
@@ -68,7 +64,7 @@
 
 `cleanup.py` 的 `_delete_registered` 统一配额、到期和错配清理。在维护锁和驱动租约内核对保护、活跃队列、共享引用、未决意图和对象身份。Jellyfin 集成必须能还原 STRM。还原为 pending 后再查入口、保护、引用和云端清单。原生删除锁定目标 ID 和大小，OpenList 路径删除关闭重登重放（`retry=False`）。只有后端确认成功，才在事务中复核原行、标记 `cleaned` 并结束活动队列。证据不足即保留，禁止清空回收站。
 
-2026-12-23 匹配修复见[验证记录](docs/source-identity-validation.md)。实际目录用 `work_metadata.py` 在分类内按唯一目录定位，标准化名称只用于比较。全包判定先于精确文件选择，电影平台和音轨由 `release_tokens.py` 分段解释。服务端短期选片引用由 `selection_snapshot.py` 持有，新增转存复查当前文件，已有未决保存先接续原目标。旧确认须重新预览。未部署时仍以本机部署记录为准。
+2026-12-23 匹配修复见[验证记录](docs/source-identity-validation.md)。实际目录用 `work_metadata.py` 在分类内按唯一目录定位，标准化名称只用于比较。全包判定先于精确文件选择，电影平台和音轨由 `release_tokens.py` 分段解释。服务端短期选片引用由 `selection_snapshot.py` 持有，新增转存复查当前文件，已有未决保存先接续原目标。文件变化时重新查包。
 
 资源身份以 `source_identity.py` 为唯一判断内核，查包、审计、保存、换源与恢复共用可信作品上下文。多语别名组合、准确状态、冻结确认/撤销及跨进程记忆见 `docs/source-identity.md`；未知尾注不作为技术规格忽略，明确改编冲突不能被确认或 AI 推翻。人工记忆位于独立 0600 文件，按账号/分享/目录/作品/元数据及精确文件隔离，与主库迁移独立。实现、安装验收、dev CI 与本机部署分别记录在 `docs/source-identity-validation.md`。
 

@@ -11,7 +11,7 @@ quark-vod nfo backfill-aliases --root /path/to/cinema2 --category 国产剧集 -
 
 命令通过当前 TMDB key resolver 读取 key，绝不把 key 写进报告。`--delay` 默认 0.2 秒，`--timeout` 默认 12 秒。`--apply` 只在 TMDB 响应成功、ID 一致且缺少候选别名时追加 `<aka>`。原子写入无法保留文件属性或检测到源文件变化时停止。
 
-## 深搜行为（Phase 2 Ticket B，源码未部署）
+## 深搜行为
 
 2026-12-23 源码在原预算内对低分候选作有限补查。常规候选少于 12 个时，影院和 `source_selection.ranked` 各自最多补入两个符合来源类型、精确年份及别名或完整拼音首字母线索的分享。剧集另需证明季号覆盖。检索模型可以调整顺序，保留已有确定性命中。只有完整文件身份核验成功才可用于转存。
 
@@ -23,7 +23,7 @@ quark-vod nfo backfill-aliases --root /path/to/cinema2 --category 国产剧集 -
 
 后台搜源仍在首轮没有评分至少 85 的候选，或严格文件核验未覆盖目标时再补搜。管理接口 `/api/admin/search-debug` 保留显式 `deep=true`。第二阶段跳过首轮已完整执行的 query，两轮 partial、deadline 与 degraded node 状态合并保留。候选 inventory 错误也参与完整性判定：深搜按 URL 去重遇到同一候选时，首轮枚举错误仍会阻止 complete 和 no_source。
 
-回归入口：`tests/test_search_recall_ticket_b.py`、`tests/test_search_recall_phase1.py`、`tests/test_playback_coordinator.py` 与 `web/test/cinema-flow.test.tsx`。本轮只修改源码、重建前端静态资源并执行离线测试，不部署、不提交；SQLite schema 4 与 drive-runtime schema 2 不变。
+相关回归见 `tests/test_search_recall_ticket_b.py`、`tests/test_search_recall_phase1.py`、`tests/test_playback_coordinator.py` 与 `web/test/cinema-flow.test.tsx`。本机部署范围见[匹配器 4 验收](source-identity-validation.md#本机上线与验证)。
 
 ## Ticket B 离线验收（2026-12-22）
 
