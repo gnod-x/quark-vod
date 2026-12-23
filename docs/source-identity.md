@@ -4,6 +4,9 @@
 已经匹配、身份未决、明确冲突、确认缺集和扫描不完整。诊断基线保留在
 [原始问题](source-identity-resolution-plan.md)，本文件描述最终实现。
 
+后续提案见[点播匹配识别架构方案](source-matching-design.md)。该文记录 2026-12-23
+的离线复现、目录影响范围与分阶段设计，拟议行为尚未实施。
+
 ## 共享判断
 
 `source_identity.WorkContext` 保存服务端规范作品名、TMDB ID/媒体类型、可信别名、季集、
