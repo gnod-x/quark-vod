@@ -90,7 +90,7 @@
 
   .cinema-nav button {
     position: relative;
-    min-height: 40px;
+    min-height: max(40px, var(--control-min-height));
     padding: 8px 14px;
     border: 0;
     border-radius: var(--radius-control);
@@ -132,8 +132,8 @@
 
   .topbar-tool {
     position: relative;
-    min-width: 40px;
-    min-height: 40px;
+    min-width: max(40px, var(--control-min-height));
+    min-height: max(40px, var(--control-min-height));
     padding: 8px 12px;
     border: 0;
     border-radius: var(--radius-pill);
@@ -156,7 +156,7 @@
 
   .topbar-tool.theme-toggle,
   .topbar-tool.launcher-tool {
-    min-width: 40px;
+    min-width: max(40px, var(--control-min-height));
     padding-inline: 10px;
   }
 
@@ -542,9 +542,9 @@
   }
 
   .dock-close {
-    width: 34px;
-    min-width: 34px;
-    min-height: 34px;
+    width: var(--control-min-height);
+    min-width: var(--control-min-height);
+    min-height: var(--control-min-height);
     padding: 6px;
     background: transparent;
     color: var(--ink-muted);
@@ -687,6 +687,10 @@
       z-index: 80;
       width: min(320px, 86vw);
       max-height: 100dvh;
+      flex-direction: column;
+      gap: 12px;
+      overflow-y: auto;
+      overscroll-behavior: contain;
       padding: calc(18px + env(safe-area-inset-top, 0px)) 20px calc(24px + env(safe-area-inset-bottom, 0px));
       border-right: 1px solid var(--line);
       background: var(--bg-surface);
@@ -694,6 +698,11 @@
       transform: translateX(-105%);
       visibility: hidden;
       transition: transform 240ms var(--ease-drawer), visibility 0s linear 240ms;
+    }
+
+    .workspace .workspace-rail > * {
+      flex: 0 0 auto;
+      min-width: 0;
     }
 
     .workspace .workspace-rail.is-open,

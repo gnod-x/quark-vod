@@ -5,6 +5,7 @@ is simulated with an external same-origin stylesheet: no inline product styles,
 page zoom, or claim that a desktop CDP call reproduces Android font inflation.
 """
 from io import BytesIO
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,9 @@ from urllib.parse import urlsplit
 
 from PIL import Image, ImageDraw
 from cinema_dialog_checks import check_cinema_dialogs
+from ui_navigation import cinema_section, set_theme
+
+FONT_SCENARIO_IDS = count(1)
 
 
 def shape_discovery(catalogue):
@@ -77,15 +81,18 @@ def scale_text(page, factor):
           + (line ? ';line-height:' + parseFloat(line) * factor + 'px!important' : '') + '}';
       }).join(String.fromCharCode(10));
     }''', factor)
-    page.route('**/mobile-font-scenario.css', lambda route: route.fulfill(body=css, content_type='text/css'))
-    page.evaluate('''() => new Promise((resolve, reject) => {
+    # Isolate each measurement's stylesheet in persistent contexts.
+    stylesheet = 'mobile-font-scenario.css?revision=' + str(next(FONT_SCENARIO_IDS))
+    page.route('**/' + stylesheet, lambda route: route.fulfill(
+        body=css, content_type='text/css', headers={'cache-control': 'no-store'}), times=1)
+    page.evaluate('''stylesheet => new Promise((resolve, reject) => {
       const link = document.createElement('link');
       link.id = 'mobileFontScenario'; link.rel = 'stylesheet';
-      link.href = new URL('mobile-font-scenario.css', location.href).href;
+      link.href = new URL(stylesheet, location.href).href;
       link.onload = resolve; link.onerror = reject; document.head.append(link);
-    })''')
+    })''', stylesheet)
     page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
-    audit = page.evaluate('''factor => {
+    measure = '''factor => {
       const baseline = window.__mobileFontBaseline;
       const elements = [...document.querySelectorAll('[class*="mobile-font-"]')];
       const measured = elements.map(element => {
@@ -102,7 +109,10 @@ def scale_text(page, factor):
       return {checked: measured.length, mismatches: measured.filter(row =>
         Math.abs(row.actualSize - row.expectedSize) > .02
         || row.expectedLine !== null && Math.abs(row.actualLine - row.expectedLine) > .02)};
-    }''', factor)
+    }'''
+    page.wait_for_function('factor => { const audit = (' + measure + ')(factor); '
+                           'return audit.checked > 0 && audit.mismatches.length === 0; }', arg=factor)
+    audit = page.evaluate(measure, factor)
     assert audit['checked'] > 0 and not audit['mismatches'], audit
     return audit
 
@@ -181,6 +191,7 @@ def run_scenarios(playwright, url, fixture, catalogue, checks, out, capture):
                         page.locator('#token').fill(fixture.TOKEN)
                         page.locator('#connect button').click()
                         page.locator('#cinemaLibraryTable .cinema-item').first.wait_for()
+                        set_theme(page, theme)
 
                         def inspect(state):
                             # Cleanup only: WebKit can still be scrolling after a tab tap.
@@ -214,11 +225,8 @@ def run_scenarios(playwright, url, fixture, catalogue, checks, out, capture):
                                     animations='allow', caret='initial', scale='css',
                                     full_page=state in ('详情', '文字封面详情'))
 
-                        for label, state in [('已保存片库', '片库'), ('正在追更', '追更'), ('热门发现', '发现')]:
-                            tab = page.get_by_role('tab', name=label)
-                            if not tab.is_visible():
-                                page.locator('header.topbar .cinema-nav button', has_text='片库').first.click()
-                            tab.click()
+                        for section, state in [('library', '片库'), ('following', '追更'), ('discover', '发现')]:
+                            cinema_section(page, section)
                             inspect(state)
                         page.locator('.cinema-item[data-id="42"]:visible').click()
                         page.locator('#cinemaEpisodes button').first.wait_for()

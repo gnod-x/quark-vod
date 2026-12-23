@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import CinemaPage from '../src/pages/cinema/CinemaPage';
 import { formatDuration, formatQualityCounts, formatSeasons, getQualityBadge } from '../src/pages/cinema/quality';
 import type { InspectionState, QualityCounts, QualityHint, ShareSummary, Source, TreeDirGroup } from '../src/pages/cinema/types';
@@ -125,6 +125,221 @@ describe('variety programming', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /第9期上/ }).getAttribute('aria-pressed')).toBe('true'));
     click('cinemaSourcesButton');
     await waitFor(() => expect(received[3]).toEqual({ id: 42, media_type: 'tv', season: 2, episode: 17, variant: '' }));
+  });
+});
+
+describe('search sheet feedback', () => {
+  const modes = ['search', 'smart', 'raw'] as const;
+  function submitSearch(mode: typeof modes[number]) {
+    return mode === 'search'
+      ? fireEvent.submit(document.getElementById('cinemaSearch')!)
+      : click(mode === 'smart' ? 'cinemaSmartSearch' : 'cinemaRawSearch');
+  }
+
+  async function searchSheet() {
+    render(<CinemaPage />);
+    await screen.findByRole('button', { name: '流程验证剧集' });
+    await act(async () => { cinemaSearchRequested.value++; });
+    await waitFor(() => expect((document.getElementById('cinemaSearchSheet') as HTMLDialogElement).open).toBe(true));
+    fireEvent.input(document.getElementById('cinemaKeyword')!, { target: { value: '待查作品' } });
+    return within(document.getElementById('cinemaSearchSheet')!);
+  }
+
+  it.each(modes)('shows %s errors in the sheet and preserves the query for retry', async mode => {
+    let fail = true;
+    fixture(path => {
+      if (path.includes('/search?') || path.includes('/raw-search?')) {
+        if (fail) throw new Error('合成搜索服务暂不可用');
+        return path.includes('/raw-search?') ? { items: [] } : { data: [] };
+      }
+      return {};
+    });
+    const sheet = await searchSheet();
+    const submit = () => submitSearch(mode);
+    submit();
+    await sheet.findByText('合成搜索服务暂不可用');
+    expect(document.getElementById('cinemaMessage')!.textContent).not.toContain('合成搜索服务暂不可用');
+    expect(sheet.queryByText('站内匹配作品')).toBeNull();
+    expect((document.getElementById('cinemaKeyword') as HTMLInputElement).value).toBe('待查作品');
+    fail = false;
+    submit();
+    await sheet.findByText(mode === 'raw'
+      ? '网盘直搜暂未找到相关分享，可更换关键词或检查搜索源活性。'
+      : '没有匹配的作品，可尝试「AI 扩搜」或「直搜网盘」。');
+    expect(sheet.queryByText('合成搜索服务暂不可用')).toBeNull();
+  });
+
+  it.each(modes.flatMap(mode => ['', '流程'].map(value => ({ mode, value }))))(
+    'resets a failed $mode query when edited to "$value" without another request', async ({ mode, value }) => {
+      fixture(() => { throw new Error('旧查询失败'); });
+      const sheet = await searchSheet();
+      submitSearch(mode);
+      await sheet.findByText('旧查询失败');
+      const calls = request.mock.calls.length;
+      fireEvent.input(document.getElementById('cinemaKeyword')!, { target: { value } });
+      await sheet.findByText(value ? '站内匹配作品' : '最近片目');
+      expect(document.getElementById('cinemaSearchMessage')!.hidden).toBe(true);
+      expect(sheet.getByRole('button', { name: /流程验证剧集/ })).toBeTruthy();
+      expect(Boolean(document.getElementById('cinemaClearSearch'))).toBe(Boolean(value));
+      expect(request.mock.calls).toHaveLength(calls);
+    },
+  );
+
+  it.each(modes)('reopens a failed %s query with its keyword and usable quick matches', async mode => {
+    fixture(() => { throw new Error('关闭前的查询失败'); });
+    const sheet = await searchSheet();
+    submitSearch(mode);
+    await sheet.findByText('关闭前的查询失败');
+    fireEvent.click(sheet.getByRole('button', { name: '关闭搜索' }));
+    await act(async () => { cinemaSearchRequested.value++; });
+    await waitFor(() => expect((document.getElementById('cinemaSearchSheet') as HTMLDialogElement).open).toBe(true));
+    await sheet.findByText('站内匹配作品');
+    expect(document.getElementById('cinemaSearchMessage')!.hidden).toBe(true);
+    expect((document.getElementById('cinemaKeyword') as HTMLInputElement).value).toBe('待查作品');
+    expect(document.getElementById('cinemaClearSearch')).toBeTruthy();
+  });
+
+  it.each(modes)('resets a %s error on discovery refresh before reopening the sheet', async mode => {
+    fixture(() => { throw new Error('刷新前的查询失败'); });
+    const sheet = await searchSheet();
+    submitSearch(mode);
+    await sheet.findByText('刷新前的查询失败');
+    fireEvent.click(sheet.getByRole('button', { name: '关闭搜索' }));
+    click('cinemaRefresh');
+    await waitFor(() => expect(count('/discovery')).toBe(2));
+    await waitFor(() => expect(document.getElementById('cinemaSearchMessage')!.hidden).toBe(true));
+    expect((document.getElementById('cinemaKeyword') as HTMLInputElement).value).toBe('待查作品');
+  });
+
+  it.each(modes)('can explicitly reset a failed %s query without a successful search', async mode => {
+    fixture(() => { throw new Error('手动清除前失败'); });
+    const sheet = await searchSheet();
+    submitSearch(mode);
+    await sheet.findByText('手动清除前失败');
+    click('cinemaClearSearch');
+    expect(document.getElementById('cinemaSearchMessage')!.hidden).toBe(true);
+    expect((document.getElementById('cinemaKeyword') as HTMLInputElement).value).toBe('');
+    expect(request.mock.calls.filter(([path]) => String(path).includes('search?'))).toHaveLength(1);
+  });
+
+  it.each(modes.flatMap(mode => ['resolve', 'reject'].map(outcome => ({ mode, outcome }))))(
+    'aborts an edited $mode query and ignores its late $outcome after the next result', async ({ mode, outcome }) => {
+      const pending = deferred<unknown>();
+      let signal: AbortSignal | undefined;
+      let attempts = 0;
+      fixture((path, options) => {
+        if (!path.includes('search?')) return {};
+        if (++attempts === 1) {
+          signal = options?.signal as AbortSignal;
+          return pending.promise;
+        }
+        return { data: [{ ...item, title: '当前查询结果' }] };
+      });
+      const sheet = await searchSheet();
+      submitSearch(mode);
+      await waitFor(() => expect(attempts).toBe(1));
+      expect(signal?.aborted).toBe(false);
+      fireEvent.input(document.getElementById('cinemaKeyword')!, { target: { value: '当前查询' } });
+      expect(signal?.aborted).toBe(true);
+      expect(document.getElementById('cinemaSearchMessage')!.hidden).toBe(true);
+      fireEvent.submit(document.getElementById('cinemaSearch')!);
+      await sheet.findByRole('button', { name: '当前查询结果' });
+      await act(async () => {
+        if (outcome === 'reject') pending.reject(new Error('迟到的旧查询错误'));
+        else pending.resolve(mode === 'raw' ? { items: [] } : { data: [{ ...item, title: '迟到的旧结果' }] });
+      });
+      expect(sheet.getByRole('button', { name: '当前查询结果' })).toBeTruthy();
+      expect(sheet.queryByText('迟到的旧查询错误')).toBeNull();
+      expect(sheet.queryByRole('button', { name: '迟到的旧结果' })).toBeNull();
+      expect(document.getElementById('cinemaRawResults')).toBeNull();
+      expect((document.getElementById('cinemaKeyword') as HTMLInputElement).value).toBe('当前查询');
+    },
+  );
+
+  it('keeps ordinary results on reopen without a duplicate success notice', async () => {
+    fixture(path => path.includes('/search?') ? { data: [{ ...item, title: '保留的搜索结果' }] } : {});
+    const sheet = await searchSheet();
+    submitSearch('search');
+    await sheet.findByRole('button', { name: '保留的搜索结果' });
+    expect(sheet.getByText('搜索结果（1）')).toBeTruthy();
+    expect(document.getElementById('cinemaSearchMessage')!.hidden).toBe(true);
+    fireEvent.click(sheet.getByRole('button', { name: '关闭搜索' }));
+    await act(async () => { cinemaSearchRequested.value++; });
+    await waitFor(() => expect((document.getElementById('cinemaSearchSheet') as HTMLDialogElement).open).toBe(true));
+    expect(sheet.getByRole('button', { name: '保留的搜索结果' })).toBeTruthy();
+  });
+
+  it.each(['resolve', 'reject'])('ignores a late %s after clearing the input without submitting again', async outcome => {
+    const pending = deferred<unknown>();
+    fixture(() => pending.promise);
+    const sheet = await searchSheet();
+    submitSearch('search');
+    await sheet.findByText('正在查找作品…');
+    fireEvent.input(document.getElementById('cinemaKeyword')!, { target: { value: '' } });
+    await sheet.findByText('最近片目');
+    await act(async () => {
+      if (outcome === 'reject') pending.reject(new Error('清空后的旧错误'));
+      else pending.resolve({ data: [{ ...item, title: '清空后的旧结果' }] });
+    });
+    expect(sheet.getByText('最近片目')).toBeTruthy();
+    expect(document.getElementById('cinemaSearchMessage')!.hidden).toBe(true);
+    expect(document.getElementById('cinemaSearchTable')).toBeNull();
+    expect(document.getElementById('cinemaClearSearch')).toBeNull();
+    expect((document.getElementById('cinemaKeyword') as HTMLInputElement).value).toBe('');
+  });
+
+  it.each(modes)('clears pending %s feedback when choosing a work after closing the sheet', async mode => {
+    const pending = deferred<unknown>();
+    fixture(() => pending.promise);
+    const sheet = await searchSheet();
+    submitSearch(mode);
+    await waitFor(() => expect(document.querySelector('#cinemaSearch [aria-busy="true"]')).toBeTruthy());
+    fireEvent.click(sheet.getByRole('button', { name: '关闭搜索' }));
+    fireEvent.click(await screen.findByRole('button', { name: item.title }));
+    await screen.findByRole('button', { name: '第 1 集 第一集' });
+    await act(async () => { pending.reject(new Error('已取消的查询失败')); });
+    await act(async () => { cinemaSearchRequested.value++; });
+    await waitFor(() => expect((document.getElementById('cinemaSearchSheet') as HTMLDialogElement).open).toBe(true));
+    expect(document.getElementById('cinemaSearchMessage')!.hidden).toBe(true);
+    expect(sheet.getByText('站内匹配作品')).toBeTruthy();
+    expect((document.getElementById('cinemaKeyword') as HTMLInputElement).value).toBe('待查作品');
+  });
+
+  it.each(['smart', 'raw'] as const)('clears successful %s metadata when the keyword changes', async mode => {
+    fixture(path => path.includes('/raw-search?') ? {
+      items: [{ name: '旧网盘结果', share_url: 'https://pan.quark.cn/s/synthetic-edited-query' }],
+    } : {
+      data: [{ ...item, title: '旧智能结果' }],
+      meta: { corrected_query: '纠错片名', original_query: '待查作品', correction_source: 'ai' },
+    });
+    const sheet = await searchSheet();
+    submitSearch(mode);
+    if (mode === 'raw') await sheet.findByText('旧网盘结果');
+    else await sheet.findByRole('button', { name: '旧智能结果' });
+    fireEvent.input(document.getElementById('cinemaKeyword')!, { target: { value: '流程' } });
+    await sheet.findByText('站内匹配作品');
+    expect(document.getElementById('cinemaSearchMessage')!.hidden).toBe(true);
+    expect(document.getElementById('cinemaCorrectionNotice')).toBeNull();
+    expect(document.getElementById('cinemaRawResults')).toBeNull();
+    expect(document.getElementById('cinemaSearchTable')).toBeNull();
+  });
+
+  it('removes stale results while loading and does not present them as the failed query', async () => {
+    const pending = deferred<unknown>();
+    let attempts = 0;
+    fixture(path => path.includes('/search?') ? ++attempts === 1 ? { data: [{ ...item, title: '旧查询结果' }] } : pending.promise : {});
+    const sheet = await searchSheet();
+    fireEvent.submit(document.getElementById('cinemaSearch')!);
+    await sheet.findByRole('button', { name: '旧查询结果' });
+    fireEvent.input(document.getElementById('cinemaKeyword')!, { target: { value: '新查询' } });
+    fireEvent.submit(document.getElementById('cinemaSearch')!);
+    await sheet.findByText('正在查找作品…');
+    expect(sheet.queryByRole('button', { name: '旧查询结果' })).toBeNull();
+    pending.reject(new Error('新查询失败'));
+    await sheet.findByText('新查询失败');
+    expect(sheet.queryByText('站内匹配作品')).toBeNull();
+    click('cinemaClearSearch');
+    await waitFor(() => expect(document.getElementById('cinemaSearchMessage')!.hidden).toBe(true));
   });
 });
 

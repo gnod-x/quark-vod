@@ -378,8 +378,8 @@
   }
 
   #cinemaEpisodes [aria-pressed="true"] {
-    background: var(--accent);
-    border-color: var(--accent);
+    background: var(--accent-action);
+    border-color: var(--accent-action);
     color: var(--accent-ink);
     font-weight: 650;
   }
@@ -514,7 +514,7 @@
   }
 
   .cinema-steps .is-current > span {
-    background: var(--accent);
+    background: var(--accent-action);
     color: var(--accent-ink);
     border-color: var(--accent);
   }
@@ -1018,7 +1018,7 @@
   }
 
   [aria-current="step"] .step-number {
-    background: var(--accent);
+    background: var(--accent-action);
     color: var(--accent-ink);
   }
 
@@ -1348,8 +1348,8 @@
   }
 
   #transferStatusFilters [aria-pressed="true"] {
-    background: var(--accent);
-    border-color: var(--accent);
+    background: var(--accent-action);
+    border-color: var(--accent-action);
     color: var(--accent-ink);
   }
 
@@ -1899,7 +1899,7 @@
     width: 38px;
     height: 38px;
     border-radius: 50%;
-    background: var(--accent);
+    background: var(--accent-action);
     color: var(--accent-ink);
   }
 

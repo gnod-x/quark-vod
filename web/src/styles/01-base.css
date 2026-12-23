@@ -230,7 +230,7 @@
   }
 
   ::selection {
-    background: var(--accent);
+    background: var(--accent-action);
     color: var(--accent-ink);
   }
 
@@ -261,7 +261,7 @@
     border: 0;
   }
 
-  @media (pointer: fine) and (min-width: 721px) {
+  @media (pointer: fine) and (min-width: 731px) {
     button, a.button, select, input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]) {
       min-height: 38px;
     }
@@ -334,7 +334,7 @@
     outline-color: var(--focus);
   }
 
-  @media (pointer: fine) and (min-width: 721px) {
+  @media (pointer: fine) and (min-width: 731px) {
     button, a.button, select, input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]) {
       min-height: 38px;
     }

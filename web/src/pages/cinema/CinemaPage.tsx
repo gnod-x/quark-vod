@@ -4,6 +4,7 @@ import { usePageScope } from '../../core/hooks';
 import { navigate } from '../../state/router';
 import {
   cinemaSearchRequested,
+  cinemaHeroVisible,
   cinemaSection,
   maintainWork,
   playbackDock,
@@ -109,14 +110,14 @@ export default function CinemaPage() {
   const filesFocusPending = useRef(false);
   const replaceWasBusy = useRef(false);
   const {
-    discovery, searchResults, searchMeta, rawPan, keyword, setKeyword,
+    discovery, searchResults, searchMeta, rawPan, keyword, editKeyword, resetSearch,
     work, catalogue, selectedItem, variant, setVariant, canDeepSearch, deepSearched, sources, files, sourceLookup, sourceInspection,
     replacement, setReplacement, filesDialogOpen, setFilesDialogOpen,
     inspections, activeInspectionToken, batchInspectAvailable, batchBusy, onlyMatched, setOnlyMatched,
     inspectMoreSources, sortSourcesByQuality,
     inspectRaw, rawInspection, rawFilesDialogOpen, setRawFilesDialogOpen,
     reason, setReason, applySeason, setApplySeason, job, parked, loading, catalogueBusy, sourceBusy,
-    actionBusy, activity, notice, sourceNotice, generation, browse, loadDiscovery, search, rawSearch,
+    actionBusy, activity, notice, searchNotice, sourceNotice, generation, browse, loadDiscovery, search, rawSearch,
     runCinemaSearch, loadCatalogue, choose, chooseEpisode, findSources, smartPlay, start, expand,
     subscribe, populateSeason, restoreTask, copyShare, preview,
   } = cinema;
@@ -152,6 +153,7 @@ export default function CinemaPage() {
   const [dockHidden, setDockHidden] = useState(false);
 
   const openSearchSheet = () => {
+    if (searchNotice.tone === 'error') resetSearch();
     searchOriginRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setSearchOpen(true);
   };
@@ -166,14 +168,16 @@ export default function CinemaPage() {
   useEffect(() => {
     const dialog = searchDialogRef.current;
     if (!dialog) return;
+    let focusFrame = 0;
     if (searchOpen && !dialog.open) {
       try {
         dialog.showModal?.();
       } catch {
         dialog.setAttribute('open', '');
       }
-      requestAnimationFrame(() => {
-        const input = document.getElementById('cinemaKeyword') as HTMLInputElement | null;
+      focusFrame = requestAnimationFrame(() => {
+        if (!dialog.isConnected || !dialog.open) return;
+        const input = dialog.querySelector<HTMLInputElement>('#cinemaKeyword');
         input?.focus();
         input?.select();
       });
@@ -184,6 +188,7 @@ export default function CinemaPage() {
         dialog.removeAttribute('open');
       }
     }
+    return () => cancelAnimationFrame(focusFrame);
   }, [searchOpen]);
 
   useEffect(() => { setFilesTab('matches'); }, [activeInspectionToken, filesDialogOpen]);
@@ -201,6 +206,11 @@ export default function CinemaPage() {
   }, [hasResults]);
 
   const section = cinemaSection.value;
+  const heroVisible = !work && section === 'today';
+  useLayoutEffect(() => {
+    cinemaHeroVisible.value = heroVisible;
+    return () => { cinemaHeroVisible.value = false; };
+  }, [heroVisible]);
   const previousCinemaSection = useRef<typeof section | null>(null);
   useEffect(() => {
     if (previousCinemaSection.current === section) return;
@@ -491,7 +501,7 @@ export default function CinemaPage() {
     </div>
   </section>;
 
-  return <div class={'stack cinema-page' + (!work && section === 'today' ? ' is-today-stage' : '')}>
+  return <div class={'stack cinema-page' + (heroVisible ? ' is-today-stage' : '')}>
     <LocalNotice id="cinemaMessage" value={
       work && notice.tone !== 'error' || notice.text === '选择作品，或输入片名开始查找。' ? { text: '' } : notice
     } />
@@ -508,7 +518,7 @@ export default function CinemaPage() {
     </aside>}
 
     {!work && <>
-      {section === 'today' && renderHero()}
+      {heroVisible && renderHero()}
 
       {section !== 'today' && <div class="cinema-browse-header">
         <div class="cinema-page-head">
@@ -670,7 +680,7 @@ export default function CinemaPage() {
             <Icon name="search" />
             <input id="cinemaKeyword" type="search" required maxLength={100}
               placeholder="搜片名，可带 S02E07" autoComplete="off"
-              value={keyword} onInput={event => setKeyword(event.currentTarget.value)} />
+              value={keyword} onInput={event => editKeyword(event.currentTarget.value)} />
           </label>
           <button type="submit" class="button button-primary" disabled={loading} aria-busy={loading}>
             <Icon name={loading ? 'refresh' : 'search'} class={loading ? 'is-spinning' : undefined} />
@@ -682,7 +692,7 @@ export default function CinemaPage() {
             disabled={loading || !keyword.trim()} onClick={() => void runCinemaSearch(true)}>AI 扩搜</button>
           <button id="cinemaRawSearch" type="button" class="button-secondary"
             disabled={loading || !keyword.trim()} onClick={() => void rawSearch()}>直搜网盘</button>
-          {(keyword.trim() || searchResults !== null || rawPan !== null) && <button
+          {(keyword.trim() || searchResults !== null || rawPan !== null || searchNotice.text) && <button
             id="cinemaClearSearch" type="button" class="button-ghost"
             onClick={() => {
               browse(true);
@@ -691,13 +701,15 @@ export default function CinemaPage() {
             }}><Icon name="back" />清除搜索</button>}
         </div>
 
+        <LocalNotice id="cinemaSearchMessage" value={searchNotice} />
+
         {searchMeta?.corrected_query && <div id="cinemaCorrectionNotice" class="notice">
           <strong>{searchMeta.correction_source === 'ai' ? 'AI 智能纠错' : '拼音相近匹配'}：</strong>
           <span>将「{searchMeta.original_query}」自动识别为「{searchMeta.corrected_query}」</span>
           {searchMeta.reason && <span> · {searchMeta.reason}</span>}
         </div>}
 
-        {(searchOpen || searchResults !== null || rawPan !== null) && <div class="search-sheet-results">
+        {!loading && searchNotice.tone !== 'error' && (searchOpen || searchResults !== null || rawPan !== null) && <div class="search-sheet-results">
           {rawPan !== null ? <section id="cinemaRawResults" class="stack">
             <h3 class="quiet">网盘直搜结果（{rawPan.items.length} 条）</h3>
             <ResponsiveTable<RawPanItem> id="cinemaRawTable" rows={rawPan.items}

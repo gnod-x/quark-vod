@@ -209,14 +209,6 @@
       min-height: 44px;
     }
 
-    .lifecycle-anchor-nav {
-      top: calc(var(--topbar-height) + 61px);
-    }
-
-    .lifecycle-page section[id] {
-      scroll-margin-top: calc(var(--topbar-height) + 133px);
-    }
-
     #featureList {
       columns: 3;
     }
@@ -257,7 +249,7 @@
 
   }
 
-  @media (max-width: 720px), (pointer: coarse) {
+  @media (max-width: 730px), (pointer: coarse) {
     button, a.button, select, input:not([type="hidden"]), summary {
       min-height: 44px;
     }

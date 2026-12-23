@@ -77,8 +77,7 @@
 
   .list-filter-bar, .dialog-filter-bar {
     border-bottom-color: var(--line-strong);
-    background: color-mix(in srgb, var(--bg-canvas) 92%, transparent);
-    backdrop-filter: blur(12px);
+    background: var(--bg-canvas);
   }
 
   .cinema-dialog, dialog {

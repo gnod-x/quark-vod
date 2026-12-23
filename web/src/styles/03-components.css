@@ -833,7 +833,7 @@
 
   }
 
-  @media (pointer: fine) and (min-width: 721px) {
+  @media (pointer: fine) and (min-width: 731px) {
     .icon-button {
       width: 36px;
       min-width: 36px;

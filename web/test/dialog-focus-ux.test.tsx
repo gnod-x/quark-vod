@@ -9,6 +9,7 @@ import { dirtyRegistry } from '../src/state/dirty';
 import { clearNotifications } from '../src/state/feedback';
 import { startRouter, stopRouter } from '../src/state/router';
 import { authenticated, disconnect } from '../src/state/session';
+import { adminAttentionCount, cinemaHeroVisible } from '../src/state/workspace';
 
 let frameId = 0;
 let frames = new Map<number, FrameRequestCallback>();
@@ -246,6 +247,43 @@ describe('shell keyboard navigation', () => {
     expect(location.hash).toBe(hash);
     expect(history.length).toBe(historyLength);
     expect((element('draft') as HTMLInputElement).value).toBe('保留这份输入');
+  });
+
+  it('uses the displayed hero state and keeps the management tool named independently of its visual text', async () => {
+    window.history.replaceState(null, '', '#cinema');
+    await act(async () => { await startRouter(); authenticated.value = true; cinemaHeroVisible.value = true; });
+    const view = render(<Shell />);
+    expect(document.querySelector('.topbar')!.classList.contains('over-hero')).toBe(true);
+    expect(document.querySelector('.admin-tool')!.getAttribute('aria-label')).toBe('管理');
+    await act(async () => { cinemaHeroVisible.value = false; adminAttentionCount.value = 3; });
+    expect(document.querySelector('.topbar')!.classList.contains('over-hero')).toBe(false);
+    expect(document.querySelector('.admin-tool')!.getAttribute('aria-label')).toBe('管理，有 3 项待处理');
+    view.unmount();
+    adminAttentionCount.value = 0;
+  });
+
+  it('isolates the desktop launcher, traps both tab directions and returns focus on Escape', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{ width: 44, height: 44 }] as unknown as DOMRectList);
+    await shell();
+    fireEvent.click(element('mobileNavToggle'));
+    await settle(); await paint(2);
+    const panel = element('launcherPanel');
+    const buttons = [...panel.querySelectorAll('button')];
+    expect(element('mobileNavToggle').getAttribute('aria-controls')).toBe('launcherPanel');
+    expect(panel.getAttribute('aria-modal')).toBe('true');
+    expect(element('workspaceHeading').inert).toBe(true);
+    expect(element('workspaceRail').inert).toBe(true);
+    buttons[0].focus();
+    fireEvent.keyDown(buttons[0], { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(buttons.at(-1));
+    fireEvent.keyDown(buttons.at(-1)!, { key: 'Tab' });
+    expect(document.activeElement).toBe(buttons[0]);
+    fireEvent.keyDown(buttons[0], { key: 'Escape' });
+    await settle();
+    expect(document.getElementById('launcherPanel')).toBeNull();
+    expect(element('workspaceHeading').inert).not.toBe(true);
+    expect(element('workspaceRail').inert).not.toBe(true);
+    expect(document.activeElement).toBe(element('mobileNavToggle'));
   });
 
   it('supports roving group tabs, directional wrap and Home/End with a labelled panel', async () => {

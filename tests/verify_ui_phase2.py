@@ -16,14 +16,16 @@ import threading
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from quark_vod.admin_assets import ADMIN_HEADERS
 from ui_media_fixture import catalogue, poster_svg
+from ui_navigation import cinema_section, navigate, set_theme
 from verify_webui_refactor import (
-    GROUPS, ROOT, ROUTES, RUN, TOKEN, WIDTHS, install_fixture,
+    GROUPS, ROOT, ROUTES as LEGACY_ROUTES, RUN, TOKEN, WIDTHS, install_fixture,
 )
 
+ROUTES = ('cinema', 'admin', *LEGACY_ROUTES[1:])
 OUT = Path(os.environ.get('VOD_UI_EVIDENCE', ROOT / 'evidence/ui-phase2'))
 NOW = 1796443200
 ITEM = {
@@ -281,48 +283,6 @@ def capture(page, name, full_page=True):
     page.screenshot(path=str(OUT / name), full_page=full_page, animations='disabled', caret='initial')
 
 
-def navigate(page, tab):
-    direct = page.locator('[data-page="' + tab + '"]')
-    if tab == 'cinema' and page.locator('#panel-cinema').is_visible():
-        return
-    if direct.is_visible():
-        direct.click()
-        page.locator('#panel-' + tab).wait_for(state='visible')
-        page.wait_for_timeout(90)
-        return
-    if tab != 'cinema':
-        admin = page.locator('.admin-tool')
-        if admin.is_visible():
-            admin.click()
-            page.locator('#panel-admin').wait_for(state='visible')
-            direct = page.locator('[data-page="' + tab + '"]')
-        if direct.is_visible():
-            direct.click()
-            page.locator('#panel-' + tab).wait_for(state='visible')
-            page.wait_for_timeout(90)
-            return
-    toggle = page.locator('#mobileNavToggle')
-    if toggle.is_visible():
-        # Follow the drawer's explicit state instead of racing its closing
-        # visibility transition after Escape or a same-page navigation.
-        if toggle.get_attribute('aria-expanded') != 'true':
-            page.locator('#workspaceRail').wait_for(state='hidden')
-            toggle.click()
-        page.locator('[data-group=' + GROUPS[tab] + ']').click()
-        page.locator('#workspaceRail').wait_for(state='hidden')
-    else:
-        if tab == 'cinema' and page.locator('.back-to-cinema').is_visible():
-            page.locator('.back-to-cinema').click()
-            page.locator('#panel-cinema').wait_for(state='visible')
-            page.wait_for_timeout(90)
-            return
-        page.locator('[data-group=' + GROUPS[tab] + ']').click()
-    if page.locator('#tab-' + tab).get_attribute('aria-selected') != 'true':
-        page.locator('#tab-' + tab).click()
-    page.locator('#panel-' + tab).wait_for(state='visible')
-    page.wait_for_timeout(90)
-
-
 def expand_cinema(page):
     page.locator('#cinemaGroups .cinema-item').first.click()
     page.locator('#cinemaEpisodes button').first.wait_for()
@@ -343,7 +303,7 @@ def main():
     widths = tuple(map(int, os.environ['VOD_UI_WIDTHS'].split(','))) if os.environ.get('VOD_UI_WIDTHS') else WIDTHS
     with serve_fixture() as (url, fixture), sync_playwright() as playwright:
         browser = playwright.chromium.launch(
-            executable_path=os.environ.get('VOD_BROWSER_EXECUTABLE', '/ms-playwright/chromium-1194/chrome-linux/chrome'),
+            executable_path=os.environ.get('VOD_BROWSER_EXECUTABLE') or playwright.chromium.executable_path,
             headless=True, args=['--no-sandbox'])
         for width in ((1440, 390) if quick else widths):
             for theme in (('light',) if quick else ('light', 'dark')):
@@ -368,16 +328,12 @@ def main():
                 page.locator('#token').fill(TOKEN)
                 page.locator('#connect button').click()
                 page.locator('#workspace').wait_for(state='visible')
+                set_theme(page, theme)
                 for tab in ROUTES:
                     navigate(page, tab)
                     if tab == 'cinema':
-                        discover_nav = page.locator('header.topbar .cinema-nav button').filter(
-                            has_text='发现')
-                        if discover_nav.is_visible():
-                            discover_nav.click()
-                        else:
-                            page.locator('.mobile-bottom button').filter(has_text='片库').click()
-                        page.wait_for_function("document.querySelectorAll('#cinemaLibraryTable .cinema-item').length === 12")
+                        cinema_section(page, 'discover')
+                        expect(page.locator('#cinemaLibraryTable .cinema-item')).to_have_count(12)
                         matrix.append({'width': width, 'theme': theme, **layout(page, 'cinema', 'poster-home')})
                         cards = page.locator('#cinemaLibraryTable .cinema-item')
                         assert cards.count() == 12
@@ -430,17 +386,17 @@ def main():
                         page.locator('#quotaDialogClose').click()
                         if width <= 960:
                             page.evaluate('window.scrollTo(0, document.documentElement.scrollHeight)')
-                            page.locator('#tab-lifecycle').click()
+                            navigate(page, 'lifecycle')
                             page.locator('#panel-lifecycle').wait_for(state='visible')
                             page.wait_for_timeout(80)
                             assert page.evaluate('window.scrollY') <= 1
-                            page.locator('#tab-overview').click()
+                            navigate(page, 'overview')
                             page.locator('#panel-overview').wait_for(state='visible')
                             page.wait_for_timeout(80)
                     elif tab == 'lifecycle':
-                        assert page.locator('#expiryRows > tr').count() == 80
-                        assert page.locator('#pinRows > tr').count() == 80
-                        assert page.locator('#banRows > tr').count() == 80
+                        expect(page.locator('#expiryRows > tr')).to_have_count(80)
+                        expect(page.locator('#pinRows > tr')).to_have_count(80)
+                        expect(page.locator('#banRows > tr')).to_have_count(80)
                         if width == 390:
                             capture(page, 'mobile-390-' + theme + '-lifecycle-top.png', full_page=False)
                         page.locator('#lifecycleAnchors').get_by_role('button', name='作品保护').click()
@@ -502,7 +458,7 @@ def main():
                         page.locator('#confirmDialog').wait_for(state='hidden')
                         assert len(fixture.calls) == before, fixture.calls[before:]
                     elif tab == 'configuration':
-                        page.wait_for_function("() => !document.querySelector('#configurationFields').disabled")
+                        expect(page.locator('#configurationFields')).to_be_enabled()
                     page.wait_for_timeout(90)
                     matrix.append({'width': width, 'theme': theme, **layout(page, tab)})
                     selected = (width == 1440 and (theme == 'light' and tab in ('cinema', 'transfers', 'automation', 'sources', 'enhance', 'overview', 'configuration')

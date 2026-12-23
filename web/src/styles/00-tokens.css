@@ -54,6 +54,7 @@
     --space-3: 24px;
     --space-4: 32px;
     --rail-width: 190px;
+    --control-min-height: 44px;
     --ease-out: cubic-bezier(.23, 1, .32, 1);
     --ease-drawer: cubic-bezier(.32, .72, 0, 1);
     --paper: var(--bg-canvas);
@@ -80,7 +81,7 @@
     --bg-player: #101925;
     --ink: #101925;
     --ink-muted: #526175;
-    --ink-subtle: #64748b;
+    --ink-subtle: #5e6d82;
     --line: rgb(16 25 37 / .12);
     --line-strong: rgb(16 25 37 / .22);
     --control-border: rgb(16 25 37 / .16);
@@ -107,6 +108,12 @@
     --shadow-card: 0 1px 2px rgb(16 25 37 / .08), 0 18px 48px rgb(16 25 37 / .1);
     --shadow-rail: 12px 0 36px rgb(16 25 37 / .08);
     --shadow-float: 0 18px 48px rgb(16 25 37 / .18);
+  }
+
+  @media (min-width: 731px) and (pointer: fine) {
+    :root {
+      --control-min-height: 36px;
+    }
   }
 
   @media (max-width: 730px) {

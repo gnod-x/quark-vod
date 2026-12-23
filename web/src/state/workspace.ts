@@ -3,6 +3,7 @@ import { navigate } from './router';
 
 export type CinemaSection = 'today' | 'library' | 'discover' | 'following';
 export const cinemaSection = signal<CinemaSection>('today');
+export const cinemaHeroVisible = signal(false);
 export const cinemaSearchRequested = signal(0);
 export const cinemaDetailRequested = signal(0);
 export const launcherOpenRequested = signal(0);

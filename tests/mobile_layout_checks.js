@@ -24,8 +24,10 @@
     const cards = [...grid.querySelectorAll('.cinema-poster-card')];
     if (!cards.length) continue;
     const firstRow = cards.filter(card => Math.abs(box(card).top - box(cards[0]).top) < 1);
-    if (innerWidth === 320 || innerWidth === 390) {
-      const expected = Math.min(innerWidth === 320 ? 2 : 3, cards.length);
+    const inSearchSheet = Boolean(grid.closest('.search-sheet-dialog'));
+    if (inSearchSheet || innerWidth === 320 || innerWidth === 390) {
+      const columns = inSearchSheet ? (box(grid).width >= 440 ? 3 : 2) : innerWidth === 320 ? 2 : 3;
+      const expected = Math.min(columns, cards.length);
       if (firstRow.length !== expected) report('grid-columns', grid, {actual: firstRow.length, expected});
     }
     cards.forEach((card, index) => {

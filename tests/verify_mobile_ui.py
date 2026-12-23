@@ -14,6 +14,7 @@ from playwright.sync_api import sync_playwright
 
 import verify_ui_phase2 as fixture
 from ui_media_fixture import catalogue, poster_svg
+from ui_navigation import cinema_section, set_theme
 from mobile_browser_scenarios import run_scenarios
 from cinema_dialog_checks import check_cinema_dialogs
 
@@ -125,13 +126,12 @@ def main():
                 page.locator('#token').fill(fixture.TOKEN)
                 page.locator('#connect button').click()
                 page.locator('#workspace').wait_for(state='visible')
-                for label, state in [('已保存片库', '片库'), ('热门发现', '发现')]:
-                    tab = page.get_by_role('tab', name=label)
-                    if not tab.is_visible():
-                        page.locator('header.topbar .cinema-nav button', has_text='片库').first.click()
-                    tab.click()
+                set_theme(page, theme)
+                for section, state in [('library', '片库'), ('discover', '发现')]:
+                    cinema_section(page, section)
                     page.locator('#cinemaLibraryTable .cinema-item').first.wait_for()
                     inspect(state)
+                page.locator('.search-tool').click()
                 page.locator('#cinemaKeyword').fill('星际')
                 page.locator('#cinemaSearch .button-primary').click()
                 page.locator('#cinemaSearchTable .cinema-item').first.wait_for()

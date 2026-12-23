@@ -66,6 +66,7 @@ export function useCinema() {
   const [rawFilesDialogOpen, setRawFilesDialogOpen] = useState(false);
   const rawController = useRef<AbortController | null>(null);
   const [filesDialogOpen, setFilesDialogOpen] = useState(false);
+  const searchController = useRef<AbortController | null>(null);
   const [replacement, updateReplacement] = useState<Source | null>(null);
   const [applySeason, setApplySeason] = useState(true);
   const [reason, setReason] = useState('corrupted');
@@ -79,6 +80,7 @@ export function useCinema() {
   const operationId = useRef(0);
   const lastScrolledJobId = useRef<string | null>(initial?.job?.id ?? null);
   const [playerNotice, setPlayerNotice] = useState<NoticeState>({ text: '' });
+  const [searchNotice, setSearchNotice] = useState<NoticeState>({ text: '' });
   const sourceBusy = activity?.phase === 'searching' || activity?.phase === 'expanding';
   const actionBusy = activity !== null;
   const [notice, setNotice] = useState<NoticeState>({
@@ -105,7 +107,8 @@ export function useCinema() {
   };
   async function cinemaRequest<T>(path: string,
     body?: unknown,
-    key = path): Promise<T & Envelope> {
+    key = path,
+    signal?: AbortSignal): Promise<T & Envelope> {
     const data = await request<T & Envelope>('/api/admin/cinema/' + path,
       {
         ...(body === undefined ? {
@@ -114,7 +117,8 @@ export function useCinema() {
             method: 'POST',
             body: JSON.stringify(body)
           }),
-        sequenceKey: `cinema:${key}`
+        sequenceKey: `cinema:${key}`,
+        signal
       });
     if (data.code === 1) throw new Error(data.msg || '影院操作未完成，请重试。');
     return data;
@@ -180,7 +184,30 @@ export function useCinema() {
     setRawInspection(null);
     setRawFilesDialogOpen(false);
   }
+  function cancelSearch() {
+    if (!searchController.current) return;
+    searchController.current.abort();
+    searchController.current = null;
+    setLoading(false);
+    setSearchNotice({ text: '' });
+  }
+  function clearSearchFeedback() {
+    setSearchNotice({ text: '' });
+    setSearchResults(null);
+    setSearchMeta(null);
+    setRawPan(null);
+  }
+  function resetSearch() {
+    cancelSearch();
+    clearRawInspection();
+    clearSearchFeedback();
+  }
+  function editKeyword(value: string) {
+    setKeyword(value);
+    resetSearch();
+  }
   function browse(clearSearch = false) {
+    cancelSearch();
     listGeneration.current++;
     setLoading(false);
     detachTask();
@@ -191,9 +218,7 @@ export function useCinema() {
     setSelectedItem(null);
     setCatalogueBusy(false);
     if (clearSearch) {
-      setSearchResults(null);
-      setSearchMeta(null);
-      setRawPan(null);
+      clearSearchFeedback();
       setKeyword('');
     }
     setNotice({
@@ -201,7 +226,7 @@ export function useCinema() {
       });
   }
   async function loadDiscovery() {
-    clearRawInspection();
+    resetSearch();
     const list = ++listGeneration.current;
     setLoading(true);
     try {
@@ -211,9 +236,6 @@ export function useCinema() {
       if (list !== listGeneration.current) return;
       setDiscovery(data);
       setLibraryTab(data.saved?.length ? 'saved' : data.watching?.length ? 'watching' : data.trending?.length ? 'trending' : 'saved');
-      setSearchResults(null);
-      setSearchMeta(null);
-      setRawPan(null);
       setNotice({
           text: '选择作品，或输入片名开始查找。'
         });
@@ -232,10 +254,12 @@ export function useCinema() {
     const trimmed = keyword.trim();
     if (!trimmed) return;
     browse();
-    setRawPan(null);
+    clearSearchFeedback();
+    const controller = new AbortController();
+    searchController.current = controller;
     const list = ++listGeneration.current;
     setLoading(true);
-    setNotice({
+    setSearchNotice({
         text: smart ? '正在通过 AI 与相近读音扩展查找作品…' : '正在查找作品…'
       });
     try {
@@ -245,8 +269,8 @@ export function useCinema() {
       }
       >('search?kw=' + encodeURIComponent(trimmed) + (smart ? '&smart=1' : ''),
         undefined,
-        'list');
-      if (list !== listGeneration.current) return;
+        'list', controller.signal);
+      if (controller.signal.aborted || list !== listGeneration.current) return;
       const items = data.data || [];
       const meta = data.meta || null;
       setSearchResults(items);
@@ -254,24 +278,25 @@ export function useCinema() {
       if (meta?.corrected_query) {
         const modeText = meta.correction_source === 'ai' ? 'AI 智能纠错' : '拼音相近匹配';
         const reason = meta.reason ? `（${meta.reason}）` : '';
-        setNotice({
+        setSearchNotice({
             text: `${modeText}：已按「${meta.corrected_query}」找到 ${items.length} 个片目${reason}。`,
             tone: 'info'
           });
       } else {
-        setNotice({
-            text: items.length ? `${items.length} 个片目。` : '未在 TMDB 找到该片名，可点击“AI 扩搜”或“直搜网盘”。'
+        setSearchNotice({
+            text: items.length ? '' : '未在 TMDB 找到该片名，可点击“AI 扩搜”或“直搜网盘”。'
           });
       }
     }
     catch (error) {
-      if (!isAbort(error) && list === listGeneration.current) setNotice({
+      if (!isAbort(error) && !controller.signal.aborted && list === listGeneration.current) setSearchNotice({
           text: errorMessage(error),
           tone: 'error'
         });
     }
     finally {
-      if (list === listGeneration.current) setLoading(false);
+      if (searchController.current === controller) searchController.current = null;
+      if (!controller.signal.aborted && list === listGeneration.current) setLoading(false);
     }
   }
   async function search(event: Event) {
@@ -282,33 +307,35 @@ export function useCinema() {
     const trimmed = keyword.trim();
     if (!trimmed) return;
     browse();
-    setSearchResults(null);
-    setSearchMeta(null);
+    clearSearchFeedback();
+    const controller = new AbortController();
+    searchController.current = controller;
     const list = ++listGeneration.current;
     setLoading(true);
-    setNotice({
+    setSearchNotice({
         text: '正在直搜夸克网盘资源（跳过 TMDB 匹配）…'
       });
     try {
       const data = await cinemaRequest<RawPanResponse>('raw-search?kw=' + encodeURIComponent(trimmed),
         undefined,
-        'list');
-      if (list !== listGeneration.current) return;
+        'list', controller.signal);
+      if (controller.signal.aborted || list !== listGeneration.current) return;
       setRawPan(data);
       const corrected = data.corrected_query ? `（已按「${data.corrected_query}」检索）` : '';
-      setNotice({
+      setSearchNotice({
           text: `网盘直搜返回 ${data.items?.length || 0} 条资源${corrected}${data.partial ? '，部分节点未完成' : ''}。`,
           tone: data.partial ? 'warning' : 'info'
         });
     }
     catch (error) {
-      if (!isAbort(error) && list === listGeneration.current) setNotice({
+      if (!isAbort(error) && !controller.signal.aborted && list === listGeneration.current) setSearchNotice({
           text: errorMessage(error),
           tone: 'error'
         });
     }
     finally {
-      if (list === listGeneration.current) setLoading(false);
+      if (searchController.current === controller) searchController.current = null;
+      if (!controller.signal.aborted && list === listGeneration.current) setLoading(false);
     }
   }
   async function loadCatalogue(next: Work,
@@ -371,6 +398,7 @@ export function useCinema() {
     }
   }
   function choose(item: CinemaItem) {
+    cancelSearch();
     clearRawInspection();
     listGeneration.current++;
     setLoading(false);
@@ -845,6 +873,7 @@ export function useCinema() {
       return () => {
         generation.current++;
         listGeneration.current++;
+        searchController.current?.abort();
         batchController.current?.abort();
         rawController.current?.abort();
         const video = player.current;
@@ -941,12 +970,12 @@ export function useCinema() {
     },
     []);
   return {
-    discovery, libraryTab, setLibraryTab, searchResults, searchMeta, rawPan, keyword, setKeyword,
+    discovery, libraryTab, setLibraryTab, searchResults, searchMeta, rawPan, keyword, editKeyword, resetSearch,
     inspections, activeInspectionToken, batchInspectAvailable, batchBusy, onlyMatched, setOnlyMatched, inspectMoreSources, sortSourcesByQuality,
     inspectRaw, rawInspection, rawFilesDialogOpen, setRawFilesDialogOpen,
     work, catalogue, selectedItem, variant, setVariant, canDeepSearch, deepSearched, follow, setFollow, sources, files, sourceLookup, sourceInspection, replacement, setReplacement, filesDialogOpen, setFilesDialogOpen,
     reason, setReason, applySeason, setApplySeason, job, parked, playerUrl, player, loading, catalogueBusy, sourceBusy, actionBusy,
-    notice, sourceNotice, playerNotice, setPlayerNotice, activity, generation, browse, loadDiscovery, search, rawSearch, runCinemaSearch,
+    notice, searchNotice, sourceNotice, playerNotice, setPlayerNotice, activity, generation, browse, loadDiscovery, search, rawSearch, runCinemaSearch,
     loadCatalogue, choose, chooseEpisode, findSources, smartPlay, start, expand, subscribe, populateSeason, poll, restoreTask, preview, copyShare,
   };
 }

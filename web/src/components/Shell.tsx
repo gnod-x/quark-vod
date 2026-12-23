@@ -14,6 +14,7 @@ import { dirtyRegistry, dirtyTabs } from '../state/dirty';
 import { cancelDialogs } from '../state/dialog';
 import {
   adminAttentionCount,
+  cinemaHeroVisible,
   cinemaSearchRequested,
   cinemaSection,
   launcherOpenRequested,
@@ -41,6 +42,7 @@ const mobileBottomItems: Array<{ key: string; label: string; icon: string; secti
 export function Shell({ children }: { children?: ComponentChildren }) {
   const [drawerRoute, setDrawerRoute] = useState<string | null>(null);
   const [launcherOpen, setLauncherOpen] = useState(false);
+  const [compactNavigation, setCompactNavigation] = useState(() => matchMedia('(max-width: 960px)').matches);
   const [scrolled, setScrolled] = useState(false);
   const rail = useRef<HTMLElement>(null);
   const launcher = useRef<HTMLDivElement>(null);
@@ -71,7 +73,8 @@ export function Shell({ children }: { children?: ComponentChildren }) {
 
   useEffect(() => {
     if (!launcherOpenRequested.value) return;
-    setLauncherOpen(true);
+    if (matchMedia('(max-width: 960px)').matches) setDrawer(true);
+    else setLauncherOpen(true);
   }, [launcherOpenRequested.value]);
 
   useEffect(() => {
@@ -101,7 +104,9 @@ export function Shell({ children }: { children?: ComponentChildren }) {
   useLayoutEffect(() => {
     const media = matchMedia('(max-width: 960px)');
     const resize = () => {
+      setCompactNavigation(media.matches);
       if (!media.matches) setDrawer(false);
+      else setLauncherOpen(false);
       if (rail.current) rail.current.inert = (media.matches || isCinema) && !drawer;
     };
     resize();
@@ -110,19 +115,18 @@ export function Shell({ children }: { children?: ComponentChildren }) {
   }, [drawer, isCinema, authenticated.value]);
 
   useLayoutEffect(() => {
-    if (!drawer || !rail.current) return;
-    const element = rail.current;
+    const element = drawer ? rail.current : launcherOpen ? launcher.current : null;
+    if (!element) return;
     element.inert = false;
     const backgrounds = [...document.querySelectorAll<HTMLElement>(
-      '.topbar, .foot, .skip-link, .toast-region, .activity-dock, .mobile-bottom',
-    )];
+      '.topbar, .foot, .skip-link, .toast-region, .activity-dock, .mobile-bottom, #workspaceHeading, #workspaceRail',
+    )].filter(node => node !== element && !node.contains(element));
     const inertState = new Map(backgrounds.map((node) => [node, node.inert]));
     for (const node of backgrounds) node.inert = true;
-    content.current?.setAttribute('inert', '');
     document.body.classList.add('navigation-open');
     const controls = () => [...element.querySelectorAll<HTMLElement>(
       'button:not([disabled]), a[href]',
-    )].filter((node) => node.getClientRects().length > 0);
+    )].filter((node) => node.tabIndex >= 0 && node.getClientRects().length > 0);
 
     let focusFrame = 0;
     const focusWhenVisible = () => {
@@ -142,6 +146,7 @@ export function Shell({ children }: { children?: ComponentChildren }) {
       if (event.key === 'Escape') {
         event.preventDefault();
         setDrawer(false);
+        setLauncherOpen(false);
         return;
       }
       if (event.key !== 'Tab') return;
@@ -165,26 +170,14 @@ export function Shell({ children }: { children?: ComponentChildren }) {
     return () => {
       cancelAnimationFrame(focusFrame);
       document.removeEventListener('keydown', keydown);
-      content.current?.removeAttribute('inert');
       for (const [node, previous] of inertState) node.inert = previous;
-      document.body.classList.remove('navigation-open');
-      toggle.current?.focus({ preventScroll: true });
-    };
-  }, [drawer]);
-
-  useEffect(() => {
-    if (!launcherOpen) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setLauncherOpen(false);
-        toggle.current?.focus({ preventScroll: true });
+      if (element !== rail.current && rail.current) {
+        rail.current.inert = matchMedia('(max-width: 960px)').matches || route.value.tab === 'cinema';
       }
+      document.body.classList.remove('navigation-open');
+      if (!document.querySelector('dialog[open]')) toggle.current?.focus({ preventScroll: true });
     };
-    document.addEventListener('keydown', onKey);
-    launcher.current?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
-    return () => document.removeEventListener('keydown', onKey);
-  }, [launcherOpen]);
+  }, [drawer, launcherOpen]);
 
   useLayoutEffect(() => {
     setDrawerRoute((openRoute) => openRoute === current ? openRoute : null);
@@ -298,7 +291,7 @@ export function Shell({ children }: { children?: ComponentChildren }) {
     })}
   </nav>;
 
-  const heroMode = authenticated.value && isCinema && cinemaSection.value === 'today';
+  const heroMode = authenticated.value && isCinema && cinemaHeroVisible.value;
 
   return <>
     <a className="skip-link" href="#workspaceHeading" onClick={(event) => {
@@ -341,6 +334,7 @@ export function Shell({ children }: { children?: ComponentChildren }) {
           <button
             type="button"
             className={'topbar-tool admin-tool' + (attentionCount > 0 ? ' has-attention' : '')}
+            aria-label={attentionCount > 0 ? `管理，有 ${attentionCount} 项待处理` : '管理'}
             aria-current={!isCinema ? 'page' : undefined}
             onClick={() => void move(isCinema ? 'admin' : 'admin')}
           >
@@ -366,7 +360,7 @@ export function Shell({ children }: { children?: ComponentChildren }) {
           className="topbar-tool launcher-tool mobile-nav-toggle"
           type="button"
           aria-label={drawer || launcherOpen ? '关闭全部功能导航' : '打开全部功能导航'}
-          aria-controls="workspaceRail"
+          aria-controls={compactNavigation ? 'workspaceRail' : 'launcherPanel'}
           aria-expanded={drawer || launcherOpen}
           onClick={handleLauncherToggle}
         ><Icon name="launcher" /></button>}
@@ -374,8 +368,8 @@ export function Shell({ children }: { children?: ComponentChildren }) {
     </header>
 
     {authenticated.value && launcherOpen && <>
-      <button type="button" className="launcher-backdrop" aria-label="关闭功能面板" onClick={() => setLauncherOpen(false)} />
-      <div id="launcherPanel" ref={launcher} className="launcher-panel" role="dialog" aria-label="全部功能与工作台状态">
+      <button type="button" className="launcher-backdrop" tabIndex={-1} aria-label="关闭功能面板" onClick={() => setLauncherOpen(false)} />
+      <div id="launcherPanel" ref={launcher} className="launcher-panel" role="dialog" aria-modal="true" aria-label="全部功能与工作台状态">
         <div className="launcher-head">
           <div>
             <strong>全部功能</strong>

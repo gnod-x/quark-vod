@@ -7,7 +7,7 @@
     gap: 28px;
   }
 
-  .cinema-page > :not(.cinema-hero):not(.search-sheet-dialog) {
+  .cinema-page > :not(.cinema-hero):not(dialog) {
     width: 100%;
     max-width: none;
     margin-inline: 0;
@@ -277,10 +277,17 @@
     color: var(--ink);
   }
 
-  .cinema-item:hover .cinema-tile-visual,
-  .cinema-item:hover .cinema-poster-visual {
-    transform: translateY(-3px);
-    box-shadow: 0 12px 26px rgb(0 0 0 / .24);
+  .topbar.mast.over-hero:not(.is-scrolled) .topbar-tool.theme-toggle:hover:not(:disabled) {
+    background: rgb(247 248 251 / .12);
+    color: #f7f8fb;
+  }
+
+  @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+    .cinema-item:hover .cinema-tile-visual,
+    .cinema-item:hover .cinema-poster-visual {
+      transform: translateY(-3px);
+      box-shadow: 0 12px 26px rgb(0 0 0 / .24);
+    }
   }
 
   /* Browse pages (片库 & 发现 & 追更) */
@@ -311,13 +318,9 @@
   }
 
   .cinema-browse-controls {
-    position: static;
-    border-bottom: 0;
-    background: transparent;
-    backdrop-filter: none;
     display: grid;
     gap: 14px;
-    padding: 0;
+    padding-block: 10px;
   }
 
   .cinema-browse-controls[hidden] {
@@ -349,7 +352,7 @@
   }
 
   .cinema-page .cinema-library-tabs button {
-    min-height: 38px;
+    min-height: max(38px, var(--control-min-height));
     padding: 7px 16px;
     border-radius: var(--radius-pill);
     background: var(--bg-surface);
@@ -403,6 +406,8 @@
   /* Hairline Record List (Plan A primary list grammar across Cinema & Management) */
   .record-list {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
   }
 
   .record-row {
@@ -449,12 +454,14 @@
     min-width: 0;
     flex: 1 1 auto;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 5px;
   }
 
   .record-main strong {
     font-size: 15px;
     font-weight: 550;
+    overflow-wrap: anywhere;
   }
 
   .record-meta {
@@ -474,7 +481,7 @@
   }
 
   .record-actions button {
-    min-height: 36px;
+    min-height: var(--control-min-height);
     padding: 6px 14px;
     border-radius: var(--radius-pill);
     font-size: 13px;
@@ -785,7 +792,7 @@
     border: 0;
     border-bottom: 1px solid var(--line);
     border-radius: 0;
-    background: transparent;
+    background: var(--bg-canvas);
     overflow: visible;
   }
 
@@ -795,7 +802,7 @@
   .automation-tabs > button,
   .configuration-jumps > button {
     position: relative;
-    min-height: 40px;
+    min-height: max(40px, var(--control-min-height));
     padding: 10px 2px;
     gap: 6px;
     border: 0;
@@ -887,14 +894,11 @@
   }
 
   .workspace.is-admin-mode .transfer-toolbar {
-    position: static;
     flex-direction: column;
     align-items: stretch;
     gap: 12px;
     padding: 0 0 8px;
     border: 0;
-    background: transparent;
-    backdrop-filter: none;
   }
 
   .workspace.is-admin-mode .transfer-toolbar #transferFilters {
@@ -908,15 +912,6 @@
     border-radius: var(--radius-surface);
     background: var(--bg-surface);
     box-shadow: none;
-  }
-
-  .workspace.is-admin-mode #workScopeCard .list-filter-bar,
-  .workspace.is-admin-mode #workSearch.list-filter-bar {
-    position: static;
-    padding-block: 0;
-    border-bottom: 0;
-    background: transparent;
-    backdrop-filter: none;
   }
 
   .section-head {
@@ -984,9 +979,7 @@
     margin-bottom: 18px;
     padding: 0;
     border: 0;
-    background: transparent;
     box-shadow: none;
-    backdrop-filter: none;
   }
 
   .workspace.is-admin-mode #transferFilters {
@@ -1008,7 +1001,7 @@
   }
 
   .workspace.is-admin-mode #transferStatusFilters button {
-    min-height: 36px;
+    min-height: var(--control-min-height);
     padding: 6px 14px;
     font-size: 13px;
   }
@@ -1138,7 +1131,7 @@
 
     .cinema-page .cinema-library-tabs button {
       flex: 0 0 auto;
-      min-height: 36px;
+      min-height: var(--control-min-height);
       padding: 6px 14px;
       font-size: 13px;
     }
@@ -1169,6 +1162,44 @@
   @media (max-width: 360px) {
     .cinema-poster-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  /* Search results adapt to their sheet, independently of the page's grid. */
+  .search-sheet-results {
+    container-type: inline-size;
+  }
+
+  .search-sheet-dialog .cinema-poster-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px 12px;
+  }
+
+  .search-sheet-dialog .cinema-poster-visual {
+    container-type: inline-size;
+  }
+
+  .search-sheet-dialog .cinema-cover-type {
+    padding: 10px 10px 36px;
+  }
+
+  .search-sheet-dialog .cinema-cover-type > small {
+    font-size: 10px;
+  }
+
+  .search-sheet-dialog .cinema-cover-type .cinema-cover-letter {
+    font-size: clamp(24px, 28cqw, 48px);
+    line-height: 1;
+  }
+
+  .search-sheet-dialog .cinema-cover-title {
+    font-size: clamp(12px, 9cqw, 14px);
+    line-height: 1.4;
+  }
+
+  @container (min-width: 440px) {
+    .search-sheet-dialog .cinema-poster-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
     }
   }
 }

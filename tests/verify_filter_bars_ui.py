@@ -18,6 +18,7 @@ from playwright.sync_api import expect, sync_playwright
 import verify_ui_phase2 as fixture
 from mobile_browser_scenarios import scale_text
 from ui_media_fixture import catalogue, poster_svg
+from ui_navigation import cinema_section, navigate, set_theme
 
 
 LONG = '穿越漫长黑夜之后寻找最后一班列车与未完待续的合成旅程'
@@ -172,50 +173,6 @@ def activate(locator, touch):
     locator.tap() if touch else locator.click()
 
 
-def navigate(page, tab):
-    for _ in range(3):
-        if not page.locator('dialog[open]').count():
-            break
-        page.keyboard.press('Escape')
-    direct = page.locator('.rail-page[data-page="' + tab + '"]')
-    if tab == 'cinema' and page.locator('#panel-cinema').is_visible():
-        return
-    if direct.is_visible():
-        direct.click()
-        page.locator('#panel-' + tab).wait_for(state='visible')
-        page.wait_for_timeout(90)
-        return
-    if tab != 'cinema':
-        admin = page.locator('.admin-tool')
-        if admin.is_visible():
-            admin.click()
-            page.locator('#panel-overview').wait_for(state='visible')
-            direct = page.locator('.rail-page[data-page="' + tab + '"]')
-        if direct.is_visible():
-            direct.click()
-            page.locator('#panel-' + tab).wait_for(state='visible')
-            page.wait_for_timeout(90)
-            return
-    toggle = page.locator('#mobileNavToggle')
-    if toggle.is_visible():
-        if toggle.get_attribute('aria-expanded') != 'true':
-            page.locator('#workspaceRail').wait_for(state='hidden')
-            toggle.click()
-        page.locator('[data-group=' + fixture.GROUPS[tab] + ']').click()
-        page.locator('#workspaceRail').wait_for(state='hidden')
-    else:
-        if tab == 'cinema' and page.locator('.back-to-cinema').is_visible():
-            page.locator('.back-to-cinema').click()
-            page.locator('#panel-cinema').wait_for(state='visible')
-            page.wait_for_timeout(90)
-            return
-        page.locator('[data-group=' + fixture.GROUPS[tab] + ']').click()
-    if page.locator('#tab-' + tab).get_attribute('aria-selected') != 'true':
-        page.locator('#tab-' + tab).click()
-    page.locator('#panel-' + tab).wait_for(state='visible')
-    page.wait_for_timeout(90)
-
-
 def reveal(page, locator):
     locator.evaluate('element => element.scrollIntoView({block:"center", behavior:"instant"})')
     settle(page)
@@ -332,7 +289,7 @@ def check_hero(page, movie=False):
     apply_font_scenario(page)
     result = page.evaluate('''movie => {
       const visible = e => e.checkVisibility({checkVisibilityCSS:true});
-      const hero = document.querySelector('.cinema-detail-header');
+      const hero = document.querySelector('.cinema-detail-hero');
       const selectors = ['#cinemaPoster','#cinemaTitle','#cinemaMeta','#cinemaOverview',
         '.cinema-primary-action','.cinema-secondary-actions'];
       const boxes = selectors.map(selector => hero.querySelector(selector)).filter(visible)
@@ -356,20 +313,21 @@ def check_hero(page, movie=False):
 
 
 def cinema_checks(page, touch):
-    navigate(page, 'cinema')
+    cinema_section(page, 'library')
     expect(page.locator('#cinemaLibraryTable .cinema-item')).to_have_count(80)
-    trending = page.locator('#cinemaTab-trending')
-    if not trending.is_visible():
-        page.locator('header.topbar .cinema-nav button', has_text='片库').first.click()
-        trending.wait_for(state='visible')
     stick(page, '#cinemaBrowseControls.list-filter-bar')
-    activate(trending, touch)
-    expect(page.locator('#cinemaTab-trending')).to_have_attribute('aria-selected', 'true')
+    cinema_section(page, 'discover')
+    expect(page.locator('#cinemaLibraryTable .cinema-item')).to_have_count(80)
+    page.locator('.search-tool').click()
     page.locator('#cinemaKeyword').fill('合成影片')
     activate(page.locator('#cinemaSearch button[type=submit], #cinemaSearch button:not([type])').first, touch)
     expect(page.locator('#cinemaSearchTable .cinema-item')).to_have_count(80)
+    expect(page.locator('#cinemaSearchSheet')).to_be_visible()
+    page.keyboard.press('Escape')
+    cinema_section(page, 'library')
+    page.locator('#cinemaLocalFilter').fill('合成影片')
+    expect(page.locator('#cinemaLibraryTable .cinema-item')).to_have_count(80)
     stick(page, '#cinemaBrowseControls.list-filter-bar')
-    activate(page.locator('#cinemaTab-saved'), touch)
     first = page.locator('#cinemaLibraryTable .cinema-item').first
     reveal(page, first)
     activate(first, touch)
@@ -482,6 +440,8 @@ def landscape_checks(page):
         ('enhance', '.feature-filter-bar.list-filter-bar', '#featureList .feature'),
     ):
         navigate(page, tab)
+        if tab == 'cinema':
+            cinema_section(page, 'library')
         target = page.locator(item).nth(12)
         target.wait_for()
         reveal(page, target)
@@ -527,6 +487,7 @@ def main():
                     page.locator('#token').fill(fixture.TOKEN)
                     page.locator('#connect button').click()
                     page.locator('#workspace').wait_for()
+                    set_theme(page, theme)
                     for check in (cinema_checks, transfer_checks, enhance_checks):
                         label = {'engine': engine, 'width': width, 'theme': theme, 'check': check.__name__,
                                  'text_scale': float(os.environ.get('VOD_UI_TEXT_SCALE', '1'))}
