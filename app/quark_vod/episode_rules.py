@@ -129,7 +129,11 @@ def classify_by_rules(path_or_name, season=1):
       (集数, 'weak')    规则 D 宽松匹配命中 —— 可疑，送 AI 复核
       (None, 'none')    完全未命中 —— 送 AI 确认是否为真实集数
     """
-    stem = _clean_stem(path_or_name)
+    return classify_stem(_clean_stem(path_or_name), season)
+
+
+def classify_stem(stem, season=1):
+    """Classify a release label without treating its final dotted field as an extension."""
 
     # ── 强证据必须在清洗前判定：清洗会剥掉年月，但 S04E37 不受影响 ──
     #

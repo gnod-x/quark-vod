@@ -434,6 +434,34 @@ class TransferService(LeasedOperations):
                                     max_depth=max_depth, season=season)['files']
 
 
+    def check_resume_selection(self, work, previous, share_ref, selected_fid):
+        """A new choice must not claim the success of a different in-flight save."""
+        from .selection_snapshot import SelectionError
+
+        try:
+            original = parse_drive_share(previous["share_url"] or "")
+        except DriveError:
+            raise TransferNeedsReview("原分享身份不完整，请先核验原任务") from None
+        if original.scope_key != share_ref.scope_key:
+            raise SelectionError("save_intent_unconfirmed")
+        if not selected_fid:
+            # Ordinary playback resumes the original intent without a preview.
+            return
+        target = previous["save_target"]
+        if not self.paths.leaf_parts(target):
+            raise TransferNeedsReview("无法核验原转存目标，请先核验原任务")
+        # Source IDs live in the deterministic slot. save_file_fid, if present,
+        # identifies the destination and cannot be compared with a source ID.
+        # HTTP carries strings, while a drive can return an integer ID. Preserve
+        # the original type used to generate slots, including leading zeroes.
+        ids = [selected_fid]
+        if isinstance(selected_fid, str) and re.fullmatch(r"[1-9][0-9]{0,511}", selected_fid):
+            ids.append(int(selected_fid))
+        parent = self.paths.write(target).rsplit("/", 1)[0]
+        if not any(self.source_slot(work, share_ref, fid, transfer_id=previous["id"]) == parent
+                   for fid in ids):
+            raise SelectionError("save_intent_unconfirmed")
+
     def _resume_save(self, work, previous, *, _transfer_id=None):
         """Read only the persisted destination. Never re-open a public share."""
         attempt = SaveConfirmation(self, work, previous, staged=_transfer_id is not None)
@@ -568,6 +596,19 @@ class TransferService(LeasedOperations):
             previous = {}
         if previous:
             drive_owners.require(previous, self)
+        if previous.get("save_started_at"):
+            self.check_resume_selection(work, previous, share_ref, selected_fid)
+            if selection_ref:
+                from . import selection_snapshot
+                if not selected_fid:
+                    raise selection_snapshot.SelectionError("selection_stale")
+                _, signature = selection_snapshot.verify(
+                    selection_ref, work, strm_manager.library_work_context(*work.args, **work.options),
+                    share_url, share_title, selected_fid, replacing=_transfer_id is not None,
+                    pending=previous,
+                )
+                if expected_file and expected_file != signature:
+                    raise selection_snapshot.SelectionError("selection_stale")
         self.drive.ensure_ready()
         if previous.get("save_started_at"):
             return self._resume_save(work, previous, _transfer_id=_transfer_id)

@@ -22,7 +22,10 @@ from .selection_snapshot import SelectionError
 
 
 def _selection_error(exc):
-    status = {"selection_stale": 409, "selection_busy": 503, "inventory_incomplete": 503}.get(exc.code, 422)
+    status = {
+        "selection_stale": 409, "save_intent_unconfirmed": 409,
+        "selection_busy": 503, "inventory_incomplete": 503,
+    }.get(exc.code, 422)
     return JSONResponse(status_code=status, content={
         "error": str(exc), "code": "transfer_not_ready",
         "reason_code": exc.code, "phase": "inspect_source",

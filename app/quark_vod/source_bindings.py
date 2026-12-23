@@ -205,7 +205,9 @@ def _library_confirmation(context):
             return None
         original = detail.get('original_title') or detail.get('original_name') or ''
         aliases = confirmation_aliases(detail, name, original, context.season)
-        return replace(context, title=folder, aliases=aliases)
+        # Cinema retains the release year for movie matching even when the
+        # physical folder is undated. Never drop it during alias reconciliation.
+        return replace(context, title=context.title if kind == "movie" else folder, aliases=aliases)
     except (OSError, sqlite3.Error, AttributeError, KeyError, TypeError, ValueError, RecursionError):
         return None
 

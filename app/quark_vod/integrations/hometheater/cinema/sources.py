@@ -76,6 +76,8 @@ def _cached_evidence(candidate, work=None):
 
 
 def _source_context(work):
+    from dataclasses import replace
+    from quark_vod.identity import split_title
     from quark_vod.source_selection import work_context
 
     metadata = work.get("episode_data") or {}
@@ -88,8 +90,19 @@ def _source_context(work):
             for row in season.get("episodes", [])
             if int(row.get("episode_number") or 0) > 0
         )
+    title = work["folder"]
+    year_conflict = False
+    if item.get("media_type") == "movie":
+        # The storage key may be an older directory without a year. Use the
+        # catalogue year only for matching, just as the NFO reader does.
+        year = str(item.get("year") or "")
+        name, folder_year = split_title(title)
+        if re.fullmatch(r"(?:19|20)\d{2}", year):
+            year_conflict = bool(folder_year and folder_year != year)
+            if not folder_year:
+                title = f"{name} ({year})"
     context = work_context(
-        work["folder"],
+        title,
         work["season"],
         work["episode"],
         _aliases(work),
@@ -99,9 +112,10 @@ def _source_context(work):
         metadata=metadata,
         table=episodes,
     )
+    if year_conflict:
+        return replace(context, metadata_issue="metadata_conflict")
     runtime = (work.get("detail") or {}).get("runtime")
     if not context.episode and type(runtime) is int and 0 < runtime < 10000:
-        from dataclasses import replace
         return replace(context, runtime_minutes=runtime)
     return context
 

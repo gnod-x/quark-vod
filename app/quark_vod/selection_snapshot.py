@@ -1,7 +1,7 @@
 """Short-lived, private hand-off for a server-inspected source selection.
 
-This store has no role in saving or recovery. A pending write is always
-reconciled from its original database row, even if the preview has expired.
+An explicit selection must agree with any pending write. Ordinary playback
+can still reconcile the persisted target after the original preview expires.
 """
 from dataclasses import replace
 import json
@@ -24,6 +24,7 @@ MESSAGES = {
     "target_missing": "分享内没有匹配的正片或目标集",
     "inventory_incomplete": "未能完整核对分享，请重新查包",
     "selection_busy": "暂时无法保存选片记录，请稍后重试",
+    "save_intent_unconfirmed": "原转存尚未确认，本次选择未保存。请先核对原任务，再使用换源。",
 }
 
 
@@ -47,6 +48,7 @@ def capture(work, context, candidate, item):
     return {
         "request": _request(identity, candidate.share_url, candidate.name, item["fid"], "preview"),
         "file": source_bindings.signature(item),
+        "target": fingerprint([item["file_name"], item["size"]]),
         "tmdb_id": context.tmdb_id,
         "year": split_title(context.title)[1] or str(work["item"].get("year") or ""),
         "aliases": list(context.aliases[:80]),
@@ -105,12 +107,21 @@ def issue(preview, payload, *, replacing=False):
     return _store(secrets.token_urlsafe(24), new=dict(preview, request=_request(*args, operation)))
 
 
-def verify(ref, work, context, url, label, fid, *, replacing=False, claim=True):
+def check_pending_target(preview, pending):
+    """Compare the selected leaf to durable evidence without reopening the share."""
+    leaf = (pending["save_target"] or "").rsplit("/", 1)[-1]
+    if not leaf or preview.get("target") != fingerprint([leaf, pending["file_size"]]):
+        raise SelectionError("save_intent_unconfirmed")
+
+
+def verify(ref, work, context, url, label, fid, *, replacing=False, claim=True, pending=None):
     """Verify scope and exact current metadata. Never accept aliases from a client."""
     row = _store(ref, claim=claim)
     operation = "replace" if replacing else "resolve"
     if row.get("request") != _request(work, url, label, fid, operation):
         raise SelectionError("selection_stale")
+    if pending is not None:
+        check_pending_target(row, pending)
     if context.metadata_issue:
         raise SelectionError("metadata_conflict")
     if row["tmdb_id"] and not context.tmdb_id:

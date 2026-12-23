@@ -64,7 +64,7 @@
 
 `cleanup.py` 的 `_delete_registered` 统一配额、到期和错配清理。在维护锁和驱动租约内核对保护、活跃队列、共享引用、未决意图和对象身份。Jellyfin 集成必须能还原 STRM。还原为 pending 后再查入口、保护、引用和云端清单。原生删除锁定目标 ID 和大小，OpenList 路径删除关闭重登重放（`retry=False`）。只有后端确认成功，才在事务中复核原行、标记 `cleaned` 并结束活动队列。证据不足即保留，禁止清空回收站。
 
-2026-12-23 匹配修复见[验证记录](docs/source-identity-validation.md)。实际目录用 `work_metadata.py` 在分类内按唯一目录定位，标准化名称只用于比较。全包判定先于精确文件选择，电影平台和音轨由 `release_tokens.py` 分段解释。服务端短期选片引用由 `selection_snapshot.py` 持有，新增转存复查当前文件，已有未决保存先接续原目标。文件变化时重新查包。
+2026-12-23 匹配修复见[验证记录](docs/source-identity-validation.md)。实际目录用 `work_metadata.py` 在分类内按唯一目录定位。旧电影目录缺少年份时，用片目和 NFO 的年份核验作品，保留原路径。电影匹配在排序、精确选择和人工确认前拦截明确季集标记，技术标签由 `release_tokens.py` 分段解释。短期选片引用由 `selection_snapshot.py` 持有。新保存复查完整文件清单，已有保存只接续原任务，其他选择不得复用原结果。具体约定见[选片与保存](docs/source-identity.md#选片复查和保存)。
 
 资源身份以 `source_identity.py` 为唯一判断内核，查包、审计、保存、换源与恢复共用可信作品上下文。多语别名组合、准确状态、冻结确认/撤销及跨进程记忆见 `docs/source-identity.md`；未知尾注不作为技术规格忽略，明确改编冲突不能被确认或 AI 推翻。人工记忆位于独立 0600 文件，按账号/分享/目录/作品/元数据及精确文件隔离，与主库迁移独立。实现、安装验收、dev CI 与本机部署分别记录在 `docs/source-identity-validation.md`。
 

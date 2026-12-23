@@ -19,11 +19,12 @@ os.environ.update(VOD_BASE_DIR=BASE.name, VOD_ENV_FILE="", AI_PARSE_ENABLED="0",
 from quark_vod import config, db, search_ai, share_profile, source_bindings, source_resolution
 from quark_vod import source_identity as si, selection_snapshot as snapshot, strm_manager
 from quark_vod import server, transfer_admin_api, transfer_runtime
+from quark_vod.drives import parse_share
 from quark_vod.identity import Work
 from quark_vod.quark_drive import QuarkDrive
 from quark_vod.source_selection import supplemental_candidates
 from quark_vod.transfer import TransferService
-from quark_vod.integrations.hometheater.cinema import gateway, jobs, sources, state
+from quark_vod.integrations.hometheater.cinema import gateway, jobs, library, sources, state
 
 TITLE = "生化危机：爆发夜 (2026)"
 CAT = "欧美大片"
@@ -108,6 +109,115 @@ class SelectionTests(unittest.TestCase):
 
     def local_with_hdr(self):
         return strm_manager.library_work_context(*self.work.args, variant="hdr")
+
+    def test_yearless_movie_folder_keeps_its_path_but_uses_the_tmdb_year(self):
+        folder = self.portal["item"]["title"]
+        self.folder.rename(self.folder.with_name(folder))
+        work = dict(self.portal, folder=folder)
+        local = strm_manager.library_work_context(CAT, folder, 0, 0)
+        portal = sources._source_context(work)
+        self.assertEqual(local.library_location, (CAT, folder))
+        self.assertEqual(work["folder"], folder)
+        self.assertEqual(source_bindings.work_key(portal), source_bindings.work_key(local))
+        for year, expected in ((2002, False), (2026, True)):
+            with self.subTest(year=year):
+                item = video(f"Resident.Evil.{year}.1080p.AMZN.WEB-DL.DDP5.1.H264.mkv")
+                profile = dict(share_profile._empty("ok"), files=[item])
+                summary = sources._profile_summary(profile, work, TITLE, transfer=self.service)
+                self.assertEqual(summary["can_auto_select"], expected)
+                selected = self.service.select_share_video(
+                    [item], local.title, 0, 0, selected_fid=item["fid"], work_context=local)
+                self.assertEqual(bool(selected), expected)
+        preview = snapshot.capture(work, portal, self.candidate, self.target)
+        ref = snapshot.issue(preview, dict(self.payload, title=folder))
+        snapshot.verify(ref, Work(CAT, folder), local, URL, TITLE, "amzn")
+
+    def test_conflicting_movie_folder_and_catalog_years_do_not_enable_selection(self):
+        work = dict(self.portal, folder=TITLE.replace("2026", "2002"))
+        old = video("Resident.Evil.2002.1080p.mkv")
+        context = sources._source_context(work)
+        result = si.resolve_inventory(self.service, [old, self.target], context)
+        self.assertFalse(result.matches)
+        self.assertEqual({row.code for row in result.decisions.values()}, {"metadata_conflict"})
+
+    def test_yearless_alias_reconciliation_keeps_the_dated_confirmation(self):
+        folder = self.portal["item"]["title"]
+        self.folder.rename(self.folder.with_name(folder))
+        path = self.folder.with_name(folder) / "movie.nfo"
+        path.write_text(NFO.replace("</movie>", "<aka>另一个别名</aka></movie>"))
+        detail = dict(self.portal["item"], release_date="2026-09-01",
+                      alternative_titles={"titles": [{"title": "另一个别名", "iso_3166_1": "AU"}]})
+        db.upsert_staging_media(42, CAT, folder, "2026", "movie",
+                                metadata={"item": detail, "detail": detail})
+        portal = sources._source_context(dict(self.portal, folder=folder, detail=detail))
+        local = strm_manager.library_work_context(CAT, folder, 0, 0)
+        self.assertNotEqual(local.aliases, portal.aliases)
+        manual = self.files[0]
+        directory = manual["relative_path"].rsplit("/", 1)[0]
+        mapping, _, _ = source_resolution.plan_confirmation(
+            self.service, self.files, portal, directory, single_key=si.file_key(manual))
+        revision, _ = source_bindings.binding_status(URL, portal, self.files)
+        source_bindings.confirm(URL, portal, self.files, directory, mapping, revision)
+        self.assertIn(si.file_key(manual), source_bindings.get_bindings(URL, local, self.files))
+
+    def test_movie_rejects_explicit_episode_before_ranking_or_exact_selection(self):
+        episode = dict(video(
+            "Resident.Evil.2026.S01E03.2160p.iTunes.WEB-DL.DDP5.1.HDR10.HEVC.mkv",
+            "episode", TITLE), video_width=3840, video_height=2160, duration=2700)
+        for variant in ("", "hdr"):
+            work = dict(self.portal, variant=variant)
+            local = strm_manager.library_work_context(*self.work.args, variant=variant)
+            for listing in ([episode], [episode, self.target], [self.target, episode]):
+                with self.subTest(variant=variant, files=[f["fid"] for f in listing]):
+                    expected = not variant and self.target in listing
+                    profile = dict(share_profile._empty("ok"), files=listing)
+                    summary = sources._profile_summary(profile, work, TITLE, transfer=self.service)
+                    self.assertEqual(summary["can_auto_select"], expected)
+                    for context in (sources._source_context(work), local):
+                        result = si.resolve_inventory(self.service, listing, context, share_title=TITLE)
+                        self.assertEqual([x["share"]["fid"] for x in result.matches],
+                                         ["amzn"] if expected else [])
+                        exact = si.resolve_inventory(self.service, listing, context,
+                                                     share_title=TITLE, selected_fid="episode")
+                        self.assertFalse(exact.matches)
+                        self.assertEqual(exact.selection_code, "ambiguous_episode")
+        with self.assertRaises(source_resolution.IdentityResolutionError):
+            source_resolution.plan_confirmation(self.service, [episode], self.local(), TITLE,
+                                                single_key=si.file_key(episode))
+
+    def test_movie_episode_markers_do_not_reach_save(self):
+        drive = self.service.drive
+        drive.ensure_ready = Mock()
+        drive.resolve_share = Mock(return_value=("fixture", "synthetic-match", []))
+        drive.prepare_save = Mock(side_effect=AssertionError("episode reached prepare_save"))
+        drive.submit_save = Mock()
+        for marker in ("S01E01", "S02E03", "S01E2010", "EP03", "第03集", "S01", "第二季"):
+            with self.subTest(marker=marker):
+                item = video(f"Resident.Evil.2026.{marker}.1080p.mkv", "ep")
+                self.service.share_files = Mock(return_value=[item])
+                with self.assertRaises(snapshot.SelectionError) as error:
+                    self.service.transfer(*self.work.args, URL, share_title=TITLE)
+                self.assertEqual(error.exception.code, "ambiguous_episode")
+        drive.prepare_save.assert_not_called()
+        drive.submit_save.assert_not_called()
+
+    def test_movie_cannot_inherit_an_episode_or_season_directory(self):
+        for label in ("Resident.Evil.2026.S01E03", "第二季", "Season 2", "EP03"):
+            with self.subTest(label=label):
+                item = video("Resident.Evil.2026.1080p.mkv", parent=label)
+                for bindings in ({}, {si.file_key(item): {"episode": 0}}):
+                    result = self.resolve([item], bindings=bindings)
+                    self.assertEqual(result.decisions[si.file_key(item)].code, "ambiguous_episode")
+        self.assertFalse(si.resolve_inventory(
+            self.service, [video("1080p.HEVC.mkv")], self.local(),
+            share_title="Resident.Evil.2026.S01E03").matches)
+
+    def test_movie_title_and_audio_numbers_are_not_episode_markers(self):
+        for title in ("第20条", "Movie 43", "E.T."):
+            with self.subTest(title=title):
+                context = si.WorkContext(title + " (2026)")
+                item = video(title + ".2026.1080p.WEB-DL.AC3.2.0.mkv")
+                self.assertTrue(si.resolve_inventory(self.service, [item], context).matches)
 
     def test_real_directory_is_retained_on_activation_and_variant_creation(self):
         path = self.folder / (TITLE + ".strm")
@@ -435,6 +545,130 @@ assert context.tmdb_id == 42 and len(sig) == 64
         self.assertEqual(db.get_transfer_by_id(result["transfer_id"])["status"], "done")
         self.assertTrue(strm_manager.is_live(path.read_text()))
         self.assertEqual(db._conn().execute("SELECT COUNT(*) FROM strm_map").fetchone()[0], 1)
+
+    def pending_save(self):
+        """A lost reply with the original remote file already visible."""
+        slot = self.service.source_slot(self.work, parse_share(URL), "amzn")
+        path = slot + "/" + self.target["file_name"]
+        tid = db.upsert_transfer(*self.work.args, share_url=URL, status="saving",
+                                 save_started_at=1, save_target=path, file_size=self.target["size"])
+        drive = self.service.drive
+        drive.ensure_ready = Mock()
+        drive.folder_id = Mock(return_value="folder")
+        drive.list_folder = Mock(return_value=[{
+            "name": self.target["file_name"], "size": self.target["size"],
+            "fid": "saved", "is_dir": False,
+        }])
+        drive.resolve_share = Mock(side_effect=AssertionError("reopened a pending share"))
+        drive.submit_save = Mock(side_effect=AssertionError("resubmitted a pending save"))
+        return dict(db.get_transfer_by_id(tid))
+
+    def test_pending_save_cannot_publish_as_another_selection(self):
+        old = self.pending_save()
+        other = URL + "-other"
+        for url, fid in ((other, "amzn"), (URL, "itunes"), (other, "")):
+            with self.subTest(other_share=url != URL, fid=fid):
+                payload = dict(self.payload, share_url=url, selected_fid=fid)
+                if fid:
+                    item = next(row for row in self.files if row["fid"] == fid)
+                    candidate = SimpleNamespace(name=TITLE, share_url=url)
+                    preview = snapshot.capture(self.portal, self.context, candidate, item)
+                    payload["selection_ref"] = snapshot.issue(preview, payload)
+                with patch.object(transfer_admin_api, "driver_for_share", return_value=self.service), \
+                     patch.object(server, "get_openlist"), patch.object(server, "get_transfer"), \
+                     patch.object(server, "_finish") as finish:
+                    result = transfer_admin_api.admin_resolve(transfer_admin_api.ResolveRequest(**payload))
+                finish.assert_not_called()
+                self.assertEqual(result.status_code, 409)
+                self.assertEqual(json.loads(result.body)["reason_code"], "save_intent_unconfirmed")
+                self.assertEqual(dict(db.get_transfer_by_id(old["id"])), old)
+        self.service.drive.list_folder.assert_not_called()
+        self.service.drive.resolve_share.assert_not_called()
+        self.service.drive.submit_save.assert_not_called()
+
+    def test_matching_selection_resumes_only_the_original_target(self):
+        old = self.pending_save()
+        ref = self.issue()
+        result = self.service.transfer(*self.work.args, URL, selected_fid="amzn", share_title=TITLE,
+                                       selection_ref=ref)
+        self.assertEqual(result, (old["id"], old["save_target"]))
+        self.assertEqual(db.get_transfer_by_id(old["id"])["status"], "done")
+        with self.assertRaises(snapshot.SelectionError):
+            snapshot.verify(ref, self.work, self.local(), URL, TITLE, "amzn")
+        self.service.drive.resolve_share.assert_not_called()
+        self.service.drive.submit_save.assert_not_called()
+
+    def test_same_id_with_changed_leaf_cannot_claim_original_and_playback_can_still_resume(self):
+        old = self.pending_save()
+        for change in ({"file_name": "another.mp4"}, {"size": self.target["size"] + 1}):
+            with self.subTest(change=change):
+                preview = snapshot.capture(self.portal, self.context, self.candidate, dict(self.target, **change))
+                with self.assertRaises(snapshot.SelectionError) as error:
+                    self.service.transfer(*self.work.args, URL, selected_fid="amzn", share_title=TITLE,
+                                          selection_ref=snapshot.issue(preview, self.payload))
+                self.assertEqual(error.exception.code, "save_intent_unconfirmed")
+                self.assertEqual(dict(db.get_transfer_by_id(old["id"])), old)
+        self.service.drive.list_folder.assert_not_called()
+        self.assertEqual(self.service.transfer(*self.work.args, URL), (old["id"], old["save_target"]))
+        self.service.drive.resolve_share.assert_not_called()
+        self.service.drive.submit_save.assert_not_called()
+
+    def test_portal_uses_the_transfer_lock_for_the_physical_directory(self):
+        from quark_vod import coordination
+
+        with patch.object(coordination, "file_lock", wraps=coordination.file_lock) as lock:
+            with library._pending_entry_lock(CAT, TITLE, 0):
+                pass
+        lock.assert_any_call(coordination.work_lock_name(self.work.cat, self.work.title, 0),
+                             timeout=config.TRANSFER_TIMEOUT)
+
+    def test_job_rejects_different_pending_file_before_changing_hints_and_receipt(self):
+        old = self.pending_save()
+        for target in (self.files[1], dict(self.target, size=self.target["size"] + 1)):
+            fid = target["fid"]
+            with self.subTest(fid=fid):
+                job = dict(id="pending-choice-" + fid, stage="queued", key=(CAT, TITLE, 0, 0),
+                           work=self.portal, refresh_ok=False)
+                preview = snapshot.capture(self.portal, self.context, self.candidate, target)
+                selected = dict(work=self.portal, candidate=self.candidate, selected_fid=fid, selection=preview)
+                with patch.object(jobs, "CINEMA2", config.CINEMA2_DIR), patch.object(jobs, "_slots"), \
+                     patch.object(jobs, "_inspect", return_value={"fid": fid, "quality": {"level": "4k"}}), \
+                     patch.object(jobs, "_core_resolve") as resolve, \
+                     patch.object(jobs, "_register_pending") as register, \
+                     patch.object(jobs, "_ensure_metadata") as metadata:
+                    jobs._do_add(selected, job)
+                metadata.assert_not_called()
+                register.assert_not_called()
+                resolve.assert_not_called()
+                self.assertIsNone(db.get_source_audit(CAT, TITLE))
+                self.assertEqual(dict(db.get_transfer_by_id(old["id"])), old)
+                restored = jobs.job_status(job["id"])
+                self.assertEqual(restored["state"], "failed")
+                self.assertEqual(restored["reason_code"], "save_intent_unconfirmed")
+                self.assertFalse(restored["play_url"])
+
+    def test_new_candidate_cannot_get_ready_from_preheating_an_already_saved_file(self):
+        db.upsert_transfer(*self.work.args, share_url=URL, status="done", remote_path="/saved/a.mp4")
+        job = dict(stage="queued", key=(CAT, TITLE, 0, 0), work=self.portal)
+        selected = dict(work=self.portal, candidate=self.candidate, selected_fid="itunes")
+        with patch.object(jobs, "CINEMA2", config.CINEMA2_DIR), patch.object(jobs, "_slots"), \
+             patch.object(jobs, "_queue_preheat") as preheat:
+            jobs._do_add(selected, job)
+            self.assertEqual(job["stage"], "failed")
+            self.assertIn("换源", job["message"])
+            preheat.assert_not_called()
+            jobs._do_add(dict(work=self.portal, candidate=None), job)
+            self.assertEqual(job["stage"], "submitted")
+            preheat.assert_called_once()
+
+    def test_numeric_source_id_keeps_existing_slot_and_leading_zeroes_are_distinct(self):
+        ref = parse_share(URL)
+        row = self.pending_save()
+        slot = self.service.source_slot(self.work, ref, 123)
+        row["save_target"] = slot + "/original.mp4"
+        self.service.check_resume_selection(self.work, row, ref, "123")
+        with self.assertRaises(snapshot.SelectionError):
+            self.service.check_resume_selection(self.work, row, ref, "0123")
 
     def test_account_switch_and_unknown_save_prevent_new_submission(self):
         ref = self.issue()

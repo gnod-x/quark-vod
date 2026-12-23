@@ -667,12 +667,31 @@ def _movie_sequel(value, context):
     return _numeric_sequel(normalize_identity_text(value), context.names)
 
 
+def _movie_episode_conflict(label, context):
+    """Reject explicit TV evidence before movie ranking or title inheritance."""
+    from .episode_rules import classify_stem
+    from .search import _extract_season_coverage
+
+    stem = normalize_identity_text(label)
+    # A title such as 第20条 or Movie 43 is not an episode number.
+    for start, end in _known_name_spans(stem, context.names):
+        stem = stem[:start] + " " * (end - start) + stem[end:]
+    # TV parsing deliberately treats year-shaped episode numbers as weak.
+    # For a movie the explicit season/episode pair itself is disqualifying.
+    if re.search(r"(?i)S\d+[ ._-]*EP?\d+|(?<![a-z])Episode[ ._-]*\d+", stem):
+        return True
+    return (_extract_season_coverage(stem) is not None
+            or classify_stem(stem, 0)[1] in ("strong", "conflict"))
+
+
 def _share_title_trusted(share_title, context):
     """Accept only deterministic, same-work outer labels after harmless decoration."""
     text = strip_neutral_decorations(normalize_identity_text(share_title)).strip()
     if not text or _edition_conflict(text, context) or _part_conflict(text, context):
         return False
     if _year_conflict(text, context):
+        return False
+    if context.season == 0 and context.episode == 0 and _movie_episode_conflict(text, context):
         return False
     if context.season > 0:
         from .search import _extract_season_coverage
@@ -1137,7 +1156,10 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
         ):
             reject(item, 'edition')
             continue
-        if not episode and binding and parse_release(file_title, 0).episode_strength in ("strong", "conflict"):
+        if season == 0 and episode == 0 and (
+            _movie_episode_conflict(os.path.splitext(file_title)[0], _context)
+            or any(_movie_episode_conflict(parent, _context) for parent in ancestors)
+        ):
             reject(item, "ambiguous_episode")
             continue
         if binding and binding['episode'] != episode:

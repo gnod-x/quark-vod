@@ -9,7 +9,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from quark_vod import config, coordination, db, strm_manager
+from quark_vod.drives import parse_share
+from quark_vod.identity import Work
 from quark_vod.integrations.hometheater import tmdb_populate
+from quark_vod.transfer_runtime import pending_save
 
 from .catalog import CINEMA2, _options
 from .gateway import _core_resolve, _queue_preheat
@@ -23,7 +26,7 @@ from .library import (
     playback_links,
 )
 from .receipts import _job_receipt
-from .sources import _inspect, _selected
+from .sources import _inspect, _selected, _share_service
 from .state import _lock, _recall, _remember
 
 _jobs = OrderedDict()
@@ -123,6 +126,8 @@ def _do_add(selected, job):
         saved = db.find_done_transfer(*key, **_options(work))
         mapped = db.get_strm_path(*key, **_options(work))
         if saved and saved["remote_path"]:
+            if candidate is not None:
+                raise ValueError("该作品已保存，请选择播放已保存视频，或使用换源切换文件")
             root_real = root.resolve()
             mapped_candidate = Path(mapped).resolve() if mapped else None
             mapped_path = (
@@ -184,6 +189,18 @@ def _do_add(selected, job):
         if selected.get("selected_fid") and inspected.get("fid") != selected["selected_fid"]:
             raise selection_snapshot.SelectionError("selection_stale")
         with _pending_entry_lock(cat, folder, season, **_options(work)):
+            # Do not replace the pinned source or write a pending entry for a
+            # different choice. Transfer repeats the check under its own lock.
+            identity = Work(*key, **_options(work))
+            previous = db.get_transfer(*identity.args, **identity.options)
+            if pending_save(previous):
+                if not previous["save_started_at"] or not inspected.get("fid"):
+                    raise selection_snapshot.SelectionError("save_intent_unconfirmed")
+                _share_service(candidate.share_url).check_resume_selection(
+                    identity, previous, parse_share(candidate.share_url), inspected["fid"]
+                )
+                if selected.get("selection"):
+                    selection_snapshot.check_pending_target(selected["selection"], previous)
             if path.is_file():
                 try:
                     existing = path.read_text()
@@ -249,8 +266,6 @@ def _do_add(selected, job):
 
 
 def _inflight(key, selected, *, replacing=False, reason="", apply_season=False):
-    from quark_vod.identity import Work
-
     variant = selected["work"].get("variant", "")
     wanted = Work(*key, variant=variant).key
     for ident, (expires, job) in _jobs.items():

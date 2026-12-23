@@ -97,8 +97,10 @@ def _pending_entry_lock(cat, folder, season, *, variant=""):
     # playback can continue, while serializing this work against the resolver
     # and other adds for the same season.
     from quark_vod.coordination import work_lock_name
+    from quark_vod.identity import normalize
 
-    lock_name = work_lock_name(cat, folder, season, variant)
+    # Match the transfer's Work identity without changing the filesystem path.
+    lock_name = work_lock_name(normalize(cat), normalize(folder), season, variant)
     with (
         coordination.playback_lease(),
         coordination.file_lock(lock_name, timeout=config.TRANSFER_TIMEOUT),
