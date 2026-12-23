@@ -157,7 +157,7 @@ class VodAuditor:
                             transfer, files, episode_contexts[ep], url, pref=preference,
                             label=label, inventory_revision=inventory_revision)
                         if not video:
-                            if state in ('needs_resolution', 'incomplete'):
+                            if state in ('needs_resolution', 'incomplete', 'conflict'):
                                 inspection_errors.append('source_identity_unresolved')
                                 continue
                             row = cached[ep]

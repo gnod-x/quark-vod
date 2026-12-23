@@ -119,6 +119,7 @@ class StorageContractTests(unittest.TestCase):
             "size": 400 * 1024**2,
             "share": {"fid": "source-fid", "file_name": "Fixture.mkv", "size": 400 * 1024**2},
         })
+        transfer.share_files.return_value = [transfer.select_share_video.return_value["share"]]
         transfer.drive.list_share_children = Mock(
             return_value=[transfer.select_share_video.return_value["share"]]
         )
@@ -147,6 +148,7 @@ class StorageContractTests(unittest.TestCase):
                       "file_name": "Fixture.mkv", "size": 400 * 1024**2,
                       "parent_fid": "0"},
         })
+        transfer.share_files.return_value = [transfer.select_share_video.return_value["share"]]
         transfer.drive.list_share_children = Mock(
             return_value=[transfer.select_share_video.return_value["share"]]
         )

@@ -31,6 +31,12 @@ def _record(transfer_id, phase, *, outcome, code=None, error_type=None, diagnost
     event = {"at": int(time.time()), "phase": phase, "outcome": outcome}
     if type(code) is int:
         event["code"] = code
+    elif error_type == "SelectionError" and isinstance(code, str):
+        from .selection_snapshot import MESSAGES
+        if code in MESSAGES:
+            from .source_identity import PARSER_VERSION
+            event["reason_code"] = code
+            event["parser_version"] = PARSER_VERSION
     if error_type:
         event["error_type"] = error_type
     from .upstream_diagnostics import safe_diagnostic

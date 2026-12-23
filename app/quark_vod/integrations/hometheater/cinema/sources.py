@@ -88,7 +88,7 @@ def _source_context(work):
             for row in season.get("episodes", [])
             if int(row.get("episode_number") or 0) > 0
         )
-    return work_context(
+    context = work_context(
         work["folder"],
         work["season"],
         work["episode"],
@@ -99,6 +99,11 @@ def _source_context(work):
         metadata=metadata,
         table=episodes,
     )
+    runtime = (work.get("detail") or {}).get("runtime")
+    if not context.episode and type(runtime) is int and 0 < runtime < 10000:
+        from dataclasses import replace
+        return replace(context, runtime_minutes=runtime)
+    return context
 
 
 def _profile_summary(profile, work, label, *, transfer=None, include_tree=False, share_url=""):
@@ -242,7 +247,8 @@ def source_search(payload):
                         and j["confidence"] >= 0.85
                         and sc < 100.0
                     ):
-                        continue
+                        # Model ranking cannot erase a deterministic candidate.
+                        sc = min(sc, 30.0)
                     if (
                         j["same_work"]
                         and j["covers_season"]
@@ -269,6 +275,14 @@ def source_search(payload):
             scored = [[sc, cand, is_lk, "", False, None] for sc, cand, is_lk, _, _ in passed]
     else:
         scored = [[sc, cand, is_lk, "", False, None] for sc, cand, is_lk, _, _ in passed]
+
+    if len(scored) < source_selection.INSPECTION_LIMIT:
+        seen_urls = {row[1].share_url for row in scored}
+        remaining = [row for row in report["results"] if row.share_url not in seen_urls]
+        for candidate in source_selection.supplemental_candidates(
+            remaining, work["folder"], season, episode, item["cat"], aliases,
+        ):
+            scored.append([0, candidate, False, "", False, None])
 
     if locked_url:
         scored = [row for row in scored if row[1].share_url != locked_url]
@@ -344,6 +358,7 @@ def source_search(payload):
             -int(canonical_share(row[1].share_url) in season_sources),
             *tuple(-value for value in cached_rank(row)),
             -int(row[2]),
+            -int(row[0] > 0),
             -(row[0] >= 85),
             tuple(-value for value in tier_key(row)),
             -int(_effective_4k(row)),
@@ -524,6 +539,9 @@ def _inspect(selected):
     checked = selected.get("inspection")
     if checked and checked.get("checked_at", 0) > time.time() - 600:
         return checked
+    if selected.get("selection") and selected.get("selected_fid"):
+        from quark_vod.selection_snapshot import SelectionError
+        raise SelectionError("selection_stale")
     if not _inspect_slots.acquire(timeout=1):
         raise ValueError("正在检查其他片源，请稍后重试")
     try:
@@ -563,7 +581,9 @@ def _inspect(selected):
                 **episode_options,
             )
         if not video:
-            raise ValueError("该分享中没有匹配所选季集的完整视频")
+            from quark_vod.selection_snapshot import failed_selection
+            from quark_vod.transfer_runtime import _request_context
+            raise failed_selection(getattr(_request_context, "last_match_resolution", None))
         result = {
             "name": video["name"],
             "size": video["size"],
@@ -576,6 +596,10 @@ def _inspect(selected):
             "status": "file_found",
             "checked_at": int(time.time()),
         }
+        from quark_vod import selection_snapshot
+
+        if (video.get("share") or {}).get("fid") and work["item"].get("cat"):
+            selected["selection"] = selection_snapshot.capture(work, context, candidate, video["share"])
         selected["inspection"] = result
         return result
     finally:
@@ -620,6 +644,8 @@ def _inspect_profile(selected, *, timeout=12, force=False, include_tree=False):
             include_tree=include_tree,
             share_url=candidate.share_url,
         )
+        if include_tree:
+            summary["_profile"] = profile
         result = {
             "state": share_profile.inspection_state(profile, summary),
             "summary": summary,
@@ -629,7 +655,7 @@ def _inspect_profile(selected, *, timeout=12, force=False, include_tree=False):
         }
         with _lock:
             selected.update(
-                summary=summary,
+                summary=share_profile.public_summary(summary),
                 inspection_state=result["state"],
                 match_count=result["match_count"],
                 quality=result["quality"],
@@ -756,7 +782,10 @@ def list_source_files(payload):
     selected = _selected(payload)
     candidate, work = selected["candidate"], selected["work"]
     result = _inspect_profile(selected, include_tree=True)
+    from quark_vod import selection_snapshot
+
     rows = []
+    context = _source_context(work)
     for chosen in result["summary"]["matched_files"][:100]:
         fid = str((chosen.get("share") or {}).get("fid") or chosen.get("fid") or "")
         if not fid:
@@ -780,6 +809,8 @@ def list_source_files(payload):
                 "checked_at": int(time.time()),
             },
         }
+        if raw.get("fid") and work["item"].get("cat"):
+            child["selection"] = selection_snapshot.capture(work, context, candidate, raw)
         _remember(_candidates, ident, child, ttl=600, limit=320)
         rows.append(
             {
@@ -809,7 +840,7 @@ def _source_identity_options(selected, summary):
     resolution = summary.get("_resolution")
     if resolution is None or summary.get("truncated"):
         return []
-    profile = share_profile.get_cached_profile(selected["candidate"].share_url)
+    profile = summary.get("_profile") or share_profile.get_cached_profile(selected["candidate"].share_url)
     if not profile or profile.get("status") != "ok" or profile.get("truncated"):
         return []
     context = _source_context(selected["work"])
@@ -867,6 +898,8 @@ def _source_identity_options(selected, summary):
                 )),
             }
         )
+        if not context.episode and len(files) > 1 and not bound:
+            options.pop()  # Multiple features require an explicit single-file preview.
         for item in pending[:8]:
             token = secrets.token_urlsafe(18)
             _remember(

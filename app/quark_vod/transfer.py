@@ -204,7 +204,8 @@ class TransferService(LeasedOperations):
 
         AI 不可用/关闭/熔断时自动退回纯规则结果，语义与 extract_episode_num 一致。
         """
-        if getattr(_request_context, 'profile_read_only', False):
+        if (not names or getattr(_request_context, 'profile_read_only', False)
+                or getattr(_request_context, 'saving', False)):
             return {}
         try:
             return name_parser.parse_names_batch(names, season)
@@ -244,18 +245,21 @@ class TransferService(LeasedOperations):
             # 2026-11-08：与 transfer 验票同口径的「强证据优先」。
             #   优先保底：只要存在 >= 500MB 且无集数标记的正片，即认定为本片电影，
             #   取其中体积最大者（杜绝 52GB 4K 正片被同包 d3 1/d3 2 分卷信号拖累）。
-            # 2026-11-13：整组一次性 AI 复核（只复核规则 weak/none 分区），
-            # 避免下面三处循环逐文件触发模型请求。
-            ep1 = cls.prefetch_episodes([v["path"] for v in vids], season=1)
-            big_unmarked = [v for v in vids
-                            if (v.get("size") or 0) >= 500 * 1024 * 1024
-                            and cls._lookup_ep(v["path"], 1, ep1) is None]
+            # A confirmed movie leaf can contain a weak numeric version
+            # marker. Hard episode and edition conflicts were rejected earlier.
+            big_unmarked = [
+                v for v in vids if (
+                    v.get("_confirmed_episode") == 0
+                    or ((v.get("size") or 0) >= 500 * 1024 * 1024
+                        and cls.extract_episode_num(v["path"], 1) is None)
+                )
+            ]
             if big_unmarked:
                 return sorted(big_unmarked, key=video_rank, reverse=True)
             if len(vids) > 1:
                 ep_counts = 0
                 for v in vids:
-                    ep_val = cls._lookup_ep(v["path"], 1, ep1)
+                    ep_val = cls.extract_episode_num(v["path"], 1)
                     if ep_val is not None and ep_val > 0:
                         ep_counts += 1
                 if ep_counts >= 2 or (len(vids) >= 3 and ep_counts >= 1):
@@ -278,7 +282,7 @@ class TransferService(LeasedOperations):
 
 
     def transfer(self, cat, title, season, episode, share_url, share_pwd="", *, variant='', selected_fid='', transfer_id=None,
-                 preferred_dir="", preferred_tier="", share_title=""):
+                 preferred_dir="", preferred_tier="", share_title="", selection_ref="", expected_file=""):
         """Select, save and confirm a single target under the shared work lock."""
         from .coordination import playback_lease, file_lock
         from .identity import Work
@@ -291,7 +295,8 @@ class TransferService(LeasedOperations):
             try:
                 return self._do_transfer(*work.args, share_url, share_pwd, variant=variant, selected_fid=selected_fid,
                                          _transfer_id=transfer_id, preferred_dir=preferred_dir,
-                                         preferred_tier=preferred_tier, share_title=share_title)
+                                         preferred_tier=preferred_tier, share_title=share_title,
+                                         selection_ref=selection_ref, expected_file=expected_file)
             finally:
                 _request_context.deadline = prior_deadline
 
@@ -307,7 +312,8 @@ class TransferService(LeasedOperations):
         now = time.monotonic()
         include_extras = season is None if include_extras is None else include_extras
         with _SHARE_TREE_CACHE_LOCK:
-            for cache_key in ((key[0], key[1], None), key):
+            keys = () if getattr(_request_context, "fresh_inventory", False) else ((scope, account, None), key)
+            for cache_key in keys:
                 cached = _SHARE_TREE_CACHE.get(cache_key)
                 if cached and cached[0] > now:
                     tree = cached[1]
@@ -331,6 +337,9 @@ class TransferService(LeasedOperations):
 
         def truncate(reason):
             if not allow_truncated:
+                if getattr(_request_context, "saving", False):
+                    from .selection_snapshot import SelectionError
+                    raise SelectionError("inventory_incomplete")
                 raise TransferFailed('分享目录检查不完整: ' + reason)
             result['truncated'] = True
             if not result['truncation_reason']:
@@ -441,13 +450,18 @@ class TransferService(LeasedOperations):
                                          preferred_tier=preferred_tier, episode_title=episode_title,
                                          work_context=work_context, share_url=share_url,
                                          inventory_revision=inventory_revision)
+        result = getattr(_request_context, 'last_match_resolution', None)
+        if (not matches and not selected_fid and not episode and result
+                and any(d.code == "multiple_unproven_features" for d in result.decisions.values())):
+            from .selection_snapshot import SelectionError
+            raise SelectionError("multiple_unproven_features")
         return matches[0] if matches else None
 
 
     def match_share_videos(self, files, title, season, episode, *, aliases=(), variant="",
                            selected_fid="", episode_offset=0, aired="", share_title="",
                            preferred_dir="", preferred_tier="", episode_title="",
-                           work_context=None, share_url="", inventory_revision=None):
+                           work_context=None, share_url="", inventory_revision=None, complete=True):
         from .source_identity import WorkContext, resolve_inventory
         context = work_context or WorkContext(title, season, episode, tuple(aliases), variant,
                                               aired, episode_title, episode_offset=episode_offset)
@@ -458,13 +472,24 @@ class TransferService(LeasedOperations):
         bindings = source_bindings.get_bindings(share_url, context, files) if share_url else {}
         resolution = resolve_inventory(self, files, context, selected_fid=selected_fid,
             share_title=share_title, preferred_dir=preferred_dir, preferred_tier=preferred_tier,
-            bindings=bindings, inventory_revision=inventory_revision)
-        if not resolution.matches and not selected_fid:
+            bindings=bindings, inventory_revision=inventory_revision, complete=complete)
+        saving = getattr(_request_context, "saving", False)
+        if (complete and not resolution.matches and resolution.selection_code != "selection_stale"
+                and not getattr(_request_context, "profile_read_only", False)):
             try:
                 from .source_identity_ai import adjudicate_identity
-                resolution = adjudicate_identity(self, files, context, resolution,
-                    share_title=share_title, preferred_dir=preferred_dir,
-                    preferred_tier=preferred_tier, bindings=bindings)
+                checked = adjudicate_identity(
+                    self, files, context, resolution, share_title=share_title, preferred_dir=preferred_dir,
+                    preferred_tier=preferred_tier, bindings=bindings, share_url=share_url,
+                    cache_only=saving or bool(selected_fid),
+                )
+                if not selected_fid:
+                    resolution = checked
+                elif checked is not resolution:
+                    exact = [v for v in checked.matches if str(v["share"].get("fid")) == str(selected_fid)]
+                    if len(exact) == 1:
+                        from dataclasses import replace
+                        resolution = replace(checked, matches=exact, selection_code="matched")
             except Exception:
                 pass  # Optional identity assistance must never interrupt playback.
         _request_context.last_match_resolution = resolution
@@ -472,7 +497,8 @@ class TransferService(LeasedOperations):
 
 
     def _do_transfer(self, cat, title, season, episode, share_url, share_pwd='', *, variant='', selected_fid='',
-                     _transfer_id=None, preferred_dir='', preferred_tier='', share_title=''):
+                     _transfer_id=None, preferred_dir='', preferred_tier='', share_title='',
+                     selection_ref="", expected_file=""):
         """Save one selected video into a deterministic work/source directory.
 
         A durable save intent plus task ID prevents blind duplicate saves after a
@@ -514,9 +540,14 @@ class TransferService(LeasedOperations):
                     and journal["phase"] != "committed"):
                 if not replacement._same_share(previous["share_url"], share_url):
                     raise TransferNeedsReview("未发布候选只能接续原分享")
-                if selected_fid and selected_fid != journal["selected_fid"]:
+                # Automatic replacement may have resolved a file after the
+                # original share-only request. A regular playback retry must
+                # recheck that same leaf, including isolated recovery retries.
+                original_fid = journal.get("resolved_fid") or journal["selected_fid"]
+                if selected_fid and selected_fid != original_fid:
                     raise TransferNeedsReview("未发布候选只能接续原文件")
-                selected_fid = journal["selected_fid"]
+                selected_fid = original_fid
+                expected_file = journal.get("source_signature") or expected_file
                 # A normal playback retry may reconcile an unknown submission,
                 # but only replacement can activate and publish the candidate.
                 _transfer_id = previous["id"]
@@ -557,26 +588,56 @@ class TransferService(LeasedOperations):
             drive_owners.bind(tid, self)
             from .transfer_recovery import recovery_selection
             selected_fid = recovery_selection(work, tid, selected_fid)
-            stoken, pwd_id, root_items = self.drive.resolve_share(share_url)
-            files = self.share_files(stoken, pwd_id, root_items, season=season if episode else None)
-            search_title, aliases = strm_manager.library_search_identity(work.cat, work.title, work.season)
-            episode_metadata = strm_manager.episode_metadata(work.cat, work.title, season, episode) if episode else {}
-            episode_offset,_=strm_manager.episode_context(work.cat,work.title,season,episode) if episode else (0,'')
-            best = self.select_share_video(files, search_title, season, episode, aliases=aliases, variant=variant,
-                selected_fid=selected_fid, episode_offset=episode_offset, **episode_metadata,
-                preferred_dir=preferred_dir, preferred_tier=preferred_tier, share_title=share_title,
-                work_context=strm_manager.library_work_context(work.cat, work.title, season, episode, variant=variant),
-                share_url=share_url,
-            )
-            if not best or (not episode and best['size'] < 350 * 1024**2):
-                raise TransferFailed('分享内没有匹配的正片或目标集')
+            from . import selection_snapshot
+
+            context = strm_manager.library_work_context(*work.args, **work.options)
+            if selection_ref:
+                context, preview_file = selection_snapshot.verify(
+                    selection_ref, work, context, share_url, share_title, selected_fid,
+                    replacing=_transfer_id is not None,
+                )
+                if expected_file and preview_file != expected_file:
+                    raise selection_snapshot.SelectionError("selection_stale")
+                expected_file = preview_file
+            if context.metadata_issue:
+                raise selection_snapshot.SelectionError("metadata_conflict")
+            previous_fresh = getattr(_request_context, "fresh_inventory", False)
+            previous_saving = getattr(_request_context, "saving", False)
+            _request_context.fresh_inventory = True
+            _request_context.saving = True
+            _request_context.last_match_resolution = None
+            try:
+                stoken, pwd_id, root_items = self.drive.resolve_share(share_url)
+                files = self.share_files(stoken, pwd_id, root_items, season=season if episode else None)
+                if expected_file:
+                    selection_snapshot.check_target(files, selected_fid, expected_file)
+                offset = strm_manager.episode_context(*work.args)[0] if episode else 0
+                best = self.select_share_video(
+                    files, context.title, season, episode, aliases=context.aliases, variant=variant,
+                    selected_fid=selected_fid, episode_offset=offset, aired=context.aired,
+                    episode_title=context.episode_title, preferred_dir=preferred_dir,
+                    preferred_tier=preferred_tier, share_title=share_title, work_context=context,
+                    share_url=share_url,
+                )
+            finally:
+                _request_context.fresh_inventory = previous_fresh
+                _request_context.saving = previous_saving
+            if not best:
+                raise selection_snapshot.failed_selection(_request_context.last_match_resolution)
+            if not episode and best["size"] < 350 * 1024**2:
+                raise selection_snapshot.SelectionError("short")
             selected = best['share']
+            if (selected_fid and str(selected.get("fid")) != str(selected_fid)) or (
+                sum(str(f.get("fid")) == str(selected.get("fid")) for f in files) != 1
+            ):
+                raise selection_snapshot.SelectionError("selection_stale")
             _request_context.last_selected_video = best
             identity = source_identity(selected)
             prepared = self.drive.prepare_save(share_url, stoken, pwd_id, selected)
             selected = prepared[2]
-            if source_identity(selected) != identity or best["size"] != identity[3]:
-                raise TransferFailed("原父目录中的分享文件身份已变化")
+            if (source_identity(selected) != identity or best["size"] != identity[3]
+                    or selected.get("ban") is True or selected.get("bad_content") is True):
+                raise selection_snapshot.SelectionError("selection_stale")
             slot = self.source_slot(work, share_ref, selected["fid"], transfer_id=tid)
             tid, target = attempt.confirm(slot + "/" + selected["file_name"], best["size"],
                                           prepared=prepared)

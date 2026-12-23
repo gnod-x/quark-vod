@@ -114,6 +114,12 @@ export interface ShareSummary {
   truncation_reason: string;
   checked_at: number;
   ai_identity?: AIIdentity;
+  can_auto_select?: boolean;
+  pending_count?: number;
+  runtime_minutes?: number;
+  duration_warnings?: number;
+  coverage?: string;
+  reasons?: { code: string; count: number }[];
 }
 export interface AIIdentity {
   mode: 'auto' | 'hint';

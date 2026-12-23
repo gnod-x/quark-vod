@@ -217,7 +217,8 @@ def tmdb_object(url, list_field=None):
 
 def sanitize(name):
     """清理文件名非法字符。"""
-    return re.sub(r'[\\/:*?"<>|\r\n\t]', " ", name).strip().rstrip(".")
+    from quark_vod.work_metadata import storage_name
+    return storage_name(name)
 
 
 def fmt_title(item):

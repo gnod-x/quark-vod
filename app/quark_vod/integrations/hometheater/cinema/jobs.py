@@ -32,14 +32,21 @@ _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="portal-add")
 _slots = threading.BoundedSemaphore(4)
 
 
+def _choice_key(selected):
+    candidate = selected.get("candidate")
+    return (getattr(candidate, "share_url", ""), selected.get("selected_fid", ""),
+            (selected.get("selection") or {}).get("file", ""))
+
+
 def _submit_job(ident, selected, job):
     """Commit a private receipt before handing a write to the executor."""
     job["id"] = ident
+    job["choice"] = _choice_key(selected)
     job["updated_at"] = int(time.time())
     try:
         _job_receipt(ident, job)
         _remember(_jobs, ident, job, ttl=3600)
-        _pool.submit(_do_add, selected, job)
+        _pool.submit(_do_add, dict(selected), job)
     except Exception:
         with _lock:
             _jobs.pop(ident, None)
@@ -48,6 +55,7 @@ def _submit_job(ident, selected, job):
 
 
 def _do_add(selected, job):
+    from quark_vod import selection_snapshot
     try:
         work = selected["work"]
         item = work["item"]
@@ -173,6 +181,8 @@ def _do_add(selected, job):
             raise ValueError("当前作品没有可复用的已保存视频")
         job["stage"] = "checking"
         inspected = _inspect(selected)
+        if selected.get("selected_fid") and inspected.get("fid") != selected["selected_fid"]:
+            raise selection_snapshot.SelectionError("selection_stale")
         with _pending_entry_lock(cat, folder, season, **_options(work)):
             if path.is_file():
                 try:
@@ -201,7 +211,7 @@ def _do_add(selected, job):
                 **_options(work),
             )
         job["stage"] = "preparing"
-        selected.setdefault("selected_fid", inspected.get("fid", ""))
+        selected["selected_fid"] = inspected.get("fid", "")
         _core_resolve(selected)
         if item.get("media_type") == "tv":
             try:
@@ -221,6 +231,8 @@ def _do_add(selected, job):
         job.update(stage="ready", refresh_ok=_refresh_work(work), refresh_attempted=True)
     except coordination.Busy as exc:
         job.update(stage="failed", message=str(exc))
+    except selection_snapshot.SelectionError as exc:
+        job.update(stage="failed", message=str(exc), reason_code=exc.code)
     except Exception as exc:
         job.update(
             stage="failed",
@@ -236,20 +248,37 @@ def _do_add(selected, job):
         _slots.release()
 
 
+def _inflight(key, selected, *, replacing=False, reason="", apply_season=False):
+    from quark_vod.identity import Work
+
+    variant = selected["work"].get("variant", "")
+    wanted = Work(*key, variant=variant).key
+    for ident, (expires, job) in _jobs.items():
+        if (expires <= time.monotonic()
+                or job["stage"] not in {"queued", "checking", "preparing", "saving", "submitted"}
+                or Work(*job["key"], variant=job.get("variant", "")).key != wanted):
+            continue
+        other_operation = bool(job.get("replace")) != replacing
+        # Reopening existing media has no new source. It must never attach to
+        # a pending replacement or inherit its result.
+        if other_operation and selected.get("candidate") is None:
+            continue
+        if (other_operation
+                or (job.get("choice") and job["choice"] != _choice_key(selected))
+                or (replacing and (job.get("reason"), job.get("apply_season")) != (reason, apply_season))):
+            raise ValueError("同一作品已有其他文件或操作正在处理，请等待当前任务结束")
+        return {"code": 0, "job": ident, "msg": "任务已存在，继续查看状态"}
+    return None
+
+
 def add_to_library(payload):
     selected = _selected(payload)
     work = selected["work"]
     key = (work["item"]["cat"], work["folder"], work["season"], work["episode"])
     with _lock:
-        for ident, (expires, job) in _jobs.items():
-            if (
-                expires > time.monotonic()
-                and job["key"] == key
-                and job.get("variant", "") == work.get("variant", "")
-                and not job.get("replace")
-                and job["stage"] in {"queued", "checking", "preparing", "saving", "submitted"}
-            ):
-                return {"code": 0, "job": ident, "msg": "任务已存在，继续查看状态"}
+        existing = _inflight(key, selected)
+        if existing:
+            return existing
         if not _slots.acquire(blocking=False):
             raise ValueError("点播任务繁忙，请稍后重试")
         ident = secrets.token_urlsafe(18)
@@ -349,6 +378,8 @@ def job_status(ident):
         "code": 0,
         "state": state,
         "message": message,
+        **({"reason_code": job["reason_code"], "phase": "inspect_source"}
+           if job.get("reason_code") else {}),
         "refresh_ok": job["refresh_ok"],
         "cleanup_pending": bool(job.get("cleanup_pending")),
         **(
@@ -383,8 +414,6 @@ def replace_to_library(payload):
     apply_season = payload.get("apply_season", work["item"].get("media_type") == "tv")
     if type(apply_season) is not bool:
         raise ValueError("apply_season 必须是布尔值")
-    if not _slots.acquire(blocking=False):
-        raise ValueError("点播任务繁忙，请稍后重试")
     key = (work["item"]["cat"], work["folder"], work["season"], work["episode"])
     ident = secrets.token_urlsafe(18)
     job = {
@@ -399,5 +428,11 @@ def replace_to_library(payload):
         "variant": work.get("variant", ""),
         "apply_season": apply_season,
     }
-    _submit_job(ident, selected, job)
+    with _lock:
+        existing = _inflight(key, selected, replacing=True, reason=reason, apply_season=apply_season)
+        if existing:
+            return existing
+        if not _slots.acquire(blocking=False):
+            raise ValueError("点播任务繁忙，请稍后重试")
+        _submit_job(ident, selected, job)
     return {"code": 0, "job": ident, "msg": "已开始校验新片源"}

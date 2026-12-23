@@ -1089,7 +1089,9 @@ describe('profile dialogs and strictly read-only recursive trees', () => {
   it('shows summary, path and duration, and supports keyboard tabs with no tree playback actions', async () => {
     fixture(path => path.endsWith('/sources') ? { candidates: [source] } : path.endsWith('/files') ? {
       files: [{ ...source, name: '精确文件.mkv', path: '版本/1080P/精确文件.mkv', duration: 5996 }],
-      summary: { ...shareSummary, truncated: true, truncation_reason: 'max_dirs' }, tree: shareTree, state: 'matched',
+      summary: { ...shareSummary, truncated: true, truncation_reason: 'max_dirs', pending_count: 1,
+        runtime_minutes: 94, duration_warnings: 1,
+        reasons: [{ code: 'unknown_platform', count: 1 }] }, tree: shareTree, state: 'matched',
     } : {});
     await openWork();
     click('cinemaSourcesButton');
@@ -1100,6 +1102,9 @@ describe('profile dialogs and strictly read-only recursive trees', () => {
     expect(dialog.textContent).toContain('全包清晰度');
     expect(dialog.textContent).toContain('本季清晰度');
     expect(dialog.textContent).toContain('部分扫描');
+    expect(dialog.textContent).toContain('有 1 个文件待确认');
+    expect(dialog.textContent).toContain('发行平台尚未识别');
+    expect(dialog.textContent).toContain('参考片长 94 分钟');
     expect(dialog.textContent).toContain('覆盖季：S01(8) · S02(10) · S05(12)');
     expect(document.getElementById('cinemaFileList')?.textContent).toContain('版本/1080P/精确文件.mkv');
     expect(document.getElementById('cinemaFileList')?.textContent).toContain('100 分钟');
@@ -1227,6 +1232,23 @@ describe('on-demand deep source search', () => {
     expect(count('/inspect-batch')).toBe(2);
     const add = request.mock.calls.find(([path]) => String(path).endsWith('/add'));
     expect(JSON.parse(add![1].body).token).toBe('deep-source');
+  });
+
+  it('skips an incomplete or unconfirmed candidate even when it has a preview match', async () => {
+    fixture(path => path.endsWith('/sources') ? {
+      candidates: [
+        { ...source, token: 'preview-only', inspection_state: 'matched', match_count: 1,
+          summary: { ...shareSummary, truncated: true, can_auto_select: false } },
+        { ...source, token: 'confirmed', inspection_state: 'matched', match_count: 1,
+          summary: { ...shareSummary, can_auto_select: true } },
+      ],
+      batch_inspect_available: true,
+    } : path.endsWith('/add') ? { job: 'confirmed-job' } : {});
+    await openWork();
+    click('cinemaSmart');
+    await waitFor(() => expect(count('/add')).toBe(1));
+    const add = request.mock.calls.find(([path]) => String(path).endsWith('/add'));
+    expect(JSON.parse(add![1].body).token).toBe('confirmed');
   });
 
   it('does not deep search when the fast batch finds a match', async () => {

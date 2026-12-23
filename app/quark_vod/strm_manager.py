@@ -118,67 +118,29 @@ def ensure_variant(cat, title, season, episode, variant):
     work=Work(cat,title,season,episode,variant)
     if not variant:raise ValueError('必须指定版本')
     root=Path(config.CINEMA2_DIR).resolve(strict=True)
-    path=Path(strm_path_for(*work.args,variant=variant))
-    if (any(value in ('.','..') or '/' in value or chr(92) in value for value in (cat,title))
-            or root not in path.parent.resolve(strict=True).parents):
+    from .work_metadata import library_directory
+    folder = library_directory(cat, title)
+    if folder is None:
+        raise ValueError('片库目录身份不唯一')
+    path = Path(strm_path_for(cat, folder.name, season, episode, variant=variant))
+    if root not in path.parent.resolve(strict=True).parents:
         raise ValueError('版本路径越界')
     if path.is_symlink():raise ValueError('版本入口不能是符号链接')
     from .coordination import strm_write_lock
     with strm_write_lock(path):
         if not path.exists():
-            query=urllib.parse.urlencode({'cat':cat,'t':title,'s':season,'e':episode,'variant':variant})
+            query=urllib.parse.urlencode({'cat':cat,'t':folder.name,'s':season,'e':episode,'variant':variant})
             _atomic_write(str(path),PENDING_PREFIX+'?'+query)
-    db.save_strm_map(*work.args,str(path),variant=variant)
+    db.save_strm_map(cat, folder.name, season, episode, str(path), variant=variant)
     return str(path)
 
 
 def library_search_identity(cat, title, season):
-    """Use the exact work's NFO for search, leaving its storage key unchanged."""
-    import re
-    from pathlib import Path
-    import xml.etree.ElementTree as ET
-    from .identity import normalize, split_title
+    """Recover trusted aliases from the actual, unmodified library path."""
+    from .work_metadata import metadata
 
-    if any(not part or part in ('.', '..') or '/' in part or chr(92) in part for part in (cat, title)):
-        return title, ()
-    root = Path(config.CINEMA2_DIR).absolute()
-    kind = 'tvshow' if season or os.path.isfile(os.path.join(config.CINEMA2_DIR,cat,title,'tvshow.nfo')) else 'movie'
-    path = root / cat / title / (kind + '.nfo')
-    try:
-        if path.resolve() != path or not path.is_file():
-            return title, ()
-        with path.open('rb') as stream:
-            raw = stream.read(128 * 1024 + 1)
-        if len(raw) > 128 * 1024:
-            return title, ()
-        metadata = ET.fromstring(raw)
-    except (OSError, ValueError, RuntimeError, ET.ParseError):
-        return title, ()
-
-    name, folder_year = split_title(title)
-    nfo_name, nfo_title_year = split_title(metadata.findtext('title'))
-    nfo_name = normalize(re.sub(r'[\\/:*?"<>|\r\n\t]', ' ', nfo_name)).rstrip('.')
-    if metadata.tag != kind or nfo_name.casefold() != name.casefold():
-        return title, ()
-    year = normalize(metadata.findtext('year'))
-    years = {y for y in (folder_year, nfo_title_year, year) if re.fullmatch(r'(?:19|20)\d{2}', y)}
-    if len(years) > 1:
-        return title, ()
-    original = normalize(metadata.findtext('originaltitle'))
-    aliases=[]
-    for value in [original]+[element.text or '' for element in metadata.findall('aka')]:
-        value=normalize(value)
-        if 0<len(value)<=120 and value.casefold()!=name.casefold() and value not in aliases:aliases.append(value)
-    if season:
-        season_nfo=root/cat/title/f'Season {season:02d}'/'season.nfo'
-        try:
-            if season_nfo.resolve()==season_nfo and season_nfo.stat().st_size<=128*1024:
-                season_metadata=ET.fromstring(season_nfo.read_bytes())
-                value=normalize(season_metadata.findtext('title'))
-                if value and not re.fullmatch(r'(?i)Season\s*\d+|第\s*\d+\s*季',value):aliases.append(value)
-        except (OSError,ValueError,RuntimeError,ET.ParseError):pass
-    aliases=tuple(aliases)
-    return f'{name} ({next(iter(years))})' if years else title, aliases
+    info = metadata(cat, title, season)
+    return info.title, info.aliases
 
 
 def scan_and_register():
@@ -497,7 +459,9 @@ def activate(cat, title, season, episode, direct_url, background_batch=False, *,
         if wrote:
             trigger_jellyfin_refresh_item(path, throttled=background_batch)
     primary = next((p for p in sorted(paths) if os.path.relpath(p, config.CINEMA2_DIR).split(os.sep)[0] == cat), sorted(paths)[0])
-    db.save_strm_map(cat, title, season, episode, primary, **opts)
+    mapped = os.path.relpath(primary, config.CINEMA2_DIR).split(os.sep)
+    storage_title = mapped[1] if mapped[0] == cat else title
+    db.save_strm_map(cat, storage_title, season, episode, primary, **opts)
     if remote:
         _repair_activation(cat, title, season, episode, remote, variant)
     return changed
@@ -613,50 +577,28 @@ def _fuzzy_find(cat, title, season, episode, *, variant=""):
     return None
 
 def library_work_context(cat, title, season, episode, *, variant=''):
-    """The same canonical identity used by WebUI, reconstructed from bounded local NFO."""
-    from pathlib import Path
-    import xml.etree.ElementTree as ET
+    """Reconstruct one coherent context, including originals and season metadata."""
     from .source_identity import WorkContext
-    from .identity import split_title
-    search_title, aliases = library_search_identity(cat, title, season)
-    metadata = episode_metadata(cat, title, season, episode) if episode else {}
-    root = Path(config.CINEMA2_DIR).absolute()
-    ident = 0
-    location = ()
-    path = root/cat/title/('tvshow.nfo' if episode else 'movie.nfo')
-    try:
-        if path.resolve() == path and path.stat().st_size <= 128*1024:
-            with path.open('rb') as stream:
-                raw = stream.read(128*1024+1)
-            if len(raw) <= 128*1024:
-                doc = ET.fromstring(raw)
-                value = doc.findtext('tmdbid') or ''
-                if value.isdigit():
-                    ident = int(value)
-                    name, year = split_title(search_title)
-                    nfo_name, nfo_year = split_title(doc.findtext('title'))
-                    if (doc.tag == ('tvshow' if episode else 'movie')
-                            and all(part and part not in ('.', '..') and Path(part).name == part
-                                    for part in (cat, title))
-                            and name.casefold() == nfo_name.casefold() and year
-                            and nfo_year in ('', year) and doc.findtext('year') == year):
-                        location = (cat, title)
-    except (OSError, ValueError, ET.ParseError):
-        pass
-    return WorkContext(search_title, season, episode, tuple(aliases), variant,
-        metadata.get('aired', ''), metadata.get('episode_title', ''),
-        'tv' if episode else 'movie', ident, library_location=location)
+    from .work_metadata import metadata
+
+    info = metadata(cat, title, season, episode=episode)
+    detail = episode_metadata(cat, title, season, episode) if episode else {}
+    return WorkContext(
+        info.title, season, episode, info.aliases, variant,
+        detail.get("aired", ""), detail.get("episode_title", ""),
+        "tv" if episode else "movie", info.tmdb_id, library_location=info.location,
+        metadata_issue=info.issue, runtime_minutes=info.runtime,
+    )
 
 
 def episode_metadata(cat, title, season, episode):
     """Read the exact episode's local NFO without requiring earlier seasons."""
-    from pathlib import Path
     from itertools import islice
     import xml.etree.ElementTree as ET
-    if any(not value or value in ('.','..') or '/' in value or chr(92) in value for value in (cat,title)):
+    from .work_metadata import library_directory
+    work = library_directory(cat, title)
+    if work is None:
         return {}
-    root=Path(config.CINEMA2_DIR).absolute()
-    work=root/cat/title
     directory=work/f'Season {season:02d}'
     if directory.resolve()!=directory or not directory.is_dir():return {}
     result = None
@@ -689,17 +631,18 @@ def episode_metadata(cat, title, season, episode):
 
 def episode_context(cat, title, season, episode):
     """Incomplete previous seasons disable only the absolute-numbering offset."""
-    from pathlib import Path
     import xml.etree.ElementTree as ET
     aired = episode_metadata(cat, title, season, episode).get('aired', '')
-    if any(not value or value in ('.','..') or '/' in value or chr(92) in value for value in (cat,title)):
-        return 0,aired
-    work=Path(config.CINEMA2_DIR).absolute()/cat/title
-    if work.resolve()!=work or not work.is_dir():return 0,aired
+    from .work_metadata import library_directory
+    work = library_directory(cat, title)
+    if work is None or not work.is_dir():
+        return 0, aired
     offset=0
     for number in range(1,season):
         directory=work/f'Season {number:02d}'
         try:
+            if directory.resolve() != directory:
+                return 0, aired
             episodes=set()
             for path in list(directory.glob('*.nfo'))[:1001]:
                 if path.is_symlink() or path.stat().st_size>128*1024:continue

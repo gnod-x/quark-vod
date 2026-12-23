@@ -765,14 +765,18 @@ def airing_chase(limit=20):
     return stats
 
 
-def _upgrade_file_quality(name, size, media_type):
+def _upgrade_file_quality(name, size, media_type, *, meta=None):
     """Score exact file labels and size; never promote a share-title hint."""
     import re
     from quark_vod.quality import parse_media_tags, quality_hint
     if not name or not size or int(size) <= 0:
         return None
-    tags = parse_media_tags(name, size, media_type)
-    tags['level'] = quality_hint(name)['level']
+    tags = parse_media_tags(name, size, media_type, meta=meta)
+    if meta:
+        from quark_vod.quality import video_quality_hint
+        tags["level"] = video_quality_hint(meta)["level"]
+    else:
+        tags["level"] = quality_hint(name)["level"]
     # Core V2 already rewards dual audio/effects; distinguish explicit HDR10+.
     tags['score'] += 8 if re.search(r'(?i)HDR[ ._-]*10\+', name) else 0
     return tags
@@ -878,7 +882,7 @@ def quality_upgrade(limit=10):
                             selected = service.select_share_video(
                                 files, search_title, row['season'], row['episode'],
                                 aliases=aliases, variant=variant, work_context=context,
-                                share_url=proposed.share_url)
+                                share_title=proposed.name, share_url=proposed.share_url)
                             if not selected:
                                 continue
                             exact = selected.get('share') or {}
@@ -886,14 +890,19 @@ def quality_upgrade(limit=10):
                             size = exact.get('size') or selected.get('size') or 0
                             fid = str(exact.get('fid') or '')
                             quality = _upgrade_file_quality(
-                                name, size, 'tv' if row['episode'] else 'movie')
+                                name, size, 'tv' if row['episode'] else 'movie', meta=exact)
                             if (not fid or not quality or quality['level'] != '4k'
                                     or not matches_variant(quality, variant)
                                     or quality['dv_requires_support'] and variant in ('', 'sdr')
                                     or quality['score'] <= old_quality['score']):
                                 continue
                             if best is None or quality['score'] > best[0]:
-                                best = (quality['score'], proposed, fid)
+                                from quark_vod.selection_snapshot import capture
+                                work = {"item": {"cat": row["cat"]}, "folder": row["title"],
+                                        "season": row["season"], "episode": row["episode"],
+                                        "variant": variant}
+                                preview = capture(work, context, proposed, exact)
+                                best = (quality['score'], proposed, fid, preview)
                     except Exception:
                         continue
 
@@ -907,10 +916,10 @@ def quality_upgrade(limit=10):
                     row['cat'], aliases=aliases)
                 inspect_upgrade_candidates(deep_candidates)
             if best:
-                _, candidate, selected_fid = best
+                _, candidate, selected_fid, preview = best
                 result = replace_source(row['cat'], row['title'], row['season'], row['episode'],
                                         candidate, reason='quality_upgrade', variant=variant,
-                                        selected_fid=selected_fid)
+                                        selected_fid=selected_fid, selection=preview)
                 if result.get('ok') and result.get('state') == 'ready':
                     stats['upgraded'] += 1
                     notify('quality_upgraded', '画质已升级', row['title'] + ' 已换用更高综合分的 4K 片源。', 'P2')

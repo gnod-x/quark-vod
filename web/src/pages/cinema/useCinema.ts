@@ -460,6 +460,8 @@ export function useCinema() {
     return Boolean(
       resolved.reuse_saved
       || (resolved.inspection_state === 'matched'
+          && resolved.summary?.can_auto_select !== false
+          && !resolved.summary?.truncated
           && (resolved.match_count ?? resolved.summary?.match_count ?? 0) > 0),
     );
   }
@@ -610,9 +612,10 @@ export function useCinema() {
       }
       const rows = result.rows;
       if (!owns(active)) return;
-      const selected = result.batchInspectionAvailable
-        ? rows.map(withInspection).find(isSmartReady)
-        : rows[0];
+      const ready = rows.map(withInspection).find(isSmartReady);
+      const legacy = !result.batchInspectionAvailable && rows.find(row =>
+        !row.inspection_state && !row.summary?.truncated && row.summary?.can_auto_select !== false);
+      const selected = ready || legacy;
       if (selected && owns(active)) {
         await submit(selected, active, false);
       } else if (rows.length && owns(active)) {

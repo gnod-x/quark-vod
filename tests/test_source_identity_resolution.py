@@ -216,10 +216,20 @@ class IdentityResolutionTests(unittest.TestCase):
             item(name='4K.mp4', parent='4K', fid='unknown-a'),
             item(name='2160p.HEVC.mkv', parent='2160p', fid='unknown-b'),
         ]
-        with self.assertRaisesRegex(identity.TransferFailed, '多个无法确认身份的正片'):
-            identity.resolve_inventory(
-                self.transfer, multi, movie_context, share_title='目标电影 (2026)'
+        result = identity.resolve_inventory(
+            self.transfer, multi, movie_context, share_title='目标电影 (2026)'
+        )
+        self.assertEqual(result.state, 'needs_resolution')
+        self.assertFalse(result.matches)
+        for row in multi:
+            decision = result.decisions[identity.file_key(row)]
+            self.assertEqual(decision.code, 'multiple_unproven_features')
+            exact = identity.resolve_inventory(
+                self.transfer, multi, movie_context, share_title='目标电影 (2026)',
+                selected_fid=row['fid'],
             )
+            self.assertFalse(exact.matches)
+            self.assertEqual(exact.decisions, result.decisions)
         for label in ('目标电影 (2025)', '目标电影 Part 2', '目标电影 真人版'):
             with self.subTest(movie_label=label):
                 self.assertFalse(identity.resolve_inventory(

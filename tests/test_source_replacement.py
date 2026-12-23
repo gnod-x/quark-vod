@@ -132,6 +132,24 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertEqual(inspect.call_args.kwargs['share_title'], self.req.share_title)
         self.assertEqual(transfer.call_args.kwargs['share_title'], self.req.share_title)
 
+    def test_playback_retry_preserves_automatic_replacement_file_and_parent(self):
+        self.req.selected_fid = ""
+        self.mode = "reject"
+        with self.assertRaises(TransferFailed):
+            self.run_replace()
+        journal = replacement.read_journal(self.work)
+        self.assertEqual(journal["resolved_fid"], self.files[0]["fid"])
+        self.assertFalse(self.candidate()["save_started_at"])
+        self.mode = "success"
+        original = self.files[0]
+        for changes in ({"parent_fid": "new-parent"}, {"fid": "different-file"}):
+            with self.subTest(changes=changes):
+                self.files = [dict(original, **changes)]
+                with self.assertRaisesRegex(TransferFailed, "所选文件已变化"):
+                    self.tr.transfer(*self.work.args, self.new_share)
+                self.assertEqual(self.submit_count, 1)
+                self.assert_old_preserved()
+
     def test_empty_activation_paths_rejects_before_cloud_save(self):
         with patch.object(strm_manager,'activation_paths',return_value=[]):
             with self.assertRaises(replacement.ReplacementUnavailable):self.run_replace()

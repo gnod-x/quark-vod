@@ -79,7 +79,7 @@ def plan_candidates(
         ):
             continue
         usable.append(candidate)
-        if summary and summary["matched_files"]:
+        if summary and summary["matched_files"] and summary.get("can_auto_select", True):
             match = representative(summary["matched_files"], candidate, preference)
             tier = video_quality_hint(
                 match.get("share") or match,
@@ -119,7 +119,7 @@ def plan_candidates(
             )
             return (
                 representative(summary["matched_files"], candidate, preference)
-                if summary["matched_files"]
+                if summary["matched_files"] and summary.get("can_auto_select", True)
                 else None
             )
         finally:

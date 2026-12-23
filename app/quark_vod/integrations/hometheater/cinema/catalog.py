@@ -119,7 +119,7 @@ def _library_folder(cat, title, year, tmdb_id=None):
     matches = []
     if expected.is_dir():
         ids = _nfo_tmdb_ids(expected)
-        if ids and wanted not in ids:
+        if ids and ids != {wanted}:
             raise ValueError("同名年份目录的 NFO 身份不符，已停止覆盖片库内容")
         if wanted in ids or (not ids and _has_library_media(expected)):
             matches.append(expected)
@@ -127,7 +127,7 @@ def _library_folder(cat, title, year, tmdb_id=None):
         for path in root.iterdir():
             if path == expected or not _has_library_media(path):
                 continue
-            if wanted in _nfo_tmdb_ids(path):
+            if not path.is_symlink() and _nfo_tmdb_ids(path) == {wanted}:
                 matches.append(path)
     if cat == "综艺":
         for legacy_cat in (
@@ -149,7 +149,7 @@ def _library_folder(cat, title, year, tmdb_id=None):
                     path.is_dir()
                     and not path.is_symlink()
                     and _has_library_media(path)
-                    and wanted in _nfo_tmdb_ids(path)
+                    and _nfo_tmdb_ids(path) == {wanted}
                 ):
                     matches.append(path)
     if len(matches) > 1:

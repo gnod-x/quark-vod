@@ -13,13 +13,14 @@ import re
 import threading
 import unicodedata
 
+from . import release_tokens
 from .text_normalization import (
     is_low_information_alias,
     normalize_title_text,
     strip_neutral_decorations,
 )
 
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 _INDEX_LOCK = threading.RLock()
 _INDEXES = OrderedDict()
 _MAX_INDEXES = 8
@@ -200,6 +201,8 @@ class WorkContext:
     # Only the bounded NFO reader supplies a library location. The resolver
     # always checks the dated title, even for a legacy yearless folder.
     library_location: tuple = ()
+    metadata_issue: str = ""
+    runtime_minutes: int = 0
 
     @property
     def names(self):
@@ -210,7 +213,8 @@ class WorkContext:
     def revision(self):
         # Episode-independent identity, usable for directory and season indexes.
         return fingerprint([self.tmdb_id, self.media_type, self.title, self.names,
-                            self.season, self.variant, self.episode_table, PARSER_VERSION])
+                            self.season, self.variant, self.episode_table, self.metadata_issue,
+                            self.runtime_minutes, PARSER_VERSION])
 
     def with_episode(self, episode):
         from dataclasses import replace
@@ -384,6 +388,7 @@ def _label_identity_core(value, title, season, names, parent, episode=0):
     ):
         return TitleEvidence(False, remainder=text), False, text
     identity_evidence_text = text
+    text = release_tokens.strip_specs(text, _known_name_spans(text, names))
     text = _without_release_years(text, names)
     text = re.sub(r'(?i)(?<![A-Za-z])S\d{1,2}(?:[ ._-]*EP?\d{1,4})?|Season\s*\d{1,2}|'
                   r'第\s*[0-9一二两三四五六七八九十]+\s*季|全\s*[0-9一二两三四五六七八九十]+\s*季', '', text)
@@ -549,7 +554,11 @@ REASONS = {
     'blocked': ('conflict', '文件已封禁'),
     'not_video': ('conflict', '不是视频文件'),
     'short': ('conflict', '时长或体积不足'),
-    'not_selected': ('conflict', '不是所选精确文件'),
+    'metadata_conflict': ('conflict', '片库目录或作品资料不一致'),
+    'selection_stale': ('conflict', '所选文件已变化，请重新查包'),
+    'unknown_platform': ('needs_resolution', '发行平台尚未识别，请核对该文件'),
+    'ambiguous_edition': ('needs_resolution', '无法确认版本，请单独核对该文件'),
+    'multiple_unproven_features': ('needs_resolution', '包内有多个未能确认身份的正片，请逐个核对'),
     'variant': ('conflict', '版本不符'),
     'ambiguous_episode': ('conflict', '文件包含冲突或合并集数'),
     'issue': ('conflict', '期数或分段不符'),
@@ -581,6 +590,7 @@ class Resolution:
     state: str
     inventory_revision: str
     ai_identity: dict | None = None
+    selection_code: str = ""
 
 
 def file_key(item):
@@ -628,13 +638,33 @@ def _part_conflict(value, context):
     title_part = re.search(r'(?i)\bPart[ ._-]*(\d+)\b', split_title(context.title)[0])
     for start, end in sorted(_known_name_spans(text, context.names), reverse=True):
         text = text[:start] + ' ' * (end - start) + text[end:]
-    found_parts = [int(number) for number in re.findall(r'(?i)\bPart[ ._-]*(\d+)\b', text)]
+    found_parts = [int(number) for number in re.findall(
+        r'(?i)(?<![A-Za-z0-9])Part[ ._-]*(\d{1,4})(?![A-Za-z0-9])', text
+    )]
     wanted = int(title_part.group(1)) if title_part else None
     if found_parts and any(number != wanted for number in found_parts):
         return True
     if re.search(r'第\s*[0-9一二两三四五六七八九十]+\s*部|(?i:\b(?:sequel|续集)\b)', text):
         return True
     return False
+
+
+@lru_cache(maxsize=4096)
+def _numeric_sequel(text, names):
+    spans = _known_name_spans(text, names)
+    rightmost = 0
+    for start, end in sorted(spans, key=lambda pair: (pair[0], -pair[1])):
+        if end <= rightmost:
+            continue
+        rightmost = end
+        if re.match(r"[ ._-]*(?:[2-9]|[1-9]\d)(?![A-Za-z0-9])", text[end:]):
+            return True
+    return False
+
+
+def _movie_sequel(value, context):
+    """A numeric sequel following a known name is not an audio channel."""
+    return _numeric_sequel(normalize_identity_text(value), context.names)
 
 
 def _share_title_trusted(share_title, context):
@@ -678,11 +708,13 @@ def _numbered_metadata(tail, episode_title):
 
 def _release_suffix_known(value, context):
     text = normalize_identity_text(value)
+    text = release_tokens.strip_specs(text, _known_name_spans(text, context.names))
     text = re.sub(r'\(\d+\)\s*$', '', text.strip())
     text = re.sub(r'\[[0-9A-Fa-f]{8}\]\s*$', '', text.strip())
     # Release groups must occupy the last delimited segment. They do not
     # authorize any unknown title or edition elsewhere in the suffix.
-    text = re.sub(r'(?i)(?<!WEB)-[A-Za-z0-9]{2,24}$', '', text.strip())
+    if context.episode:
+        text = re.sub(r'(?i)(?<!WEB)-[A-Za-z0-9]{2,24}$', '', text.strip())
     text = re.sub(r'[-【\[][^/【】\[\]]{1,32}(?:字幕组|字幕組|压制组|壓制組)[】\]]?$', '', text)
     if context.episode_title:
         norm_ep = normalize_identity_text(context.episode_title)
@@ -739,7 +771,7 @@ def _movie_parent_tech_match(video, context, share_title=''):
     cleaned = _without_release_years(stem, context.names)
     cleaned = re.sub(r'\[[0-9A-Fa-f]{8}\]\s*$', '', cleaned.strip())
     cleaned = re.sub(r'\(\d+\)\s*$', '', cleaned.strip())
-    cleaned = re.sub(r'(?i)(?<!WEB)-[A-Za-z0-9]{2,24}$', '', cleaned.strip())
+    cleaned = release_tokens.strip_specs(cleaned, _known_name_spans(cleaned, context.names))
     if not _compact(cleaned):
         return False
     return _release_suffix_known(cleaned, context)
@@ -748,10 +780,35 @@ def _movie_parent_tech_match(video, context, share_title=''):
 def resolve_inventory(transfer, files, context, *, selected_fid='', share_title='',
                       preferred_dir='', preferred_tier='', complete=True, bindings=None,
                       inventory_revision=None):
+    from dataclasses import replace
+
+    result = _classify_inventory(
+        transfer, files, context, share_title=share_title, preferred_dir=preferred_dir,
+        preferred_tier=preferred_tier, complete=complete, bindings=bindings,
+        inventory_revision=inventory_revision,
+    )
+    if not selected_fid:
+        return result
+    # Filtering a package must never create evidence of uniqueness. Decisions
+    # are about the full inventory even when no matching file can be returned.
+    targets = [item for item in files if str(item.get("fid", "")) == str(selected_fid)]
+    if len(targets) != 1:
+        return replace(result, matches=[], state="conflict", selection_code="selection_stale")
+    key = file_key(targets[0])
+    decision = result.decisions[key]
+    return replace(result, matches=[m for m in result.matches if file_key(m["share"]) == key],
+                   state=decision.state, selection_code=decision.code)
+
+
+def _classify_inventory(transfer, files, context, *, share_title, preferred_dir,
+                        preferred_tier, complete, bindings, inventory_revision):
     index = directory_index(files, context, transfer=transfer, revision=inventory_revision)
+    if context.metadata_issue:
+        decision = MatchDecision("conflict", "metadata_conflict", REASONS["metadata_conflict"][1])
+        return Resolution([], {file_key(item): decision for item in files}, "conflict", index.revision)
     decision_key = fingerprint([context.revision, context.episode, context.aired,
                        context.episode_title, context.episode_offset,
-                       selected_fid, share_title, preferred_dir, preferred_tier,
+                       complete, share_title, preferred_dir, preferred_tier,
                        sorted((str(key), value) for key, value in (bindings or {}).items())])
     with _INDEX_LOCK:
         cached = index.decisions.get(decision_key)
@@ -769,7 +826,7 @@ def resolve_inventory(transfer, files, context, *, selected_fid='', share_title=
         return Resolution(matches, dict(decisions), _resolution_state(matches, decisions, complete), index.revision)
     rejected = {}
     matches = _select_candidates(transfer, files, context.title, context.season, context.episode,
-        aliases=context.aliases, variant=context.variant, selected_fid=selected_fid,
+        aliases=context.aliases, variant=context.variant, complete=complete,
         episode_offset=context.episode_offset, aired=context.aired, share_title=share_title,
         preferred_dir=preferred_dir, preferred_tier=preferred_tier,
         episode_title=context.episode_title, _rejected=rejected, _context=context,
@@ -801,7 +858,7 @@ def _resolution_state(matches, decisions, complete):
     if any(decision.state == 'needs_resolution' for decision in decisions.values()):
         return 'needs_resolution'
     if any(decision.code in {'year', 'edition', 'blocked', 'variant', 'season', 'directory',
-                            'ambiguous_episode', 'date', 'issue'} for decision in decisions.values()):
+                            'ambiguous_episode', 'date', 'issue', 'selection_stale'} for decision in decisions.values()):
         return 'conflict'
     return 'missing'
 
@@ -973,7 +1030,7 @@ def _season_profile(files, context, index, variant, structure, share_trusted=Fal
 
 
 def _select_candidates(self, files, title, season, episode, *, aliases=(), variant="",
-                       selected_fid="", episode_offset=0, aired="", share_title="",
+                       complete=True, episode_offset=0, aired="", share_title="",
                        preferred_dir="", preferred_tier="", episode_title="", _rejected=None,
                        _context=None, _index=None, _bindings=None):
     from .search import _extract_season_from_name, _extract_season_coverage
@@ -1007,7 +1064,6 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
     )
     can_fast_reject = bool(
         profile is not None
-        and not selected_fid
         and not target_issue
         and not (episode_title and episode_title.startswith('幕后'))
         and not (episode_offset > 0 and not has_local_number)
@@ -1023,8 +1079,13 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
     def reject(item, code):
         _rejected[file_key(item)] = code
 
+    from collections import Counter
+    keys = Counter(file_key(item) for item in files)
     for item in files:
         fk = file_key(item)
+        if keys[fk] > 1:
+            reject(item, 'selection_stale')
+            continue
         if can_fast_reject and fk not in _bindings:
             fact = profile.facts.get(fk)
             if fact is not None:
@@ -1048,9 +1109,6 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
         if os.path.splitext(item.get('file_name',''))[1].lower() in SUBTITLE_EXTS:
             reject(item, 'not_video')
             continue
-        if selected_fid and str(item.get('fid','')) != str(selected_fid):
-            reject(item, 'not_selected')
-            continue
         if variant and not matches_variant(parse_media_tags(item.get('file_name',''),item.get('size') or 0,'tv' if episode else 'movie', meta=item, relative_path=item.get('relative_path', '')),variant):
             reject(item, 'variant')
             continue
@@ -1071,8 +1129,16 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
         if (not episode or season != 0) and _edition_conflict(file_title, _context):
             reject(item, 'edition')
             continue
-        if not episode and any(_edition_conflict(parent, _context) for parent in path.split('/')[:-1]):
+        if not episode and (
+            _movie_sequel(os.path.splitext(file_title)[0], _context)
+            or _part_conflict(os.path.splitext(file_title)[0], _context)
+            or any(_edition_conflict(parent, _context) or _part_conflict(parent, _context)
+                   or _movie_sequel(parent, _context) for parent in ancestors)
+        ):
             reject(item, 'edition')
+            continue
+        if not episode and binding and parse_release(file_title, 0).episode_strength in ("strong", "conflict"):
+            reject(item, "ambiguous_episode")
             continue
         if binding and binding['episode'] != episode:
             reject(item, 'episode')
@@ -1449,30 +1515,30 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
         reject(item, 'episode')
         videos.append(video)
     if not episode:
-        features=[v for v in videos if v['size']>=350*1024**2]
-        matched=[]
+        features = [v for v in videos if v['size'] >= 350 * 1024**2]
+        for video in videos:
+            if video['size'] < 350 * 1024**2:
+                reject(video['share'], 'short')
+        # Count potential features before filtering by requested variant or ID.
+        sole = complete and sum(
+            1 for item in files
+            if not item.get("dir") and (item.get("size") or 0) >= 350 * 1024**2
+            and is_candidate_video(item.get("file_name", ""), item.get("size") or 0)
+        ) == 1
+        videos = []
         for video in features:
             stem = os.path.splitext(video['name'])[0]
-            stem = re.sub(r'(?i)(?<!WEB)-[A-Za-z0-9]{2,24}$', '', stem)
-            if (
-                label_identity(stem, _context).matched
-                or file_key(video['share']) in _bindings
-                or _movie_parent_tech_match(
-                    # An outer share label cannot disambiguate multiple features.
-                    video, _context, share_title if len(features) == 1 else ''
-                )
-            ):
-                matched.append(video)
+            if (label_identity(stem, _context).matched
+                    or file_key(video['share']) in _bindings
+                    or _movie_parent_tech_match(video, _context, share_title if sole else '')):
+                videos.append(video)
             else:
-                reject(video['share'], 'identity')
-        if matched:
-            videos=matched
-        elif len(features)>1:
-            raise TransferFailed('电影分享含多个无法确认身份的正片，拒绝按体积猜选')
-        else:
-            videos=[]
+                reason = release_tokens.unresolved_reason(stem)
+                if reason == 'identity' and len(features) > 1:
+                    reason = 'multiple_unproven_features'
+                reject(video['share'], reason)
     matches = self.match_episode_videos(videos,season,episode)
-    if not selected_fid and (preferred_dir or preferred_tier) and matches:
+    if (preferred_dir or preferred_tier) and matches:
         from .quality import video_quality_hint, video_rank
         from .season_preferences import dir_affinity, tier_preference_key
         matches = sorted(matches, key=lambda video: (

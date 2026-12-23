@@ -18,6 +18,15 @@ from .drives import (
     require_drive_id,
 )
 from .transfer_runtime import TransferNotReady, incomplete_save, pending_save
+from .selection_snapshot import SelectionError
+
+
+def _selection_error(exc):
+    status = {"selection_stale": 409, "selection_busy": 503, "inventory_incomplete": 503}.get(exc.code, 422)
+    return JSONResponse(status_code=status, content={
+        "error": str(exc), "code": "transfer_not_ready",
+        "reason_code": exc.code, "phase": "inspect_source",
+    })
 
 router = APIRouter()
 
@@ -282,6 +291,7 @@ class ResolveRequest(BaseModel):
     share_url: str = Field(max_length=500)
     share_title: str = Field(default="", max_length=256, strict=True)
     selected_fid: str = Field(default="", max_length=200)
+    selection_ref: str = Field(default="", strict=True, pattern="^(?:[A-Za-z0-9_-]{32})?$")
     apply_season: bool = False
     reason: str = Field(
         default="corrupted",
@@ -320,6 +330,8 @@ def admin_resolve(req: ResolveRequest):
         options["share_title"] = req.share_title
     if req.selected_fid:
         options["selected_fid"] = req.selected_fid
+    if req.selection_ref:
+        options["selection_ref"] = req.selection_ref
     try:
         from quark_vod.drive_plugins import operation
 
@@ -330,6 +342,8 @@ def admin_resolve(req: ResolveRequest):
                 raise TransferNotReady("候选尚未发布，请接续原恢复任务")
             playback._finish(work, tid, remote)
         return {"ok": True, "transfer_id": tid, "state": "ready"}
+    except SelectionError as exc:
+        return _selection_error(exc)
     except Exception as exc:
         return JSONResponse(
             status_code=503,
@@ -349,6 +363,8 @@ def admin_replace(req: ResolveRequest):
     transfer = playback.get_transfer()
     try:
         return replace(req, transfer, playback._finish, playback.invalidate_transfer_cache)
+    except SelectionError as exc:
+        return _selection_error(exc)
     except ReplacementUnavailable as exc:
         return JSONResponse(status_code=exc.status, content={"error": str(exc), "code": exc.code})
     except Exception as exc:

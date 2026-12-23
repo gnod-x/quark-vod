@@ -1,6 +1,7 @@
 """Shared candidate provenance, exact episode context and inspection outcomes."""
 
 import inspect
+import re
 import time
 from dataclasses import dataclass, replace
 
@@ -167,12 +168,48 @@ def unique(candidates):
     return result
 
 
+def supplemental_candidates(candidates, title, season, episode, cat, aliases=()):
+    """Reserve at most two recall opportunities. No abbreviation proves a file."""
+    from .identity import split_title
+    from .source_identity_ai import _hard_conflict
+    from .search_ai import _to_pinyin_tokens
+
+    core, year = split_title(title)
+    if not year:
+        return []
+    context = WorkContext(title, season, episode, tuple(aliases))
+    chinese = "".join(re.findall(r"[一-龥]", core))
+    initials = ""
+    result = []
+    for candidate in unique(candidates):
+        if len(result) == 2:
+            break
+        name = candidate.name or ""
+        if (not candidate.share_url or not search.matches_kind(candidate, cat)
+                or not re.search(r"(?<!\d)" + year + r"(?!\d)", name)
+                or search._NON_VIDEO_SPAM_RE.search(name) or _hard_conflict(name, context)):
+            continue
+        if episode and season not in (search._extract_season_coverage(name, core, season) or ()):
+            continue
+        if not initials and len(chinese) >= 4:
+            initials = "".join(part[0] for part in _to_pinyin_tokens(chinese) if part)
+        if (initials and re.search(r"(?i)(?<![a-z0-9])" + re.escape(initials) + r"(?![a-z0-9])", name)
+                or any(len(alias) >= 5 and not alias.isdigit() and alias.casefold() in name.casefold()
+                       for alias in aliases)):
+            result.append(candidate)
+    return result
+
+
 def ranked(report, title, season, episode, cat, aliases):
-    return unique(
-        search.rank_candidates(
-            report.get("results", []), title, season, episode, cat, aliases=aliases
-        )
+    results = report.get("results", [])
+    primary = unique(search.rank_candidates(results, title, season, episode, cat, aliases=aliases))
+    if len(primary) >= INSPECTION_LIMIT:
+        return primary
+    seen = {row.share_url for row in primary}
+    more = supplemental_candidates(
+        [row for row in results if row.share_url not in seen], title, season, episode, cat, aliases,
     )
+    return unique([*primary, *more])
 
 
 def score_candidate(candidate, title, season, episode, aliases=(), *, year=""):
@@ -428,12 +465,12 @@ def inspect_candidates(
                         inventory_revision=inventory_revision,
                     )
                     if not selected:
-                        if state in ("needs_resolution", "incomplete"):
-                            reasons.add(
-                                "source_identity_pending"
-                                if state == "needs_resolution"
-                                else "source_inventory_partial"
-                            )
+                        if state in ("needs_resolution", "incomplete", "conflict"):
+                            reasons.add({
+                                "needs_resolution": "source_identity_pending",
+                                "incomplete": "source_inventory_partial",
+                                "conflict": "source_identity_conflict",
+                            }[state])
                         continue
                     quality = video_quality_hint(
                         selected.get("share") or selected,

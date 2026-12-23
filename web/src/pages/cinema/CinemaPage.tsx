@@ -1000,7 +1000,7 @@ export default function CinemaPage() {
               已找到视频，但命名还不足以确认作品身份。可核对目录和分集后保存确认。
             </p>}
             {sourceInspection.state === 'incomplete' && <p class="cinema-inspection-result warning" role="status">
-              目录尚未完整读取，当前没有确认到目标文件。请重新检查，未列出不代表缺集。
+              目录尚未完整读取。仅展示已检查的文件，保存前会重新核验。
             </p>}
             {sourceInspection.state === 'conflict' && <p class="cinema-inspection-result warning" role="status">
               文件的作品、年份、季集或版本存在明确冲突，请查看文件树中的原因或检查其他分享。

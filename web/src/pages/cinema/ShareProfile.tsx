@@ -33,13 +33,23 @@ export function InventoryMeta({ summary }: { summary?: ShareSummary }) {
 export function ShareProfileSummary({ summary, television = false }: { summary: ShareSummary; television?: boolean }) {
   const seasons = formatSeasons(summary.seasons);
   const ai = summary.ai_identity;
+  const reasons = summary.reasons || [];
+  const platform = reasons.some(row => row.code === 'unknown_platform');
+  const edition = reasons.some(row => row.code === 'ambiguous_edition');
   return <section class="cinema-profile-summary" aria-label="分享包内汇总">
     <p class="cinema-profile-totals">视频 {summary.total_videos} · 目录 {summary.dir_count} · 最深 {summary.max_depth_seen} 层
       {summary.banned_videos > 0 && <span> · 已封禁 {summary.banned_videos}</span>}
       {summary.archive_count > 0 && <span> · 压缩包 {summary.archive_count}</span>}
       {summary.subtitle_count > 0 && <span> · 字幕 {summary.subtitle_count}</span>}
     </p>
-    {summary.truncated && <p class="warning" role="status">部分扫描：目录清单未完整读取，未列出不代表不存在。{summary.truncation_reason && `（${summary.truncation_reason}）`}</p>}
+    {summary.truncated && <p class="warning" role="status">部分扫描尚未完成，未列出不代表不存在。{summary.truncation_reason && `（${summary.truncation_reason}）`}</p>}
+    {(summary.pending_count ?? 0) > 0 && <p class="warning" role="status">
+      有 {summary.pending_count} 个文件待确认。{platform && '发行平台尚未识别。'}{edition && '版本标注不明确。'}
+      请在全部文件树中核对原因。
+    </p>}
+    {(summary.duration_warnings ?? 0) > 0 && <p class="warning" role="status">
+      有 {summary.duration_warnings} 个匹配文件与参考片长 {summary.runtime_minutes} 分钟相差较大，请核对版本。
+    </p>}
     <div class="cinema-profile-counts"><span class="muted">全包清晰度</span><QualityCountsChips counts={summary.quality_counts} /></div>
     {television && <div class="cinema-profile-counts"><span class="muted">本季清晰度</span><QualityCountsChips counts={summary.scope_quality_counts} /></div>}
     {seasons && <p class="muted">覆盖季：{seasons}</p>}

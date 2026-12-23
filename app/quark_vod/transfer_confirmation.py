@@ -33,14 +33,15 @@ def source_identity(selected):
 def guard_other_intents(work, transfer_id):
     """Do not let a newer empty row hide an earlier unknown submission."""
     from . import replacement
+    from .identity import same_title
     rows = db._conn().execute(
-        "SELECT t.* FROM transfers t WHERE cat=? AND title=? AND season=? AND episode=? "
+        "SELECT t.* FROM transfers t WHERE cat=? AND season=? AND episode=? "
         "AND variant=? AND id<>? AND NOT EXISTS "
         "(SELECT 1 FROM replacement_commits r WHERE r.old_transfer_id=t.id)",
-        (*work.args, work.variant, transfer_id or -1),
+        (work.cat, work.season, work.episode, work.variant, transfer_id or -1),
     )
     for row in rows:
-        if not pending_save(row):
+        if not pending_save(row) or not same_title(row["title"], work.title):
             continue
         state = replacement.read_journal(work)
         if (state and transfer_id and state.get("preserve_old") is True

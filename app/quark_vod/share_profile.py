@@ -286,6 +286,8 @@ def _best(files):
 def inspection_state(profile, summary):
     if profile['status'] in ('dead', 'zip_only', 'empty_media', 'error'):
         return profile['status']
+    if profile.get("truncated"):
+        return "incomplete"
     return summary.get('resolution_state') or ('matched' if summary.get('match_count') else 'missing')
 
 
@@ -302,7 +304,9 @@ def public_summary(summary):
     keys = ('status', 'quality_counts', 'scope_quality_counts', 'best_quality',
             'scope_best_quality', 'matched_best_quality', 'seasons', 'match_count',
             'total_videos', 'banned_videos', 'archive_count', 'subtitle_count',
-            'dir_count', 'max_depth_seen', 'truncated', 'truncation_reason', 'checked_at')
+            'dir_count', 'max_depth_seen', 'truncated', 'truncation_reason', 'checked_at',
+            'pending_count', 'coverage', 'can_auto_select', 'reasons',
+            'runtime_minutes', 'duration_warnings')
     result = {key: copy.deepcopy(summary[key]) for key in keys if key in summary}
     from .source_identity_ai import public_identity
     ai_identity = public_identity(summary.get('ai_identity'))
@@ -330,7 +334,8 @@ def summarize_profile(profile, *, transfer=None, title='', season=0, episode=0,
         matched = transfer.match_share_videos(raw_files, title, season, episode, aliases=aliases,
                                               variant=variant, share_title=share_title,
                                               aired=aired, episode_title=episode_title,
-                                              work_context=work_context, share_url=share_url) if title else []
+                                              work_context=work_context, share_url=share_url,
+                                              complete=not profile.get("truncated")) if title else []
     finally:
         _request_context.profile_read_only = previous
     resolution = getattr(_request_context, 'last_match_resolution', None)
@@ -404,7 +409,22 @@ def summarize_profile(profile, *, transfer=None, title='', season=0, episode=0,
                'total_videos': len(videos), 'banned_videos': len(videos) - len(valid),
                'archive_count': profile.get('other_counts', {}).get('archives', 0),
                'subtitle_count': len(raw_files) - len(videos), 'checked_at': profile.get('checked_at', 0)}
+    from collections import Counter
+    summary["coverage"] = "incomplete" if profile.get("truncated") else profile["status"]
+    if summary["coverage"] == "ok":
+        summary["coverage"] = "complete"
+    summary["can_auto_select"] = bool(matched and summary["coverage"] == "complete")
+    if work_context and not episode and work_context.runtime_minutes:
+        reference = 60 * work_context.runtime_minutes
+        summary["runtime_minutes"] = work_context.runtime_minutes
+        summary["duration_warnings"] = sum(
+            1 for item in matched_quality if item["duration"] > 0
+            and abs(item["duration"] - reference) > max(300, reference * 0.05)
+        )
     if resolution is not None:
+        counts = Counter(d.code for d in resolution.decisions.values() if d.state == "needs_resolution")
+        summary["pending_count"] = sum(counts.values())
+        summary["reasons"] = [{"code": key, "count": n} for key, n in sorted(counts.items())]
         summary['resolution_state'] = ('matched' if matched else 'incomplete' if profile.get('truncated')
                                        else resolution.state)
         summary['_resolution'] = resolution
@@ -414,9 +434,10 @@ def summarize_profile(profile, *, transfer=None, title='', season=0, episode=0,
             summary['ai_identity'] = ai_identity
     if include_tree:
         directories = OrderedDict((directory, []) for directory in profile.get('dirs', [])[:120])
-        by_path = {item['relative_path']: item for item in videos}
+        from .source_identity import file_key
+        by_key = {file_key(item): item for item in videos}
         for item in raw_files[:500]:
-            internal = by_path.get(item['relative_path'], dict(item, matched=False, filter_reason='字幕文件'))
+            internal = by_key.get(file_key(item), dict(item, matched=False, filter_reason='字幕文件'))
             public = {key: copy.deepcopy(internal[key]) for key in
                       ('name', 'relative_path', 'size', 'duration', 'quality', 'ban', 'matched',
                        'filter_reason', 'season_hint', 'episode_hint') if key in internal}

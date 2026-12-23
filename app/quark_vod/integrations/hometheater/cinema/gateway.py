@@ -75,6 +75,15 @@ def _core_resolve(selected, replace=False, reason="corrupted", apply_season=Fals
     }
     if replace:
         payload["apply_season"] = bool(apply_season)
+    selection = selected.get("selection")
+    if selection:
+        from quark_vod.selection_snapshot import issue
+
+        # A generic share can already have a verified file from /inspect.
+        # Keep it when replacing instead of falling back to a fresh best pick.
+        if not payload["selected_fid"]:
+            payload["selected_fid"] = (selected.get("inspection") or {}).get("fid", "")
+        payload["selection_ref"] = issue(selection, payload, replacing=replace)
     token = config.get_admin_token()
     if not token:
         raise ValueError("点播管理凭证未配置")
@@ -92,14 +101,21 @@ def _core_resolve(selected, replace=False, reason="corrupted", apply_season=Fals
         return data
     except urllib.error.HTTPError as exc:
         try:
-            error = json.loads(exc.read(65536)).get("error", "点播请求失败")
+            response = json.loads(exc.read(65536))
+            error = response.get("error", "点播请求失败")
         except Exception:
             error = "点播请求失败，请稍后重试"
+        else:
+            from quark_vod.selection_snapshot import MESSAGES, SelectionError
+
+            reason_code = response.get("reason_code")
+            if isinstance(reason_code, str) and reason_code in MESSAGES:
+                raise SelectionError(reason_code) from None
         raise ValueError(error) from None
 
 
 def replace_source(
-    cat, title, season, episode, candidate, reason="quality_upgrade", *, variant="", selected_fid=""
+    cat, title, season, episode, candidate, reason="quality_upgrade", *, variant="", selected_fid="", selection=None
 ):
     selected = {
         "work": {
@@ -111,5 +127,6 @@ def replace_source(
         },
         "candidate": candidate,
         "selected_fid": selected_fid,
+        "selection": selection,
     }
     return _core_resolve(selected, replace=True, reason=reason)

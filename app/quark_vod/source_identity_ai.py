@@ -187,9 +187,9 @@ def _prompt(context, videos, share_title):
 
 
 def adjudicate_identity(transfer, files, context, resolution, *, selected_fid='', share_title='',
-                        preferred_dir='', preferred_tier='', complete=True, bindings=None):
+                        preferred_dir='', preferred_tier='', complete=True, bindings=None, share_url='', cache_only=False):
     """Return the original result on every failure; never persist inferred bindings."""
-    if selected_fid or resolution.matches or not search_ai.is_available():
+    if not complete or selected_fid or resolution.matches or not search_ai.is_available():
         return resolution
     try:
         videos = [item for item in files if not item.get('dir')
@@ -198,20 +198,38 @@ def adjudicate_identity(transfer, files, context, resolution, *, selected_fid=''
         if not any((decision := resolution.decisions.get(file_key(item))) is not None
                    and decision.code in ('identity', 'directory') for item in videos):
             return resolution
+        if not context.episode and sum(
+            1 for item in files if not item.get("dir") and (item.get("size") or 0) >= 350 * 1024**2
+            and is_candidate_video(item.get("file_name", ""), item.get("size") or 0)
+        ) > 1:
+            return resolution
         share_clean = _clean_text(share_title, 160)
-        key = fingerprint([context.revision, resolution.inventory_revision, share_clean,
+        from .source_bindings import share_scope
+        scope = share_scope(share_url) if share_url else ""
+        # Canonicalize presentation differences, keep season-wide cache reuse.
+        from .identity import normalize
+        basis = replace(context, title=normalize(context.title),
+                        aliases=tuple(normalize(x) for x in context.aliases), runtime_minutes=0,
+                        episode_table=())
+        key = fingerprint(["directory-v2", scope, basis.revision, resolution.inventory_revision, share_clean,
                            config.AI_PARSE_BASE_URL, config.AI_PARSE_MODEL])
-        with _LOCKS[int(key[:2], 16) % len(_LOCKS)]:
+        from contextlib import nullcontext
+        lock = nullcontext() if cache_only else _LOCKS[int(key[:2], 16) % len(_LOCKS)]
+        with lock:
             # A sibling episode may have opened the shared circuit while we waited.
             if not search_ai.is_available():
                 return resolution
             answer = search_ai._cache_get(_KIND, key)
             if answer is None:
+                if cache_only:
+                    return resolution
+                body = json.dumps(_prompt(context, videos, share_clean), ensure_ascii=False)
+                if len(body.encode()) > 32768:
+                    return resolution
                 try:
                     answer = _validate(search_ai._chat_completion(
                         [{'role': 'system', 'content': _SYSTEM},
-                         {'role': 'user', 'content': json.dumps(_prompt(context, videos, share_clean),
-                                                              ensure_ascii=False)}],
+                         {'role': 'user', 'content': body}],
                         max_tokens=400, timeout=8.0))
                 except Exception:
                     search_ai._record_failure()

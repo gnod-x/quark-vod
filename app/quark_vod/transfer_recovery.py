@@ -86,6 +86,7 @@ def _inspect(row, transfer):
         raise RecoveryUnavailable(str(exc), "unsupported_drive", 422) from None
     work = _work(row)
     state = replacement.read_journal(work)
+    source_signature = ""
     latest = db.get_transfer(*work.args, **work.options)
     candidate = None
     if state:
@@ -126,21 +127,27 @@ def _inspect(row, transfer):
         else:
             if entries:
                 raise RecoveryUnavailable('原目录含未确认对象，请先人工核验')
-            search_title, aliases = strm_manager.library_search_identity(*work.args[:3])
-            checked = row_transfer.inspect_share_video(row['share_url'], search_title, row['season'], row['episode'],
-                timeout=30, aliases=aliases, **work.options,
-                work_context=strm_manager.library_work_context(*work.args, **work.options))
+            from .source_bindings import signature
+
+            context = strm_manager.library_work_context(*work.args, **work.options)
+            checked = row_transfer.inspect_share_video(
+                row["share_url"], context.title, row["season"], row["episode"],
+                timeout=30, aliases=context.aliases, **work.options, work_context=context,
+            )
             if not checked or not checked.get('share', {}).get('fid'):
                 raise RecoveryUnavailable('源文件未通过作品与季集核验')
             if row['file_size'] and checked['size'] != row['file_size']:
                 raise RecoveryUnavailable('源文件大小已变化，请先人工核验')
             selected_fid = str(checked['share']['fid'])
+            source_signature = signature(checked["share"])
             action = 'restart'
             summary = '原提交缺少任务 ID，当前目标为空，源文件核验通过。可保留旧任务，在独立目录重新转存；旧任务迟到完成可能产生重复文件。'
     snapshots = replacement._snapshot(work)
     frozen = {'row': row, 'candidate': candidate, 'state': state, 'entries': entries,
               'destination': None if state else str(identity),
               'strm': snapshots, 'action': action, 'selected_fid': selected_fid}
+    if source_signature:
+        frozen["source_signature"] = source_signature
     return frozen, summary
 
 
@@ -219,6 +226,7 @@ def _execute_with_service(transfer_id, request, transfer, finish, invalidate, ro
                 state = {'candidate_id': cursor.lastrowid, 'old_id': transfer_id, 'phase': 'preparing',
                          'selected_fid': checked['selected_fid'], 'reason': '管理员确认保留旧提交并隔离恢复',
                          'strm': snapshots, 'preserve_old': True, 'duplicate_risk_accepted': True,
+                         'source_signature': checked['source_signature'],
                          'recovery_key': request.idempotency_key}
                 replacement._write(replacement._journal_path(work), state)
                 con.commit()

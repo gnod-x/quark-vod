@@ -21,6 +21,8 @@ from quark_vod.identity import Work
 from quark_vod.quark_official import OfficialQuarkError
 from quark_vod.quark_drive import QuarkDrive
 from quark_vod.transfer import TransferService, TransferNotReady
+from quark_vod.transfer_runtime import SaveRejected
+from quark_vod.selection_snapshot import SelectionError
 
 
 class RecoveryTests(unittest.TestCase):
@@ -146,6 +148,14 @@ class RecoveryTests(unittest.TestCase):
         self.official.save_as.assert_not_called()
         self.assert_old_untouched()
 
+    def test_same_id_changed_parent_after_preview_does_not_start_recovery(self):
+        req = self.request()
+        self.file["parent_fid"] = "another-directory"
+        with self.assertRaises(recovery.RecoveryUnavailable):
+            self.execute(req)
+        self.official.save_as.assert_not_called()
+        self.assert_old_untouched()
+
     def test_expired_missing_consent_and_changed_directory_never_submit(self):
         req = self.request()
         req.accept_duplicate_risk = False
@@ -263,6 +273,18 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.official.save_as.call_count, 2)
         slots = [call.kwargs['to_pdir_fid'] for call in self.official.save_as.call_args_list]
         self.assertEqual(slots[0], slots[1])
+        self.assert_old_untouched()
+
+    def test_ordinary_retry_rechecks_isolated_source_after_rejection(self):
+        self.mode = "rejected"
+        with self.assertRaises(SaveRejected):
+            self.execute(self.request())
+        self.assertFalse(db.get_transfer(*self.work.args)["save_started_at"])
+        self.file["parent_fid"] = "new-parent"
+        self.mode = "success"
+        with self.assertRaisesRegex(SelectionError, "所选文件已变化"):
+            self.tr.transfer(*self.work.args, self.share)
+        self.official.save_as.assert_called_once()
         self.assert_old_untouched()
 
     def test_exit_after_cloud_write_can_only_publish_through_the_original_journal(self):

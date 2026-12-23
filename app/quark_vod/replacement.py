@@ -266,16 +266,27 @@ def _replace_with_service(work, req, transfer, finish, invalidate,
             raise ReplacementUnavailable("新旧片源相同，请选择其他分享")
         if recovery_from is None and pending_save(old):
             raise ReplacementUnavailable("当前保存意图尚未确认，不能换源", "save_intent_unconfirmed")
+        from . import selection_snapshot, source_bindings
+        source_context = strm_manager.library_work_context(*work.args, **work.options)
+        expected = ""
+        if getattr(req, "selection_ref", ""):
+            source_context, expected = selection_snapshot.verify(
+                req.selection_ref, work, source_context, req.share_url, req.share_title,
+                req.selected_fid, replacing=True, claim=False,
+            )
         try:
-            search_title, aliases = strm_manager.library_search_identity(*work.args[:3])
-            checked = new_service.inspect_share_video(req.share_url, search_title, req.season, req.episode,
-                aliases=aliases, selected_fid=req.selected_fid,
+            checked = new_service.inspect_share_video(
+                req.share_url, source_context.title, req.season, req.episode,
+                aliases=source_context.aliases, selected_fid=req.selected_fid,
                 share_title=getattr(req, "share_title", ""), **work.options,
-                work_context=strm_manager.library_work_context(*work.args, **work.options))
+                work_context=source_context)
         except Exception as exc:
             raise ReplacementUnavailable("新片源尚未通过身份与季集校验", status=422) from exc
         if not checked:
             raise ReplacementUnavailable("新片源尚未通过身份与季集校验", status=422)
+        actual = checked.get("share") or {}
+        if expected and source_bindings.signature(actual) != expected:
+            raise selection_snapshot.SelectionError("selection_stale")
         from .quality import video_quality_hint
         checked_quality = video_quality_hint(checked.get('share') or checked.get('name', ''),
             relative_path=checked.get('path', ''))
@@ -292,6 +303,9 @@ def _replace_with_service(work, req, transfer, finish, invalidate,
         state = {"candidate_id": tid, "old_id": old["id"] if old else None,
                  "phase": "preparing", "selected_fid": req.selected_fid,
                  "reason": req.reason, "strm": snapshots}
+        if actual.get("fid"):
+            state["resolved_fid"] = str(actual["fid"])
+            state["source_signature"] = source_bindings.signature(actual)
         if recovery_from is not None:
             state['preserve_old'] = True
             state['duplicate_risk_accepted'] = True
@@ -316,8 +330,16 @@ def _replace_with_service(work, req, transfer, finish, invalidate,
             if state["phase"] == "activating":
                 _restore(state, remote, new_service)
             if not remote or pending_save(candidate):
-                tid, remote = new_service.transfer(*work.args, req.share_url, selected_fid=req.selected_fid,
-                                                transfer_id=tid, share_title=getattr(req, "share_title", ""), **work.options)
+                options = dict(work.options)
+                if getattr(req, "selection_ref", ""):
+                    options["selection_ref"] = req.selection_ref
+                if state.get("source_signature"):
+                    options["expected_file"] = state["source_signature"]
+                tid, remote = new_service.transfer(
+                    *work.args, req.share_url,
+                    selected_fid=state.get("resolved_fid", req.selected_fid),
+                    transfer_id=tid, share_title=getattr(req, "share_title", ""), **options,
+                )
             # This row must not supersede the still-live source until activation.
             current = dict(db.get_transfer_by_id(tid) or {})
             if not current or current["remote_path"] != remote or pending_save(current):

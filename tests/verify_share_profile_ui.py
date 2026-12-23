@@ -19,6 +19,8 @@ from verify_webui_refactor import TOKEN, WIDTHS
 COUNTS = {'4k': 12, '2k': 2, '1080p': 31, '720p': 5, 'sd': 1, 'unknown': 3}
 SUMMARY = {
     'status': 'truncated', 'quality_counts': COUNTS, 'scope_quality_counts': COUNTS,
+    'can_auto_select': False, 'pending_count': 1,
+    'reasons': [{'code': 'unknown_platform', 'count': 1}],
     'best_quality': {'tier': '4k'}, 'scope_best_quality': {'tier': '4k'},
     'matched_best_quality': {'tier': '4k'}, 'match_count': 1,
     'seasons': [{'season': s, 'videos': s + 7, 'episodes': 8, 'quality_counts': COUNTS} for s in (1, 2, 5)],
@@ -100,6 +102,7 @@ def main():
                     if variant == 'matches':
                         page.locator('#cinemaSources [aria-label="检查包内文件"]').first.click()
                         page.locator('#cinemaFilesTable .source-play').wait_for()
+                        assert '发行平台尚未识别' in page.locator('#cinemaFiles').inner_text()
                     elif variant == 'tree':
                         page.get_by_role('tab', name='全部文件树（3）', exact=True).click()
                         assert page.locator('#cinemaTreePanel button, #cinemaTreePanel a').count() == 0
@@ -109,6 +112,7 @@ def main():
                         page.locator('#cinemaFiles').wait_for(state='detached')
                         assert page.locator('#cinemaSources [aria-label="检查包内文件"]').first.evaluate('(e) => e === document.activeElement')
                         page.locator('#cinemaBackToLibrary').click()
+                        page.locator('.search-tool').click()
                         page.locator('#cinemaKeyword').fill('合成分享')
                         page.locator('#cinemaRawSearch').click()
                         page.locator('[aria-label="检查网盘分享包内文件"]').click()
@@ -116,7 +120,7 @@ def main():
                         assert page.locator('#cinemaRawFiles .cinema-file-tree button, #cinemaRawFiles .cinema-file-tree a').count() == 0
                         page.locator('#cinemaRawFiles .cinema-file-tree').scroll_into_view_if_needed()
                     result = phase2.layout(page, 'cinema', variant)
-                    dialog = page.locator('dialog[open]')
+                    dialog = page.locator('dialog[open]').last
                     if dialog.count():
                         sizes = dialog.evaluate('(e) => ({scroll: e.scrollWidth, client: e.clientWidth})')
                         assert sizes['scroll'] <= sizes['client'] + 1, (width, theme, variant, sizes)

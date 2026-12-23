@@ -16,6 +16,7 @@ _RECEIPT_MESSAGES = {
 def _job_receipt(ident, job=None):
     """Persist only non-sensitive task identity and status, never candidates or raw errors."""
     from quark_vod import automation_settings as settings
+    from quark_vod.selection_snapshot import MESSAGES
 
     if not ident:
         return None
@@ -48,7 +49,7 @@ def _job_receipt(ident, job=None):
                 "id": ident,
                 "stage": state,
                 "recovered": True,
-                "message": _RECEIPT_MESSAGES[state],
+                "message": MESSAGES.get(saved.get("reason_code"), _RECEIPT_MESSAGES[state]),
                 "work": {"folder": key[1], "item": {"cat": key[0], "id": saved.get("tmdb_id")}},
             }
         item = (job.get("work") or {}).get("item") or {}
@@ -60,6 +61,7 @@ def _job_receipt(ident, job=None):
             "key": list(job["key"]),
             "variant": job.get("variant", ""),
             "stage": state,
+            **({"reason_code": job["reason_code"]} if job.get("reason_code") in MESSAGES else {}),
             "tmdb_id": item.get("id") if type(item.get("id")) is int else None,
             "refresh_ok": bool(job.get("refresh_ok")),
             "refresh_attempted": bool(job.get("refresh_attempted")),

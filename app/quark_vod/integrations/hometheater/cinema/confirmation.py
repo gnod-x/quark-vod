@@ -22,6 +22,12 @@ from .state import (
 )
 
 
+def _suggestion_key(scope, inventory, context):
+    from quark_vod.source_identity import fingerprint
+    return fingerprint([scope, inventory, context.revision, context.episode,
+                        context.episode_title, context.aired])
+
+
 def _identity_choice(token):
     from quark_vod import source_bindings
 
@@ -39,7 +45,7 @@ def preview_source_identity(payload):
     choice = _identity_choice(payload["token"])
     selected = choice["selected"]
     task = (
-        _recall(_identity_tasks, choice["scope"] + choice["snapshot"] + choice["context"].revision)
+        _recall(_identity_tasks, _suggestion_key(choice["scope"], choice["snapshot"], choice["context"]))
         or {}
     )
     mapping, files, excluded = source_resolution.plan_confirmation(
@@ -107,6 +113,7 @@ def confirm_source_identity(payload):
         choice["revision"],
     )
     selected.pop("inspection", None)
+    selected.pop("selection", None)
     return {
         "code": 0,
         "binding_saved": True,
@@ -128,6 +135,7 @@ def revoke_source_identity(payload):
         choice["revision"],
     )
     choice["selected"].pop("inspection", None)
+    choice["selected"].pop("selection", None)
     return {"code": 0, "msg": "已撤销目录身份确认，未删除任何媒体"}
 
 
@@ -143,11 +151,8 @@ def resolve_source_identity(payload):
     if not profile or profile.get("status") != "ok" or profile.get("truncated"):
         raise ValueError("请先完整检查包内文件")
     context = _source_context(selected["work"])
-    key = (
-        source_bindings.share_scope(candidate.share_url)
-        + inventory_fingerprint(profile["files"])
-        + context.revision
-    )
+    scope = source_bindings.share_scope(candidate.share_url)
+    key = _suggestion_key(scope, inventory_fingerprint(profile["files"]), context)
     with _lock:
         current = _recall(_identity_tasks, key)
         if current is not None and current["state"] in ("running", "complete"):
@@ -162,10 +167,14 @@ def resolve_source_identity(payload):
             from quark_vod import source_bindings
 
             result = source_resolution.contextual_suggestions(
-                context, profile["files"], scope=source_bindings.share_scope(candidate.share_url)
+                context, profile["files"], scope=scope, share_title=candidate.name,
+                bindings=source_bindings.get_bindings(candidate.share_url, context, profile["files"]),
             )
             with _lock:
                 task.update(result)
+        except Exception:
+            with _lock:
+                task.update(state="error", message="智能解析暂不可用，请单独确认文件")
         finally:
             _batch_slots.release()
             db.close()
@@ -187,9 +196,8 @@ def source_identity_status(payload):
     profile = share_profile.get_cached_profile(candidate.share_url) if candidate else None
     context = _source_context(selected["work"])
     key = (
-        source_bindings.share_scope(candidate.share_url)
-        + inventory_fingerprint(profile["files"])
-        + context.revision
+        _suggestion_key(source_bindings.share_scope(candidate.share_url),
+                        inventory_fingerprint(profile["files"]), context)
         if profile
         else ""
     )
