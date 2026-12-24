@@ -12,9 +12,9 @@
 
 ## 4.0 本机部署与验收
 
-2026-12-23 18:25（上海时间）起，本机 API 和唯一 worker 使用 `4.0.0-identity-v4-20261223`。部署提交为 `be5f3d6`，包含影院搜索与样式修订、匹配器 4 和保存前精确复核。[GitHub CI](https://github.com/gnod-x/quark-vod/actions/runs/51277566540) 已通过，未创建公开发布标签。
+2026-12-24 本机 API 和唯一 worker 已切至 `4.0.0-cinema-history-20261224`，部署提交 `ef8e14533fadcd79219ade6764fa91003c5fdfb6` 已推送至 `dev`，对应 [GitHub CI](https://github.com/gnod-x/quark-vod/actions/runs/51477918513) 全部通过。修改影院搜索与详情的浏览器历史行为，SQLite schema 4、drive-runtime schema 2 和业务数据不变。尚未创建公开发布标签。
 
-本机镜像为 `quark-vod:4.0.0-identity-v4-20261223`，发行目录为 `/home/dong/releases/quark-vod/4.0.0-identity-v4-20261223`。应用回滚目标为 `4.0.0-match-phase2-20261222`。保持 SQLite schema 4、drive-runtime schema 2、原数据与挂载。详见[部署和核验范围](docs/source-identity-validation.md#本机上线与验证)。
+本机镜像为 `quark-vod:4.0.0-cinema-history-20261224`，发行目录为 `/home/dong/releases/quark-vod/4.0.0-cinema-history-20261224`。指定应用回滚为 `4.0.0-identity-v4-20261223`，只切换 API 和唯一 worker，沿用原数据、挂载、PanSou 与任务设置。提交、快照、验证及已知浏览器覆盖范围见[本机部署记录](docs/web-ui-acceptance.md#2026-12-24-本机部署)。
 
 ## 职责与事实来源
 

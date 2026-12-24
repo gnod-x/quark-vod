@@ -22,6 +22,10 @@ wheel 与 sdist 分别安装至全新环境，各通过 19 项安装检查和 36
 
 ## 本机上线与验证
 
+2026-12-24 本机部署到 `4.0.0-cinema-history-20261224`，对应提交 `ef8e14533fadcd79219ade6764fa91003c5fdfb6` 和已通过的 [GitHub CI](https://github.com/gnod-x/quark-vod/actions/runs/51477918513)。部署只更新影院前端的搜索、详情和浏览器历史交互。匹配器 4、SQLite schema 4 与 drive-runtime schema 2 保持不变。实际切换和回归见[WebUI本机部署记录](web-ui-acceptance.md#2026-12-24-本机部署)。
+
+### 2026-12-23 匹配器 4 上线（历史）
+
 2026-12-23 18:25（上海时间）本机已启用 `4.0.0-identity-v4-20261223`。部署使用 [dev 提交 be5f3d6](https://github.com/gnod-x/quark-vod/commit/be5f3d68dc6e88d93eb4d4704cfa3bf602a0d043)，其 [CI](https://github.com/gnod-x/quark-vod/actions/runs/51277566540) 通过。应用与测试代码与下文的本地分支验收版本相同。
 
 | 验证范围 | 结果 |

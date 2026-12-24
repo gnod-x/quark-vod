@@ -16,6 +16,18 @@
 
 管理交互完整回归后，任务详情按同一历史条目模型通过 Back/Forward；顶部 × 将当前详情条目替换为任务列表。72 个管理交互状态中核验深链前后恢复、关闭不增加历史长度。
 
+## 2026-12-24 本机部署
+
+部署提交 `ef8e14533fadcd79219ade6764fa91003c5fdfb6` 已推送到 `dev`，对应 [GitHub CI](https://github.com/gnod-x/quark-vod/actions/runs/51477918513) 的 frontend、Python 3.11/3.12/3.13 和 container 五个 job 全部成功。没有创建公开 Release 标签。
+
+发行目录为 `/home/dong/releases/quark-vod/4.0.0-cinema-history-20261224`，现役镜像为 `quark-vod:4.0.0-cinema-history-20261224`，镜像 ID 为 `sha256:e38d059beefadaa190dda3f6e0c0de291da16b8f3200db34921e76361d91d0f2`。指定应用回滚为 `4.0.0-identity-v4-20261223`。SQLite schema 4、drive-runtime schema 2、PanSou、任务计划和持久业务数据均保持原样。停写快照位于 `/home/dong/backups/quark-vod/4.0.0-cinema-history-20261224-state-before-switch`，包含 9,969 个文件、约 177.6 MB 和 5 个 SQLite 数据库。主库 `integrity_check=ok`、外键错误为 0，14 张业务表及序列与切换后逐项摘要相同。
+
+CI 的 Python 3.12 wheel 和 sdist 作为部署制品使用。wheel SHA-256 为 `285eca3fb30c49eb262516cae929e0d4b09c2bd67dce5c45c1df72136bc93803`，sdist SHA-256 为 `1341292e21281e14234930df4838cdf2558d4971af352fe12d1e47a94c82426d`。源码、wheel、sdist 的 `quark_vod/` 载荷各 158 个文件且逐字节一致。固定发行 venv 的 19 项 `verify_installed.py` 检查与 `pip check` 通过。
+
+生产 API 容器健康且重启 0 次，唯一 worker PID 为 `2630916`，进程入口、systemd 单元和心跳一致。直连和 Hub 的管理 HTML 及 10 个静态资源与固定 wheel 完全相符；未认证管理请求为 401，认证设置读取为 200。活动队列、运行任务和活动转存均为 0。
+
+部署后用隔离的合成浏览器 fixture 在 Chromium 运行影院返回回归，430px 深色、430px 浅色、1440px 深色三组均通过，覆盖快捷片目进出重复三次、搜索结果详情返回、详情内搜索关闭、筛选恢复和未保存设置离页确认。本机现存 Playwright 镜像为 1.65.3，但未装载其要求的 WebKit 2215 浏览器，因此本次部署后没有新增 WebKit 结果。原提交 CI 全部通过；本地新增浏览器收据见固定发行 `verification/cinema-history-chromium.json`。没有进行真实网盘写入或终端播放。
+
 ## 2026-12-23 本机部署
 
 提交 `be5f3d6` 包含下述界面修复和匹配器 4 的待确认、片长偏差提示。直连与 Hub 的资源、鉴权和浏览器检查见[本机上线与验证](source-identity-validation.md#本机上线与验证)。下文各批次的状态按当时的验收范围记录。

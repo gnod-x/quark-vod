@@ -2,7 +2,7 @@
 
 ## 上线状态
 
-本机 API 和唯一 worker 已于 2026-12-23 18:25（上海时间）切换至 `4.0.0-identity-v4-20261223`，指定应用回滚为 `4.0.0-match-phase2-20261222`。SQLite schema 4 和 drive-runtime schema 2 保持不变。见[上线与验证](source-identity-validation.md#本机上线与验证)。
+本机 API 和唯一 worker 已部署 `4.0.0-cinema-history-20261224`，提交 `ef8e14533fadcd79219ade6764fa91003c5fdfb6` 的 CI 通过。指定应用回滚为 `4.0.0-identity-v4-20261223`；SQLite schema 4、drive-runtime schema 2 和任务配置保持不变。浏览器历史修改与本机验收见[WebUI验收记录](web-ui-acceptance.md#2026-12-24-本机部署)。
 
 2026-12-14 17:14，首版 `4.0.0-local-20261214` 完成 schema 3 → 4 迁移并逐条核对 21,288 个入口。19:04 上线 Jellyfin 修订版 R2，22:12 上线搜源修订版 R3。12 月 15 日 08:38 上线核心修订版 R4，13:44 上线综艺修订版 R5。R4 与 R5 曾分别验证当时的停写快照副本。应用回滚保留当前库和私密运行文件，先复核新增任务的账号、目录和对象证据。3.7.0 只能使用匹配的旧库。操作见[本机部署与恢复](/home/dong/projects/hometheater/docs/quark-vod-4-deployment.md#恢复边界)。
 
