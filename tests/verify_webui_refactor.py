@@ -235,7 +235,7 @@ def main():
                         page.locator('.cinema-item').first.click()
                         page.locator('#cinemaPoster .cinema-poster-placeholder').wait_for(state='visible')
                         assert len(state.get('tmdb_requests', [])) <= 2, (width, theme, state.get('tmdb_requests'))
-                        page.locator('#cinemaBackToLibrary').click()
+                        page.go_back()
                         page.locator('#cinemaGroups').wait_for(state='visible')
                     if tab == 'automation':
                         if page.locator('#automationSettingsDisclosure').get_attribute('open') is None:

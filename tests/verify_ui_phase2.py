@@ -288,7 +288,12 @@ def expand_cinema(page):
     page.locator('#cinemaEpisodes button').first.wait_for()
     page.locator('#cinemaSmart').click()
     page.locator('#cinemaPreview').wait_for(state='visible')
-    page.locator('#cinemaSources').get_by_role('button', name='检查包内文件', exact=True).first.click()
+    action = page.locator('#cinemaSources').get_by_role('button', name='检查包内文件', exact=True).first
+    action.evaluate('e => e.scrollIntoView({block: "center", behavior: "instant"})')
+    assert page.locator('#cinemaPlaybackStatus').evaluate('''panel =>
+      panel.getBoundingClientRect().bottom <= document.querySelector('.cinema-candidates').getBoundingClientRect().top
+    '''), 'playback panel overlaps the candidate list'
+    action.click()
     page.wait_for_function("() => document.querySelector('#cinemaSources').textContent.includes('找到 1 个文件')")
     assert page.locator('#cinemaFiles').evaluate('(e) => e instanceof HTMLDialogElement && e.open')
     page.locator('#cinemaFilesClose').click()

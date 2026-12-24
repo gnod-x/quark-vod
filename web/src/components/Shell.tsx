@@ -1,7 +1,8 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { groups, groupFor, pageInfo, state } from '../core/model';
-import { route, navigate } from '../state/router';
+import { route, navigate, visitCinema } from '../state/router';
+import { cinemaSection, cinemaVisit, type CinemaSection } from '../state/cinemaHistory';
 import {
   authenticated,
   backgroundJob,
@@ -15,11 +16,8 @@ import { cancelDialogs } from '../state/dialog';
 import {
   adminAttentionCount,
   cinemaHeroVisible,
-  cinemaSearchRequested,
-  cinemaSection,
   launcherOpenRequested,
   playbackDock,
-  type CinemaSection,
 } from '../state/workspace';
 import { clearNotifications, notify } from '../state/feedback';
 import { ConnectScreen } from './ConnectScreen';
@@ -207,22 +205,23 @@ export function Shell({ children }: { children?: ComponentChildren }) {
     }
   };
 
-  const openCinema = async () => {
-    if (await move('cinema')) cinemaSection.value = 'today';
-  };
-
   const selectCinemaSection = async (section: CinemaSection) => {
-    if (current !== 'cinema' && !await move('cinema')) return;
+    const visit = cinemaVisit.peek();
+    if (!isCinema || visit.section !== section || visit.item || visit.search) {
+      if (!await visitCinema({ section })) return;
+    }
     setDrawer(false);
     setLauncherOpen(false);
-    cinemaSection.value = section;
   };
+
+  const openCinema = () => selectCinemaSection('today');
 
   const requestSearch = async () => {
-    if (current !== 'cinema' && !await move('cinema')) return;
+    const { section, item, search } = cinemaVisit.peek();
+    if (isCinema && search) return;
+    if (!await visitCinema({ section, item: isCinema ? item : undefined, search: true })) return;
     setDrawer(false);
     setLauncherOpen(false);
-    cinemaSearchRequested.value += 1;
   };
 
   const handleLauncherToggle = () => {

@@ -32,9 +32,6 @@ def navigate(page, tab):
 
 def cinema_section(page, section):
     navigate(page, 'cinema')
-    back = page.locator('#cinemaBackToLibrary')
-    if back.is_visible():
-        back.click()
     label = {'today': '今日', 'library': '片库', 'discover': '发现', 'following': '追更'}[section]
     desktop = page.locator('.topbar .cinema-nav').get_by_role('button', name=label, exact=True)
     bottom = page.locator('.mobile-bottom').get_by_role('button', name=label, exact=True)

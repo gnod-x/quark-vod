@@ -328,10 +328,13 @@ def cinema_checks(page, touch):
     page.locator('#cinemaLocalFilter').fill('合成影片')
     expect(page.locator('#cinemaLibraryTable .cinema-item')).to_have_count(80)
     stick(page, '#cinemaBrowseControls.list-filter-bar')
-    first = page.locator('#cinemaLibraryTable .cinema-item').first
-    reveal(page, first)
-    activate(first, touch)
+    show = page.locator('#cinemaLibraryTable .cinema-item').nth(36)
+    reveal(page, show)
+    scroll = page.evaluate('window.scrollY')
+    assert scroll > 200
+    activate(show, touch)
     expect(page.locator('#cinemaSeason')).to_be_enabled()
+    assert page.evaluate('window.scrollY') < 2
     check_hero(page)
     reveal(page, page.locator('#cinemaSourcesButton'))
     activate(page.locator('#cinemaSourcesButton'), touch)
@@ -353,8 +356,12 @@ def cinema_checks(page, touch):
     dialog_stick(page, 'cinemaFiles', '#cinemaFiles .cinema-files-tabs.dialog-filter-bar')
     result = geometry(page, 'cinema-files-tree')
     activate(page.locator('#cinemaFilesClose'), touch)
-    reveal(page, page.locator('#cinemaBackToLibrary'))
-    activate(page.locator('#cinemaBackToLibrary'), touch)
+    page.go_back()
+    expect(page.locator('#cinemaWork')).to_be_hidden()
+    expect(page.locator('#cinemaLocalFilter')).to_have_value('合成影片')
+    expect(show).to_be_focused()
+    settle(page)
+    assert abs(page.evaluate('window.scrollY') - scroll) < 2
     movie = page.locator('#cinemaLibraryTable .cinema-item').nth(1)
     reveal(page, movie)
     activate(movie, touch)

@@ -3,7 +3,7 @@ import { signal } from '@preact/signals';
 import { dirtyRegistry as defaultDirty } from './dirty';
 import { confirmDialog } from './dialog';
 import { clearNotifications } from './feedback';
-import { cinemaSection } from './workspace';
+import { enterCinema, leaveCinema, type CinemaDestination } from './cinemaHistory';
 
 const historyKey = '__quarkVodRoute';
 export function parseRoute(hash: string = '') {
@@ -16,6 +16,7 @@ export function parseRoute(hash: string = '') {
 }
 
 export interface Route { tab: string; runId?: string; hash?: string; index?: number }
+interface NavigationOptions { replace?: boolean; force?: boolean; cinema?: CinemaDestination }
 export interface RouterHost {
   location: { hash: string };
   history: Pick<History, 'state' | 'pushState' | 'replaceState' | 'go'>;
@@ -28,7 +29,7 @@ export function createRouter({
   host?: RouterHost;
   dirtyRegistry?: { isDirty: (id?: string) => boolean };
   confirmLeave?: () => Promise<boolean>;
-  onRoute?: (next: Route, previous: Route | null) => void | Promise<void>;
+  onRoute?: (next: Route, previous: Route | null, options: { restore: boolean; cinema?: CinemaDestination }) => void | Promise<void>;
 } = {}) {
   let active: Route | null = null;
   let sequence = 0;
@@ -43,7 +44,7 @@ export function createRouter({
       [historyKey]: { index, hash: canonical(route) },
     };
   }
-  function destinationIndex(route: Route): number {
+  function storedIndex(route: Route): number | undefined {
     const stored = host.history.state?.[historyKey];
     if (
       stored &&
@@ -51,22 +52,18 @@ export function createRouter({
       stored.hash === canonical(route)
     )
       return stored.index;
-    // A user-created hash entry inherits the prior history.state in browsers.
-    return active ? (active.index ?? 0) + 1 : 0;
   }
   async function apply(
     hash: string,
-    { replace = false, external = false, force = false }: { replace?: boolean; external?: boolean; force?: boolean } = {},
+    { replace = false, external = false, force = false, cinema }: NavigationOptions & { external?: boolean } = {},
   ) {
     const pending = ++sequence;
     const next: Route = parseRoute(hash);
     const previous = active;
-    next.index = external
-      ? destinationIndex(next)
-      : previous
-        ? (previous.index ?? 0) + (replace ? 0 : 1)
-        : 0;
-    if (external)
+    // A user-created hash entry may inherit the prior history.state.
+    const restoredIndex = external ? storedIndex(next) : undefined;
+    next.index = restoredIndex ?? (previous ? (previous.index ?? 0) + (replace ? 0 : 1) : 0);
+    if (external && restoredIndex === undefined)
       host.history.replaceState(historyState(next, next.index ?? 0), '', hash);
     if (
       !force &&
@@ -103,7 +100,7 @@ export function createRouter({
     } else if (target !== host.location.hash) {
       host.history.replaceState(historyState(next, next.index ?? 0), '', target);
     }
-    await onRoute(next, previous);
+    await onRoute(next, previous, { restore: restoredIndex !== undefined, cinema });
     return true;
   }
   const changed = () => {
@@ -129,7 +126,7 @@ export function createRouter({
       }
       return apply(host.location.hash, { replace: true, force: true });
     },
-    navigate(hash: string, options: { replace?: boolean; force?: boolean } = {}) {
+    navigate(hash: string, options: NavigationOptions = {}) {
       return apply(hash.startsWith('#') ? hash : '#' + hash, options);
     },
     refresh() {
@@ -156,15 +153,17 @@ const router = createRouter({
     title: '尚有未保存的修改', body: '本页还有未保存的输入或待核对的操作结果。离开将丢失这些本地状态。是否继续？',
     confirmText: '放弃更改并离开', cancelText: '继续编辑', tone: 'danger',
   }),
-  onRoute(next) {
+  onRoute(next, previous, { restore, cinema }) {
     clearNotifications();
-    const raw = (next.hash || '').replace(/^#/, '').split('/')[0];
-    if (raw === 'today' || raw === 'library' || raw === 'discover' || raw === 'following') {
-      cinemaSection.value = raw;
-    }
+    if (previous?.tab === 'cinema') leaveCinema(previous.index ?? 0);
+    if (next.tab === 'cinema') enterCinema(next.index ?? 0, next.hash || '', restore, cinema);
     route.value = { tab: next.tab, runId: next.runId };
   },
 });
-export const navigate = (hash: string): Promise<boolean> => router.navigate(hash);
+export const navigate = (
+  hash: string,
+  options: Pick<NavigationOptions, 'replace' | 'force'> = {},
+): Promise<boolean> => router.navigate(hash, options);
+export const visitCinema = (cinema: CinemaDestination): Promise<boolean> => router.navigate('#cinema', { cinema });
 export const startRouter = () => router.start();
 export const stopRouter = () => router.destroy();

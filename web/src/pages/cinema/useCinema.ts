@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { BASE } from '../../core/base';
 import { usePageScope } from '../../core/hooks';
 import { backgroundJob, session } from '../../state/session';
+import type { CinemaSearchResults } from '../../state/cinemaHistory';
 import { notify } from '../../state/feedback';
 import { confirmDialog } from '../../state/dialog';
 import { errorMessage, isAbort, type NoticeState } from '../settings/pageSupport';
@@ -206,7 +207,14 @@ export function useCinema() {
     setKeyword(value);
     resetSearch();
   }
-  function browse(clearSearch = false) {
+  function restoreSearch(results: CinemaSearchResults) {
+    resetSearch();
+    setKeyword(results.keyword);
+    setSearchResults(results.items);
+    setSearchMeta(results.meta);
+    setSearchNotice({ text: results.message });
+  }
+  function browse() {
     cancelSearch();
     listGeneration.current++;
     setLoading(false);
@@ -217,16 +225,11 @@ export function useCinema() {
     setCatalogue(null);
     setSelectedItem(null);
     setCatalogueBusy(false);
-    if (clearSearch) {
-      clearSearchFeedback();
-      setKeyword('');
-    }
-    setNotice({
-        text: clearSearch || (searchResults === null && rawPan === null) ? '选择作品，或输入片名开始查找。' : '搜索结果已保留，可继续选择作品。'
-      });
+    setNotice({ text: '选择作品，或输入片名开始查找。' });
+    if (!discovery && loading) void loadDiscovery(true);
   }
-  async function loadDiscovery() {
-    resetSearch();
+  async function loadDiscovery(initialLoad = false) {
+    if (!initialLoad) resetSearch();
     const list = ++listGeneration.current;
     setLoading(true);
     try {
@@ -253,8 +256,7 @@ export function useCinema() {
   async function runCinemaSearch(smart = false) {
     const trimmed = keyword.trim();
     if (!trimmed) return;
-    browse();
-    clearSearchFeedback();
+    resetSearch();
     const controller = new AbortController();
     searchController.current = controller;
     const list = ++listGeneration.current;
@@ -306,8 +308,7 @@ export function useCinema() {
   async function rawSearch() {
     const trimmed = keyword.trim();
     if (!trimmed) return;
-    browse();
-    clearSearchFeedback();
+    resetSearch();
     const controller = new AbortController();
     searchController.current = controller;
     const list = ++listGeneration.current;
@@ -872,7 +873,7 @@ export function useCinema() {
   useEffect(() => {
       backgroundJob.value = null;
       retainedTask = null;
-      void loadDiscovery();
+      void loadDiscovery(true);
       return () => {
         generation.current++;
         listGeneration.current++;
@@ -973,7 +974,7 @@ export function useCinema() {
     },
     []);
   return {
-    discovery, libraryTab, setLibraryTab, searchResults, searchMeta, rawPan, keyword, editKeyword, resetSearch,
+    discovery, libraryTab, setLibraryTab, searchResults, searchMeta, rawPan, keyword, editKeyword, resetSearch, restoreSearch, cancelSearch,
     inspections, activeInspectionToken, batchInspectAvailable, batchBusy, onlyMatched, setOnlyMatched, inspectMoreSources, sortSourcesByQuality,
     inspectRaw, rawInspection, rawFilesDialogOpen, setRawFilesDialogOpen,
     work, catalogue, selectedItem, variant, setVariant, canDeepSearch, deepSearched, follow, setFollow, sources, files, sourceLookup, sourceInspection, replacement, setReplacement, filesDialogOpen, setFilesDialogOpen,

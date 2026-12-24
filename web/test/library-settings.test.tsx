@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import { backgroundJob, health, session } from '../src/state/session';
 import { ConnectScreen } from '../src/components/ConnectScreen';
 import ConfigurationPage from '../src/pages/settings/ConfigurationPage';
@@ -12,7 +12,9 @@ import CinemaPage,
 {
   safeCinemaPlayUrl
 } from '../src/pages/cinema/CinemaPage';
-import { adminAttentionCount, cinemaSearchRequested, cinemaSection } from '../src/state/workspace';
+import { adminAttentionCount } from '../src/state/workspace';
+import { resetCinemaHistory } from '../src/state/cinemaHistory';
+import { startRouter, stopRouter, visitCinema } from '../src/state/router';
 const {
   request,
   confirm
@@ -29,12 +31,9 @@ vi.mock('../src/state/dialog',
       confirmDialog: confirm,
       cancelDialogs: vi.fn()
     }));
-vi.mock('../src/state/router',
-  () => ({
-      navigate: vi.fn(async () => true)
-    }));
 vi.mock('../src/state/feedback',
   () => ({
+      clearNotifications: vi.fn(),
       notify: vi.fn()
     }));
 vi.mock('../src/state/workspace', async importOriginal => ({
@@ -141,13 +140,14 @@ const source = {
     level: '4K'
   }
 };
-beforeEach(() => {
+beforeEach(async () => {
     request.mockReset();
     confirm.mockReset();
     confirm.mockResolvedValue(true);
     backgroundJob.value = null;
-    cinemaSection.value = 'today';
-    cinemaSearchRequested.value = 0;
+    resetCinemaHistory();
+    window.history.replaceState(null, '', '#cinema');
+    await startRouter();
     adminAttentionCount.value = 0;
     health.value = { status: '服务在线', version: '3.4.0', needsSetup: false };
     session.disconnect();
@@ -161,6 +161,7 @@ beforeEach(() => {
       });
   });
 afterEach(() => {
+    stopRouter();
     vi.unstubAllGlobals();
     health.value = { status: '服务在线', version: '3.4.0', needsSetup: false };
   });
@@ -749,6 +750,7 @@ describe('影院隔离和任务恢复',
           });
         const first = render(<CinemaPage />);
         await screen.findByRole('button', { name: /测试剧集/ });
+        await act(async () => { await visitCinema({ section: 'today', search: true }); });
         const kwInput = document.querySelector<HTMLInputElement>('#cinemaKeyword')!;
         fireEvent.input(kwInput, { target: { value: '单身既地狱' } });
         fireEvent.click(document.querySelector('#cinemaSmartSearch')!);

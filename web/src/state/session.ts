@@ -1,7 +1,8 @@
 import { signal } from '@preact/signals';
 import { cancelDialogs } from './dialog';
 import { dirtyRegistry } from './dirty';
-import { adminAttentionCount, cinemaSection, playbackDock } from './workspace';
+import { adminAttentionCount, playbackDock } from './workspace';
+import { cinemaSection, resetCinemaHistory } from './cinemaHistory';
 
 export function createSession() {
   let token = '';
@@ -50,12 +51,13 @@ export function disconnect() {
   authenticated.value = false;
   connecting.value = false;
   backgroundJob.value = null;
-  cinemaSection.value = 'today';
+  resetCinemaHistory();
   playbackDock.value = null;
   adminAttentionCount.value = 0;
 }
 export function connectSession(token: string) {
   cancelDialogs(); dirtyRegistry.clear(); backgroundJob.value = null; playbackDock.value = null;
+  resetCinemaHistory(cinemaSection.peek());
   session.connect(token);
   sessionEpoch.value = session.epoch;
   authenticated.value = false;

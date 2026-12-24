@@ -88,27 +88,6 @@
     font-size: 21px;
   }
 
-  .cinema-page #cinemaSearch {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto auto;
-    align-items: end;
-    gap: 10px;
-    margin: 0;
-    padding: 12px 16px;
-    border-radius: var(--radius-surface);
-    background: var(--bg-surface);
-    box-shadow: none;
-  }
-
-  .cinema-search input {
-    min-height: 36px;
-    font-size: 16px;
-  }
-
-  .cinema-search button {
-    min-height: 36px;
-  }
-
   .cinema-library-tabs {
     display: flex;
     flex-wrap: wrap;
@@ -183,17 +162,6 @@
 
   .cinema-trending-hint {
     margin: 8px 0 0;
-    font-size: 12px;
-  }
-
-  .cinema-detail-toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 16px;
-  }
-
-  .cinema-breadcrumb {
     font-size: 12px;
   }
 
@@ -388,9 +356,15 @@
     border-style: dashed;
   }
 
-  .cinema-playback {
+  /* Keep the sticky panel inside the first row, above the full-width sources. */
+  .cinema-playback-column {
     grid-column: 2;
     grid-row: 1;
+    align-self: stretch;
+    min-width: 0;
+  }
+
+  .cinema-playback {
     position: sticky;
     top: calc(var(--topbar-height) + 24px);
     gap: 12px;
@@ -1816,7 +1790,6 @@
     color: var(--warn);
   }
 
-  .cinema-page #cinemaSearch,
   #workScopeCard,
   .feature-filter-bar,
   .transfer-toolbar {
@@ -1824,10 +1797,6 @@
     border-radius: var(--radius-surface);
     background: var(--glass-bg);
     box-shadow: 0 10px 28px rgb(0 0 0 / .08);
-  }
-
-  .cinema-page #cinemaSearch {
-    padding: 14px 16px;
   }
 
   .cinema-library-tabs {

@@ -220,7 +220,11 @@ with sync_playwright() as p:
         assert len(notification_tests) == 1
         capture(page, path=str(OUT / f'notifications-{width}.png'), full_page=True)
         nav_click(page,'[data-group=cinema]');page.locator('#cinemaLibraryTable').wait_for(state='visible')
-        page.locator('#cinemaKeyword').fill('测试');page.locator('#cinemaSearch button.button-primary').click();page.locator('.cinema-item').first.click();page.locator('#cinemaTitle').wait_for(state='visible')
+        page.locator('.search-tool').click()
+        page.locator('#cinemaKeyword').fill('测试')
+        page.locator('#cinemaSearch button.button-primary').click()
+        page.locator('#cinemaSearchTable .cinema-item').first.click()
+        page.locator('#cinemaTitle').wait_for(state='visible')
         page.wait_for_function("document.querySelector('#cinemaSeason').options.length===2")
         page.locator('#cinemaSeason').select_option('2');page.wait_for_timeout(100)
         page.locator('#cinemaVariant').select_option('hdr');page.wait_for_timeout(100)
@@ -246,7 +250,10 @@ with sync_playwright() as p:
         job_pending[0]=True
         page.locator('#cinemaSources').get_by_role('button',name='点播此源',exact=True).click()
         page.wait_for_function("document.querySelector('#cinemaTaskMessage').textContent.includes('正在保存')")
-        page.locator('#cinemaBackToLibrary').click()
+        page.go_back()
+        page.locator('#cinemaSearchSheet[open]').wait_for()
+        page.go_back()
+        page.locator('#cinemaSearchSheet').wait_for(state='hidden')
         assert page.locator('#cinemaTask').is_hidden()
         assert page.locator('#cinemaPlayer').is_hidden()
         assert not page.locator('#cinemaPlayer').get_attribute('src')
@@ -288,7 +295,11 @@ with sync_playwright() as p:
         assert page.locator('#token').input_value()==''
         # Reconnect and verify an expired session still clears the interface.
         hold_add[0]=False;empty_season[0]=False;page.locator('#token').fill(TOKEN);page.locator('#connect button').click();page.locator('#workspace').wait_for(state='visible')
-        page.locator('#cinemaKeyword').fill('测试');page.locator('#cinemaSearch button.button-primary').click();page.locator('.cinema-item').first.click();page.wait_for_function("document.querySelector('#cinemaSourcesButton').disabled===false")
+        page.locator('.search-tool').click()
+        page.locator('#cinemaKeyword').fill('测试')
+        page.locator('#cinemaSearch button.button-primary').click()
+        page.locator('#cinemaSearchTable .cinema-item').first.click()
+        page.wait_for_function("document.querySelector('#cinemaSourcesButton').disabled===false")
         page.locator('#cinemaSourcesButton').click();page.locator('#cinemaSources .cinema-source').wait_for(state='visible');page.locator('#cinemaSources').get_by_role('button',name='点播此源',exact=True).click();page.wait_for_function("document.querySelector('#cinemaTaskMessage').textContent.includes('入口已激活')")
         page.locator('#cinemaTask').wait_for(state='visible');expired[0]=True;page.locator('#cinemaRetryStatus').click();page.locator('#connection').wait_for(state='visible');assert page.locator('#token').input_value()==''
         assert page.locator('#cinemaWork').is_hidden()

@@ -11,11 +11,10 @@ import { notify, notices, clearNotifications } from '../src/state/feedback';
 import { authenticated, connectSession, disconnect, theme } from '../src/state/session';
 import { BusinessDialog } from '../src/components/BusinessDialog';
 import { dirtyRegistry } from '../src/state/dirty';
+import { cinemaSection, cinemaVisit, resetCinemaHistory } from '../src/state/cinemaHistory';
 import { route, startRouter, stopRouter } from '../src/state/router';
 import {
   adminAttentionCount,
-  cinemaSearchRequested,
-  cinemaSection,
   launcherOpenRequested,
 } from '../src/state/workspace';
 
@@ -23,7 +22,6 @@ afterEach(() => {
   stopRouter();
   dirtyRegistry.clear();
   disconnect();
-  cinemaSearchRequested.value = 0;
   theme.value = 'dark';
   cancelDialogs();
   clearNotifications();
@@ -33,8 +31,7 @@ afterEach(() => {
 async function mountShell(hash = '#cinema') {
   window.history.replaceState(null, '', hash);
   theme.value = 'dark';
-  cinemaSection.value = 'today';
-  cinemaSearchRequested.value = 0;
+  resetCinemaHistory();
   launcherOpenRequested.value = 0;
   adminAttentionCount.value = 0;
   await act(async () => {
@@ -78,7 +75,7 @@ describe('方案 A shell navigation', () => {
     }
 
     fireEvent.click(container.querySelector('.search-tool')!);
-    await waitFor(() => expect(cinemaSearchRequested.value).toBe(1));
+    await waitFor(() => expect(cinemaVisit.value).toMatchObject({ section: 'following', search: true }));
     fireEvent.click(container.querySelector('.admin-tool')!);
     await waitFor(() => expect(route.value.tab).toBe('admin'));
     expect(workspace.classList.contains('is-admin-mode')).toBe(true);

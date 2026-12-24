@@ -75,49 +75,6 @@
     margin-top: 6px;
     font-size: 14px;
   }
-  .cinema-page #cinemaSearch {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto auto;
-    align-items: center;
-    gap: 8px;
-    margin: 0;
-    padding: 8px;
-    border: 0;
-    border-radius: 16px;
-    background: var(--bg-subtle);
-  }
-  #cinemaSearch .cinema-search-field {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 10px;
-    padding-left: 12px;
-  }
-  .cinema-search-field > svg {
-    width: 21px;
-    height: 21px;
-    flex: 0 0 21px;
-    color: var(--ink-muted);
-  }
-  #cinemaSearch input {
-    min-height: 44px;
-    padding: 8px 4px;
-    border: 0;
-    background: transparent;
-    font-size: 16px;
-  }
-  #cinemaSearch input:focus-visible {
-    border-radius: 8px;
-  }
-  .cinema-page #cinemaSearch button {
-    min-height: 44px;
-    min-width: 0;
-    max-width: 100%;
-    overflow: hidden;
-    padding-inline: 16px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
   #cinemaGroups {
     display: grid;
     gap: 24px;
@@ -350,9 +307,6 @@
   }
   .cinema-grid-empty p {
     margin: 0;
-  }
-  .cinema-detail-toolbar {
-    gap: 16px;
   }
   .cinema-workspace {
     display: grid;
@@ -756,7 +710,7 @@
       grid-template-columns: minmax(0, 1fr);
       gap: 24px;
     }
-    .cinema-selection, .cinema-playback, .cinema-candidates {
+    .cinema-selection, .cinema-playback-column, .cinema-candidates {
       grid-column: 1;
       grid-row: auto;
     }
@@ -780,21 +734,6 @@
     }
     .cinema-page .page-heading p {
       display: none;
-    }
-    .cinema-page #cinemaSearch {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 4px;
-      padding: 6px;
-      border-radius: 14px;
-    }
-    #cinemaSearch .cinema-search-field {
-      grid-column: 1 / -1;
-      padding-left: 8px;
-    }
-    .cinema-page #cinemaSearch button {
-      min-height: 44px;
-      padding-inline: 6px;
-      font-size: 12px;
     }
     #cinemaGroups {
       gap: 18px;
@@ -915,9 +854,6 @@
     }
     .cinema-scope:has(#cinemaSeasonLabel[hidden]) .field:last-child {
       grid-column: 1 / -1;
-    }
-    .cinema-breadcrumb {
-      display: none;
     }
     #cinemaEpisodes {
       gap: 8px;

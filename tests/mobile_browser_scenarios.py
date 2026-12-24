@@ -235,7 +235,7 @@ def run_scenarios(playwright, url, fixture, catalogue, checks, out, capture):
                         page.wait_for_function("() => document.querySelector('#cinemaSources').textContent.includes('找到 1 个文件')")
                         check_cinema_dialogs(page, inspect, width=width, theme=theme, scenario=name)
                         inspect('详情')
-                        page.locator('#cinemaBackToLibrary').click()
+                        page.go_back()
                         page.locator('.cinema-item[data-id="44"]:visible').click()
                         page.locator('#cinemaPoster .cinema-cover-type').wait_for()
                         inspect('文字封面详情')

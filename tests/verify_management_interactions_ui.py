@@ -358,6 +358,9 @@ def main():
                 }))
                 page.route('**/api/admin/automation/runs/' + fixture.RUN + '/cancel',
                            lambda route: cancellations.append(route))
+                page.evaluate('(hash) => { location.hash = hash; }', '#automation')
+                expect(page).to_have_url(url + '#automation')
+                expect(page.locator('#automationRuns')).to_be_visible()
                 page.evaluate('(hash) => { location.hash = hash; }', '#tasks/' + fixture.RUN)
                 page.locator('#runDetail').wait_for()
                 expect(page.locator('#runDetailDialog')).to_be_visible()
@@ -370,11 +373,18 @@ def main():
                 expect(cancel).to_be_focused()
                 assert not cancellations
                 matrix.append({'width': width, 'theme': theme, 'scenario': 'nested-danger-confirm-cancel'})
+                page.go_back()
+                expect(page).to_have_url(url + '#automation')
+                expect(page.locator('#runDetailDialog')).not_to_be_visible()
+                page.go_forward()
+                expect(page.locator('#runDetailDialog')).to_be_visible()
+                expect(page).to_have_url(url + '#tasks/' + fixture.RUN)
+                expect(page.locator('#runDetail [data-action="close"]')).to_have_count(0)
+                entries_before_close = page.evaluate('history.length')
                 page.locator('#runDetailClose').click()
                 expect(page).to_have_url(url + '#automation')
-                page.go_back()
-                expect(page.locator('#runDetailDialog')).to_be_visible()
-                page.locator('#runDetailClose').click()
+                assert page.evaluate('history.length') == entries_before_close
+                expect(page.locator('#runDetailDialog')).not_to_be_visible()
                 matrix.append({'width': width, 'theme': theme, 'scenario': 'task-deep-link-history'})
 
                 assert not pending and not quota and not search and not runtime_test and not integration_save and not probe

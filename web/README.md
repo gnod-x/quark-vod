@@ -73,7 +73,8 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 - 管理 token 只在内存，提交连接立即清空输入；不写浏览器存储、Cookie、URL 或 DOM 属性。退出/重连旋转 epoch 并中止旧请求，旧 401 不能断开新会话。
 - 页面统一通过 `usePageScope().request<T>`，相同 sequence key 的后到请求使旧请求失效；卸载 abort 全部请求。作品范围额外以 generation 隔离跨季、跨作品和已失效预检。
 - dirty 登记以独立子节 ID 和所属路由页聚合；保存或卸载一节不能清除其他节草稿或待核对结果。
-- 3 组 11 个管理路由（`工作台：admin/staging/enhance`、`任务与资源：automation/transfers/overview/lifecycle`、`接入与偏好：configuration/sources/notifications/tools`）加点播主视图 `#cinema`（`今日/片库/发现/追更`）与 `#tasks`/`#storage`/`#settings` 别名及 `#tasks/<run-id>` 深链保留。pushState、hashchange、popstate 比较完整 tab/runId；脏表单离开使用统一 Dialog。
+- 三组 11 个管理路由和点播主视图 `#cinema` 共用 `state/router.ts`。保留 `#tasks`、`#storage`、`#settings` 别名和 `#tasks/<run-id>` 深链。任务详情通过浏览器前进、后退进出，顶部关闭按钮返回任务列表并替换当前历史条目。离开有未保存内容的页面使用统一 Dialog。
+- `visitCinema()` 为栏目、搜索和作品详情添加历史条目。浏览器只接收索引和规范化 hash，`state/cinemaHistory.ts` 在内存中保留最近 50 条离开的影院视图。返回时恢复筛选、排序、滚动与焦点，从作品详情还可返回原搜索结果。关闭搜索使用浏览器后退，清除搜索同时清空关键词。选季、选集与切版本不写入历史。刷新、退出或重新连接清空内存记录。
 - 维护使用唯一作品/季集状态，不存在第二个手输季号。参数或范围变化立即作废预检；到期门禁、显式勾选、冻结 `preview_id`、revision 和 idempotency key 同时约束执行。
 - 集成、自动化、通知和识别记忆保存绑定读取 revision；Sources 绑定服务器 snapshot fingerprint，服务端在注册表锁内 CAS。409 保留本地输入，重新读取必须显式放弃或人工合并。
 - 通知 token 不从响应回填，成功保存清空新输入；测试只用已保存且就绪配置，429 显示 `Retry-After` 且不自动重试。更新 Cookie 提交立即清空。
@@ -82,6 +83,8 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 - 转存「核验并恢复」先获取只读冻结预检，展示原任务/候选和重复文件风险，确认后提交同一 preview、revision 与幂等 key；取消/Escape 不写入，过期后须重新核验。旧任务和对象保留，成功后显示新任务 ID，协议见[转存恢复](../docs/transfer-recovery.md)。
 
 ## 组件与可访问性
+
+`#cinemaSearchSheet` 的搜索栏由 `07-plan-a.css` 统一排版。标签使用 `:focus-within`，放大镜与输入文字共用一圈内收的焦点线。输入框和实心搜索按钮在窄屏也保持同行、等高和 10px 间距。详情以作品卡开始，浏览器后退恢复来源，前进不会重复提交点播。
 
 视觉以 `DESIGN.md` 为准：方案 A（“客厅影院”）默认使用深海午夜蓝（`#101925` 主区、`#192639` 柔面、`#FFE1A9` 暖金强调、`#202434` 强调文字），并提供配套浅色主题。按钮与管理面采用极淡发丝线分隔、无框大数字 KPI 与 `.inset` 柔面卡片。
 
@@ -99,6 +102,8 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 
 ## 验证与发行边界
 
+`verify_ui_style_fixes.py` 在 Chromium 和 WebKit 检查搜索栏焦点线、图标对齐、搜索弹窗与详情前进后退、栏目筛选和回焦。`verify_filter_bars_ui.py` 选中长列表第 37 部作品并验证返回后的滚动位置。`verify_cinema_history_ui.py` 从片库别名进入，重复检查最近片目、详情内搜索和未保存设置的后退确认。`web/test/cinema-flow.test.tsx` 检查搜索恢复、后台任务、重复提交与会话清理。
+
 ```sh
 PYTHONPATH=app python tests/verify_unified_ui.py
 PYTHONPATH=app python tests/verify_cinema_wiring.py
@@ -110,6 +115,7 @@ PYTHONPATH=app python tests/verify_sticky_topbar.py
 PYTHONPATH=app python tests/verify_webui_refactor.py
 PYTHONPATH=app python tests/verify_navigation_contract.py
 PYTHONPATH=app VOD_UI_EVIDENCE=/path/to/evidence python -B tests/verify_ui_phase2.py
+PYTHONPATH=app VOD_UI_EVIDENCE=/path/to/evidence VOD_UI_CAPTURE=1 python -B tests/verify_cinema_history_ui.py
 PYTHONPATH=app VOD_UI_EVIDENCE=/path/to/evidence python -B tests/verify_management_interactions_ui.py
 PYTHONPATH=app VOD_UI_EVIDENCE=/path/to/evidence VOD_UI_CAPTURE=1 python -B tests/verify_mobile_ui.py
 PYTHONPATH=app python tests/verify_workbench_live.py

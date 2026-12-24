@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import CinemaPage from '../src/pages/cinema/CinemaPage';
 import { formatDuration, formatQualityCounts, formatSeasons, getQualityBadge } from '../src/pages/cinema/quality';
@@ -8,7 +8,9 @@ import { ConfirmDialog } from '../src/components/ConfirmDialog';
 import { cancelDialogs, confirmDialog as mockedConfirm } from '../src/state/dialog';
 import { clearNotifications, notices } from '../src/state/feedback';
 import { backgroundJob, session } from '../src/state/session';
-import { adminAttentionCount, cinemaSearchRequested, cinemaSection } from '../src/state/workspace';
+import { adminAttentionCount } from '../src/state/workspace';
+import { cinemaVisit, resetCinemaHistory } from '../src/state/cinemaHistory';
+import { startRouter, stopRouter, visitCinema } from '../src/state/router';
 
 const { request, confirm } = vi.hoisted(() => ({ request: vi.fn(), confirm: vi.fn() }));
 vi.mock('../src/core/http', () => ({ api: request }));
@@ -69,7 +71,9 @@ function expectQualityChips(root: Element, fullLabel = false) {
     expect(chips[index].className).toBe('chip quality-chip' + (entry.tone === '4k' ? '' : ` quality-chip-${entry.tone}`));
   });
 }
-beforeEach(() => {
+afterEach(stopRouter);
+
+beforeEach(async () => {
   clearNotifications();
   cancelDialogs();
   request.mockReset();
@@ -77,8 +81,9 @@ beforeEach(() => {
   confirm.mockResolvedValue(true);
   session.disconnect();
   backgroundJob.value = null;
-  cinemaSection.value = 'today';
-  cinemaSearchRequested.value = 0;
+  resetCinemaHistory();
+  window.history.replaceState(null, '', '#cinema');
+  await startRouter();
   adminAttentionCount.value = 0;
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
@@ -128,6 +133,69 @@ describe('variety programming', () => {
   });
 });
 
+describe('cinema history', () => {
+  it('restores a search result on Back and reopens the work on Forward without repeating the search', async () => {
+    fixture(path => path.includes('/search?') ? { data: [item] } : {});
+    render(<CinemaPage />);
+    await screen.findByRole('button', { name: item.title });
+    await act(async () => { await visitCinema({ section: 'today', search: true }); });
+    const sheet = document.getElementById('cinemaSearchSheet') as HTMLDialogElement;
+    const field = document.getElementById('cinemaKeyword') as HTMLInputElement;
+    fireEvent.input(field, { target: { value: '仅内存关键词' } });
+    fireEvent.submit(document.getElementById('cinemaSearch')!);
+    fireEvent.click(await within(sheet).findByRole('button', { name: item.title }));
+    await screen.findByRole('button', { name: '第 1 集 第一集' });
+    expect(document.getElementById('cinemaBackToLibrary')).toBeNull();
+    expect(JSON.stringify(history.state)).not.toMatch(/仅内存关键词|流程验证剧集/);
+    expect(location.hash).toBe('#cinema');
+    fireEvent.click(screen.getByRole('button', { name: '第 2 集 第二集' }));
+    window.history.back();
+    await waitFor(() => expect(sheet.open).toBe(true));
+    expect(field.value).toBe('仅内存关键词');
+    expect(document.getElementById('cinemaWork')!.hidden).toBe(true);
+    expect(await within(sheet).findByRole('button', { name: item.title })).toBeTruthy();
+    window.history.forward();
+    await waitFor(() => expect(sheet.open).toBe(false));
+    await screen.findByRole('button', { name: '第 1 集 第一集' });
+    expect(request.mock.calls.filter(([path]) => path.includes('/search?'))).toHaveLength(1);
+    expect(count('/add')).toBe(0);
+  });
+
+  it('parks an active task on Back and reconnects to that job on Forward without adding it again', async () => {
+    fixture(path => {
+      if (path.endsWith('/sources')) return { candidates: [source] };
+      if (path.endsWith('/add')) return { job: 'history-job' };
+      if (path.includes('/job?')) return { state: 'saving', message: '任务仍在执行' };
+      return {};
+    });
+    await openWork();
+    click('cinemaSmart');
+    await screen.findByText('任务仍在执行');
+    window.history.back();
+    await waitFor(() => expect(document.getElementById('cinemaBackgroundTask')).toBeTruthy());
+    expect(document.getElementById('cinemaTask')!.hidden).toBe(true);
+    window.history.forward();
+    await waitFor(() => expect(document.getElementById('cinemaTask')!.hidden).toBe(false));
+    expect(document.getElementById('cinemaBackgroundTask')).toBeNull();
+    expect(document.getElementById('cinemaTask')!.textContent).toContain('history-job');
+    expect(count('/add')).toBe(1);
+  });
+
+  it('drops visits on session rotation and ignores the old Forward entry', async () => {
+    fixture(() => ({}));
+    await openWork();
+    window.history.back();
+    await waitFor(() => expect(document.getElementById('cinemaWork')!.hidden).toBe(true));
+    const previous = history.state;
+    resetCinemaHistory();
+    window.history.forward();
+    await waitFor(() => expect(history.state).not.toEqual(previous));
+    expect(cinemaVisit.value.item).toBeUndefined();
+    expect(document.getElementById('cinemaWork')!.hidden).toBe(true);
+    expect(count('/catalogue')).toBe(1);
+  });
+});
+
 describe('search sheet feedback', () => {
   const modes = ['search', 'smart', 'raw'] as const;
   function submitSearch(mode: typeof modes[number]) {
@@ -139,7 +207,7 @@ describe('search sheet feedback', () => {
   async function searchSheet() {
     render(<CinemaPage />);
     await screen.findByRole('button', { name: '流程验证剧集' });
-    await act(async () => { cinemaSearchRequested.value++; });
+    await act(async () => { await visitCinema({ section: 'today', search: true }); });
     await waitFor(() => expect((document.getElementById('cinemaSearchSheet') as HTMLDialogElement).open).toBe(true));
     fireEvent.input(document.getElementById('cinemaKeyword')!, { target: { value: '待查作品' } });
     return within(document.getElementById('cinemaSearchSheet')!);
@@ -191,7 +259,7 @@ describe('search sheet feedback', () => {
     submitSearch(mode);
     await sheet.findByText('关闭前的查询失败');
     fireEvent.click(sheet.getByRole('button', { name: '关闭搜索' }));
-    await act(async () => { cinemaSearchRequested.value++; });
+    await act(async () => { await visitCinema({ section: 'today', search: true }); });
     await waitFor(() => expect((document.getElementById('cinemaSearchSheet') as HTMLDialogElement).open).toBe(true));
     await sheet.findByText('站内匹配作品');
     expect(document.getElementById('cinemaSearchMessage')!.hidden).toBe(true);
@@ -264,7 +332,7 @@ describe('search sheet feedback', () => {
     expect(sheet.getByText('搜索结果（1）')).toBeTruthy();
     expect(document.getElementById('cinemaSearchMessage')!.hidden).toBe(true);
     fireEvent.click(sheet.getByRole('button', { name: '关闭搜索' }));
-    await act(async () => { cinemaSearchRequested.value++; });
+    await act(async () => { await visitCinema({ section: 'today', search: true }); });
     await waitFor(() => expect((document.getElementById('cinemaSearchSheet') as HTMLDialogElement).open).toBe(true));
     expect(sheet.getByRole('button', { name: '保留的搜索结果' })).toBeTruthy();
   });
@@ -298,7 +366,7 @@ describe('search sheet feedback', () => {
     fireEvent.click(await screen.findByRole('button', { name: item.title }));
     await screen.findByRole('button', { name: '第 1 集 第一集' });
     await act(async () => { pending.reject(new Error('已取消的查询失败')); });
-    await act(async () => { cinemaSearchRequested.value++; });
+    await act(async () => { await visitCinema({ section: 'today', search: true }); });
     await waitFor(() => expect((document.getElementById('cinemaSearchSheet') as HTMLDialogElement).open).toBe(true));
     expect(document.getElementById('cinemaSearchMessage')!.hidden).toBe(true);
     expect(sheet.getByText('站内匹配作品')).toBeTruthy();
@@ -413,6 +481,7 @@ describe('cinema quality badges', () => {
     } : {});
     render(<CinemaPage />);
     await screen.findByRole('button', { name: item.title });
+    await act(async () => { await visitCinema({ section: 'today', search: true }); });
     fireEvent.input(document.getElementById('cinemaKeyword')!, { target: { value: '直搜分享' } });
     click('cinemaRawSearch');
     await screen.findByText('直搜分享0');
@@ -829,6 +898,7 @@ describe('cinema action feedback and isolation', () => {
     fixture(path => path.includes('/raw-search?') ? { items: [{ name: '合成分享', share_url: 'https://pan.quark.cn/s/synthetic' }] } : {});
     render(<CinemaPage />);
     await screen.findByRole('button', { name: '流程验证剧集' });
+    await act(async () => { await visitCinema({ section: 'today', search: true }); });
     fireEvent.input(document.getElementById('cinemaKeyword')!, { target: { value: '合成分享' } });
     click('cinemaRawSearch');
     fireEvent.click(await screen.findByRole('button', { name: '复制链接' }));
@@ -1027,7 +1097,10 @@ describe('candidate inventory and independent background inspection', () => {
     if (change === 'episode') fireEvent.click(screen.getByRole('button', { name: '第 2 集 第二集' }));
     if (change === 'variant') fireEvent.change(document.getElementById('cinemaVariant')!, { target: { value: 'hdr' } });
     if (change === 'season') fireEvent.change(document.getElementById('cinemaSeason')!, { target: { value: '1' } });
-    if (change === 'work') click('cinemaBackToLibrary');
+    if (change === 'work') {
+      window.history.back();
+      await waitFor(() => expect(document.getElementById('cinemaWork')!.hidden).toBe(true));
+    }
     if (change === 'unmount') mounted.unmount();
     expect(batchSignal.aborted).toBe(true);
     batch.resolve({ results: [{ token: source.token, state: 'matched', match_count: 99, summary: shareSummary }] });
@@ -1131,6 +1204,7 @@ describe('profile dialogs and strictly read-only recursive trees', () => {
       : path.endsWith('/raw-files') ? result.promise : {});
     render(<CinemaPage />);
     await screen.findByRole('button', { name: item.title });
+    await act(async () => { await visitCinema({ section: 'today', search: true }); });
     fireEvent.input(document.getElementById('cinemaKeyword')!, { target: { value: '分享' } });
     click('cinemaRawSearch');
     const trigger = await screen.findByRole('button', { name: '检查网盘分享包内文件' });
@@ -1156,6 +1230,7 @@ describe('profile dialogs and strictly read-only recursive trees', () => {
       : path.endsWith('/raw-files') ? result.promise : {});
     render(<CinemaPage />);
     await screen.findByRole('button', { name: item.title });
+    await act(async () => { await visitCinema({ section: 'today', search: true }); });
     fireEvent.input(document.getElementById('cinemaKeyword')!, { target: { value: '分享' } });
     click('cinemaRawSearch');
     fireEvent.click(await screen.findByRole('button', { name: '检查网盘分享包内文件' }));
@@ -1180,6 +1255,7 @@ describe('profile dialogs and strictly read-only recursive trees', () => {
     });
     render(<CinemaPage />);
     await screen.findByRole('button', { name: item.title });
+    await act(async () => { await visitCinema({ section: 'today', search: true }); });
     fireEvent.input(document.getElementById('cinemaKeyword')!, { target: { value: '分享' } });
     click('cinemaRawSearch');
     fireEvent.click(await screen.findByRole('button', { name: '检查网盘分享包内文件' }));

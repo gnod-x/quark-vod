@@ -16,6 +16,7 @@ from playwright.sync_api import expect, sync_playwright
 
 import verify_ui_phase2 as fixture
 from ui_media_fixture import catalogue, poster_svg
+from ui_navigation import cinema_section
 
 
 OUT = Path(os.environ.get('VOD_UI_EVIDENCE', '/tmp/ai-work/quark-ui-style-fixes'))
@@ -97,6 +98,84 @@ def focus_inside(page, selector):
         assert page.locator(selector).evaluate('e => e.contains(document.activeElement)'), key
 
 
+def check_search_field(page):
+    field = page.locator('#cinemaKeyword')
+    expect(field).to_be_focused()
+    field.evaluate('e => Promise.all(e.closest("dialog").getAnimations().map(a => a.finished))')
+    expect(page.locator('.cinema-search-field')).to_have_css('outline-width', '2px')
+    expect(field).to_be_focused()
+    metrics = field.evaluate('''input => {
+      const box = input.closest('label'), icon = box.querySelector('svg');
+      const button = input.form.querySelector('button[type=submit]');
+      const css = getComputedStyle(box), inner = getComputedStyle(input);
+      const row = box.getBoundingClientRect(), submit = button.getBoundingClientRect();
+      const center = e => { const r = e.getBoundingClientRect(); return r.y + r.height / 2 };
+      return {
+        border: css.borderTopWidth, outline: css.outlineWidth, offset: css.outlineOffset,
+        inputShadow: inner.boxShadow, inputOutline: inner.outlineStyle, inputBorder: inner.borderTopWidth,
+        gap: submit.left - row.right, height: row.height, buttonHeight: submit.height,
+        iconOffset: center(icon) - center(input), textSize: inner.fontSize
+      };
+    }''')
+    assert metrics['border'] == '0px' and metrics['outline'] == '2px' and metrics['offset'] == '-2px', metrics
+    assert metrics['inputShadow'] == metrics['inputOutline'] == 'none' and metrics['inputBorder'] == '0px', metrics
+    assert metrics['gap'] >= 8 and metrics['height'] == metrics['buttonHeight'] >= 44, metrics
+    assert abs(metrics['iconOffset']) < 1 and metrics['textSize'] == '16px', metrics
+    return metrics
+
+
+def check_history(page):
+    sheet = page.locator('#cinemaSearchSheet')
+    work = page.locator('#cinemaWork')
+    poster = page.locator('#cinemaSearchTable .cinema-item').last
+    poster.scroll_into_view_if_needed()
+    scroll = sheet.evaluate('e => e.scrollTop')
+    poster.click()
+    expect(work).to_be_visible()
+    expect(sheet).to_be_hidden()
+    expect(page.locator('#cinemaBackToLibrary, .cinema-detail-toolbar')).to_have_count(0)
+    page.go_back()
+    expect(sheet).to_be_visible()
+    expect(poster).to_be_focused()
+    expect(page.locator('#cinemaKeyword')).to_have_value('样式回归合成查询')
+    assert abs(sheet.evaluate('e => e.scrollTop') - scroll) < 2
+    assert page.evaluate("() => !JSON.stringify(history.state).includes('样式回归合成查询')")
+    page.go_forward()
+    expect(work).to_be_visible()
+    expect(sheet).to_be_hidden()
+    page.go_back()
+    expect(poster).to_be_focused()
+    page.go_back()
+    expect(sheet).to_be_hidden()
+    expect(page.locator('.cinema-hero')).to_be_visible()
+    page.go_forward()
+    expect(poster).to_be_focused()
+    page.get_by_role('button', name='关闭搜索').click()
+    expect(sheet).to_be_hidden()
+    for section in ('library', 'discover', 'following'):
+        cinema_section(page, section)
+        if section == 'following':
+            trigger = page.locator('#cinemaLibraryTable').get_by_role('button', name='查看季集').last
+        else:
+            page.locator('#cinemaTab-tv').click()
+            page.locator('#cinemaLocalFilter').fill('星')
+            page.get_by_label('排序方式').select_option('title')
+            trigger = page.locator('#cinemaLibraryTable .cinema-item').first
+        trigger.click()
+        expect(work).to_be_visible()
+        page.go_back()
+        expect(work).to_be_hidden()
+        expect(trigger).to_be_focused()
+        if section != 'following':
+            expect(page.locator('#cinemaTab-tv')).to_have_attribute('aria-selected', 'true')
+            expect(page.locator('#cinemaLocalFilter')).to_have_value('星')
+            expect(page.get_by_label('排序方式')).to_have_value('title')
+    cinema_section(page, 'today')
+    page.locator('.search-tool').click()
+    expect(sheet).to_be_visible()
+    expect(page.locator('#cinemaSearchTable .cinema-item').last).to_be_visible()
+
+
 def check(page, width, theme, engine, output):
     minimum = page.evaluate("() => innerWidth <= 730 || matchMedia('(pointer: coarse)').matches ? 44 : 36")
     # UI-04/05: names survive hidden labels; the header follows actual hero.
@@ -121,7 +200,7 @@ def check(page, width, theme, engine, output):
     page.locator('#cinemaSmart').click()
     page.locator('#cinemaPreview').wait_for()
     output['dock_close_target'] = targets(page, '.dock-close', minimum)
-    page.locator('#cinemaBackToLibrary').click()
+    page.go_back()
     page.wait_for_function("() => document.querySelector('.topbar').classList.contains('over-hero')")
     if width <= 960:
         page.locator('#mobileNavToggle').click()
@@ -137,6 +216,7 @@ def check(page, width, theme, engine, output):
 
     # UI-03: all three search modes own loading/error/empty feedback.
     page.locator('.search-tool').click()
+    output['search_field'] = check_search_field(page)
     page.locator('#cinemaKeyword').fill('样式回归合成查询')
     failures = {'enabled': True}
     rows = catalogue()
@@ -221,6 +301,9 @@ def check(page, width, theme, engine, output):
     output['search_grid'] = grid
     if os.environ.get('VOD_UI_CAPTURE') == '1' and engine == 'chromium' and width in (390, 1440) and theme == 'light':
         page.screenshot(path=str(OUT / f'{width}-light-search.png'), scale='css', caret='initial')
+
+    check_history(page)
+    output['cinema_history'] = True
 
     # UI-06: a nested raw-inspection dialog keeps its component width/padding.
     page.route('**/api/admin/cinema/raw-search?*', lambda route: route.fulfill(json={
