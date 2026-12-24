@@ -45,8 +45,26 @@ def install_fixture(page, state, calls, failures):
             return r.fulfill(body=asset.read_text(), content_type='text/css' if asset.suffix == '.css' else 'text/javascript')
         if suffix == '/health':
             return r.fulfill(json={'version':state.get('health_version','synthetic-refactor')})
+        if suffix == '/api/session/status':
+            return r.fulfill(json={
+                'authenticated': state.get('session_authenticated', False),
+                'needs_setup': False,
+            })
+        if suffix == '/api/session/login':
+            body = req.post_data_json or {}
+            if body.get('token') != TOKEN:
+                return r.fulfill(status=401, json={'code': 'unauthorized'})
+            state['session_authenticated'] = True
+            return r.fulfill(
+                json={'ok': True, 'expires_in': 2592000},
+                headers={'Set-Cookie': 'qv_admin_session=synthetic-browser-session; Path=/; HttpOnly; SameSite=Strict'},
+            )
+        if suffix == '/api/session/logout':
+            state['session_authenticated'] = False
+            return r.fulfill(json={'ok': True})
         assert TOKEN not in req.url
-        assert req.headers.get('authorization') == 'Bearer '+TOKEN, suffix
+        authenticated = req.headers.get('authorization') == 'Bearer ' + TOKEN
+        assert authenticated or state.get('session_authenticated', False), suffix
         calls.append({'path':suffix, 'method':req.method})
         if state.get('failure') == suffix:
             return r.fulfill(status=409, json={'error':'workbench_skip_disabled'})

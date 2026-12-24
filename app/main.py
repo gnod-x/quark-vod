@@ -4,7 +4,6 @@
 Quark-VOD API, playback proxy and authenticated administration.
 """
 
-import hmac
 import os
 import threading
 from contextlib import asynccontextmanager
@@ -23,12 +22,19 @@ from quark_vod import (
     operations_api,
     prefetch,
     search_plugins,
+    session_api,
     selfheal,
     settings_api,
     strm_manager,
 )
 from quark_vod import server as playback
-from quark_vod.admin_auth import require_admin
+from quark_vod.admin_auth import (
+    authentication_mode,
+    cookie_request_allowed,
+    issue_session,
+    require_admin,
+    set_session_cookie,
+)
 from quark_vod.automation_api import router as automation_router
 from quark_vod.cinema_api import create_router as create_cinema_router
 from quark_vod.transfer_admin_api import router as transfer_admin_router
@@ -102,6 +108,7 @@ app = FastAPI(
 
 app.include_router(operations_api.router)
 app.include_router(settings_api.router)
+app.include_router(session_api.router)
 app.include_router(media_api.router)
 app.include_router(automation_router)
 app.include_router(transfer_admin_router)
@@ -117,6 +124,7 @@ async def admin_auth(request: Request, call_next):
     if root_path and path.startswith(root_path + "/"):
         path = path[len(root_path) :]
     protected = path.startswith("/api/admin/") or path in {"/stats", "/capability", "/preheat"}
+    auth_mode = None
     if protected:
         token = config.get_admin_token()
         if not token:
@@ -125,16 +133,24 @@ async def admin_auth(request: Request, call_next):
                 content={"error": "admin_not_configured"},
                 headers={"Cache-Control": "no-store"},
             )
-        authorization = request.headers.get("authorization", "")
-        scheme, _, supplied = authorization.partition(" ")
-        if scheme.lower() != "bearer" or not hmac.compare_digest(supplied.encode(), token.encode()):
+        auth_mode = authentication_mode(request, token)
+        if auth_mode is None:
             return JSONResponse(
                 status_code=401,
                 content={"error": "unauthorized"},
                 headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"},
             )
+        if auth_mode == "cookie" and not cookie_request_allowed(request):
+            return JSONResponse(
+                status_code=403,
+                content={"error": "csrf_rejected", "code": "csrf_rejected"},
+                headers={"Cache-Control": "no-store"},
+            )
     response = await call_next(request)
-    if path == "/admin" or path.startswith("/api/admin/") or path.startswith("/api/setup/"):
+    if protected and auth_mode == "cookie" and response.status_code != 401:
+        session_value, _expires_at = issue_session(token)
+        set_session_cookie(response, session_value, request)
+    if protected or path == "/admin" or path.startswith("/api/session/") or path.startswith("/api/setup/"):
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
     return response

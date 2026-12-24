@@ -197,7 +197,7 @@ V3 使用冷灰画布、白色工作面、企业蓝动作色及对应深色主�
 
 唯一构建入口为 `web/scripts/build.mjs`。当前 **10 个资源（9 JS、1 CSS）**，按最终文件字节 SHA-256 前 12 位命名；业务组按需加载。构建限定 8–12 个资源，API/Hub 白名单上限仍为 32。相对 `admin-assets/` 保留代理前缀，不加入内联脚本/样式或放宽 CSP。`--check` 逐字节验证确定性产物。
 
-管理令牌仅存页面内存，连接提交清空输入；会话 epoch、AbortController 和每 key 序列隔离迟到响应及旧 401。通知/接入密钥保持只写。dirty 守卫覆盖点击与历史导航，保存携带读取 revision，409 保留输入。预检冻结服务端范围，参数变化立即失效，执行继续使用 revision、幂等 key 和原共享队列。
+管理令牌只在登录请求期间使用，连接提交后清空输入和 JS 内存副本。登录后由 HttpOnly、SameSite=Strict 会话 Cookie 保持会话，Cookie 认证的有副作用请求要求同源 Origin。会话 epoch、AbortController 和每 key 序列隔离迟到响应及旧 401。通知/接入密钥保持只写。dirty 守卫覆盖点击与历史导航，保存携带读取 revision，409 保留输入。预检冻结服务端范围，参数变化立即失效，执行继续使用 revision、幂等 key 和原共享队列。
 
 API 和独立 worker 安装同一应用包；不新增调度器，不改变任务计划、暂停项或数据结构。原文件身份、持久 save intent、library/work 锁、WAL-aware 外部数据库读取、观看收藏保护及原子元数据写入规则保持。
 

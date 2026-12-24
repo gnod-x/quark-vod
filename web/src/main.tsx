@@ -5,7 +5,7 @@ import { Shell } from './components/Shell';
 import { ToastRegion } from './components/ToastRegion';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { BASE } from './core/base';
-import { authenticated, health, session, sessionEpoch, watchSystemTheme } from './state/session';
+import { authenticated, connectCookieSession, health, session, sessionEpoch, watchSystemTheme } from './state/session';
 import { dirtyRegistry } from './state/dirty';
 import { route, startRouter, stopRouter } from './state/router';
 import './styles/00-tokens.css';
@@ -42,7 +42,7 @@ function App() {
     const releaseTheme = watchSystemTheme();
     void startRouter();
     const beforeunload = (event: BeforeUnloadEvent) => {
-      if (!session.token || !dirtyRegistry.isDirty()) return;
+      if (!session.active || !dirtyRegistry.isDirty()) return;
       event.preventDefault(); event.returnValue = '';
     };
     window.addEventListener('beforeunload', beforeunload);
@@ -61,7 +61,7 @@ fetch(BASE + '/health', { cache: 'no-store', credentials: 'same-origin' })
   .then(async (response) => {
     if (!response.ok) throw new Error('health');
     return await response.json() as { version?: string; needs_setup?: boolean };
-  }).then((data) => {
+  }).then(async (data) => {
     const version = typeof data.version === 'string' ? data.version : '';
     health.value = {
       status: '服务在线' + (version ? ' · ' + version : ''),
@@ -70,4 +70,18 @@ fetch(BASE + '/health', { cache: 'no-store', credentials: 'same-origin' })
     };
     const footer = document.getElementById('footerVersion');
     if (footer) footer.textContent = 'Quark VOD' + (version ? ' ' + version : '');
+    if (!data.needs_setup) {
+      try {
+        const response = await fetch(BASE + '/api/session/status', {
+          cache: 'no-store', credentials: 'same-origin',
+        });
+        const sessionStatus = await response.json() as { authenticated?: boolean };
+        if (response.ok && sessionStatus.authenticated) {
+          connectCookieSession();
+          authenticated.value = true;
+        }
+      } catch {
+        // Keep the login screen available when session restoration fails.
+      }
+    }
   }).catch(() => { health.value = { status: '服务未连接', version: '', needsSetup: false }; });

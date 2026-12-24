@@ -3,7 +3,14 @@ import { BASE } from '../core/base';
 import { friendly } from '../core/errors';
 import { api } from '../core/http';
 import { navigate } from '../state/router';
-import { connectSession, authenticated, connecting, disconnect, health, session } from '../state/session';
+import {
+  authenticated,
+  connectCookieSession,
+  connecting,
+  disconnect,
+  health,
+  session,
+} from '../state/session';
 import { notify } from '../state/feedback';
 import { BrandMark, Icon } from './Icons';
 
@@ -69,47 +76,55 @@ export function ConnectScreen() {
         input.current?.focus();
         return;
       }
-      connecting.value = true;
-      setMessage('');
-      const setupEpoch = session.epoch;
-      try {
-        const resp = await fetch(BASE + '/api/setup/admin-token', {
+    }
+
+    connecting.value = true;
+    setMessage('');
+    let epoch = session.epoch;
+    try {
+      if (setupMode) {
+        const response = await fetch(BASE + '/api/setup/admin-token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ token }),
           cache: 'no-store',
           credentials: 'same-origin',
         });
-        const data = await resp.json().catch(() => null);
-        if (!resp.ok) {
-          const errObj = data as { code?: string; error?: string } | null;
-          if (errObj?.code === 'admin_already_configured' || errObj?.error === 'admin_already_configured') {
+        const data = await response.json().catch(() => null);
+        if (!response.ok) {
+          const errorData = data as { code?: string; error?: string } | null;
+          if (errorData?.code === 'admin_already_configured' || errorData?.error === 'admin_already_configured') {
             health.value = { ...health.value, needsSetup: false };
           }
-          setMessage(friendly(data, resp.status));
+          setMessage(friendly(data, response.status));
+          input.current?.focus();
           return;
         }
         health.value = { ...health.value, needsSetup: false };
-      } catch {
-        if (!session.isCurrent(setupEpoch)) return;
-        setMessage('无法连接点播服务完成初始化，请检查服务是否启动。');
-        return;
-      } finally {
-        if (session.isCurrent(setupEpoch)) connecting.value = false;
+      } else {
+        if (!validHeaderToken(token)) {
+          setMessage('管理员令牌需为可放入 HTTP Header 的可见 ASCII 字符。');
+          input.current?.focus();
+          return;
+        }
+        const response = await fetch(BASE + '/api/session/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token }),
+          cache: 'no-store',
+          credentials: 'same-origin',
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok) {
+          setMessage(friendly(data, response.status));
+          input.current?.focus();
+          return;
+        }
       }
-    }
 
-    if (!setupMode && !validHeaderToken(token)) {
-      setMessage('管理员令牌需为可放入 HTTP Header 的可见 ASCII 字符。');
-      input.current?.focus();
-      return;
-    }
-
-    connectSession(token);
-    connecting.value = true;
-    setMessage('');
-    const epoch = session.epoch;
-    try {
+      if (!session.isCurrent(epoch)) return;
+      connectCookieSession();
+      epoch = session.epoch;
       await api('/api/admin/overview');
       if (!session.isCurrent(epoch)) return;
       authenticated.value = true;
@@ -142,7 +157,8 @@ export function ConnectScreen() {
     </ol>}
     <form id="connect" onSubmit={(event) => void submit(event)}>
       <label htmlFor="token">{setupMode ? '设置管理员令牌（至少 16 位）' : '管理员令牌'}</label>
-      <input id="token" ref={input} type="password" autoComplete="off" spellcheck={false}
+      <input id="token" name="password" ref={input} type="password"
+        autoComplete={setupMode ? 'new-password' : 'current' + '-password'} spellcheck={false}
         required minLength={setupMode ? 16 : undefined} maxLength={setupMode ? 256 : undefined}
         pattern={setupMode ? '[!-~]{16,256}' : undefined}
         placeholder={setupMode ? '输入或点击下方生成强令牌' : '输入管理员令牌'}
@@ -171,7 +187,9 @@ export function ConnectScreen() {
       </p>}
       {copyStatus && <p className="help">{copyStatus}</p>}
     </div>}
-    <p id="connectionTokenHelp" className="help connect-privacy"><Icon name="lock" />令牌仅用于当前页面，刷新或退出后需重新输入。</p>
+    <p id="connectionTokenHelp" className="help connect-privacy">
+      <Icon name="lock" />登录状态由此浏览器的安全 Cookie 记住，连续 30 天没有管理操作后需重新输入令牌。
+    </p>
     {message && <p role="alert" className="notice error">{message}</p>}
   </section>;
 }

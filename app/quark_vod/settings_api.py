@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from quark_vod import (
+    admin_auth,
     config,
     notification_settings,
     quark_official_oauth,
@@ -97,9 +98,16 @@ async def setup_admin_token(request: Request):
     """One-time first-boot admin token initialization; returns 409 once configured."""
     try:
         body = await _runtime_body(request, max_bytes=1024, error_code="invalid_admin_token")
-        if set(body) != {"token"}:
+        if not isinstance(body, dict) or set(body) != {"token"}:
             raise runtime_settings.RuntimeSettingsError("invalid_admin_token", 400)
-        return await run_in_threadpool(runtime_settings.bootstrap_admin_token, body["token"])
+        result = await run_in_threadpool(runtime_settings.bootstrap_admin_token, body["token"])
+        response = JSONResponse(result)
+        token = config.get_admin_token()
+        if token:
+            value, _expires_at = admin_auth.issue_session(token)
+            admin_auth.set_session_cookie(response, value, request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
     except runtime_settings.RuntimeSettingsError as exc:
         return _runtime_error(exc)
 

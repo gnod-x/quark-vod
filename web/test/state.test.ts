@@ -60,6 +60,19 @@ describe('session and request races', () => {
     expect(fetcher.mock.calls[0][0]).toBe('/services/vod/api/admin/overview');
     expect(fetcher.mock.calls[0][1]?.signal?.aborted).toBe(true);
   });
+  it('uses the HttpOnly browser session without sending the administrator token again', async () => {
+    const session = createSession();
+    session.connectCookie();
+    const fetcher = vi.fn<typeof fetch>(async (_url, options) => {
+      expect(new Headers(options?.headers).get('Authorization')).toBeNull();
+      expect(options?.credentials).toBe('same-origin');
+      return Response.json({ ok: true });
+    });
+    const client = createHttpClient({ sessionState: session, fetchImpl: fetcher });
+    await client('/api/admin/overview');
+    expect(session.active).toBe(true);
+    expect(session.token).toBe('');
+  });
   it('invalidates request sequences and rejects unloaded page responses', async () => {
     const sequence = createSequence(); const old = sequence.next(); sequence.next();
     expect(old.signal.aborted).toBe(true); expect(old.current()).toBe(false);

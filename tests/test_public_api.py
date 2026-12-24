@@ -39,6 +39,68 @@ class PublicAPI(unittest.TestCase):
                 self.assertEqual(client.get("/capability", headers=AUTH).status_code, 200)
                 self.assertEqual(client.get("/api/admin/overview", headers=AUTH).status_code, 200)
 
+    def test_bearer_requests_do_not_create_browser_sessions(self):
+        response = self.client.get("/api/admin/overview", headers=AUTH)
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.headers.get("set-cookie"))
+
+    def test_browser_session_login_restore_logout_and_csrf_boundary(self):
+        rejected = self.client.post("/api/session/login", json={"token": "wrong-synthetic-token"})
+        self.assertEqual(rejected.status_code, 401)
+        self.assertIsNone(rejected.headers.get("set-cookie"))
+
+        login = self.client.post(
+            "/api/session/login", json={"token": "synthetic-api-test-only"}
+        )
+        self.assertEqual(login.status_code, 200)
+        cookie_header = login.headers.get("set-cookie", "")
+        self.assertIn("HttpOnly", cookie_header)
+        self.assertIn("SameSite=strict", cookie_header)
+        self.assertIn("Path=/", cookie_header)
+        self.assertNotIn("synthetic-api-test-only", cookie_header)
+        self.assertTrue(login.json()["ok"])
+
+        status = self.client.get("/api/session/status")
+        self.assertEqual(status.status_code, 200)
+        self.assertTrue(status.json()["authenticated"])
+        self.assertEqual(self.client.get("/api/admin/overview").status_code, 200)
+
+        without_origin = self.client.put("/api/admin/runtime-settings", json={})
+        self.assertEqual(without_origin.status_code, 403)
+        self.assertEqual(without_origin.json()["code"], "csrf_rejected")
+        foreign_origin = self.client.put(
+            "/api/admin/runtime-settings", json={}, headers={"Origin": "https://attacker.invalid"}
+        )
+        self.assertEqual(foreign_origin.status_code, 403)
+        same_origin = self.client.put(
+            "/api/admin/runtime-settings", json={}, headers={"Origin": "http://testserver"}
+        )
+        self.assertNotEqual(same_origin.status_code, 403)
+
+        with patch.object(main.playback, "trigger_preheat_task", return_value=(True, "started")) as preheat:
+            denied_preheat = self.client.get("/preheat", params={"t": "synthetic-title"})
+            self.assertEqual(denied_preheat.status_code, 403)
+            allowed_preheat = self.client.get(
+                "/preheat",
+                params={"t": "synthetic-title"},
+                headers={"Origin": "http://testserver"},
+            )
+            self.assertEqual(allowed_preheat.status_code, 202)
+            preheat.assert_called_once()
+
+        logout = self.client.post("/api/session/logout", headers={"Origin": "http://testserver"})
+        self.assertEqual(logout.status_code, 200)
+        self.assertFalse(self.client.get("/api/session/status").json()["authenticated"])
+
+    def test_browser_session_becomes_invalid_after_admin_token_rotation(self):
+        with patch.object(main.config, "get_admin_token", return_value="synthetic-api-test-only"):
+            self.assertEqual(self.client.post(
+                "/api/session/login", json={"token": "synthetic-api-test-only"}
+            ).status_code, 200)
+        with patch.object(main.config, "get_admin_token", return_value="synthetic-rotated-token"):
+            self.assertFalse(self.client.get("/api/session/status").json()["authenticated"])
+            self.assertEqual(self.client.get("/api/admin/overview").status_code, 401)
+
     def test_admin_methods_require_auth_before_side_effects(self):
         with patch.object(main.config, "set_quark_cookie") as write:
             for method, path, extra in [

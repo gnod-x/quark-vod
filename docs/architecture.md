@@ -162,7 +162,7 @@ AI、Jellyfin 与带管理 Bearer 的内部 API 客户端统一通过 `api_http.
 
 ## 安全与受控维护
 
-`/health` 与首次未初始化时的 `/api/setup/*` 面向初始化状态开放；全部 `/api/admin/*`、`/stats`、`/capability` 与 `/preheat` 强制 Bearer 鉴权。播放路线面向可信内网或受控网关，详见[安全边界](../SECURITY.md)。
+`/health` 与首次未初始化时的 `/api/setup/*` 面向初始化状态开放。全部 `/api/admin/*`、`/stats`、`/capability` 与 `/preheat` 接受兼容的 Authorization Bearer [SECRET] 或会话 Cookie。WebUI 通过 `/api/session/login` 用管理员令牌换取带签名的 HttpOnly、SameSite=Strict Cookie，有效期为 30 天并在管理请求时续期。退出清除当前浏览器的 Cookie，管理员令牌更换使旧签名失效。Cookie 认证的有副作用请求要求同源 Origin。
 
 破坏性维护默认禁用，启用同时要求启用 Jellyfin 保护核验，执行前获取互斥维护锁并核对 Jellyfin 会话、收藏、未完播、显式置顶、6 小时播放宽限期及未决 `save_intent`；无法确认即阻断。OpenList 完整目录响应须包含有效 `total/content`，总数一致、名字唯一、字段有效且不超过 10,000 条；损坏或截断不当作空目录。配额统计完整递归至多 4 层/10,000 项，按最久未访问顺序只淘汰精确 done 路径、持久大小一致、owner 有效且删除前复核仍为同大小文件的叶节点。未知兄弟文件和目录不删除，释放量只累计后端确认删除的叶大小。账号 85%/70%、点播 200 GiB 底线及保留至少 70% 的保护继续适用。到期队列若指向目录，必须证明完整叶清单恰好等于全部受影响登记对象；错配短剧只移除其登记文件。`cleanup --enforce-quota` 默认不动到期队列，除非显式附加 `--with-expiry`。
 
@@ -186,7 +186,7 @@ V4 使用全宽影院与管理工作台双模式壳层；桌面管理侧栏、�
 
 `web/scripts/build.mjs` 对 Vite 中间产物拓扑排序，先重写依赖，再以最终文件字节 SHA-256 前 12 位命名。当前生成 10 个资源（9 JS、1 CSS），构建限定 8–12，API/Hub 白名单上限仍为 32。静态及反引号动态 import 都必须闭合到 manifest；`--check` 无写入逐字节核对，不接受未 hash 原资源名。HTML 只使用相对 `admin-assets/`，保留静态版本锚点，拒绝内联脚本和样式。Node 仅为构建/测试依赖，运行态仍是 Python 静态响应。
 
-管理接口统一 Bearer；token 仅存页面内存，连接提交即清空，不写 URL、Cookie、浏览器存储或 DOM 属性。退出/重连中止旧请求，旧 401 不影响新会话。路由器按历史条目索引与规范化 hash 处理前进和后退，保留兼容别名及任务深链。未保存的表单通过原生 Dialog 确认离开，支持取消、Escape 和焦点回退。
+管理接口接受兼容的 Authorization Bearer [SECRET]，WebUI 登录后使用 HttpOnly、SameSite=Strict 会话 Cookie 保持会话，30 天无管理操作后过期。Cookie 认证的有副作用请求须通过同源 Origin 校验，退出会清除当前浏览器的 Cookie，管理员令牌更换会使旧签名失效。连接提交后清除输入并从 JS 内存移除令牌。旧请求与旧 401 仍由会话 epoch 隔离。
 
 影院各栏目、搜索和详情共用 `#cinema`。路由器只向浏览器历史写入索引与规范化 hash。`state/cinemaHistory.ts` 在内存中保留最近 50 条离开的影院视图，关联栏目筛选、滚动位置和焦点。进入作品时保存搜索关键词、作品结果与纠错信息，网盘分享、片源和操作凭据不随历史条目保存。刷新、退出和重连均清空内存记录。
 

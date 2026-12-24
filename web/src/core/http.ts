@@ -1,7 +1,7 @@
 import { BASE } from './base';
 import { friendly, errorCode } from './errors';
 import { combineSignals, staleSession } from './sequence';
-import { session, disconnect } from '../state/session';
+import { session, disconnect, revokeBrowserSession } from '../state/session';
 import { notify } from '../state/feedback';
 import { cancelDialogs } from '../state/dialog';
 
@@ -19,9 +19,9 @@ export function createHttpClient({
 } = {}) {
   return async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     const snapshot = sessionState.snapshot();
-    if (!snapshot.token) throw staleSession();
+    if (!snapshot.token && !snapshot.cookieSession) throw staleSession();
     const headers = new Headers(options.headers);
-    headers.set('Authorization', 'Bearer ' + snapshot.token);
+    if (snapshot.token) headers.set('Authorization', 'Bearer ' + snapshot.token);
     if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
     const controller = combineSignals([snapshot.signal, options.signal]);
     const assertCurrent = () => {
@@ -59,6 +59,7 @@ export const api = createHttpClient({
   base: BASE,
   onUnauthorized(epoch) {
     if (!session.isCurrent(epoch)) return;
+    void revokeBrowserSession();
     disconnect(); cancelDialogs();
     notify('管理会话已失效，请重新连接。', 'error');
   },

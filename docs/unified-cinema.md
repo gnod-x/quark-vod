@@ -82,7 +82,7 @@ Ended/Canceled 回填记录仍等待追更核对当前季补齐，不能仅凭�
 
 影院候选支持独立缓存的完整分享画像：`sources` 仅复用已有证据排序，`inspect-batch` 通过 1–8 个已登记 token 有界检查（最多两路并发、单分享 8 秒、整批 18 秒），`files` 返回当前作品匹配文件及有过滤原因的只读目录树。`raw-search` 签发最长 1200 秒的有界原始候选 token，`raw-files` 只接受该 token 展开分享。新增操作沿用共享管理 Bearer 认证和严格字段校验，不接收任意 URL/路径，不创建转存任务。画像截断与暂时错误不作为完整缺失证据，实际保存仍走原身份、锁和 intent 保护；详见[分享画像](share-profile.md)。
 
-所有管理 API 使用共享 Bearer 依赖。token 只在 JS 内存，不进入 URL、浏览器存储、Cookie、DOM 属性或 iframe 消息，连接提交即清空输入。退出/重连旋转 session epoch 并 abort；旧响应及旧 401 不影响新会话。页面采用 per-key 请求序列和卸载取消，跨作品范围另有 generation。
+所有管理 API 兼容共享 Bearer 请求。WebUI 登录后使用 HttpOnly、SameSite=Strict 会话 Cookie，30 天无管理操作后过期。管理员令牌只在登录请求期间使用，提交后清除输入和 JS 内存副本。Cookie 认证的有副作用请求校验同源 Origin。退出/重连旋转 session epoch 并 abort，旧响应及旧 401 不影响新会话。页面采用 per-key 请求序列和卸载取消，跨作品范围另有 generation。
 
 点播主视图与三组 11 个管理路由共用路由器。影院栏目兼容 `#today`、`#library`、`#discover` 和 `#following`。管理页保留 `#tasks`、`#storage`、`#settings` 别名，重连后可凭 `#tasks/<run-id>` 深链读取服务端任务，并通过浏览器前进、后退进出详情。任务详情关闭按钮替换当前历史条目，之后后退不会再次打开该详情。离开有未保存表单的页面时通过原生 Dialog 确认，支持取消、Escape 和焦点回退。
 

@@ -60,7 +60,12 @@ def create_preview(root: Path, port: int):
 
     @app.api_route('/{path:path}', methods=['GET', 'POST', 'PUT', 'DELETE'])
     async def route(path: str, request: Request):
-        public = path in ('admin', 'health') or path.startswith('admin-assets/') or path == 'play'
+        session_endpoint = path in (
+            'api/session/status', 'api/session/login', 'api/session/logout',
+            'api/setup/admin-token',
+        )
+        public = (path in ('admin', 'health', 'play') or path.startswith('admin-assets/')
+                  or session_endpoint or 'qv_admin_session' in request.cookies)
         if not public and request.headers.get('authorization') != 'Bearer ' + TOKEN:
             return JSONResponse({'error': 'unauthorized'}, 401)
         if path == 'play':
@@ -123,8 +128,37 @@ def create_preview(root: Path, port: int):
                 subscribed.add(42)
                 return {'msg': '合成演示：已订阅本季追更。'}
             return JSONResponse({'error': 'demo_endpoint_unavailable'}, 404)
+        if session_endpoint or 'qv_admin_session' in request.cookies:
+            forwarded_headers = {
+                'Content-Type': request.headers.get('content-type', 'application/json'),
+                'Host': request.headers.get('host', f'127.0.0.1:{backend}'),
+                'X-Forwarded-Proto': request.url.scheme,
+            }
+            if request.headers.get('cookie'):
+                forwarded_headers['Cookie'] = request.headers['cookie']
+            if request.headers.get('origin'):
+                forwarded_headers['Origin'] = request.headers['origin']
+            response = await app.state.client.request(
+                request.method,
+                '/' + path,
+                params=request.query_params,
+                content=await request.body(),
+                headers=forwarded_headers,
+            )
+            forwarded_response_headers = {
+                key: value for key, value in response.headers.items()
+                if key.lower() in (
+                    'content-type', 'content-security-policy', 'referrer-policy',
+                    'cache-control', 'x-content-type-options', 'set-cookie',
+                )
+            }
+            return Response(
+                response.content,
+                status_code=response.status_code,
+                headers=forwarded_response_headers,
+            )
         if path.startswith('api/') or public:
-            # Never forward browser credentials to another origin; only the fixture token is used.
+            # This fallback only serves the owned synthetic backend with its fixture token.
             response = await app.state.client.request(request.method, '/' + path,
                 params=request.query_params, content=await request.body(),
                 headers={'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json'})

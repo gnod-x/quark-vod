@@ -6,7 +6,7 @@ Quark-VOD 4.0.0 是单进程点播服务，可按需接入夸克、阿里、115�
 
 ## 认证范围与首次初始化
 
-管理员 Bearer 令牌可通过环境变量 `VOD_ADMIN_TOKEN`、`VOD_ADMIN_TOKEN_FILE`，或在首次启动后通过 WebUI 引导初始化（以 `0600` 权限持久化到 `DATA_DIR/admin-token`）。它保护全部 `/api/admin/*` 接口以及以下核心接口：
+管理接口接受管理员 Authorization Bearer 认证，WebUI 登录后也可使用独立签名会话 Cookie。环境变量 `VOD_ADMIN_TOKEN`、`VOD_ADMIN_TOKEN_FILE`，或首次启动时由 WebUI 初始化的令牌（以 `0600` 权限持久化到数据目录）保护全部 `/api/admin/*` 接口以及以下核心接口：
 
 - `/stats`
 - `/capability`
@@ -25,13 +25,19 @@ Quark-VOD 4.0.0 是单进程点播服务，可按需接入夸克、阿里、115�
 - `/docs`、`/redoc`、`/openapi.json` 与 `/docs/oauth2-redirect`
 - `/play`、`/pending`、`/media/{transfer_id}` 与 `/clean`
 
-接口文档与 schema 路由仅暴露接口定义，不会绕过管理鉴权；`/admin` 页面本身为静态外壳，所有管理动作均需浏览器内存中的 Bearer 令牌。播放路由会向能访问监听端口的客户端提供已转存媒体，且 `/play` 可能触发已配置网盘的搜源与转存流程；`/media/{transfer_id}` 中的 `v` 参数用于标识片源版本，不是访问凭据。请勿将监听端口直接暴露到公网，跨不可信网络访问时请配合防火墙、VPN、TLS 及反代访问控制。
+浏览器向 `POST /api/session/login` 提交管理员令牌后，服务端发放独立签名的 `qv_admin_session` Cookie。
+Cookie 使用 `HttpOnly`、`SameSite=Strict` 和根路径，HTTPS 请求同时设置 `Secure`，有效期为 30 天。
+已登录浏览器访问管理接口时续期。登出会清除当前浏览器的 Cookie，管理员令牌更换会使旧签名失效。
+Cookie 认证的有副作用请求要求 `Origin` 与当前请求同源。原管理员令牌不会写入 Cookie、浏览器存储、URL 或响应体。
+`GET /api/session/status` 用于恢复页面状态，`POST /api/session/logout` 清除当前浏览器会话。
+
+接口文档与 schema 路由仅暴露接口定义，不会绕过管理鉴权。`/admin` 页面是静态外壳，管理动作使用管理员 Authorization Bearer [SECRET] 或会话 Cookie。`/play` 可能触发已配置网盘的搜源与转存流程；`/media/{transfer_id}` 中的 `v` 参数用于标识片源版本，不是访问凭据。请勿将监听端口直接暴露到公网，跨不可信网络访问时请配合防火墙、VPN、TLS 及反代访问控制。
 
 ## 签名链接与访问日志
 
 `/clean` 会通过查询参数接收上游 OpenList 下载地址（其中可能包含短期签名）。默认 `quark-vod` 与兼容入口已关闭 Uvicorn 访问日志，流清理日志也不会打印来源或生成后的 URL。但前端反向代理、容器运行时、自定义 Uvicorn 启动方式或链路追踪中间件仍可能记录完整请求路径。请将访问日志视为敏感信息，对 `/clean` 禁用或脱敏查询参数，并控制日志读取权限与保留周期。
 
-切勿将任一网盘的 Cookie、access/refresh token、设备会话材料、OpenList 密码、Jellyfin/TMDB 密钥、管理员令牌、提取码、带签名媒体 URL 或数据库副本暴露至源码库、Issue、截图、日志或测试样本。WebUI 仅将管理员令牌保留在页面内存，不写入浏览器存储或 Cookie。
+切勿将任一网盘的 Cookie、access/refresh token、设备会话材料、OpenList 密码、Jellyfin/TMDB 密钥、管理员令牌、提取码、带签名媒体 URL 或数据库副本暴露至源码库、Issue、截图、日志或测试样本。WebUI 只在登录请求期间持有管理员令牌，成功后清除 JS 内存副本；浏览器用独立的 HttpOnly 会话 Cookie 保持登录，不保存管理员令牌。连接页声明 `autocomplete="current-password"`，允许用户选择由浏览器密码管理器保存并填入管理员令牌；浏览器是否提供此功能及如何保存由用户的浏览器和密码管理器决定。
 
 ## `/clean` 流式清理代理边界
 

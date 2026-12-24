@@ -163,12 +163,13 @@ def main():
         page.locator("dialog#confirmDialog").wait_for(state="hidden")
         assert page.locator("#config-rss_url").input_value().endswith("/dirty")
         checks.append("native-dialog-safe-focus-escape-preserves-input")
-        # A reload clears the memory-only choice and credentials.
+        # A reload restores the server-issued browser session without a token.
         page.once("dialog", lambda dialog: dialog.accept())
         page.reload()
         page.wait_for_function("document.documentElement.dataset.theme === 'dark'")
-        assert page.locator("#token").input_value() == ""
-        checks.append("reload-restores-system-theme-and-clears-session")
+        page.locator("#workspace").wait_for(state="visible")
+        assert page.locator("#token").count() == 0
+        checks.append("reload-restores-system-theme-and-browser-session")
         assert not errors, errors
         assert not unexpected, unexpected
         context.close()

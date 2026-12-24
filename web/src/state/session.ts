@@ -1,4 +1,5 @@
 import { signal } from '@preact/signals';
+import { BASE } from '../core/base';
 import { cancelDialogs } from './dialog';
 import { dirtyRegistry } from './dirty';
 import { adminAttentionCount, playbackDock } from './workspace';
@@ -6,20 +7,25 @@ import { cinemaSection, resetCinemaHistory } from './cinemaHistory';
 
 export function createSession() {
   let token = '';
+  let cookieSession = false;
   let epoch = 0;
   let controller = new AbortController();
-  const rotate = (next: string) => {
+  const rotate = (next: string, persistent = false) => {
     controller.abort();
     controller = new AbortController();
     token = next;
+    cookieSession = persistent;
     return ++epoch;
   };
   return {
     connect: (value: string) => rotate(String(value).trim()),
+    connectCookie: () => rotate('', true),
     disconnect: () => rotate(''),
-    snapshot: () => ({ token, epoch, signal: controller.signal }),
+    snapshot: () => ({ token, cookieSession, epoch, signal: controller.signal }),
     isCurrent: (value: number) => value === epoch,
     get token() { return token; },
+    get cookieSession() { return cookieSession; },
+    get active() { return Boolean(token || cookieSession); },
     get epoch() { return epoch; },
   };
 }
@@ -61,4 +67,18 @@ export function connectSession(token: string) {
   session.connect(token);
   sessionEpoch.value = session.epoch;
   authenticated.value = false;
+}
+
+export function connectCookieSession() {
+  cancelDialogs(); dirtyRegistry.clear(); backgroundJob.value = null; playbackDock.value = null;
+  resetCinemaHistory(cinemaSection.peek());
+  session.connectCookie();
+  sessionEpoch.value = session.epoch;
+  authenticated.value = false;
+}
+
+export function revokeBrowserSession() {
+  return fetch(BASE + '/api/session/logout', {
+    method: 'POST', cache: 'no-store', credentials: 'same-origin',
+  }).catch(() => undefined);
 }

@@ -100,7 +100,7 @@ curl --fail --show-error --silent \
 unset VOD_ADMIN_TOKEN
 ```
 
-`/health` 是公开的存活检查，不检查夸克 Cookie、OpenList、搜索源或播放能力。`/api/admin/*`、`/stats`、`/capability` 和 `/preheat` 要求 Bearer 令牌。管理页面、FastAPI `/docs` 和 `/openapi.json` 默认可公开读取；管理页面的令牌只在页面内存中使用，刷新后需要重新输入。
+`/health` 是公开的存活检查，不检查夸克 Cookie、OpenList、搜索源或播放能力。管理 API 继续接受兼容 Bearer 请求，WebUI 登录后通过 HttpOnly、SameSite=Strict Cookie 保持会话，30 天无管理操作后需重新输入令牌。Cookie 认证的有副作用请求须通过同源 Origin 校验。退出会清除当前浏览器的 Cookie，管理员令牌更换会使现有会话失效。`/docs` 和 `/openapi.json` 默认可公开读取。
 
 ## 让局域网设备播放
 
@@ -213,7 +213,7 @@ VOD_DRIVE_ALIPAN_REFRESH_TOKEN_FILE=/run/secrets/alipan_refresh_token
 
 WebUI 保存的值写入 `DATA_DIR/drive-settings.json`（`0600`），同字段会覆盖环境默认值。秘密字段为空表示保留旧值，只有显式清除才删除；公开响应只说明凭据是否存在。阿里使用应用私密配置时会以旧值匹配方式保存轮换后的原生刷新令牌，不增加页面配置 revision；环境或只读 `_FILE` 来源不会被自动改写，续期后需同步维护来源，详见各盘说明。
 
-管理 API 均要求 Bearer，使用顺序为：
+管理 API 接受兼容的 Authorization Bearer [SECRET]，WebUI 登录后使用会话 Cookie。使用顺序为：
 
 1. `GET /api/admin/drives` 读取本地配置、字段说明及 `revision`，不访问云盘。
 2. `PUT /api/admin/drives/{drive_id}` 提交同一 `revision`、`enabled`、`values` 和可选 `clear_secrets`；成功后 revision 增加，冲突返回 409，须重读后核对，不能盲目覆盖。

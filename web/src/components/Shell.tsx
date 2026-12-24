@@ -10,6 +10,7 @@ import {
   health,
   theme,
   toggleTheme,
+  revokeBrowserSession,
 } from '../state/session';
 import { dirtyRegistry, dirtyTabs } from '../state/dirty';
 import { cancelDialogs } from '../state/dialog';
@@ -233,7 +234,8 @@ export function Shell({ children }: { children?: ComponentChildren }) {
     }
   };
 
-  const logout = () => {
+  const logout = async () => {
+    await revokeBrowserSession();
     disconnect();
     cancelDialogs();
     dirtyRegistry.clear();

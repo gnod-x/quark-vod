@@ -135,8 +135,8 @@ Ended、Canceled 或存在更高季号都不能单独使当前季退出。该季
 
 ## 管理 API
 
-全部接口要求管理 Bearer token，未配置管理认证返回 503、认证失败返回 401。
-页面令牌仅留在内存。
+全部接口要求管理员认证，支持兼容的 Authorization Bearer [SECRET] 和 WebUI 会话 Cookie，未配置令牌时返回 503，认证失败返回 401。
+WebUI 令牌只在登录请求期间使用，成功后清除 JS 内存副本。会话 Cookie 为 HttpOnly 和 SameSite=Strict，30 天无管理操作后过期，写请求校验同源 Origin。
 
 | 方法与路径 | 行为 |
 | --- | --- |

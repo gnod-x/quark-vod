@@ -299,6 +299,7 @@ describe('通知与设置版本保护',
         health.value = { status: '服务在线 · 3.4.0', version: '3.4.0', needsSetup: true };
         render(<ConnectScreen />);
         expect(document.querySelector('#tokenConfirm')).not.toBeNull();
+        expect(document.querySelector<HTMLInputElement>('#token')?.autocomplete).toBe('new-password');
         fireEvent.click(document.querySelector('#setupGenerateToken')!);
         const tok = (document.querySelector('#token') as HTMLInputElement).value;
         expect(tok.length).toBeGreaterThanOrEqual(32);
@@ -337,13 +338,18 @@ describe('通知与设置版本保护',
       expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/setup/admin-token'), expect.objectContaining({
         method: 'POST', body: JSON.stringify({ token: ascii }),
       }));
-      expect(session.token).toBe(ascii);
+      expect(session.token).toBe('');
+      expect(session.cookieSession).toBe(true);
       expect(health.value.needsSetup).toBe(false);
     });
     it('已有令牌的连接同样拒绝 Unicode，重新填入 ASCII 后可连接', async () => {
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
       request.mockResolvedValue({});
       render(<ConnectScreen />);
       const token = document.querySelector<HTMLInputElement>('#token')!;
+      expect(token.autocomplete).toBe('current' + '-password');
+      expect(token.name).toBe('password');
       fireEvent.input(token, { target: { value: '管理员令牌🙂' } });
       fireEvent.submit(document.querySelector('#connect')!);
       await screen.findByRole('alert');
@@ -355,6 +361,11 @@ describe('通知与设置版本保护',
       fireEvent.submit(document.querySelector('#connect')!);
       expect(token.value).toBe('');
       await waitFor(() => expect(request).toHaveBeenCalledWith('/api/admin/overview'));
+      expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/session/login'), expect.objectContaining({
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      }));
+      expect(session.token).toBe('');
+      expect(session.cookieSession).toBe(true);
     });
     it('通知只写token不回填；冲突保留新输入，保存成功后清空',
       async () => {
