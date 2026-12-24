@@ -1,5 +1,15 @@
 # Quark-VOD WebUI V4 实现与验收
 
+## 2026-12-25 管理员会话持久化本机部署
+
+提交 `575a509` 已推送到 `dev`，本机 API 和唯一 worker 已切至 `/home/dong/releases/quark-vod/4.0.0-admin-session-20261225`，镜像为 `quark-vod:4.0.0-admin-session-20261225`，镜像 ID 为 `sha256:2c51cb0c10fd49d5dab42e86334bb76fce7cfb6ef7faa0a24ee50922e12ecb07`。本轮未创建公开 Release，也未上传 wheel 或 sdist。
+
+部署前已核对现役 SQLite schema 4，并在切换后生成 `/home/dong/backups/quark-vod/4.0.0-admin-session-20261225-state-after-switch/quark_plays.db`，`integrity_check=ok`，SHA-256 为 `91bec05d614e917e8788fe11533f7bdaedcff9b7cfb4faa2c178ce9a552ea2d6`。PanSou、OpenList、Jellyfin2 和 Hub 未重启，业务数据与任务设置沿用现有目录。
+
+API 健康检查返回 200，未认证管理接口返回 401，Bearer [SECRET] 和登录后的会话 Cookie 都返回 200。Cookie 带 `HttpOnly`、`SameSite=Strict` 和 `Path=/`，不含管理员令牌。Cookie 认证的写请求缺少同源 `Origin` 时返回 403。唯一 worker 使用新发行绝对路径，心跳为 `running`。切换时按用户授权中断了正在播放的 Jellyfin 会话。
+
+前端 TypeScript、258 项 Vitest、格式检查、确定性 build/check 和 15 项 Python API 回归在推送前已通过。浏览器 Playwright 验收未运行，当前工作环境缺少 `playwright` Python 模块。真实网盘写入、通知发送和终端播放未在本轮执行。
+
 ## 2026-12-24 影院搜索与浏览器返回（源码验收）
 
 搜索框聚焦时，放大镜与输入文字共享一圈 2px 内描边。输入框和文字按钮等高，间距 10px。作品详情从作品卡开始，移除「返回片库」及重复片名。浏览器后退恢复来源栏目，搜索结果打开的详情先回到结果，再收起搜索。选季、选集和版本变化不增加后退步骤。桌面播放面板的吸顶范围限定在作品所在行，解决 1024px 下遮挡「查包内」的问题。

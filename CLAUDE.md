@@ -12,6 +12,8 @@
 
 ## 4.0 本机部署与验收
 
+2026-12-25 本机 API 和唯一 worker 已切至 `4.0.0-admin-session-20261225`，部署提交 `575a509` 已推送至 `dev`。镜像 ID 为 `sha256:2c51cb0c10fd49d5dab42e86334bb76fce7cfb6ef7faa0a24ee50922e12ecb07`，发行目录为 `/home/dong/releases/quark-vod/4.0.0-admin-session-20261225`。本轮加入管理员登录会话 Cookie，未创建公开 Release 或上传发行包。SQLite schema 4、drive-runtime schema 2、PanSou、任务计划和业务数据保持原样。切换按用户授权中断了当时的 Jellyfin 播放，切换后健康、Bearer [SECRET]、会话恢复、CSRF 和 worker 心跳均通过。
+
 2026-12-24 本机 API 和唯一 worker 已切至 `4.0.0-cinema-history-20261224`，部署提交 `ef8e14533fadcd79219ade6764fa91003c5fdfb6` 已推送至 `dev`，对应 [GitHub CI](https://github.com/gnod-x/quark-vod/actions/runs/51477918513) 全部通过。修改影院搜索与详情的浏览器历史行为，SQLite schema 4、drive-runtime schema 2 和业务数据不变。尚未创建公开发布标签。
 
 本机镜像为 `quark-vod:4.0.0-cinema-history-20261224`，发行目录为 `/home/dong/releases/quark-vod/4.0.0-cinema-history-20261224`。指定应用回滚为 `4.0.0-identity-v4-20261223`，只切换 API 和唯一 worker，沿用原数据、挂载、PanSou 与任务设置。提交、快照、验证及已知浏览器覆盖范围见[本机部署记录](docs/web-ui-acceptance.md#2026-12-24-本机部署)。
