@@ -85,6 +85,29 @@ describe('transfer filter scrolling', () => {
   const rows = (title = '原转存列表') => ({
     items: [{ id: 1, title, status: 'failed' }], total: 1, page: 1, size: 30,
   });
+  it('applies one status at a time and keeps the title across both ways of filtering', async () => {
+    mocks.request.mockResolvedValue(rows());
+    render(<TransfersPage />);
+    await screen.findByText('原转存列表', { selector: '#transfers strong' });
+    const other = screen.getByLabelText('其他任务状态') as HTMLSelectElement;
+    const saved = screen.getByRole('button', { name: '已保存' });
+    fireEvent.input(screen.getByLabelText('片名'), { target: { value: '  远山  ' } });
+    for (const status of ['pending', 'searching', 'found', 'cleaned']) {
+      fireEvent.change(other, { target: { value: status } });
+      await settle();
+      expect(mocks.request.mock.calls.at(-1)?.[0]).toBe(
+        '/api/admin/transfers?' + new URLSearchParams({ status, q: '远山', page: '1', size: '30' }),
+      );
+      expect(document.querySelector('#transferStatusFilters [aria-pressed=true]')).toBeNull();
+    }
+    fireEvent.click(saved);
+    await settle();
+    expect(other.value).toBe('');
+    expect(saved.getAttribute('aria-pressed')).toBe('true');
+    expect(mocks.request.mock.calls.at(-1)?.[0]).toContain('status=done&q=' + encodeURIComponent('远山'));
+    expect(mocks.request).toHaveBeenCalledTimes(6);
+  });
+
   it('keeps the latest identical filter request loading and scrolls after its success', async () => {
     const pending: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
     mocks.request.mockResolvedValueOnce(rows()).mockImplementation(() => new Promise((resolve, reject) => {

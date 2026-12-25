@@ -1,0 +1,328 @@
+@layer pages {
+  .transfers-page {
+    container: transfers / inline-size;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .transfers-page .page-heading {
+    margin: 0;
+    align-items: center;
+  }
+
+  .transfers-page .page-heading h1 {
+    font-size: 26px;
+    margin: 0;
+  }
+
+  .transfer-panel {
+    min-width: 0;
+  }
+
+  .transfer-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-block: 12px;
+    border-block: 1px solid var(--line);
+    background: var(--bg-canvas);
+  }
+
+  #transferStatusFilters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: 4px;
+  }
+
+  #transferStatusFilters > * {
+    width: auto;
+    padding-inline: 12px;
+    color: var(--ink-muted);
+    background: transparent;
+    border-color: transparent;
+    font-weight: 550;
+    white-space: nowrap;
+  }
+
+  #transferStatusFilters > button:hover,
+  #taskStatus:hover {
+    background: var(--bg-subtle);
+    color: var(--ink);
+  }
+
+  #transferStatusFilters [aria-pressed="true"],
+  #taskStatus:has(option:checked:not([disabled])) {
+    background: var(--accent-action);
+    color: var(--accent-ink);
+  }
+
+  #taskStatus option {
+    background: var(--bg-surface);
+    color: var(--ink);
+  }
+
+  #transferFilters {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    width: clamp(268px, 36%, 400px);
+  }
+
+  .transfer-panel th,
+  #transfers td {
+    padding: 12px 8px;
+  }
+
+  .transfer-panel th:first-child,
+  #transfers td:first-child {
+    padding-left: 0;
+  }
+
+  .transfer-panel th:last-child,
+  #transfers td:last-child {
+    padding-right: 0;
+  }
+
+  .transfer-panel th:nth-child(2),
+  .transfer-panel th:nth-child(3) {
+    width: 13%;
+  }
+
+  .transfer-panel th:nth-child(4) {
+    width: 17%;
+  }
+
+  .transfer-panel th:last-child {
+    width: 244px;
+    text-align: right;
+  }
+
+  .transfer-identity,
+  .transfer-state {
+    display: grid;
+    gap: 3px;
+    line-height: 1.5;
+  }
+
+  .transfer-identity strong {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    font-size: 14px;
+  }
+
+  .transfer-state {
+    justify-items: start;
+  }
+
+  .transfer-state .review-required {
+    color: var(--warn);
+  }
+
+  .transfer-meta {
+    display: none;
+  }
+
+  .transfer-details .structured-report > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+
+  #transfers .row-actions {
+    --more-width: 64px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 74px var(--more-width);
+    align-items: start;
+    gap: 6px;
+  }
+
+  #transfers .row-actions > button,
+  .transfer-details > button,
+  #transfers .record-more > summary {
+    width: 100%;
+    font-size: 13px;
+    padding-inline: 6px;
+    gap: 4px;
+    white-space: nowrap;
+  }
+
+  #transfers .recovery-action {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  /* Keep the disclosure in its column when the extra actions fill the row. */
+  #transfers .row-actions > button,
+  #transfers .transfer-details {
+    grid-row: 1;
+    grid-column: 1;
+    z-index: 1;
+  }
+
+  #transfers .transfer-details {
+    grid-column: 2;
+  }
+
+  #transfers .record-more {
+    grid-area: 1 / 3;
+  }
+
+  #transfers .record-more[open] {
+    grid-column: 1 / -1;
+  }
+
+  #transfers .record-more[open] > summary {
+    width: var(--more-width);
+    margin-left: auto;
+  }
+
+  #transfers .record-more-actions {
+    justify-content: end;
+  }
+
+  @media (min-width: 721px) {
+    #transfers .transfer-record:has(.record-more[open]) td {
+      vertical-align: top;
+    }
+
+    #transfers .record-more-actions > button {
+      flex: 1 1 auto;
+    }
+
+    #transfers .record-more-actions > .button-danger {
+      flex-basis: 100%;
+    }
+  }
+
+  .transfer-panel .pager {
+    border-top: 0;
+  }
+}
+
+@layer responsive {
+  /* A reserved scrollbar also consumes space in a 320px viewport. */
+  html:has(.transfers-page),
+  body:has(.transfers-page) {
+    min-width: 0;
+  }
+
+  .workspace.is-admin-mode .transfers-page .metrics-strip {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    padding: 0;
+  }
+
+  .workspace.is-admin-mode .transfers-page .metrics-strip > div {
+    min-width: 0;
+    gap: 0;
+  }
+
+  @container transfers (max-width: 700px) {
+    #transferFilters {
+      width: 100%;
+    }
+
+    #transferStatusFilters {
+      width: 100%;
+    }
+
+    #transferStatusFilters > * {
+      flex: 1 0 auto;
+      padding-inline: 6px;
+    }
+  }
+
+  @media (max-width: 720px) {
+    .transfers-page {
+      gap: 16px;
+    }
+
+    .transfers-page .page-heading h1 {
+      font-size: 23px;
+    }
+
+    .transfers-page .transfer-toolbar {
+      gap: 8px;
+      padding-block: 8px;
+    }
+
+    #transferStatusFilters > button {
+      font-size: 13px;
+    }
+
+    #transferStatusFilters > * {
+      padding-inline: 3px;
+    }
+
+    #transfers .transfer-record {
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 12px;
+    }
+
+    #transfers .transfer-record td {
+      display: block;
+      padding: 0;
+      border: 0;
+    }
+
+    #transfers td::before,
+    #transfers td:nth-child(3),
+    #transfers td:nth-child(4),
+    .transfer-identity > small {
+      display: none;
+    }
+
+    #transfers .transfer-record td:first-child {
+      grid-column: 1;
+    }
+
+    .transfer-identity strong {
+      font-size: 15px;
+    }
+
+    .transfer-state {
+      justify-items: end;
+    }
+
+    .transfer-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 2px 8px;
+      color: var(--ink-muted);
+      font-size: 12px;
+    }
+
+    .transfer-meta > span + span::before {
+      content: "·";
+      margin-right: 8px;
+    }
+
+    .transfer-meta > time {
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    #transfers .row-actions {
+      --more-width: calc((100% - 12px) / 3);
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    #transfers .row-actions > .button-ghost {
+      background: var(--bg-subtle);
+    }
+
+    .transfer-panel .pager {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      text-align: center;
+    }
+
+    .transfer-panel .pager button {
+      padding-inline: 10px;
+    }
+  }
+}

@@ -123,10 +123,6 @@
     margin: 0;
   }
 
-  .transfer-toolbar #transferFilters {
-    margin: 0;
-  }
-
   #workSearch {
     align-items: end;
   }
@@ -236,8 +232,7 @@
     padding: 0;
   }
 
-  .staging-page .dialog-disclosure > button,
-  .transfer-details > button {
+  .staging-page .dialog-disclosure > button {
     white-space: nowrap;
   }
 }
@@ -315,32 +310,6 @@
 
     .list-filter-bar label {
       gap: 4px;
-    }
-
-    .transfer-toolbar.list-filter-bar {
-      gap: 10px;
-    }
-
-    #transferStatusFilters {
-      min-width: 0;
-      max-width: 100%;
-      flex-wrap: nowrap;
-      overflow-x: auto;
-    }
-
-    #transferStatusFilters > button {
-      flex: 0 0 auto;
-      white-space: nowrap;
-    }
-
-    #transferFilters {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
-      gap: 10px;
-    }
-
-    #transferFilters > button {
-      grid-column: 1 / -1;
-      width: 100%;
     }
 
     #workSearch, #memorySearch {

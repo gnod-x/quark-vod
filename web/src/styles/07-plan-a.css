@@ -889,18 +889,6 @@
     box-shadow: none;
   }
 
-  .workspace.is-admin-mode .transfer-toolbar {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 12px;
-    padding: 0 0 8px;
-    border: 0;
-  }
-
-  .workspace.is-admin-mode .transfer-toolbar #transferFilters {
-    order: -1;
-  }
-
   .workspace.is-admin-mode #workScopeCard,
   .workspace.is-admin-mode .feature-filter-bar {
     padding: 18px 20px;
@@ -967,41 +955,6 @@
       padding: 0;
     }
   }
-  .workspace.is-admin-mode .transfer-toolbar {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 12px;
-    margin-bottom: 18px;
-    padding: 0;
-    border: 0;
-    box-shadow: none;
-  }
-
-  .workspace.is-admin-mode #transferFilters {
-    flex: 0 0 auto;
-    width: 100%;
-    order: -1;
-    display: grid;
-    grid-template-columns: minmax(120px, 160px) minmax(0, 1fr) auto;
-    gap: 10px;
-    align-items: end;
-  }
-
-  .workspace.is-admin-mode #transferStatusFilters {
-    flex: 0 0 auto;
-    width: 100%;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .workspace.is-admin-mode #transferStatusFilters button {
-    min-height: var(--control-min-height);
-    padding: 6px 14px;
-    font-size: 13px;
-  }
-
   @media (max-width: 1220px) {
     .cinema-poster-grid {
       grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1137,15 +1090,6 @@
       display: flex;
       flex-wrap: wrap;
       gap: 16px 28px;
-    }
-
-    .workspace.is-admin-mode #transferFilters {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
-    }
-
-    .workspace.is-admin-mode #transferFilters > button {
-      grid-column: 1 / -1;
-      width: 100%;
     }
   }
 

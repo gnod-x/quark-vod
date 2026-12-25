@@ -17,6 +17,7 @@ import './styles/05-responsive.css';
 import './styles/cinema-media.css';
 import './styles/06-interactions.css';
 import './styles/07-plan-a.css';
+import './styles/transfers.css';
 
 const CinemaPage = lazy(() => import('./pages/cinema/CinemaPage'));
 const AdminDashboardPage = lazy(() => import('./pages/storage/AdminDashboardPage'));

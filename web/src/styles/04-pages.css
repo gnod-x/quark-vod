@@ -1305,64 +1305,6 @@
     font-size: 12px;
   }
 
-  #transferFilters {
-    display: grid;
-    grid-template-columns: minmax(140px, 1fr) minmax(0, 2fr) auto;
-    gap: 16px;
-    align-items: end;
-    margin: 0;
-  }
-
-  #transferStatusFilters {
-    gap: 6px;
-  }
-
-  #transferStatusFilters button {
-    border-radius: var(--radius-pill);
-  }
-
-  #transferStatusFilters [aria-pressed="true"] {
-    background: var(--accent-action);
-    border-color: var(--accent-action);
-    color: var(--accent-ink);
-  }
-
-  table:has(#transfers) {
-    table-layout: auto;
-  }
-
-  #transfers td {
-    padding-block: 12px;
-  }
-
-  #transfers td:first-child {
-    width: 30%;
-  }
-
-  #transfers td:last-child {
-    min-width: 280px;
-  }
-
-  .transfer-identity {
-    display: grid;
-    gap: 2px;
-    line-height: 1.45;
-  }
-
-  .transfer-meta {
-    display: none;
-  }
-
-  .transfer-details > summary {
-    font-size: 12px;
-    font-weight: 500;
-  }
-
-  .transfer-details .structured-report > div {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 4px;
-  }
-
   .pager {
     justify-content: space-between;
     padding-top: 16px;
@@ -1791,8 +1733,7 @@
   }
 
   #workScopeCard,
-  .feature-filter-bar,
-  .transfer-toolbar {
+  .feature-filter-bar {
     border: 1px solid var(--line);
     border-radius: var(--radius-surface);
     background: var(--glass-bg);
@@ -1809,7 +1750,7 @@
     box-shadow: none;
   }
 
-  .cinema-item-title, .feature-entry-title, .transfer-identity strong {
+  .cinema-item-title, .feature-entry-title {
     color: var(--ink);
   }
 

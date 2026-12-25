@@ -6,6 +6,35 @@ from playwright.sync_api import sync_playwright
 from verify_webui_refactor import OUT, TOKEN, install_fixture
 
 
+def check_list_layout(page):
+    metrics = page.evaluate("""() => {
+      const box = selector => document.querySelector(selector).getBoundingClientRect();
+      const row = box('#transfers tr');
+      const bottom = document.querySelector('.mobile-bottom')?.getBoundingClientRect();
+      const table = document.querySelector('.transfers-page .table-wrap');
+      const labels = [...table.querySelectorAll('th')].filter(th => th.offsetWidth);
+      const keys = [...document.querySelectorAll('#transferStatusFilters button')];
+      return {
+        firstBottom: row.bottom,
+        visibleBottom: bottom?.height ? bottom.top : innerHeight,
+        excess: table.scrollWidth - table.clientWidth,
+        wrapped: labels.filter(th => {
+          const range = document.createRange();
+          range.selectNodeContents(th);
+          return range.getBoundingClientRect().height > parseFloat(getComputedStyle(th).lineHeight) + 1;
+        }).map(th => th.textContent),
+        statusLines: new Set(keys.map(key => Math.round(key.getBoundingClientRect().top))).size,
+        actions: [...table.querySelectorAll('.row-actions')].map(actions =>
+          [...actions.querySelectorAll(':scope > button, .disclosure-trigger, summary')]
+            .map(el => Math.round(el.getBoundingClientRect().top))),
+      };
+    }""")
+    assert metrics['firstBottom'] <= metrics['visibleBottom'], metrics
+    assert metrics['excess'] <= 1 and not metrics['wrapped'], metrics
+    assert metrics['statusLines'] == 1, metrics
+    assert all(len(set(tops)) == 1 for tops in metrics['actions']), metrics
+
+
 def main():
     checks = []
     errors = []
@@ -14,7 +43,9 @@ def main():
                                               args=['--no-sandbox', '--disable-dev-shm-usage'])
         for width in (1440, 1024, 820, 768, 390, 320):
             for theme in ('light', 'dark'):
-                context = browser.new_context(viewport={'width': width, 'height': 900}, color_scheme=theme)
+                height = 640 if width == 320 else 844 if width == 390 else 900
+                context = browser.new_context(viewport={'width': width, 'height': height},
+                                              has_touch=width <= 820, color_scheme=theme)
                 page = context.new_page()
                 page.on('pageerror', lambda error: errors.append(str(error)))
                 calls, unexpected, writes = [], [], []
@@ -43,6 +74,7 @@ def main():
                 page.locator('#connect button').click()
                 button = page.get_by_role('button', name='核验并恢复', exact=True)
                 button.wait_for()
+                check_list_layout(page)
                 for ident, text in [(17, '查询保存进度 · 结果待确认'), (19, '请人工核对原网盘')]:
                     page.locator(f'#transferDetail-{ident}Trigger').click()
                     dialog = page.locator(f'#transferDetail-{ident}Dialog[open]')
@@ -52,7 +84,12 @@ def main():
                     dialog.wait_for(state='hidden')
                 manual = page.locator('.transfer-record').filter(has_text='历史记录')
                 assert manual.get_by_role('button', name='预热', exact=True).is_disabled()
+                positions = manual.locator('.row-actions > button, .disclosure-trigger, summary')
+                centers = 'els => els.map(el => {const r = el.getBoundingClientRect(); return r.x + r.width / 2})'
+                before = positions.evaluate_all(centers)
                 manual.locator('summary').click()
+                after = positions.evaluate_all(centers)
+                assert all(abs(x - y) <= 1 for x, y in zip(before, after)), (before, after)
                 for label in ('重置', '核查并强制重置'):
                     assert manual.get_by_role('button', name=label, exact=True).is_disabled()
                 assert manual.get_by_role('button', name='置顶', exact=True).is_enabled()
