@@ -22,7 +22,7 @@ from quark_vod.admin_assets import ADMIN_HEADERS
 from ui_media_fixture import catalogue, poster_svg
 from ui_navigation import cinema_section, navigate, set_theme
 from verify_webui_refactor import (
-    GROUPS, ROOT, ROUTES as LEGACY_ROUTES, RUN, TOKEN, WIDTHS, install_fixture,
+    GROUPS, ROOT, ROUTES as LEGACY_ROUTES, RUN, SESSION_COOKIE, TOKEN, WIDTHS, install_fixture,
 )
 
 ROUTES = ('cinema', 'admin', *LEGACY_ROUTES[1:])
@@ -85,15 +85,29 @@ class Fixture:
         # safe under overlapping ThreadingHTTPServer requests on every route.
         features()
         self.calls, self.failures = [], []
-        receiver = SimpleNamespace(route=lambda pattern, callback: setattr(self, 'fallback', callback))
-        install_fixture(receiver, {}, self.calls, self.failures)
+
+    def fallback(self, route):
+        # Each HTTP request derives its session from that browser's cookie.
+        receiver = SimpleNamespace()
+        receiver.route = lambda pattern, callback: setattr(receiver, 'handler', callback)
+        install_fixture(receiver, {'session_authenticated': route.request.authenticated}, self.calls, self.failures)
+        return receiver.handler(route)
+
+    def dispatch(self, route):
+        request = route.request
+        path = urlsplit(request.url).path.removeprefix('/services/vod')
+        assert TOKEN not in request.url
+        cookies = request.headers.get('cookie', '').split(';')
+        request.authenticated = SESSION_COOKIE in (cookie.strip() for cookie in cookies)
+        if path in ('/api/session/status', '/api/session/login', '/api/session/logout'):
+            return self.fallback(route)
+        if path.startswith('/api/'):
+            assert request.authenticated or request.headers.get('authorization') == 'Bearer ' + TOKEN, path
+        return self.route(route)
 
     def route(self, route):
         request = route.request
         path = urlsplit(request.url).path.removeprefix('/services/vod')
-        if path.startswith('/api/'):
-            assert request.headers.get('authorization') == 'Bearer ' + TOKEN
-            assert TOKEN not in request.url
         body = request.post_data_json or {}
         sources = [{'token': char * 24, 'name': name, 'size': size,
                     'quality': {'level': quality}, 'sources': [source],
@@ -233,7 +247,7 @@ def serve_fixture():
             try:
                 if self.path == '/favicon.ico':
                     return fulfill(status=204)
-                fixture.route(SimpleNamespace(request=request, fulfill=fulfill))
+                fixture.dispatch(SimpleNamespace(request=request, fulfill=fulfill))
             except Exception as exc:
                 fixture.failures.append(type(exc).__name__ + ': ' + str(exc))
                 fulfill(status=500, json={'error': 'fixture_failure'})
@@ -520,7 +534,8 @@ def main():
                         page.locator('#featureDialogClose').click()
                     if tab == 'automation':
                         page.evaluate('(run) => { location.hash = "#tasks/" + run; }', RUN)
-                        page.locator('#runDetail').wait_for()
+                        # The dialog opens before the detail and its first event page finish loading.
+                        page.locator('#runDetail .run-events').wait_for()
                         matrix.append({'width': width, 'theme': theme, **layout(page, tab, 'run-deep-link')})
                         page.locator('#runDetailClose').click()
                     if width == 390 and theme == 'light' and tab == 'cinema':

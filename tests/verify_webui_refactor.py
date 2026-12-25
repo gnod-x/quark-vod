@@ -17,6 +17,7 @@ OUT = Path(os.environ.get('VOD_UI_EVIDENCE', ROOT/'evidence/refactor'))
 OUT.mkdir(parents=True, exist_ok=True)
 TOKEN = 'synthetic-refactor-browser-token'
 RUN = 'a'*32
+SESSION_COOKIE = 'qv_admin_session=synthetic-browser-session'
 WIDTHS = (1440, 1024, 820, 768, 390, 320)
 ROUTES = ('cinema', 'staging', 'enhance', 'automation', 'overview', 'transfers',
           'lifecycle', 'configuration', 'sources', 'notifications', 'tools')
@@ -57,11 +58,13 @@ def install_fixture(page, state, calls, failures):
             state['session_authenticated'] = True
             return r.fulfill(
                 json={'ok': True, 'expires_in': 2592000},
-                headers={'Set-Cookie': 'qv_admin_session=synthetic-browser-session; Path=/; HttpOnly; SameSite=Strict'},
+                headers={'Set-Cookie': SESSION_COOKIE + '; Path=/; HttpOnly; SameSite=Strict'},
             )
         if suffix == '/api/session/logout':
             state['session_authenticated'] = False
-            return r.fulfill(json={'ok': True})
+            return r.fulfill(json={'ok': True}, headers={
+                'Set-Cookie': 'qv_admin_session=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict',
+            })
         assert TOKEN not in req.url
         authenticated = req.headers.get('authorization') == 'Bearer ' + TOKEN
         assert authenticated or state.get('session_authenticated', False), suffix

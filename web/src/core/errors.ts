@@ -59,6 +59,7 @@ export const catalog: Record<string, string> = {
   "plugin_node_not_found": "找不到这个搜索节点。",
   "admin_assets_unavailable": "管理台静态资源缺失或完整性校验失败。",
   "admin_not_configured": "服务端尚未配置管理认证。",
+  "csrf_rejected": "请求来源未通过校验，操作未执行。",
   "asset_not_found": "请求的管理台资源不在发布清单中。",
   "automation_ai_snapshot_invalid": "任务冻结的 AI 设置无效。",
   "automation_cancel_unsafe": "此任务不支持在当前阶段安全取消。",
@@ -329,6 +330,7 @@ export const errorNames = Object.freeze(catalog);
 export const codeMessages = errorNames;
 
 const recovery: Readonly<Record<string, string>> = Object.freeze({
+  "csrf_rejected": "请从原管理入口重新打开页面后再试。",
   admin_not_configured: '请在服务端配置管理令牌后重新连接。',
   admin_already_configured: '请直接使用已配置的管理员令牌连接工作台。',
   invalid_admin_token: '请重新填写 16 至 256 个英文字母、数字或符号；不要使用中文、空格或换行。',

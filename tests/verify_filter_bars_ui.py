@@ -61,7 +61,6 @@ class FilterFixture(fixture.Fixture):
         query = parse_qs(url.query, keep_blank_values=True)
         body = request.post_data_json or {}
         if path.startswith('/api/'):
-            assert request.headers.get('authorization') == 'Bearer ' + fixture.TOKEN
             read_post = path in {
                 '/api/admin/cinema/catalogue', '/api/admin/cinema/sources',
                 '/api/admin/cinema/inspect-batch', '/api/admin/cinema/files',

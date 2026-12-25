@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { catalog, errorCode, friendly } from '../src/core/errors';
 
 describe('public error catalog', () => {
+  it('explains how to recover when the request origin is rejected', () => {
+    const message = friendly({ detail: 'csrf_rejected' }, 403);
+    expect(message).toContain('请求来源未通过校验');
+    expect(message).toContain('从原管理入口重新打开');
+  });
   it('maps every catalog entry to fixed cause and recovery copy', () => {
     expect(Object.keys(catalog).length).toBeGreaterThan(197);
     for (const [code, message] of Object.entries(catalog)) {

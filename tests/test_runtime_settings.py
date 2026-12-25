@@ -114,6 +114,9 @@ class RuntimeSettingsTests(unittest.TestCase):
         self.client.post("/api/setup/admin-token", json={"token": "runtime-admin-token-9999"})
         auth = {"Authorization": "Bearer runtime-admin-token-9999"}
 
+        # Setup signs the browser in. Exercise the anonymous request with no session.
+        self.assertEqual(self.client.get("/api/admin/runtime-settings").status_code, 200)
+        self.client.cookies.clear()
         unauth = self.client.get("/api/admin/runtime-settings")
         self.assertEqual(unauth.status_code, 401)
 
