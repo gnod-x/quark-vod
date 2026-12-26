@@ -1,0 +1,250 @@
+@layer pages {
+  .cinema-following-section {
+    --following-tab-size: max(40px, var(--control-min-height));
+    min-width: 0;
+  }
+
+  .cinema-following-section .cinema-browse-header {
+    align-items: center;
+    gap: 8px;
+    padding-block: 24px 14px;
+  }
+
+  .following-tools,
+  .following-open,
+  .following-error {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .following-tools #cinemaRefresh {
+    width: var(--control-min-height);
+    padding: 0;
+  }
+
+  .cinema-following-tabs {
+    position: sticky;
+    top: var(--topbar-height);
+    z-index: 12;
+    align-items: center;
+  }
+
+  .cinema-following-tabs > button {
+    padding-block: 6px;
+    min-height: var(--following-tab-size);
+  }
+
+  .following-count {
+    margin-left: auto;
+    color: var(--ink-muted);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .following-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    column-gap: 5%;
+  }
+
+  .following-list > [role="listitem"] {
+    display: grid;
+    min-width: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .following-work {
+    display: grid;
+    border: 0;
+    grid-template-columns: 60px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 18px;
+    padding: 14px 0;
+    text-align: left;
+    background: transparent;
+    font-weight: 400;
+    scroll-margin-top: 50px;
+    scroll-margin-bottom: 76px;
+  }
+
+  .following-work .record-thumb {
+    display: block;
+    width: 100%;
+    aspect-ratio: 2 / 3;
+    position: relative;
+  }
+
+  .following-work .cinema-artwork {
+    position: absolute;
+    inset: 0;
+  }
+
+  .following-info {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    gap: 4px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--ink-muted);
+  }
+
+  .following-info strong {
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .following-work .following-info strong {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .following-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 8px;
+  }
+
+  .following-meta > span + span::before {
+    content: "·";
+    color: var(--ink-muted);
+    margin-right: 8px;
+  }
+
+  .following-info time,
+  .following-priority {
+    color: var(--accent);
+  }
+
+  .following-open {
+    color: var(--ink-muted);
+    font-size: 13px;
+    gap: 2px;
+  }
+
+  .following-work:is(:hover, :focus-visible) .following-open,
+  .following-work:is(:hover, :focus-visible) strong {
+    color: var(--accent);
+  }
+
+  .following-day {
+    display: grid;
+    grid-template-columns: minmax(164px, 22%) minmax(0, 1fr);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .following-day h2 {
+    margin: 0;
+    padding-top: 18px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: baseline;
+    align-content: start;
+    color: var(--accent);
+    font-size: 15px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Keep the date visible while scrolling through a long day of releases. */
+  @media (min-height: 501px) {
+    .following-day h2 {
+      position: sticky;
+      top: calc(var(--topbar-height) + var(--following-tab-size) + 1px);
+      align-self: start;
+      background: var(--bg-canvas);
+      z-index: 1;
+    }
+  }
+
+  .following-day h2 span,
+  .following-hour {
+    color: var(--ink-muted);
+    font-size: 13px;
+    font-weight: 400;
+  }
+
+  .following-day ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .following-day li,
+  .following-error {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 0;
+  }
+
+  .following-day li + li {
+    border-top: 1px solid var(--line);
+  }
+
+  .following-hour {
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+  }
+
+  @media (min-width: 961px) {
+    .following-list {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .following-list > .cinema-grid-empty {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @media (max-width: 730px) {
+    .cinema-following-section .cinema-browse-header {
+      padding-block: 12px 6px;
+    }
+
+    .cinema-following-section h1 {
+      font-size: 23px;
+    }
+
+    .following-tools .button-secondary {
+      padding-inline: 10px;
+      font-size: 13px;
+    }
+
+    .following-work {
+      grid-template-columns: 50px minmax(0, 1fr) auto;
+      gap: 12px;
+      padding: 12px 0;
+    }
+
+    .following-info {
+      gap: 2px;
+    }
+
+    .following-open span {
+      display: none;
+    }
+
+    .following-day {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .following-day h2 {
+      padding-block: 12px 6px;
+    }
+  }
+
+  @media (max-height: 500px) {
+    .cinema-following-tabs {
+      position: static;
+    }
+  }
+}

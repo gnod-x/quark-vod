@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { BASE } from '../../core/base';
-import { usePageScope } from '../../core/hooks';
+import { Following } from './Following';
 import { navigate, visitCinema } from '../../state/router';
 import { cinemaVisit, updateCinemaFilters, type CinemaSection } from '../../state/cinemaHistory';
 import { cinemaHeroVisible, maintainWork, playbackDock } from '../../state/workspace';
@@ -47,17 +47,6 @@ function itemPalette(item: CinemaItem | null, titleFallback?: string): number {
   return palette % 6;
 }
 
-interface StagingCalendarRow {
-  id?: number;
-  tmdb_id?: number;
-  title: string;
-  season?: number;
-  next_air_date?: string;
-  typical_air_hour?: number | null;
-  is_user_watching?: boolean;
-  lane?: string;
-}
-
 function PosterArtwork({ item, titleFallback }: { item: CinemaItem | null; titleFallback?: string }) {
   const [failedPoster, setFailedPoster] = useState<string | null>(null);
   const title = item?.title || titleFallback || '作品';
@@ -96,7 +85,6 @@ function workSubtitle(item: CinemaItem): string {
 
 export default function CinemaPage() {
   const cinema = useCinema();
-  const { request } = usePageScope();
   const dialogOrigin = useRef<HTMLElement | null>(null);
   const rawDialogOrigin = useRef<HTMLElement | null>(null);
   const searchDialogRef = useRef<HTMLDialogElement | null>(null);
@@ -137,9 +125,7 @@ export default function CinemaPage() {
 
   const visit = cinemaVisit.value;
   const { section, search: searchOpen = false } = visit;
-  const { categoryFilter, localFilter, sortBy, followingView } = visit.filters.value;
-  const [calendarRows, setCalendarRows] = useState<StagingCalendarRow[] | null>(null);
-  const [calendarLoading, setCalendarLoading] = useState(false);
+  const { categoryFilter, localFilter, sortBy } = visit.filters.value;
   const [filesTab, setFilesTab] = useState<'matches' | 'tree'>('matches');
   const [heroPosterFailed, setHeroPosterFailed] = useState<string | null>(null);
   const [dockHidden, setDockHidden] = useState(false);
@@ -224,17 +210,6 @@ export default function CinemaPage() {
     cinemaHeroVisible.value = heroVisible;
     return () => { cinemaHeroVisible.value = false; };
   }, [heroVisible]);
-  useEffect(() => {
-    if (section !== 'following' || followingView !== 'calendar' || calendarRows !== null) return;
-    let active = true;
-    setCalendarLoading(true);
-    void request<{ calendar?: StagingCalendarRow[] }>('/api/admin/staging', { sequenceKey: 'cinema-calendar' })
-      .then((res) => { if (active) setCalendarRows(res.calendar || []); })
-      .catch(() => { if (active) setCalendarRows([]); })
-      .finally(() => { if (active) setCalendarLoading(false); });
-    return () => { active = false; };
-  }, [section, followingView]);
-
   useEffect(() => {
     if (filesDialogOpen) filesFocusPending.current = true;
     else if (filesFocusPending.current && !actionBusy) {
@@ -522,22 +497,18 @@ export default function CinemaPage() {
     {!work && <>
       {heroVisible && renderHero()}
 
-      {section !== 'today' && <div class="cinema-browse-header">
+      {(section === 'library' || section === 'discover') && <div class="cinema-browse-header">
         <div class="cinema-page-head">
           <div>
-            <h1>{section === 'discover' ? '热门发现' : section === 'following' ? '我的追更' : '我的片库'}</h1>
+            <h1>{section === 'discover' ? '热门发现' : '我的片库'}</h1>
             <p class="quiet">{section === 'discover'
               ? '浏览作品，查看详情后即可查找片源。'
-              : section === 'following'
-                ? '今天有什么更新，缺哪一集，都在这里。'
-                : '电影、剧集和综艺放在一起，追更与片库随时可找。'}</p>
+              : '电影、剧集和综艺放在一起，追更与片库随时可找。'}</p>
           </div>
           <div class="toolbar">
-            {section === 'following'
-              ? <button type="button" class="button-secondary" onClick={() => void navigate('#staging')}>待上架与日历</button>
-              : <button type="button" class="button-secondary" onClick={openSearchSheet}>
-                <Icon name="search" />搜索作品
-              </button>}
+            <button type="button" class="button-secondary" onClick={openSearchSheet}>
+              <Icon name="search" />搜索作品
+            </button>
             <button id="cinemaRefresh" type="button" class="button-ghost" disabled={loading}
               onClick={() => void loadDiscovery()} aria-label="刷新片库">
               <Icon name="refresh" class={loading ? 'is-spinning' : undefined} />
@@ -611,58 +582,8 @@ export default function CinemaPage() {
             'cinemaLibraryTable', false)}
         </section>}
 
-        {section === 'following' && <section class="cinema-following-section stack">
-          <div class="subtabs cinema-following-tabs" role="tablist" aria-label="追更视图">
-            <button type="button" role="tab" aria-selected={followingView === 'series'}
-              onClick={() => updateCinemaFilters({ followingView: 'series' })}>在看作品</button>
-            <button type="button" role="tab" aria-selected={followingView === 'calendar'}
-              onClick={() => updateCinemaFilters({ followingView: 'calendar' })}>一周安排</button>
-          </div>
-          {followingView === 'series' ? <div id="cinemaLibraryTable" class="record-list" role="list" aria-label="正在追更作品">
-            {followingItems.map((item, index) => <div key={`${item.media_type}-${item.id}`} class="record-row" role="listitem">
-              <span class="record-thumb">
-                <PosterArtwork item={item} />
-              </span>
-              <div class="record-main">
-                <strong>{item.title}</strong>
-                <div class="record-meta">
-                  <span class="chip watching">{item.variety || item.cat === '综艺' ? '综艺' : '在看'}</span>
-                  <span class="quiet">{item.season ? `第 ${item.season} 季` : '剧集'}</span>
-                  {item.next_air_date && <span class="quiet">下期 {item.next_air_date}</span>}
-                  <span class="quiet">自动检查已开启</span>
-                </div>
-              </div>
-              <div class="record-actions">
-                <button type="button" class="button-secondary"
-                  onClick={() => openWork(item, `#cinemaLibraryTable > .record-row:nth-child(${index + 1}) button`)}>查看季集</button>
-                <button type="button" class="button-ghost" onClick={() => void navigate('#staging')}>追更设置</button>
-              </div>
-            </div>)}
-            {!followingItems.length && <div class="cinema-grid-empty" role="status">
-              <Icon name="tv" /><p>暂时没有追更中的剧集或综艺。</p>
-            </div>}
-          </div> : <div class="record-list" aria-label="追更日历安排">
-            {calendarLoading && <p class="loading-state" role="status">正在读取追更日历…</p>}
-            {(calendarRows || []).map((row, idx) => <div key={`${row.title}-${idx}`} class="record-row">
-              <div class="record-main">
-                <strong>{row.title}{row.season ? ` · 第 ${row.season} 季` : ''}</strong>
-                <div class="record-meta">
-                  <span class={'chip ' + (row.is_user_watching ? 'watching' : 'unknown')}>
-                    {row.is_user_watching ? '在看优先' : '按日历检查'}
-                  </span>
-                  <span class="quiet">{row.next_air_date || '待确认'}</span>
-                  {row.typical_air_hour != null && <span class="quiet">
-                    {String(row.typical_air_hour).padStart(2, '0')}:00
-                  </span>}
-                </div>
-              </div>
-              <div class="record-actions">
-                <button type="button" class="button-secondary" onClick={() => void navigate('#staging')}>查看日历</button>
-              </div>
-            </div>)}
-            {!calendarLoading && calendarRows && !calendarRows.length && <p class="muted">目前没有追更日程安排。</p>}
-          </div>}
-        </section>}
+        {section === 'following' && <Following items={followingItems} loading={loading}
+          onRefresh={() => void loadDiscovery()} openWork={openWork} poster={item => <PosterArtwork item={item} />} />}
       </div>
     </>}
 
