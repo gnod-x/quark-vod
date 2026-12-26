@@ -1,23 +1,31 @@
 """Trusted title discovery, episode metadata, catalogue and subscriptions."""
 
 import json
+import os
 import re
+import stat
 import threading
 import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from functools import lru_cache
 from pathlib import Path
 
 from quark_vod import (
+    coordination,
     db,
     search,
     search_ai,
     strm_manager,
     variety,
+    workbench_library,
 )
 from quark_vod.integrations.hometheater import paths, tmdb_populate
+from quark_vod.identity import normalize, split_title
+from quark_vod.work_metadata import storage_name
 
 from .state import _details, _recall, _remember
 
@@ -92,6 +100,13 @@ def _has_library_media(path):
     return path.is_dir() and (any(path.glob("*.strm")) or any(path.glob("Season */*.strm")))
 
 
+def _tmdb_ids(root):
+    found = {(root.findtext("tmdbid") or "").strip()}
+    found.update((node.text or "").strip() for node in root.findall("uniqueid")
+                 if (node.get("type") or "").casefold() == "tmdb")
+    return found - {""}
+
+
 def _nfo_tmdb_ids(path):
     found = set()
     for name in ("tvshow.nfo", "movie.nfo"):
@@ -99,13 +114,7 @@ def _nfo_tmdb_ids(path):
             root = ET.parse(path / name).getroot()
         except (OSError, ET.ParseError):
             continue
-        value = (root.findtext("tmdbid") or "").strip()
-        if value:
-            found.add(value)
-        for unique in root.findall("uniqueid"):
-            value = (unique.text or "").strip()
-            if value and (unique.get("type") or "").casefold() == "tmdb":
-                found.add(value)
+        found.update(_tmdb_ids(root))
     return found
 
 
@@ -372,7 +381,7 @@ def _programme_episodes(data, item, season, folder, variant):
     return dict(data, episodes=sorted(episodes, key=lambda e: e["episode_number"]))
 
 
-def _work(payload):
+def _work(payload, *, require_episode=True):
     kind = payload.get("media_type")
     ident = int(payload.get("id") or 0)
     if kind not in ("movie", "tv") or ident <= 0:
@@ -404,6 +413,12 @@ def _work(payload):
     if kind == "tv":
         if not any(s["number"] == season for s in seasons):
             raise ValueError("所选季不存在，不能猜测集数")
+        if not require_episode:
+            return {
+                "item": item, "detail": detail, "folder": folder,
+                "season": season, "seasons": seasons,
+                "variant": db.validate_variant(payload.get("variant", "")),
+            }
         season_key = (kind, ident, season)
         season_detail = _recall(_details, season_key)
         if season_detail is None:
@@ -480,14 +495,15 @@ def catalogue(payload):
         for row in detail.get("seasons", [])
         if row.get("season_number", -1) >= 0
     ]
-    existing = (
-        _library_folder(item["cat"], item["title"], item["year"], ident) if kind == "tv" else None
-    )
+    existing = _library_folder(item["cat"], item["title"], item["year"], ident)
     folder = (
         existing.name
         if existing
         else (f"{item['title']} ({item['year']})" if item.get("year") else item["title"])
     )
+    item["folder"] = folder
+    if existing:
+        item["in_library"] = True
     from quark_vod.panshare_matrix import canonical_share
 
     if "season" in payload:
@@ -524,8 +540,7 @@ def catalogue(payload):
             number = ep.get("episode_number", 0)
             if number <= 0:
                 continue
-            row = db.get_transfer(item["cat"], folder, season, number, variant=variant)
-            saved = bool(row and row["status"] == "done")
+            saved = db.find_done_transfer(item["cat"], folder, season, number, variant=variant) is not None
             local_path = Path(mapped[number]) if number in mapped else None
             exists = False
             state = "none"
@@ -636,16 +651,12 @@ def catalogue(payload):
     }
     if kind == "tv":
         result["season_lock"] = season_lock
+        subscription = db.season_subscription(ident, item["cat"], folder, season)
+        result["subscribed"] = bool(subscription)
     if item.get("variety"):
         from quark_vod.identity import aliases_from_detail
 
-        subscription = db._conn().execute(
-            """SELECT metadata_json FROM airing_calendar
-               WHERE tmdb_id=? AND season=? AND cat=? AND title=?
-                AND is_user_watching=1 AND next_air_date<>'9999-12-31'""",
-            (ident, season, item["cat"], folder),
-        ).fetchone()
-        meta = db._metadata_row(subscription)["metadata"] if subscription else {}
+        meta = subscription["metadata"] if subscription else {}
         if not isinstance(meta, dict):
             meta = {}
         scope = meta.get("variety_follow", "main")
@@ -657,23 +668,23 @@ def catalogue(payload):
         if not variant:
             variety.merge_tracked(scan, meta, episodes)
         result["programme"] = dict(scan, follow=scope if isinstance(scope, str) and scope in variety.SCOPES else "main",
-                                   subscribed=bool(subscription))
+                                   subscribed=result["subscribed"])
     return result
 
 
 def subscribe_season(payload):
-    work = _work(payload)
+    work = _work(payload, require_episode=False)
     item = work["item"]
     detail = work["detail"]
     if item["media_type"] != "tv":
         raise ValueError("仅剧集支持整季追更")
+    if work["season"] <= 0:
+        raise ValueError("请在正季选择整季追更")
     next_ep = detail.get("next_episode_to_air") or {}
     metadata = {"item": detail, "folder": work["folder"]}
     today = time.strftime("%Y-%m-%d")
     date = next_ep.get("air_date") if next_ep.get("season_number", work["season"]) == work["season"] else None
     if item.get("variety"):
-        if not work["season"]:
-            raise ValueError("请在正季选择追更范围")
         scope = payload.get("follow", "main")
         if scope not in variety.SCOPES:
             raise ValueError("追更范围无效")
@@ -681,19 +692,30 @@ def subscribe_season(payload):
         date = today
     elif "follow" in payload:
         raise ValueError("仅综艺支持选择追更范围")
-    db.upsert_airing_calendar(
-        item["id"],
-        item["cat"],
-        work["folder"],
-        work["season"],
-        date or today,
-        is_user_watching=True,
-        metadata=metadata,
-    )
-    db.pin_item(item["cat"], work["folder"], reason="subscribed")
+    with coordination.playback_lease():
+        db.upsert_airing_calendar(
+            item["id"],
+            item["cat"],
+            work["folder"],
+            work["season"],
+            date or today,
+            is_user_watching=True,
+            metadata=metadata,
+            pin_subscription=True,
+        )
     if item.get("variety"):
         return {"code": 0, "msg": f"已订阅第 {work['season']} 季 · {variety.SCOPES[scope]}"}
     return {"code": 0, "msg": "已订阅本季自动追更"}
+
+
+def unsubscribe_season(payload):
+    if payload.get("media_type") != "tv" or type(payload.get("season")) is not int:
+        raise ValueError("请选择剧集和季号")
+    work = _work(payload, require_episode=False)
+    item = work["item"]
+    with coordination.playback_lease():
+        db.unsubscribe_season(item["id"], item["cat"], work["folder"], work["season"])
+    return {"code": 0, "subscribed": False, "msg": "已取消本季追更"}
 
 
 def _local_tmdb_poster(value):
@@ -719,8 +741,146 @@ def _nfo_poster(nfo):
     return ""
 
 
+@lru_cache(maxsize=4096)
+def _library_metadata(path, mtime_ns, size, inode):
+    """Cache metadata only. Transfer status and pagination always come from this request."""
+    try:
+        root = ET.parse(path).getroot()
+    except (ET.ParseError, LookupError, ValueError):
+        return None
+    if root.tag != path.stem:
+        return None
+    ids = _tmdb_ids(root)
+    if len(ids) != 1:
+        return None
+    value = ids.pop()
+    if not re.fullmatch(r"[0-9]{1,16}", value) or not 0 < int(value) < 2**53:
+        return None
+    cat = path.parent.parent.name
+    kind = "movie" if path.name == "movie.nfo" else "tv"
+    title, year = split_title(path.parent.name)
+    raw_title = (root.findtext("title") or "").strip()
+    if raw_title:
+        nfo_title, title_year = split_title(raw_title)
+        stored_title, _ = split_title(storage_name(raw_title))
+        if title.casefold() not in (nfo_title.casefold(), stored_title.casefold()):
+            return None
+        if year and title_year and year != title_year:
+            return None
+        year = year or title_year
+    nfo_year = normalize(root.findtext("year"))
+    if re.fullmatch(r"[1-9][0-9]{3}", nfo_year):
+        if year and year != nfo_year:
+            return None
+        year = nfo_year
+    try:
+        rating = float(root.findtext("rating") or 0)
+    except ValueError:
+        rating = 0
+    genres = {normalize(node.text).casefold() for node in root.findall("genre")}
+    is_show = "综艺" in cat or bool(genres & {"真人秀", "脱口秀", "reality", "talk"})
+    return {
+        "id": int(value), "media_type": kind, "cat": cat,
+        "title": title, "year": year, "variety": kind == "tv" and is_show,
+        "poster": _nfo_poster(root), "rating": round(rating, 1) if 0 <= rating <= 10 else 0,
+        "in_library": True,
+    }
+
+
+def _local_item(directory, episodic):
+    movie, show = directory / "movie.nfo", directory / "tvshow.nfo"
+    if directory.is_symlink() or (os.path.lexists(movie) and os.path.lexists(show)):
+        return None
+    path = show if episodic else movie
+    try:
+        info = path.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISREG(info.st_mode) and info.st_size <= workbench_library.MAX_FILE:
+        return _library_metadata(path, info.st_mtime_ns, info.st_size, info.st_ino)
+
+
+def _library_groups():
+    # Take a single WAL-aware read snapshot and close it before opening any NFO files.
+    with closing(workbench_library.readonly()) as con:
+        con.execute("BEGIN")
+        # SQLite takes the path and episode from the unique MAX(rowid) in each group.
+        rows = con.execute("""
+            SELECT cat,title,strm_path,episode,season,MAX(rowid) AS newest
+            FROM strm_map GROUP BY cat,title ORDER BY newest DESC
+        """).fetchall()
+        transfers = con.execute("""
+            SELECT DISTINCT cat,title FROM transfers
+            WHERE status='done' AND remote_path IS NOT NULL AND remote_path<>''
+              AND NOT EXISTS (
+                  SELECT 1 FROM replacement_commits rc WHERE rc.old_transfer_id=transfers.id
+              )
+        """).fetchall()
+    return rows, transfers
+
+
+def library(q="", category="all", saved_only=False, sort="default", offset=0, limit=60):
+    rows, transfers = _library_groups()
+    saved = set()
+    for cat, title in transfers:
+        core, year = split_title(title)
+        saved.add((cat, core.casefold(), year))
+
+    # A legacy yearless transfer may match only one folder. Check this before filtering.
+    root = Path(CINEMA2)
+    categories = {}
+    works = {}
+    counts = {}
+    for row in rows:
+        cat, title = row["cat"], row["title"]
+        if not cat or cat in (".", "..") or "/" in cat or "\x00" in cat:
+            continue
+        if cat not in categories:
+            categories[cat] = None if (root / cat).is_symlink() else root / cat
+        directory = categories[cat]
+        if not directory:
+            continue
+        folder = title
+        if not row["strm_path"].startswith(f"{directory}/{title}/"):
+            folder = db._mapped_folder(cat, title, title, row["strm_path"]) or title
+        if not folder or folder in (".", "..") or "/" in folder or "\x00" in folder:
+            continue
+        core, year = split_title(folder)
+        identity = (cat, core.casefold())
+        if not core or (cat, folder) in works:
+            continue
+        works[cat, folder] = (identity, year, bool(row["episode"] or row["season"]))
+        counts[identity] = counts.get(identity, 0) + 1
+
+    query = normalize(q).casefold()
+    items = []
+    for (cat, folder), (identity, year, episodic) in works.items():
+        if query and query not in normalize(folder).casefold():
+            continue
+        legacy = counts[identity] == 1 and (*identity, "") in saved
+        if saved_only and year and not legacy and (*identity, year) not in saved:
+            continue
+        try:
+            item = _local_item(categories[cat] / folder, episodic)
+        except (OSError, ValueError):
+            continue
+        if not item or category not in ("all", "variety" if item["variety"] else item["media_type"]):
+            continue
+        done = legacy or (*identity, item["year"]) in saved
+        if not saved_only or done:
+            items.append(dict(item, saved=done, source_status="saved" if done else "in_library"))
+    if sort == "year":
+        items.sort(key=lambda item: item["year"], reverse=True)
+    elif sort == "title":
+        items.sort(key=lambda item: item["title"].casefold())
+    return {
+        "code": 0, "items": items[offset:offset + limit], "total": len(items),
+        "offset": offset, "limit": limit, "has_more": offset + limit < len(items),
+    }
+
+
 def _calendar_poster(row):
-    # Calendar metadata is already decoded by list_airing_calendar. Keep it
+    # Calendar metadata is already decoded by watching_seasons. Keep it
     # scoped to the exact TV identity; TMDB movie and TV IDs can overlap.
     metadata = row.get("metadata")
     if not isinstance(metadata, dict):
@@ -741,17 +901,59 @@ def _calendar_poster(row):
     return ""
 
 
+def _saved_folder(cat, title, indexes):
+    """Only use real names below this category. Never build a path from an NFKC slash."""
+    if not cat or cat in (".", "..") or Path(cat).name != cat or not title:
+        return None
+    category = Path(CINEMA2) / cat
+    core, year = split_title(title)
+    if not core or category.is_symlink() or not category.is_dir():
+        return None
+    if Path(title).name == title and title not in (".", ".."):
+        exact = category / title
+        if exact.is_dir() and not exact.is_symlink():
+            return exact
+    if cat not in indexes:
+        index = {}
+        for path in category.iterdir():
+            if not path.is_symlink() and path.is_dir():
+                name, date = split_title(path.name)
+                index.setdefault(name.casefold(), []).append((date, path))
+        indexes[cat] = index
+    matches = [path for date, path in indexes[cat].get(core.casefold(), ()) if not year or date == year]
+    return matches[0] if len(matches) == 1 else None
+
+
 def discovery():
     groups = {"saved": [], "watching": [], "trending": []}
     local_posters = {}
+    indexes, seen = {}, set()
     rows = db._conn().execute(
-        "SELECT DISTINCT cat,title FROM transfers WHERE status='done' ORDER BY updated_at DESC LIMIT 30"
+        "SELECT cat,title,MAX(updated_at) AS latest_at FROM transfers "
+        "WHERE status='done' AND remote_path IS NOT NULL AND remote_path<>'' "
+        "AND NOT EXISTS (SELECT 1 FROM replacement_commits rc WHERE rc.old_transfer_id=transfers.id) "
+        "GROUP BY cat,title ORDER BY latest_at DESC,cat,title"
     )
     for row in rows:
-        path = Path(CINEMA2) / row["cat"] / row["title"]
+        if len(groups["saved"]) >= 30:
+            break
+        try:
+            path = _saved_folder(row["cat"], row["title"], indexes)
+        except (OSError, ValueError):
+            continue
+        if path is None:
+            continue
+        key = (row["cat"], normalize(path.name).casefold())
+        if key in seen:
+            continue
         for kind, name in (("movie", "movie.nfo"), ("tv", "tvshow.nfo")):
             try:
+                if (path / name).is_symlink():
+                    continue
                 nfo = ET.parse(path / name).getroot()
+                year = split_title(path.name)[1]
+                if year and normalize(nfo.findtext("year")) not in ("", "0", year):
+                    continue
                 ident = nfo.findtext("tmdbid") or next(
                     (v.text for v in nfo.findall("uniqueid") if v.get("type") == "tmdb"), None
                 )
@@ -764,17 +966,18 @@ def discovery():
                     {
                         "id": int(ident),
                         "media_type": kind,
-                        "title": search.sanitize_title(row["title"]),
+                        "title": search.sanitize_title(path.name),
                         "cat": row["cat"],
                         "poster": poster,
-                        "year": nfo.findtext("year") or "",
+                        "year": nfo.findtext("year") or year,
                         "source_status": "saved",
                     }
                 )
+                seen.add(key)
                 break
             except (OSError, ET.ParseError, ValueError):
                 pass
-    for row in db.list_airing_calendar(limit=30):
+    for row in db.watching_seasons():
         groups["watching"].append(
             {
                 "id": row["tmdb_id"],

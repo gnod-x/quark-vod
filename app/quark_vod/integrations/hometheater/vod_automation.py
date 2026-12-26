@@ -13,13 +13,14 @@ import xml.etree.ElementTree as ET
 
 from quark_vod import config, db, search, strm_manager, source_selection, season_queue
 from quark_vod import variety
-from quark_vod.integrations.hometheater import programme_updates
+from quark_vod.integrations.hometheater import episode_artwork, programme_updates
 from quark_vod.coordination import work_lock_name, maintenance_window, playback_lease, file_lock, Busy
 from quark_vod.openlist_client import OpenListClient
 from quark_vod.identity import Work, aliases_from_detail
 from quark_vod.transfer_runtime import _request_context
 
 BASE = Path(paths.BASE_DIR)
+STAGING_BUDGET_SECONDS = 900
 
 
 def notify(event, title, message, level='P1'):
@@ -27,11 +28,22 @@ def notify(event, title, message, level='P1'):
     return send(event, title, message, level=level)
 
 
+def _remaining_budget(seconds=None):
+    deadline = getattr(_request_context, 'deadline', None)
+    if deadline is None:
+        return seconds
+    remaining = deadline - time.monotonic()
+    if remaining < .05:
+        raise TimeoutError('discovery budget exhausted')
+    return min(seconds, remaining) if seconds is not None else remaining
+
+
 def source_evidence(cat, title, season, episodes, aliases=(), *, require_matrix=False, transfer=None,
                     table=(), tmdb_id=0, scan=source_selection.ScanPosition()):
     """Verify exact files. No-source is a scoped result, never a global assertion."""
     report = search.search_report(title, aliases=aliases, season=season,
                                   episode=episodes[0] if episodes else 0, use_cache=False,
+                                  deadline_seconds=_remaining_budget(search.SEARCH_DEADLINE_SECONDS),
                                   retry_round=scan.round)
     matrix = False
     if require_matrix:
@@ -39,45 +51,116 @@ def source_evidence(cat, title, season, episodes, aliases=(), *, require_matrix=
         snapshot, error = source_snapshot()
         providers = {getattr(n, 'provider', '') for n in snapshot.enabled_nodes}
         matrix = not error and {'html', 'tg_web', 'pansou'}.issubset(providers)
+    pool = source_selection.inspection_pool(cat, title, season, episodes, aliases, report)
+    reserve_deep = (
+        4
+        if (scan.round >= 1
+            and len(pool.candidates) >= source_selection.INSPECTION_LIMIT
+            and search.deep_search_allowed(report))
+        else 0
+    )
+    quick_limit = (
+        max(len(pool.hints), source_selection.INSPECTION_LIMIT - reserve_deep)
+        if reserve_deep
+        else source_selection.INSPECTION_LIMIT
+    )
     evidence = source_selection.inspect_candidates(
         cat, title, season, episodes, aliases, report, factory=OpenListClient,
         preferred=transfer, table=table, tmdb_id=tmdb_id, require_matrix=require_matrix,
-        matrix=matrix, scan=scan)
+        matrix=matrix, scan=scan, pool=pool, limit=quick_limit)
+    remaining = source_selection.INSPECTION_LIMIT - evidence['inspected']
     needs_deep = (
         not search.report_has_high_score(
             report, title, aliases=aliases, season=season,
             episode=episodes[0] if episodes else 0,
         ) or not evidence['covered']
     )
-    if needs_deep and search.deep_search_allowed(report):
+    if (not needs_deep and evidence['inspected'] < evidence['candidates']
+            and remaining > 0 and not evidence['covered']):
+        # High-score quick report still missed coverage — needs_deep would be True,
+        # so reaching here implies evidence['covered'] is True.
+        pass
+    if remaining > 0 and needs_deep and search.deep_search_allowed(report):
         deep_report = search.search_report_with_deep(
             title, aliases=aliases, season=season,
             episode=episodes[0] if episodes else 0, use_cache=False,
             first_report=report, force=True,
+            deadline_seconds=_remaining_budget(search.SEARCH_DEEP_DEADLINE_SECONDS),
         )
-        pref = source_selection.preference(cat, title, season)
-        first_hints = source_selection.season_candidates(cat, title, season, '', pref)[:2]
-        first_ranked = source_selection.ranked(
-            report, title, season, episodes[0] if episodes else 0, cat, aliases)
-        first_urls = {candidate.share_url for candidate in (*first_hints, *first_ranked)}
+        first_urls = {candidate.share_url for candidate in pool.candidates}
+        pinned = evidence.get('pinned', 0)
+        ordinary = evidence['candidates'] - pinned
+        quick_complete = evidence['inspected'] == evidence['candidates']
+        if quick_complete:
+            deep_offset = max(0, scan.offset - ordinary)
+            if (scan.round > 0
+                    and scan == source_selection.ScanPosition.for_staging(scan.round)):
+                # A retry-derived cursor has no record of the smaller deep-only window.
+                deep_offset = remaining * scan.round
+        else:
+            deep_offset = remaining * max(0, scan.round - 1)
+        deep_scan = source_selection.ScanPosition(deep_offset, scan.round)
         deep_evidence = source_selection.inspect_candidates(
             cat, title, season, episodes, aliases, deep_report, factory=OpenListClient,
             preferred=transfer, table=table, tmdb_id=tmdb_id,
-            require_matrix=require_matrix, matrix=matrix, scan=scan,
-            include_hints=False, skip_urls=first_urls,
+            require_matrix=require_matrix, matrix=matrix, scan=deep_scan,
+            include_hints=False, skip_urls=first_urls, limit=remaining,
         )
         found = dict(evidence['found'])
         for episode, row in deep_evidence['found'].items():
             if episode not in found or (row['is_4k'] and not found[episode]['is_4k']):
                 found[episode] = row
         covered = bool(episodes) and set(episodes).issubset(found)
-        first_blocking_reasons = set(evidence.get('reasons', ())) - {
+        quick_inspected = evidence['inspected']
+        quick_next = evidence['next_scan']
+        extra_errors = 0
+        extra_reasons = set()
+        leftover = source_selection.INSPECTION_LIMIT - (quick_inspected + deep_evidence['inspected'])
+        unvisited_quick = evidence['candidates'] - quick_inspected
+        if not covered and leftover > 0 and unvisited_quick > 0:
+            backfill = source_selection.inspect_candidates(
+                cat, title, season, episodes, aliases, report, factory=OpenListClient,
+                preferred=transfer, table=table, tmdb_id=tmdb_id,
+                require_matrix=require_matrix, matrix=matrix,
+                scan=source_selection.ScanPosition(quick_next.offset, scan.round),
+                include_hints=False,
+                skip_urls={h.share_url for h in pool.hints},
+                limit=min(leftover, unvisited_quick),
+            )
+            quick_inspected += backfill['inspected']
+            quick_next = source_selection.ScanPosition(backfill['next_scan'].offset, quick_next.round)
+            extra_errors = backfill.get('errors', 0)
+            extra_reasons = set(backfill.get('reasons', ())) - {'source_candidate_limit'}
+            for episode, row in backfill['found'].items():
+                if episode not in found or (row['is_4k'] and not found[episode]['is_4k']):
+                    found[episode] = row
+            covered = bool(episodes) and set(episodes).issubset(found)
+        quick_all_checked = quick_inspected == evidence['candidates']
+        inspected = quick_inspected + deep_evidence['inspected']
+        candidates = evidence['candidates'] + deep_evidence['candidates']
+        next_scan = quick_next
+        if deep_evidence['candidates']:
+            if quick_complete:
+                # Quick entries are revisited every round. Count them only once
+                # when advancing through a longer tail of deep-only shares.
+                offset = deep_evidence['next_scan'].offset
+                if offset or not deep_evidence['inspected']:
+                    offset += ordinary
+                next_scan = source_selection.ScanPosition(offset, quick_next.round)
+        quick_reasons = set(evidence.get('reasons', ())) | extra_reasons
+        if quick_all_checked:
+            quick_reasons.discard('source_candidate_limit')
+        first_blocking_reasons = quick_reasons - {
             'source_missing', 'source_partial_coverage', 'source_search_partial',
         }
         first_inspection_clean = (
-            not evidence.get('errors')
+            not (evidence.get('errors', 0) + extra_errors)
             and not first_blocking_reasons
-            and (evidence.get('complete', False) or 'source_search_partial' in set(evidence.get('reasons', ())))
+            and (
+                evidence.get('complete', False)
+                or quick_all_checked and source_selection.complete_search(report) and (matrix or not require_matrix)
+                or 'source_search_partial' in quick_reasons
+            )
         )
         complete = (
             first_inspection_clean
@@ -85,17 +168,21 @@ def source_evidence(cat, title, season, episodes, aliases=(), *, require_matrix=
             and source_selection.complete_search(deep_report)
             and not deep_evidence.get('errors')
         )
+        merged_reasons = (quick_reasons | set(deep_evidence.get('reasons', ())))
+        if covered:
+            merged_reasons -= {'source_missing', 'source_partial_coverage'}
         evidence = {
             **deep_evidence,
             'found': found,
             'covered': covered,
             'complete': complete,
             'no_source': complete and bool(episodes) and not found,
-            'errors': evidence.get('errors', 0) + deep_evidence.get('errors', 0),
-            'inspected': evidence.get('inspected', 0) + deep_evidence.get('inspected', 0),
-            'candidates': evidence.get('candidates', 0) + deep_evidence.get('candidates', 0),
-            'reasons': sorted(set(evidence.get('reasons', ())) |
-                              set(deep_evidence.get('reasons', ()))),
+            'errors': evidence.get('errors', 0) + extra_errors + deep_evidence.get('errors', 0),
+            'inspected': inspected,
+            'candidates': candidates,
+            'pinned': pinned,
+            'next_scan': next_scan,
+            'reasons': sorted(merged_reasons),
             'deep_triggered': deep_report.get('deep_triggered', False),
         }
     found = evidence['found']
@@ -162,7 +249,7 @@ def seed_calendar(item, detail, cat, title, *, series_id=''):
 
 
 def gate_media(item, detail, cat, title, kind, targets, *, episode_maps=None, issues=None,
-               scans=None):
+               scans=None, update_schedule=True):
     """Return only proven episode identities, after persisting the incubation row."""
     stage(item, detail, cat, title, kind, preserve_progress=True)
     aliases = aliases_from_detail(detail)
@@ -188,9 +275,11 @@ def gate_media(item, detail, cat, title, kind, targets, *, episode_maps=None, is
             issues.update(evidence.get('reasons') or ['source_incomplete'])
         found[season] = set(evidence['found'])
         complete = complete and (evidence['complete'] or set(episodes).issubset(found[season]))
-    release = item.get('release_date') or item.get('first_air_date') or ''
-    db.update_staging_media(item['id'], 'movie' if kind == 'movie' else 'tv',
-                            next_check_at=int(time.time()) + retry_delay(release))
+    _remaining_budget()
+    if update_schedule:
+        release = item.get('release_date') or item.get('first_air_date') or ''
+        db.update_staging_media(item['id'], 'movie' if kind == 'movie' else 'tv',
+                                next_check_at=int(time.time()) + retry_delay(release))
     if kind != 'movie' and any(found.values()):
         seed_calendar(item, detail, cat, title)
     return found, complete
@@ -302,6 +391,13 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
         raise ValueError('missing season')
     if sum(len(x) for x in targets.values()) > max_episodes:
         raise ValueError('episode budget exceeded')
+    if row.get('calendar') and only_season in maps:
+        # Keep only the verified fields needed to repair previously indexed episodes.
+        row['artwork'] = {
+            n: {k: info[k] for k in ('id', 'show_id', 'season_number', 'episode_number',
+                                     'air_date', 'still_path') if k in info}
+            for n, info in maps[only_season].items()
+        }
     if programme and row.get('watch_programme') and only_season in maps:
         # A discovery is display-only. Never append it to the list of official targets.
         table = source_selection.episode_table(maps[only_season].values(), only_season)
@@ -333,13 +429,30 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
     scans = {}
     if row.get('calendar'):
         scans[only_season] = row['scan']
-    elif row.get('retry_count'):
-        retries = max(0, int(row['retry_count']))
+    else:
+        stored = metadata.get('source_scans')
+        if not isinstance(stored, dict):
+            stored = {}
+        retries = max(0, int(row.get('retry_count') or 0))
         for season in missing_strm:
-            scans[season] = source_selection.ScanPosition.for_staging(retries)
+            position = source_selection.ScanPosition.from_metadata(stored.get(str(season)))
+            scans[season] = position or source_selection.ScanPosition.for_staging(retries)
+
+    def save_progress(*, retry, **fields):
+        _remaining_budget()
+        # Calendar checks have their own cursor and only a subset of the staging metadata.
+        if retry and not row.get('calendar'):
+            metadata['source_scans'] = {str(s): [pos.offset, pos.round] for s, pos in scans.items()}
+            fields['metadata'] = metadata
+        elif not retry and 'source_scans' in metadata:
+            metadata.pop('source_scans')
+            fields['metadata'] = metadata
+        if fields:
+            db.update_staging_media(row['tmdb_id'], row['media_type'], **fields)
+
     if any(missing_strm.values()):
         proven, complete = gate_media(item, detail, cat, title, kind, missing_strm,
-                                      episode_maps=maps, issues=issues, scans=scans)
+                                      episode_maps=maps, issues=issues, scans=scans, update_schedule=False)
     else:
         proven, complete = {}, True
     for season, nfo_eps in missing_nfo_only.items():
@@ -350,8 +463,9 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
         if (repairing or row.get('calendar')) and any(missing.values()):
             complete = False
         if any(targets.values()) and not any(missing.values()):
-            db.update_staging_media(row['tmdb_id'], row['media_type'], status='live',
-                                    retry_count=0, next_check_at=db.now() + 86400)
+            save_progress(retry=False, status='live', retry_count=0, next_check_at=db.now() + 86400)
+        else:
+            save_progress(retry=True, next_check_at=int(time.time()) + retry_delay(row.get('release_date', '')))
         return {'published': 0, 'partial': not complete, 'season_complete': finished,
                 'reasons': sorted(issues), 'next_scan': scans.get(only_season)}
     created = []
@@ -361,7 +475,9 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
     with playback_lease(), ExitStack() as locks:
         for season in sorted(proven):
             if proven[season]:
+                _remaining_budget()
                 locks.enter_context(file_lock(work_lock_name(cat, title, season), timeout=2))
+        _remaining_budget()
         if directory.resolve() != directory or (repairing and not _partial_series_identity_matches(row, only_season)):
             raise ValueError('staging target changed')
         directory.mkdir(parents=True, exist_ok=True)
@@ -387,6 +503,7 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
                 if not (season_dir / 'season.nfo').exists():
                     tm.gen_season_nfo(str(season_dir), item, detail, season_detail)
                 for ep in sorted(episodes):
+                    _remaining_budget()
                     path = tm.episode_strm_path(str(season_dir), tm.sanitize(tm.fmt_title(item)), season, ep)
                     if ep not in missing[season]:
                         raise ValueError('unrequested episode')
@@ -427,13 +544,16 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
         tm.download_fanart(str(directory), item)
     covered = all(set(eps).issubset(proven.get(n, ())) for n, eps in missing.items())
     retry = not covered or not complete
-    db.update_staging_media(row['tmdb_id'], row['media_type'],
+    finished = season_complete()
+    save_progress(
+        retry=retry,
         status='live' if repairing or row.get('calendar') or not retry else 'pending',
         retry_count=int(row.get('retry_count') or 0) + 1 if retry else 0,
-        next_check_at=int(time.time()) + retry_delay(row.get('release_date', '')))
+        next_check_at=int(time.time()) + retry_delay(row.get('release_date', '')),
+    )
     if added:
         notify('media_published', '新片已入库', title, 'P2')
-    return {'published': added, 'partial': retry, 'season_complete': season_complete(),
+    return {'published': added, 'partial': retry, 'season_complete': finished,
             'created_episodes': created, 'nfo_repaired': nfo_repaired,
             'pending_nfo_repaired': pending_nfo_repaired,
             'reasons': sorted(issues), 'next_scan': scans.get(only_season)}
@@ -495,35 +615,61 @@ def _partial_series_identity_matches(row, season):
     return False
 
 
-def run_staging(limit=20):
+def run_staging(limit=None, *, job_deadline=None):
+    """Share a monotonic budget across selection, TMDB, searches and exact-file probes."""
+    previous = getattr(_request_context, 'deadline', None)
+    started = time.monotonic()
+    remaining = (job_deadline - started if job_deadline is not None else
+                 config._number('VOD_AUTOMATION_TIMEOUT_SECONDS', 10800, 1, 86400))
+    cutoff = started + min(STAGING_BUDGET_SECONDS, remaining / 6)
+    if previous is not None:
+        cutoff = min(cutoff, previous)
+    _request_context.deadline = cutoff
+    try:
+        return _run_staging(limit, cutoff)
+    finally:
+        _request_context.deadline = previous
+
+
+def _run_staging(limit, deadline):
     stats = {'checked': 0, 'published': 0, 'errors': 0, 'error_counts': {},
              'backfill_checked': 0, 'backfill_published': 0, 'discovery_checked': 0}
-    if limit <= 0:
+    if limit is not None and limit <= 0:
         return stats
+    if deadline - time.monotonic() < .05:
+        return dict(stats, partial=True, budget_exhausted=True)
     now = int(time.time())
+    if limit is None:
+        due = db.count_due_staging_media(now)
+        limit = min(60, 20 + (due - 20) // 8) if due > 40 else 20
+        stats.update(due_count=due, limit=limit)
     partial = db.partial_finished_series(now, min(5, limit))
-    pending_limit = max(0, limit-len(partial))
-    pending = (db.list_staging_media(due_before=now, limit=pending_limit, status='pending')
-               if pending_limit else [])
+    pending = db.list_due_staging_media(now, limit - len(partial))
     queue = [(row, row['partial_season']) for row in partial]
     queue.extend((row, None) for row in pending)
-    for row, only_season in queue:
-        stats['checked'] += 1
-        stats['backfill_checked' if only_season is not None else 'discovery_checked'] += 1
+    for index, (row, only_season) in enumerate(queue):
         try:
+            _remaining_budget()
+            stats['checked'] += 1
+            stats['backfill_checked' if only_season is not None else 'discovery_checked'] += 1
             if only_season is not None and not _partial_series_identity_matches(row, only_season):
                 raise ValueError('local backfill identity unconfirmed')
+            _remaining_budget()
             result = publish_staged(row, only_season=only_season)
             stats['published'] += result['published']
             if only_season is not None:
                 stats['backfill_published'] += result['published']
             if result['partial']:
+                _remaining_budget()
                 _record_issue(stats, result)
             if not result['published'] or result['partial']:
                 db.update_staging_media(row['tmdb_id'], row['media_type'],
                     retry_count=int(row.get('retry_count') or 0) + 1,
                     next_check_at=int(time.time()) + retry_delay(row.get('release_date', '')))
         except Exception as exc:
+            if deadline - time.monotonic() < .05:
+                stats.update(partial=True, budget_exhausted=True, remaining=len(queue) - index)
+                break
             _record_issue(stats, {'reasons': [_failure_kind(exc)]})
             db.update_staging_media(row['tmdb_id'], row['media_type'],
                 retry_count=int(row.get('retry_count') or 0) + 1, next_check_at=int(time.time()) + 86400)
@@ -600,7 +746,7 @@ def retire_ghosts(limit=20):
             continue
         with maintenance_window():
             protected = daily.get_protected_titles()
-            if folder.name in protected or folder.name.rsplit(' (', 1)[0] in protected:
+            if daily.title_protected(folder.name, protected):
                 stats['protected'] += 1
                 continue
             con = db._conn()
@@ -674,6 +820,7 @@ def _failure_kind(exc):
 def airing_chase(limit=20):
     from quark_vod.integrations.hometheater import tmdb_populate as tm
     stats = {'checked': 0, 'added': 0, 'errors': 0, 'error_counts': {}}
+    artwork = {}
     today = dt.date.today().isoformat()
     for row in db.list_airing_calendar(due_before=today, limit=limit, fair=True):
         stats['checked'] += 1
@@ -700,6 +847,8 @@ def airing_chase(limit=20):
             staged.update(watch_programme=watched,
                           variety_follow=metadata.get('variety_follow', 'main'))
             result = publish_staged(staged, only_season=row['season'])
+            if staged.get('artwork'):
+                artwork[f"{row['tmdb_id']}:{row['season']}"] = staged['artwork']
             programme_delivery = False
             if variety.is_variety(detail, row['cat']) and row.get('is_user_watching'):
                 reconciliation = programme_updates.reconcile(row, attempted_at, detail)
@@ -762,6 +911,8 @@ def airing_chase(limit=20):
     stats['partial'] = bool(stats['errors'])
     if stats['errors']:
         notify('airing_partial', '追更有未确认条目', '本轮追更存在失败，请查看任务中心的脱敏阶段诊断。')
+    if artwork and config.VOD_MAINTENANCE_ENABLED and config.VOD_JELLYFIN_ENABLED:
+        stats['artwork'] = episode_artwork.run(cached=artwork, max_images=12, seconds=40)
     return stats
 
 

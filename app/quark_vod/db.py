@@ -8,13 +8,17 @@
 """
 
 import os
+import datetime as dt
 import json
 import logging
+import re
 import sqlite3
 import threading
 import time
+from itertools import groupby
 
 from . import config
+from .identity import matches_protection, media_kind, normalize, protection_key, same_title, split_title
 
 from . import state_schema
 from .state_schema import SCHEMA_VERSION as SCHEMA_VERSION, DatabaseUpgradeError
@@ -24,12 +28,24 @@ _log = logging.getLogger(__name__)
 ACCESS_SESSION_SECONDS = 30 * 60
 
 
+def _title_core(title):
+    return protection_key(title)[0]
+
+
+def _pin_matches(pinned, title):
+    core, year = protection_key(pinned)
+    return matches_protection(title, {core: (year,)})
+
+
 def _raw_conn():
     """Return this thread's connection without triggering initialization."""
     if not hasattr(_local, "conn"):
         os.makedirs(os.path.dirname(config.STATE_DB), exist_ok=True)
         con = sqlite3.connect(config.STATE_DB, timeout=_BUSY_TIMEOUT)
         con.row_factory = sqlite3.Row
+        con.create_function("qv_title_core", 1, _title_core, deterministic=True)
+        con.create_function("qv_pin_matches", 2, _pin_matches, deterministic=True)
+        con.create_function("qv_mapped_folder", 4, _mapped_folder)
         _local.conn = con
         _local.initialized = False
     return _local.conn
@@ -511,56 +527,84 @@ def get_transfer_by_id(tid):
     return _conn().execute("SELECT * FROM transfers WHERE id=?", (tid,)).fetchone()
 
 
-def library_title(cat, title, season, episode, *, variant=""):
-    """Recover a legacy row's missing year using its unique on-disk mapping."""
-    from .identity import split_title
-    if split_title(title)[1]:
-        return title
+def _mapped_folder(cat, title, mapped, path):
+    """Compare normalized names, but only return actual components below this category."""
+    if not path or not os.path.isabs(path) or os.path.abspath(path) != path:
+        return None
+    parts = os.path.relpath(path, config.CINEMA2_DIR).split(os.sep)
+    if len(parts) < 3 or parts[0] != cat or cat in ("", ".", ".."):
+        return None
+    core, year = split_title(title)
+    mapped_core, mapped_year = split_title(mapped)
+    folder_core, folder_year = split_title(parts[1])
+    if (core and core.casefold() == mapped_core.casefold() == folder_core.casefold()
+            and (not year or year == folder_year)
+            and (not mapped_year or mapped_year == folder_year)):
+        return parts[1]
+    return None
+
+
+def library_entries(cat, title, season, episode, *, variant=""):
+    """Return registered spellings and paths for a single episode and version."""
     rows = _conn().execute(
-        'SELECT strm_path FROM strm_map WHERE cat=? AND title=? AND season=? AND episode=? AND variant=?',
-        (cat, title, season, episode, validate_variant(variant))).fetchall()
-    names = set()
-    for row in rows:
-        path = os.path.abspath(row['strm_path'])
-        root = os.path.abspath(config.CINEMA2_DIR)
-        if not path.startswith(root + os.sep):
-            continue
-        parts = os.path.relpath(path, root).split(os.sep)
-        if len(parts) >= 3 and split_title(parts[1])[0].casefold() == split_title(title)[0].casefold():
-            names.add(parts[1])
+        "SELECT title,strm_path FROM strm_map WHERE cat=? AND season=? AND episode=? AND variant=? "
+        "AND qv_title_core(title)=?",
+        (cat, season, episode, validate_variant(variant), _title_core(title)))
+    return [(folder, path) for mapped, path in rows
+            if (folder := _mapped_folder(cat, title, mapped, path)) is not None]
+
+
+def library_title(cat, title, season, episode, *, variant=""):
+    """Restore the disk spelling or missing year only from an unambiguous mapping."""
+    entries = library_entries(cat, title, season, episode, variant=variant)
+    names = {folder for folder, _ in entries}
     return next(iter(names)) if len(names) == 1 else title
 
 
 def find_done_transfer(cat, title, season, episode, *, variant=""):
     """Resolve exact work identity with one query, including legacy mapping years."""
-    from .identity import same_title, media_kind, split_title
+    category = normalize(cat)
+    core = _title_core(title)
+    requested_year = split_title(title)[1]
     rows = _conn().execute(
         "SELECT t.*, m.strm_path AS identity_strm_path FROM transfers t "
-        "LEFT JOIN strm_map m ON m.cat=t.cat AND m.title=t.title "
+        "LEFT JOIN strm_map m ON m.cat=t.cat AND qv_title_core(m.title)=? "
         "AND m.season=t.season AND m.episode=t.episode AND m.variant=t.variant "
+        "AND qv_mapped_folder(t.cat,COALESCE(?,t.title),m.title,m.strm_path) IS NOT NULL "
         "WHERE t.season=? AND t.episode=? AND t.variant=? AND t.status='done' "
         "AND t.remote_path IS NOT NULL AND t.remote_path<>'' "
+        "AND qv_title_core(t.title)=? "
         "AND NOT EXISTS (SELECT 1 FROM replacement_commits rc WHERE rc.old_transfer_id=t.id) "
-        "ORDER BY t.updated_at DESC,t.id DESC", (season, episode, validate_variant(variant))).fetchall()
-    candidates = []
-    root = os.path.abspath(config.CINEMA2_DIR)
-    for row in rows:
-        if media_kind(row['cat'], season) != media_kind(cat, season):
+        "ORDER BY t.cat<>?,t.updated_at DESC,t.id DESC",
+        (core, None if requested_year else title, season, episode, validate_variant(variant), core, cat))
+    for _, group in groupby(rows, key=lambda row: row["id"]):
+        matches = list(group)
+        row = matches[0]
+        row_category = normalize(row["cat"])
+        if cat and row_category != category:
+            continue
+        if not cat and media_kind(row_category, season) != media_kind(category, season):
             continue
         actual_title = row['title']
-        if split_title(actual_title)[0].casefold() != split_title(title)[0].casefold():
-            continue
-        mapped = row['identity_strm_path']
-        if not split_title(actual_title)[1] and mapped:
-            path = os.path.abspath(mapped)
-            if path.startswith(root + os.sep):
-                parts = os.path.relpath(path, root).split(os.sep)
-                if len(parts) >= 3 and split_title(parts[1])[0].casefold() == split_title(actual_title)[0].casefold():
-                    actual_title = parts[1]
-        if same_title(title, actual_title):
-            candidates.append(row)
-    candidates.sort(key=lambda row: row['cat'] != cat)
-    return candidates[0] if candidates else None
+        requested = title
+        actual_year = split_title(actual_title)[1]
+        if not actual_year or not requested_year:
+            if row_category != category:
+                continue
+            # An undated side needs the entire set, including other remake years.
+            folders = {os.path.relpath(r["identity_strm_path"], config.CINEMA2_DIR).split(os.sep)[1]
+                       for r in matches if r["identity_strm_path"]}
+            if len(folders) > 1:
+                continue
+            if folders:
+                folder = folders.pop()
+                if not actual_year:
+                    actual_title = folder
+                if not requested_year:
+                    requested = folder
+        if same_title(requested, actual_title):
+            return row
+    return None
 
 
 # ── name_parse_cache（AI 文件名解析缓存）────────────────
@@ -690,11 +734,16 @@ def stats():
 
 
 # ── user_pinned ───────────────────────────────────────
+def _pin_title(title):
+    # Pins keep the original spelling shown to users, including non-year suffixes.
+    return re.sub(r"\s*[(（](?:19|20)\d{2}[)）]\s*$", "", title).strip()
+
+
 def pin_item(cat, title, reason="preheated"):
     """Record an automatic marker without weakening an existing explicit pin."""
     if not title:
         return
-    clean_title = title.rsplit(" (", 1)[0].strip() if " (" in title else title.strip()
+    clean_title = _pin_title(title)
     try:
         with _conn() as con:
             con.execute("""
@@ -713,29 +762,27 @@ def is_pinned(title, cat=""):
     """检查条目是否处于用户置顶/预热保护状态。"""
     if not title:
         return False
-    clean_title = title.rsplit(" (", 1)[0].strip() if " (" in title else title.strip()
     try:
+        sql = "SELECT 1 FROM user_pinned WHERE "
         if cat:
-            row = _conn().execute(
-                "SELECT id FROM user_pinned WHERE (cat=? OR cat='') AND (title=? OR title=?) LIMIT 1",
-                (cat, title, clean_title)
-            ).fetchone()
-        else:
-            row = _conn().execute(
-                "SELECT id FROM user_pinned WHERE title=? OR title=? LIMIT 1",
-                (title, clean_title)
-            ).fetchone()
-        return bool(row)
+            sql += "cat IN (?, '') AND "
+        sql += "qv_pin_matches(title, ?) LIMIT 1"
+        return _conn().execute(sql, (cat, title) if cat else (title,)).fetchone() is not None
     except Exception as exc:
         _log.error("protection query failed: is_pinned (%s)", type(exc).__name__)
         raise
 
 
 def get_all_pinned_titles():
-    """Return explicit pins only; automatic/legacy reasons do not block retention."""
-    rows = _conn().execute(
-        "SELECT title FROM user_pinned WHERE COALESCE(reason,'') NOT IN ('preheated','manual_add','played')"
-    )
+    """Retain explicit pins, including subscriptions coexisting with an older automatic marker."""
+    rows = _conn().execute("""
+        SELECT p.title FROM user_pinned AS p
+        WHERE COALESCE(p.reason,'') NOT IN ('preheated','manual_add','played')
+           OR (p.cat,qv_title_core(p.title)) IN (
+               SELECT cat,qv_title_core(title) FROM airing_calendar
+               WHERE is_user_watching=1 AND next_air_date<>'9999-12-31'
+           )
+    """)
     return {r['title'].strip() for r in rows if r['title']}
 
 
@@ -800,6 +847,56 @@ def list_staging_media(due_before=None, limit=100, status="pending"):
     return [_metadata_row(row) for row in _conn().execute(query,args)]
 
 
+def count_due_staging_media(due_before):
+    return _conn().execute("""
+        SELECT COUNT(*) FROM staging_media WHERE status='pending' AND next_check_at<=?
+    """, (int(due_before),)).fetchone()[0]
+
+
+def list_due_staging_media(due_before, limit):
+    """Alternate user/new releases with oldest due rows, fetching only selected metadata."""
+    if limit <= 0:
+        return []
+    today = dt.date.fromtimestamp(due_before)
+    rows = _conn().execute("""
+        WITH candidates AS (
+            SELECT s.rowid AS id, s.next_check_at, s.retry_count, s.popularity,
+                   CASE
+                       WHEN (s.media_type='tv' AND EXISTS (
+                           SELECT 1 FROM airing_calendar a WHERE a.tmdb_id=s.tmdb_id
+                           AND a.is_user_watching=1 AND a.next_air_date<>'9999-12-31'
+                       )) OR EXISTS (
+                           SELECT 1 FROM user_pinned p WHERE p.cat IN (s.cat,'')
+                           AND qv_pin_matches(p.title,s.title)
+                       ) THEN 0
+                       WHEN s.retry_count<=2 AND
+                           (s.release_date BETWEEN :recent AND :today OR s.popularity>=50)
+                       THEN 1 ELSE 2
+                   END AS priority
+            FROM staging_media s WHERE s.status='pending' AND s.next_check_at<=:now
+        ), preferred AS (
+            SELECT id, ROW_NUMBER() OVER (
+                ORDER BY priority, retry_count, popularity DESC, next_check_at, id
+            ) AS pos
+            FROM candidates WHERE priority<2 ORDER BY pos LIMIT :reserved
+        ), oldest AS (
+            SELECT rowid AS id, next_check_at FROM staging_media
+            WHERE status='pending' AND next_check_at<=:now
+              AND rowid NOT IN (SELECT id FROM preferred)
+            ORDER BY next_check_at, rowid LIMIT :limit
+        ), queue AS (
+            SELECT id, 2*pos-1 AS slot FROM preferred
+            UNION ALL
+            SELECT id, 2*ROW_NUMBER() OVER (ORDER BY next_check_at, id) FROM oldest
+            ORDER BY slot LIMIT :limit
+        )
+        SELECT s.* FROM queue q JOIN staging_media s ON s.rowid=q.id ORDER BY q.slot
+    """, {"now": int(due_before), "today": today.isoformat(),
+          "recent": (today - dt.timedelta(days=90)).isoformat(),
+          "limit": limit, "reserved": (limit + 1) // 2})
+    return [_metadata_row(row) for row in rows]
+
+
 def update_staging_media(tmdb_id, media_type, **fields):
     return _update_metadata("staging_media", {"tmdb_id":tmdb_id,"media_type":media_type},fields,
                             {"cat","title","year","popularity","release_date","retry_count","next_check_at","status","metadata"})
@@ -816,7 +913,8 @@ def _calendar_payload(metadata):
 
 
 def upsert_airing_calendar(tmdb_id, cat, title, season, next_air_date, typical_air_hour=18,
-                           is_user_watching=False, metadata=None, *, insert_only=False):
+                           is_user_watching=False, metadata=None, *, insert_only=False,
+                           pin_subscription=False):
     """Discovery inserts only. A subscription can replace the schedule but not pending delivery."""
     with _conn() as con:
         con.execute("""
@@ -835,9 +933,61 @@ def upsert_airing_calendar(tmdb_id, cat, title, season, next_air_date, typical_a
             WHERE NOT ?
         """, (tmdb_id,cat,title,season,next_air_date,typical_air_hour,int(is_user_watching),
               _calendar_payload(metadata if metadata is not None else {}),now(),insert_only))
+        if pin_subscription and is_user_watching and not insert_only:
+            # Keep the previous reason, including manual_add, through the whole subscription.
+            con.execute("""
+                INSERT INTO user_pinned(cat,title,reason,pinned_at) VALUES (?,?,'subscribed',?)
+                ON CONFLICT(cat,title) DO NOTHING
+            """, (cat, _pin_title(title), now()))
         return _metadata_row(con.execute(
             "SELECT * FROM airing_calendar WHERE tmdb_id=? AND season=?", (tmdb_id,season)
         ).fetchone())
+
+
+def watching_seasons():
+    rows = _conn().execute("""
+        SELECT tmdb_id,cat,title,season,next_air_date,metadata_json FROM airing_calendar
+        WHERE is_user_watching=1 AND next_air_date<>'9999-12-31'
+        ORDER BY next_air_date,tmdb_id,season
+    """)
+    return [_metadata_row(row) for row in rows]
+
+
+def season_subscription(tmdb_id, cat, title, season):
+    row = _conn().execute("""
+        SELECT title,metadata_json FROM airing_calendar
+        WHERE tmdb_id=? AND season=? AND cat=?
+          AND is_user_watching=1 AND next_air_date<>'9999-12-31'
+    """, (tmdb_id, season, cat)).fetchone()
+    return _metadata_row(row) if row and same_title(row["title"], title) else None
+
+
+def unsubscribe_season(tmdb_id, cat, title, season):
+    """Invalidate outstanding chase revisions without deleting delivery or calendar history."""
+    with _conn() as con:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute("""
+            SELECT title FROM airing_calendar WHERE tmdb_id=? AND season=? AND cat=?
+        """, (tmdb_id, season, cat)).fetchone()
+        if not row or not same_title(row["title"], title):
+            raise ValueError("追更作品或季号不匹配")
+        changed = con.execute("""
+            UPDATE airing_calendar SET is_user_watching=0,revision=revision+1,updated_at=?
+            WHERE tmdb_id=? AND season=? AND is_user_watching=1
+        """, (now(), tmdb_id, season))
+        if not changed.rowcount:
+            return
+        # The pin is shared by all seasons (and possibly remakes with the same title).
+        others = con.execute("""
+            SELECT title FROM airing_calendar
+            WHERE cat=? AND is_user_watching=1 AND next_air_date<>'9999-12-31'
+        """, (cat,))
+        if any(_title_core(other["title"]) == _title_core(title) for other in others):
+            return
+        con.execute("""
+            DELETE FROM user_pinned
+            WHERE cat=? AND reason='subscribed' AND qv_title_core(title)=?
+        """, (cat, _title_core(_pin_title(row["title"]))))
 
 
 def list_airing_calendar(due_before=None, limit=100, *, fair=False):

@@ -189,6 +189,7 @@ def _probe_direct_url_ready(direct_url, remote_path, deadline, transfer, expecte
 
 
 def _remote_still_exists(row):
+    """Return None when a legacy inventory cannot confirm either presence or loss."""
     driver = playback_driver(row)
     from . import drive_owners
     from .transfer_confirmation import verified_target
@@ -203,10 +204,10 @@ def _remote_still_exists(row):
         except Exception as exc:
             raise PlaybackUnavailable("原保存目录或文件身份无法确认", "saved_not_ready") from exc
     try:
-        return driver.remote_exists(row["remote_path"]) is not False
+        return driver.remote_exists(row["remote_path"])
     except Exception:
         # An unavailable inventory cannot prove disappearance.
-        return True
+        return None
 
 
 def _saved_playback(work, *, repair=False):
@@ -219,7 +220,7 @@ def _saved_playback(work, *, repair=False):
         require_drive_id(persisted_drive_id(row), "playback")
     except DriveError as exc:
         raise PlaybackUnavailable("该记录所属网盘当前不支持播放", "unsupported_drive") from exc
-    if _remote_still_exists(row):
+    if _remote_still_exists(row) is not False:
         return _finish(work, row["id"], row["remote_path"])
     if repair:
         service = playback_driver(row, local_only=True)
@@ -236,12 +237,14 @@ def _saved_playback(work, *, repair=False):
     return None
 
 
-def _resolve_strm_row(cat, title, season=0, episode=0, *, variant=""):
+def _resolve_strm_row(cat, title, season=0, episode=0, *, variant="", season_explicit=False):
     """Only fill omitted season/episode from an exact, unambiguous library work."""
-    if cat and season and episode:
+    special = season_explicit and season == 0 and episode > 0
+    if cat and (season or special) and episode:
         return cat, season, episode, True
+    season_filter = "season=0" if special else "season>0"
     rows = db._conn().execute(
-        "SELECT cat,title,season,episode FROM strm_map WHERE season>0 AND variant=? "
+        f"SELECT cat,title,season,episode FROM strm_map WHERE {season_filter} AND variant=? "
         "AND (?='' OR cat=?) AND (?=0 OR season=?) AND (?=0 OR episode=?) ORDER BY season,episode",
         (variant, cat, cat, season, season, episode, episode)).fetchall()
     matches = [r for r in rows if (not cat or r['cat'] == cat)
@@ -658,8 +661,10 @@ def resolve_playback(work):
     return result
 
 
-def trigger_preheat_task(cat, title, season=0, episode=0, *, variant=""):
-    cat, season, episode, _ = _resolve_strm_row(cat, title, season, episode, variant=db.validate_variant(variant))
+def trigger_preheat_task(cat, title, season=0, episode=0, *, variant="", season_explicit=False):
+    cat, season, episode, _ = _resolve_strm_row(
+        cat, title, season, episode, variant=db.validate_variant(variant), season_explicit=season_explicit
+    )
     work = Work(cat, db.library_title(cat,title,season,episode, **({"variant":variant} if variant else {})), season, episode, variant)
     _, started = _submit(work)  # reservation precedes background execution
     if started:

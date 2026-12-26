@@ -347,6 +347,100 @@ class NfoBackfillTests(unittest.TestCase):
 
 
 class DeepIntegrationAndAliasForwardingTests(unittest.TestCase):
+    def _scan_rounds(self, first, added, target, *, hints=(), rounds=2, staging=False):
+        report = _node_report(results=first)
+        merged = _node_report(results=[*hints, *first, *added])
+        attempts = []
+
+        def match(service, files, context, url, **kw):
+            if target is not None and url == target.share_url:
+                return {"name": "Fixture.S01E01.2160p.mkv", "size": 2**30}, "matched"
+            return None, "missing"
+
+        with patch.object(search, "search_report", return_value=report), \
+                patch.object(search, "report_has_high_score", return_value=False), \
+                patch.object(search, "deep_search_allowed", return_value=True), \
+                patch.object(search, "search_report_with_deep", return_value=merged) as deep, \
+                patch.object(source_selection, "preference", return_value=None), \
+                patch.object(source_selection, "season_candidates", return_value=hints), \
+                patch.object(source_selection, "ranked", side_effect=lambda report, *a: report["results"]), \
+                patch.object(db, "is_dead_source", return_value=False), \
+                patch.object(vod_automation, "OpenListClient", return_value=None), \
+                patch("quark_vod.drives.driver_for_share"), \
+                patch.object(source_selection, "operation", side_effect=lambda service: nullcontext()), \
+                patch.object(source_selection, "share_inventory", return_value=[]) as inventory, \
+                patch.object(source_selection.strm_manager, "library_work_context", return_value=None), \
+                patch.object(source_selection, "work_context"), \
+                patch.object(source_selection, "select_file", side_effect=match), \
+                patch.object(db, "save_source_audit"):
+            scan = source_selection.ScanPosition()
+            for index in range(rounds):
+                if staging:
+                    scan = source_selection.ScanPosition.for_staging(index)
+                inventory.reset_mock()
+                result = vod_automation.source_evidence("剧集", "Fixture", 1, [1], scan=scan)
+                urls = [call.args[1] for call in inventory.call_args_list]
+                self.assertEqual(len(set(urls)), len(urls))
+                self.assertEqual(result["inspected"], len(urls))
+                self.assertLessEqual(len(urls), source_selection.INSPECTION_LIMIT)
+                scan = result["next_scan"]
+                self.assertEqual(scan.round, index + 1)
+                attempts.append((result, urls, deep.call_count))
+        return attempts
+
+    def test_thirteenth_quick_candidate_survives_deep_search_with_or_without_new_results(self):
+        rows = [_candidate("Fixture", f"quick{i}") for i in range(13)]
+        for added in ([], [_candidate("Fixture", "invalid")]):
+            with self.subTest(extra=len(added)):
+                first, second = self._scan_rounds(rows, added, rows[12])
+                self.assertEqual(first[0]["next_scan"].offset, 12)
+                self.assertFalse(first[0]["no_source"])
+                self.assertEqual(first[2], 0)
+                self.assertEqual(second[1][0], rows[12].share_url)
+                self.assertTrue(second[0]["covered"])
+                self.assertEqual(second[2], 1)
+
+    def test_deep_only_suffix_rotates_under_shared_budget_with_four_fixed_hints(self):
+        rows = [_candidate("Fixture", f"scope{i}") for i in range(14)]
+        attempts = self._scan_rounds(rows[4:11], rows[11:], rows[-1], hints=rows[:4], rounds=3)
+        for index, (result, urls, _) in enumerate(attempts):
+            self.assertEqual(result["candidates"], 14)
+            self.assertEqual(len(urls), 12)
+            self.assertEqual(urls[-1], rows[11 + index].share_url)
+            self.assertFalse(result["no_source"])
+        self.assertTrue(attempts[-1][0]["covered"])
+
+    def test_deep_tail_rotates_with_staging_retries_and_persisted_positions(self):
+        for quick, deep in ((8, 8), (11, 4), (12, 8), (13, 6)):
+            first = [_candidate("Fixture", f"quick{i}") for i in range(quick)]
+            added = [_candidate("Fixture", f"deep{i}") for i in range(deep)]
+            for pinned in (0, 4):
+                for staging in (False, True):
+                    with self.subTest(quick=quick, deep=deep, pinned=pinned, staging=staging):
+                        attempts = self._scan_rounds(first[pinned:], added, None, hints=first[:pinned],
+                                                     rounds=12, staging=staging)
+                        seen_quick = {url for _, urls, _ in attempts for url in urls if "quick" in url}
+                        seen_deep = {url for _, urls, _ in attempts for url in urls if "deep" in url}
+                        self.assertEqual(seen_quick, {row.share_url for row in first})
+                        self.assertEqual(seen_deep, {row.share_url for row in added})
+                        for result, urls, _ in attempts:
+                            self.assertLessEqual(result["inspected"], 12)
+                            self.assertEqual(urls[:pinned], [row.share_url for row in first[:pinned]])
+
+    def test_full_quick_pool_reserves_deep_slots_on_retry_and_backfills_when_deep_empty(self):
+        for quick in (12, 13):
+            first = [_candidate("Fixture", f"quick{i}") for i in range(quick)]
+            added = [_candidate("Fixture", f"deep{i}") for i in range(6)]
+            for staging in (False, True):
+                attempts = self._scan_rounds(first, added, added[-1], rounds=4, staging=staging)
+                self.assertFalse(attempts[0][0]["covered"])
+                self.assertEqual(attempts[0][2], 0)
+                self.assertTrue(any(row[0]["covered"] for row in attempts[1:]))
+        twelve = [_candidate("Fixture", f"quick{i}") for i in range(12)]
+        attempts = self._scan_rounds(twelve, [], None, rounds=2)
+        self.assertEqual(attempts[1][0]["inspected"], 12)
+        self.assertTrue(attempts[1][0]["no_source"])
+
     def test_auditor_confirmed_dead_reads_business_code_and_diagnostic(self):
         from quark_vod.auditor import _confirmed_dead
         from quark_vod.transfer_runtime import TransferFailed

@@ -131,8 +131,6 @@ export function ConnectScreen() {
       if (setupMode) {
         void navigate('#configuration');
         notify('管理员令牌已初始化，请在下方完成基础连接配置。', 'success');
-      } else {
-        notify('已连接管理台。', 'success');
       }
     } catch (error) {
       if (!session.isCurrent(epoch)) return;

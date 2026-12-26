@@ -15,6 +15,7 @@ import CinemaPage,
 import { adminAttentionCount } from '../src/state/workspace';
 import { resetCinemaHistory } from '../src/state/cinemaHistory';
 import { startRouter, stopRouter, visitCinema } from '../src/state/router';
+import { notify } from '../src/state/feedback';
 const {
   request,
   confirm
@@ -143,6 +144,7 @@ const source = {
 beforeEach(async () => {
     request.mockReset();
     confirm.mockReset();
+    vi.mocked(notify).mockReset();
     confirm.mockResolvedValue(true);
     backgroundJob.value = null;
     resetCinemaHistory();
@@ -308,6 +310,7 @@ describe('通知与设置版本保护',
         await waitFor(() => expect(request).toHaveBeenCalledWith('/api/admin/overview'));
         expect((document.querySelector('#token') as HTMLInputElement).value).toBe('');
         expect(health.value.needsSetup).toBe(false);
+        expect(notify).toHaveBeenCalledWith('管理员令牌已初始化，请在下方完成基础连接配置。', 'success');
       });
     it('首次配置拒绝 Unicode 且不发请求，改为 ASCII 后能继续并立即清空两次输入', async () => {
       const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
@@ -364,6 +367,7 @@ describe('通知与设置版本保护',
       expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/session/login'), expect.objectContaining({
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
       }));
+      expect(notify).not.toHaveBeenCalledWith('已连接管理台。', 'success');
       expect(session.token).toBe('');
       expect(session.cookieSession).toBe(true);
     });
@@ -658,11 +662,13 @@ describe('影院隔离和任务恢复',
             '/services/vod')).toBe('/services/vod/play?cat=fixture');
         expect(safeCinemaPlayUrl('/services/vod/play?t=fixture',
             '/services/vod')).toBe('/services/vod/play?t=fixture');
+        expect(safeCinemaPlayUrl('/play?t=A%20B&web=1', '/services/vod')).toBe('/services/vod/play?t=A%20B&web=1');
+        expect(safeCinemaPlayUrl('/services/vod/play?web=1&t=A%20B', '/services/vod')).toBe('/services/vod/play?web=1&t=A%20B');
         expect(safeCinemaPlayUrl('https://outside.invalid/play')).toBeNull();
         expect(safeCinemaPlayUrl('/api/admin/overview')).toBeNull();
         expect(safeCinemaPlayUrl('javascript:alert(1)')).toBeNull();
       });
-    it('海报降级、切季清播放器，并忽略旧季迟到片源',
+    it('海报降级、查源中锁定季号，查源完成后切季清播放器和旧季片源',
       async () => {
         let resolveSources: ((value: unknown) => void) | undefined;
         request.mockImplementation(async (path: string,
@@ -701,18 +707,14 @@ describe('影院隔离和任务恢复',
         await waitFor(() => expect(document.querySelector('#cinemaPoster .cinema-poster-placeholder')).not.toBeNull());
         fireEvent.click(document.querySelector('#cinemaSourcesButton')!);
         await waitFor(() => expect(resolveSources).toBeDefined());
-        fireEvent.change(document.querySelector('#cinemaSeason')!,
-          {
-            target: {
-              value: '2'
-            }
-          });
-        await waitFor(() => expect((document.querySelector('#cinemaSeason') as HTMLSelectElement).value).toBe('2'));
-        resolveSources?.({
-            candidates: [source]
-          });
-        await new Promise(resolve => setTimeout(resolve,
-            0));
+        const season = document.querySelector<HTMLSelectElement>('#cinemaSeason')!;
+        expect(season.disabled).toBe(true);
+        resolveSources?.({ candidates: [source] });
+        await waitFor(() => expect(season.disabled).toBe(false));
+        expect(document.querySelector('#cinemaSources')?.textContent).toContain(source.name);
+        fireEvent.change(season, { target: { value: '2' } });
+        await waitFor(() => expect(season.disabled).toBe(false));
+        expect(season.value).toBe('2');
         expect(document.querySelector('#cinemaSources')?.textContent).not.toContain(source.name);
         expect(document.querySelector('#cinemaPlayer')?.getAttribute('src')).toBeNull();
       });
@@ -786,7 +788,7 @@ describe('影院隔离和任务恢复',
             }));
         await screen.findByText('正在保存');
         first.unmount();
-        expect(backgroundJob.value?.id).toBe('synthetic-job');
+        expect(backgroundJob.value?.job.id).toBe('synthetic-job');
         const restored = render(<CinemaPage />);
         await screen.findByText('正在保存');
         expect(document.querySelector('#cinemaWork')).not.toBeNull();

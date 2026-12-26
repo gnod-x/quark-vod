@@ -20,12 +20,13 @@ interface Props {
   catalogue: Catalogue;
   programme: Programme;
   current?: number;
+  disabled: boolean;
   saved: (episode: Episode) => boolean;
   pending: (episode: Episode) => boolean;
   onChoose: (episode: Episode) => void;
 }
 
-export function ProgrammeList({ catalogue, programme, current, saved, pending, onChoose }: Props) {
+export function ProgrammeList({ catalogue, programme, current, disabled, saved, pending, onChoose }: Props) {
   const groups = new Map<number, Episode[]>();
   for (const ep of catalogue.episodes) {
     const issue = ep.issue || 0;
@@ -46,7 +47,7 @@ export function ProgrammeList({ catalogue, programme, current, saved, pending, o
     const label = ep.issue ? (ep.kind === 'main' ? ep.part || '正片' : names[ep.kind ?? 'special'] + (ep.part || ''))
       : ep.name || `${programmeLabel(ep)} ${ep.number}`;
     return <button key={ep.number} type="button" aria-pressed={current === ep.number}
-      disabled={!ep.aired} class={saved(ep) ? 'episode-saved' : pending(ep) ? 'episode-in-library' : ''}
+      disabled={disabled || !ep.aired} class={saved(ep) ? 'episode-saved' : pending(ep) ? 'episode-in-library' : ''}
       aria-label={`${programmeLabel(ep)} ${ep.name || ''} ${state}`}
       title={[ep.name, ep.air_date, state].filter(Boolean).join(' · ')} onClick={() => onChoose(ep)}>
       <strong>{label}</strong>

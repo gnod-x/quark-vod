@@ -312,8 +312,8 @@ class ScanPosition:
 
     @classmethod
     def for_staging(cls, retries):
-        # Staging has a single retry counter across seasons. Advance by the
-        # minimum number of ordinary slots even when four hints are present.
+        # Without a saved position, use the shared retry count and the minimum
+        # number of ordinary slots even when four hints are present.
         return cls((INSPECTION_LIMIT - 4) * retries, retries)
 
     @classmethod
@@ -321,13 +321,17 @@ class ScanPosition:
         if not row.get("source_failures"):
             return cls()
         position = (row.get("metadata") or {}).get("source_scan")
+        return cls.from_metadata(position) or cls()
+
+    @classmethod
+    def from_metadata(cls, position):
         if (
             isinstance(position, list)
             and len(position) == 2
             and all(type(n) is int and 0 <= n < 2**31 for n in position)
         ):
             return cls(*position)
-        return cls()
+        return None
 
     def window(self, candidates, pinned):
         """Keep verified season hints first and rotate the remaining distinct scopes."""
@@ -354,6 +358,21 @@ def share_inventory(service, url, season):
     return reader(token, pwd, roots, **options)
 
 
+@dataclass(frozen=True)
+class InspectionPool:
+    preference: dict | None
+    hints: list
+    candidates: list
+
+
+def inspection_pool(cat, title, season, episodes, aliases, report, *, include_hints=True):
+    """Freeze the ranking and all season hints for one inspection pass."""
+    pref = preference(cat, title, season)
+    hints = season_candidates(cat, title, season, "", pref)[:4] if include_hints else []
+    rows = ranked(report, title, season, episodes[0] if episodes else 0, cat, aliases)
+    return InspectionPool(pref, unique(hints), unique([*hints, *rows]))
+
+
 def inspect_candidates(
     cat,
     title,
@@ -371,6 +390,8 @@ def inspect_candidates(
     scan=ScanPosition(),
     include_hints=True,
     skip_urls=(),
+    limit=INSPECTION_LIMIT,
+    pool=None,
 ):
     """Inspect at most twelve distinct shares. Unknown scans never prove absence."""
     from .drives import driver_for_share
@@ -382,16 +403,14 @@ def inspect_candidates(
             return url
 
     skipped_keys = {_scope_key(url) for url in skip_urls if url}
-    candidates = ranked(
-        report, title, season, episodes[0] if episodes else 0, cat, aliases
+    limit = max(0, min(limit, INSPECTION_LIMIT))
+    pool = pool or inspection_pool(
+        cat, title, season, episodes, aliases, report, include_hints=include_hints,
     )
-    pref = preference(cat, title, season)
-    hints = season_candidates(cat, title, season, "", pref)[:4] if include_hints else []
-    candidates = unique([*hints, *candidates])
+    pref, hints, candidates = pool.preference, pool.hints, pool.candidates
     if skipped_keys:
         candidates = [c for c in candidates if _scope_key(c.share_url) not in skipped_keys]
         hints = [h for h in hints if _scope_key(h.share_url) not in skipped_keys]
-    candidate_count = len(candidates)
     live_candidates = []
     live_hints = []
     dead_keys = set()
@@ -415,13 +434,13 @@ def inspect_candidates(
             if report.get("configured")
             else "source_not_configured"
         )
-    if candidate_count > INSPECTION_LIMIT:
+    if len(candidates) > limit:
         reasons.add("source_candidate_limit")
     found = {}
     contexts = {}
     errors = inspected = 0
     deadline = getattr(_request_context, "deadline", None)
-    for candidate in scan.window(candidates, len(hints)):
+    for candidate in scan.window(candidates, len(hints))[:limit]:
         if deadline is not None and time.monotonic() >= deadline:
             reasons.add("source_budget")
             break
@@ -511,6 +530,7 @@ def inspect_candidates(
         "matrix": matrix,
         "inspected": inspected,
         "candidates": len(candidates),
+        "pinned": len(hints),
         "next_scan": scan.advance(len(candidates), len(hints), inspected),
         "reasons": sorted(reasons),
     }

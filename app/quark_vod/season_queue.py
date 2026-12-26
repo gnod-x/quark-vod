@@ -111,7 +111,7 @@ def defer_source(connection, row, reason, attempted_at, now, *, scan=None):
         return result.rowcount == 1
 
 
-def staging_snapshot(connection, now, limit=500):
+def staging_snapshot(connection, now, limit=500, *, include_retired=False):
     """Aggregate all queues, even when the returned page has a row cap."""
     today = dt.date.today().isoformat()
     totals = dict.fromkeys(
@@ -142,11 +142,11 @@ def staging_snapshot(connection, now, limit=500):
             + """
         SELECT tmdb_id,cat,title,season,next_air_date,typical_air_hour,is_user_watching,lane,
                retry_at,attempted,last_issue
-        FROM lanes WHERE lane<>'retired'
-        ORDER BY is_user_watching DESC, (lane='delivery') DESC, (lane='discovery'),
+        FROM lanes WHERE (? OR lane<>'retired')
+        ORDER BY (lane='retired'), is_user_watching DESC, (lane='delivery') DESC, (lane='discovery'),
                  next_air_date,tmdb_id,season LIMIT ?
     """,
-            (limit,),
+            (include_retired, max(limit, 2000) if include_retired else limit),
         )
     ]
     return totals, calendar

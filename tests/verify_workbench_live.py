@@ -208,7 +208,11 @@ db.close()
                 browser_run=page.url.split('#tasks/')[-1];wait_run(browser_run)
                 subtitle=next((base/'cinema2').rglob('*.zh.srt'));text=subtitle.read_text();assert '123456789' not in text and '保留正常台词' in text and '00:00:03,000 --> 00:00:04,000' in text;assert subtitle.stat().st_mode&0o777==0o640 and os.getxattr(subtitle,'user.fixture')==b'preserved'
                 capture(page,path=str(out/'real-task-1440.png'),full_page=True)
-                page.reload();page.locator('#token').fill(TOKEN);page.locator('#connect button').click();page.locator('#runDetail [role=status]').filter(has_text='已完成').wait_for()
+                # The same browser context restores its HttpOnly session on reload.
+                page.reload()
+                page.locator('#runDetail [role=status]').filter(has_text='已完成').wait_for()
+                assert page.url.endswith('#tasks/' + browser_run)
+                assert page.locator('#token').count() == 0
             else:
                 page.locator('[data-feature=metadata_audit]').click();page.get_by_role('button',name='元数据、字幕、图片与播放保护检查',exact=True).first.click();page.locator('#operationPreview').click();page.locator('#previewResult .structured-report').first.wait_for();assert '[object Object]' not in page.locator('#previewResult').inner_text();capture(page,path=str(out/'real-preview-390-light.png'),full_page=True)
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth');assert page.evaluate('localStorage.length===0&&sessionStorage.length===0');assert not errors,errors

@@ -149,11 +149,49 @@ def _raw_profile_state(profile):
     )
 
 
+def _saved_candidate(work):
+    token = secrets.token_urlsafe(18)
+    _remember(_candidates, token, {"work": work, "candidate": None}, ttl=1200, limit=320)
+    return {
+        "token": token,
+        "name": "播放已保存视频（不会重复转存）",
+        "sources": ["当前作品已有转存"],
+        "score": 101,
+        "quality": {"level": "unknown", "label": "已保存文件优先复用，不覆盖"},
+        "share_url": "",
+        "locked": False,
+        "reuse_saved": True,
+        "status": "saved",
+    }
+
+
 def source_search(payload):
     work = _work(payload)
     item = work["item"]
     season = work["season"]
     episode = work["episode"]
+    deep = bool(payload.get("deep"))
+    saved = db.find_done_transfer(item["cat"], work["folder"], season, episode, **_options(work))
+    has_saved = bool(saved and saved["remote_path"])
+    saved_unconfirmed = False
+    if payload.get("prefer_saved") is True and not deep and has_saved:
+        try:
+            from quark_vod.server import _remote_still_exists
+
+            has_saved = _remote_still_exists(saved) is True
+        except Exception:
+            has_saved = False
+        if has_saved:
+            return {
+                "code": 0, "saved": True, "item": item,
+                "season": season, "episode": episode, "seasons": work["seasons"],
+                "candidates": [_saved_candidate(work)], "queries": [], "nodes": [],
+                "partial": False, "cached": True, "truncated": False,
+                "ai_reranked": False, "deep_searched": False,
+                "can_deep_search": True, "batch_inspect_available": False,
+            }
+        # The saved record still owns this slot. Only an explicit replacement may change it.
+        saved_unconfirmed = True
     aliases = _aliases(work)
     locked_url, locked_4k, locked_title = db.get_locked_4k_share(
         item["cat"], work["folder"], season, episode, **_options(work)
@@ -208,10 +246,9 @@ def source_search(payload):
                 ambiguous.append([score, candidate, False, "", False])
         return passed, ambiguous
 
-    deep = bool(payload.get("deep"))
     deep_searched = False
     passed, ambiguous = filter_candidates(report)
-    if (deep or not (passed or ambiguous)) and search.deep_search_allowed(report):
+    if (deep or not (passed or ambiguous or has_saved)) and search.deep_search_allowed(report):
         deep_searched = True
         try:
             report = search.search_report_with_deep(
@@ -427,28 +464,13 @@ def source_search(payload):
                 ),
             }
         )
-    saved = db.find_done_transfer(item["cat"], work["folder"], season, episode, **_options(work))
-    if saved and saved["remote_path"]:
-        token = secrets.token_urlsafe(18)
-        _remember(_candidates, token, {"work": work, "candidate": None}, ttl=1200, limit=320)
-        candidates.insert(
-            0,
-            {
-                "token": token,
-                "name": "播放已保存视频（不会重复转存）",
-                "sources": ["当前作品已有转存"],
-                "score": 101,
-                "quality": {"level": "unknown", "label": "已保存文件优先复用，不覆盖"},
-                "share_url": "",
-                "locked": False,
-                "reuse_saved": True,
-                "status": "saved",
-            },
-        )
+    if has_saved:
+        candidates.insert(0, _saved_candidate(work))
         candidates = candidates[:80]
     return {
         "code": 0,
-        "saved": bool(saved and saved["remote_path"]),
+        "saved": has_saved,
+        "saved_unconfirmed": saved_unconfirmed,
         "item": item,
         "season": season,
         "episode": episode,

@@ -717,6 +717,7 @@ class TestJobEntrypoints(unittest.TestCase):
                  'refresh_jellyfin', 'clean_orphan_people', 'run_vod_canary_test']
         stages = {name: self.stack.enter_context(patch.object(daily_update_and_prune, name, return_value=None))
                   for name in names}
+        stages['refresh_jellyfin'].return_value = {'confirmed': True}
         stages['run_vod_canary_test'].return_value = {'sampled': 10, 'readable': 10}
         return stages
 

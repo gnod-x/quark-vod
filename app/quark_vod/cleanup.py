@@ -14,6 +14,8 @@ from .coordination import Busy, maintenance
 from . import config
 from . import db
 from . import strm_manager
+from . import work_metadata
+from .identity import matches_protection, protection_key, same_title
 from .openlist_client import OpenListClient, OpenListError
 from .drives import driver_for_row, persisted_drive_id
 from .drive_plugins import operation
@@ -94,12 +96,25 @@ def get_protected_titles(database=None):
     except Exception as e:
         raise RuntimeError("无法读取点播置顶状态，停止清理") from e
 
-    return protected
+    return ProtectedTitles(protected)
+
+
+class ProtectedTitles(frozenset):
+    """Index one protection snapshot once for all files in a cleanup pass."""
+
+    def __init__(self, titles):
+        self.years = {}
+        for title in self:
+            core, year = protection_key(title)
+            self.years.setdefault(core, set()).add(year)
 
 
 def protected_title(title, protected):
-    from .identity import split_title
-    return title in protected or split_title(title)[0] in protected
+    if title in protected:
+        return True
+    if not isinstance(protected, ProtectedTitles):
+        protected = ProtectedTitles(protected)
+    return matches_protection(title, protected.years)
 
 
 MAX_VOD_DISK_ENTRIES = 10000
@@ -370,14 +385,38 @@ def _registered_leaf(service, remote, rows, *, listing=None):
 def _entry_paths(row):
     """Use identical candidate paths for pending restoration and rollback."""
     work = row["cat"], row["title"], row["season"], row["episode"]
-    options = {"variant": row["variant"] or ""}
+    options = {"variant": dict(row).get("variant") or ""}
+    folder = db.library_title(*work, **options)
+    disk_work = work[0], folder, *work[2:]
     paths = set(strm_manager._all_strm_paths_by_title(*work[1:], **options))
     paths.update((
-        db.get_strm_path(*work, **options),
-        strm_manager.strm_path_for(*work, **options),
-        strm_manager._fuzzy_find(*work, **options),
+        strm_manager.strm_path_for(*disk_work, **options),
+        strm_manager._fuzzy_find(*disk_work, **options),
     ))
+    paths.update(path for name, path in db.library_entries(*work, **options) if name == folder)
     return sorted(path for path in paths if path and os.path.isfile(path))
+
+
+def _restore_target(row, path):
+    """Require a local, same-category identity and reject contradictory folder metadata."""
+    parts = os.path.relpath(path, config.CINEMA2_DIR).split(os.sep)
+    if len(parts) < 3 or parts[0] != row["cat"]:
+        return None
+    cat, title = parts[:2]
+    variant = dict(row).get("variant") or ""
+    if strm_manager.variant_from_path(path) != variant:
+        return None
+    if title != row["title"]:
+        mapped = db.library_title(cat, row["title"], row["season"], row["episode"], variant=variant)
+        if not same_title(title, mapped):
+            return None
+    other = "movie.nfo" if row["season"] or row["episode"] else "tvshow.nfo"
+    if os.path.lexists(os.path.join(config.CINEMA2_DIR, cat, title, other)):
+        return None
+    meta = work_metadata.metadata(cat, title, row["season"], episode=row["episode"], allow_missing_title=True)
+    if meta.issue:
+        return None
+    return dict(cat=cat, title=title, season=row["season"], episode=row["episode"], variant=variant)
 
 
 def _live_snapshots(row, service):
@@ -423,10 +462,7 @@ def _restore_live_snapshots(row, service, remote, snapshots):
                     continue
                 current = strm_manager.read_strm(path)
                 params = strm_manager.parse_pending_params(current)
-                parts = os.path.relpath(path, root).split(os.sep)
-                if (len(parts) < 3 or parts[:2] != [row['cat'], row['title']]
-                        or params != {'cat': row['cat'], 'title': row['title'], 'season': row['season'],
-                                      'episode': row['episode'], 'variant': row.get('variant') or ''}):
+                if not params or params != _restore_target(row, path):
                     continue
                 strm_manager.write_live(path, content, force=True)
         except Exception:
@@ -813,10 +849,9 @@ def run_cleanup(dry_run=False, verbose=True):
 
 def _restore_all(tr, verbose=True, *, verify_only=False):
     """本次 remote 对应的 STRM 全部恢复才返回 True；其他源的文件不动。"""
-    cat, title = tr["cat"], tr["title"]
     season, episode = tr["season"], tr["episode"]
-    variant=dict(tr).get("variant","")
-    opts={"variant":variant} if variant else {}
+    variant = dict(tr).get("variant") or ""
+    opts = {"variant": variant} if variant else {}
     try:
         service = driver_for_row(tr, capability="playback")
         expected = service.paths.write(tr["remote_path"] or dict(tr).get("save_target") or "")
@@ -843,17 +878,15 @@ def _restore_all(tr, verbose=True, *, verify_only=False):
             if strm_manager.is_live(current) and not current_remote:
                 failed = True
                 continue
-            parts = os.path.relpath(q, config.CINEMA2_DIR).split(os.sep)
-            target_cat, target_title = (parts[0], parts[1]) if len(parts)>=3 else (cat, title)
-            if target_cat != cat or target_title != title:
+            expected_params = _restore_target(tr, q)
+            if not expected_params:
+                if current_remote:
+                    return False
                 continue
             if verify_only and current_remote:
                 return False
-            if not current_remote:
-                expected_params = dict(cat=target_cat, title=target_title, season=season,
-                                       episode=episode, variant=variant)
-                if strm_manager.parse_pending_params(current) != expected_params:
-                    return False
+            if not current_remote and strm_manager.parse_pending_params(current) != expected_params:
+                return False
             matched = True
             if verify_only:
                 continue
@@ -861,9 +894,9 @@ def _restore_all(tr, verbose=True, *, verify_only=False):
             with strm_write_lock(q):
                 if strm_manager.read_strm(q) != current:
                     return False
-                changed = strm_manager.restore_pending(q, target_cat, target_title, season, episode, **opts)
-            if strm_manager.parse_pending_params(strm_manager.read_strm(q)) != dict(
-                    cat=target_cat, title=target_title, season=season, episode=episode, variant=variant):
+                changed = strm_manager.restore_pending(
+                    q, expected_params["cat"], expected_params["title"], season, episode, **opts)
+            if strm_manager.parse_pending_params(strm_manager.read_strm(q)) != expected_params:
                 failed = True
             if changed and verbose:
                 print(f"  [已还原占位] {q}", flush=True)

@@ -1,5 +1,6 @@
 """Local cinematic artwork and mixed catalogue, used only by browser fixtures."""
 from html import escape
+from urllib.parse import parse_qs, urlsplit
 
 
 TITLES = (
@@ -27,6 +28,23 @@ def catalogue():
          'overview': '合成验收作品，用于核对海报混排、作品选择与点播布局。'}
         for index, (title, _, kind, rating, _, _) in enumerate(TITLES)
     ]
+
+
+def library_page(url, items):
+    query = parse_qs(urlsplit(url).query)
+    offset = int(query.get("offset", [0])[0])
+    limit = int(query.get("limit", [60])[0])
+    keyword = query.get("q", [""])[0].casefold()
+    category = query.get("category", ["all"])[0]
+    filtered = [item for item in items if keyword in item["title"].casefold()
+                and category in ("all", "variety" if item.get("variety") else item["media_type"])
+                and (query.get("saved_only") != ["1"] or item.get("saved"))]
+    if query.get("sort") == ["year"]:
+        filtered.sort(key=lambda item: item.get("year") or "", reverse=True)
+    elif query.get("sort") == ["title"]:
+        filtered.sort(key=lambda item: item["title"])
+    return {"code": 0, "items": filtered[offset:offset + limit], "total": len(filtered),
+            "offset": offset, "limit": limit, "has_more": len(filtered) > offset + limit}
 
 
 def poster_svg(url):

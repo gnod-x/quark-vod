@@ -1,6 +1,6 @@
 # Quark-VOD 开发契约
 
-本机运行 Quark-VOD 4.0.0，SQLite schema 4。4.0.0 已推送至 dev 分支，尚未打标签公开发布 Release。应用按业务职责分层，公开 HTTP 接口和转存保护保持明确契约。旧内部 Python 导入已移除。视觉沿用影院海报网格与无框管理列表，历史视觉验收见 `docs/web-ui-acceptance.md`。
+本机运行 Quark-VOD 4.0.0，SQLite schema 4。当前部署含本地前端修复，公开 Release 尚未发布。应用按业务职责分层，公开 HTTP 接口和转存保护保持明确契约。前端沿用影院海报网格与无框管理列表，实测见[影院界面验收](docs/web-ui-acceptance.md#2026-12-25-登录与跨页点播)。
 
 ## 4.0 开发入口
 
@@ -8,15 +8,13 @@
 
 ## 综艺选期与追更
 
+[分集剧照补全](docs/automation.md#分集剧照补全)由追更和日更共用。只读 Jellyfin 索引验证缺图，核对本地和 TMDB 季集身份后以不覆盖的方式创建剧照并定向验证。不得将补图计入新增集数、预热或转存。回归入口为 `tests/test_episode_artwork.py`。
+
 [综艺模式](docs/variety.md)按作品和季保留主键。搜索先核实季号，页面按期数和上下段组织内容，附加内容按订阅范围处理；网盘发现不会创建集号或触发转存。R6 支持可信片源提前补期：仅在看最新季、同季人工锁定且完整画像通过连续期数和日期节奏核验时，创建带 `qvprovisional` 的本地 pending STRM/NFO 与来源审计，零转存、零云写；正式分集出现后逐期复核身份、季集、版本和精确文件。TMDB 正式分集补录只回填缺失元数据，保留原 STRM、转存、远端路径和观看记录，冲突时停止。详见 [综艺选期与追更](docs/variety.md)。
 
 ## 4.0 本机部署与验收
 
-2026-12-25 本机 API 和唯一 worker 已切至 `4.0.0-admin-session-20261225`，部署提交 `575a509` 已推送至 `dev`。镜像 ID 为 `sha256:2c51cb0c10fd49d5dab42e86334bb76fce7cfb6ef7faa0a24ee50922e12ecb07`，发行目录为 `/home/dong/releases/quark-vod/4.0.0-admin-session-20261225`。本轮加入管理员登录会话 Cookie，未创建公开 Release 或上传发行包。SQLite schema 4、drive-runtime schema 2、PanSou、任务计划和业务数据保持原样。切换按用户授权中断了当时的 Jellyfin 播放，切换后健康、Bearer [SECRET]、会话恢复、CSRF 和 worker 心跳均通过。
-
-2026-12-24 本机 API 和唯一 worker 已切至 `4.0.0-cinema-history-20261224`，部署提交 `ef8e14533fadcd79219ade6764fa91003c5fdfb6` 已推送至 `dev`，对应 [GitHub CI](https://github.com/gnod-x/quark-vod/actions/runs/51477918513) 全部通过。修改影院搜索与详情的浏览器历史行为，SQLite schema 4、drive-runtime schema 2 和业务数据不变。尚未创建公开发布标签。
-
-本机镜像为 `quark-vod:4.0.0-cinema-history-20261224`，发行目录为 `/home/dong/releases/quark-vod/4.0.0-cinema-history-20261224`。指定应用回滚为 `4.0.0-identity-v4-20261223`，只切换 API 和唯一 worker，沿用原数据、挂载、PanSou 与任务设置。提交、快照、验证及已知浏览器覆盖范围见[本机部署记录](docs/web-ui-acceptance.md#2026-12-24-本机部署)。
+2026-12-27 00:12（上海时间），本机 API、唯一 worker 与 8091 门户已启用 [4.0.0-review-repair-20261226](/home/dong/releases/quark-vod/4.0.0-review-repair-20261226)，应用回滚目标为 `4.0.0-following-ui-20261226`。宿主机已安装 `/etc/needrestart/conf.d/50-quark-vod.conf` 豁免无人值守升级误杀常驻 worker。本轮完成全量审查修复与 14 项跨模块边界加固，涵盖同源 `web=1` 试播流与 `Content-Length` 透传、`POST /preheat` 同源校验（双入口统一 `csrf_rejected` 及 `Season 00` 显式 `s=0` 保留）、`prefer_saved` 快速复用、片库租约下的分季追更订阅（含未开播正季）、2,209 部本地片库服务端分页与严格单类型 NFO 校验、NFKC/年份/OVA 统一置顶与换源清理保护、日更原子阶段续跑与 `20–60` 动态额度、重试轮深搜 4 槽预留及多版本分集补图隔离。见[审查修复验收](docs/web-ui-acceptance.md#2026-12-27-全量审查修复交叉加固与本机上线)、[发行和回滚](../hometheater/docs/quark-vod-4-deployment.md#2026-12-27-全量审查修复与本机上线)及[恢复材料](../hometheater/docs/artifact-recovery.md#当前部署与验收)。
 
 ## 职责与事实来源
 
@@ -37,14 +35,19 @@
 - 3 组 11 个管理路由，加 `#cinema` 点播主视图；兼容别名与 `#tasks/<run-id>` 深链保留。dirty 表单通过统一路由守卫；读取 revision、保存与冲突保留输入是同一状态机，不能静默重读覆盖。
 - 保留既有稳定控件 ID。表格、局部提示、确认框、报告、描述列表和标尺使用共享组件；危险确认写明对象、ID/范围、风险与具体动词。
 - 只能由 `web/scripts/build.mjs` 生成 `static/admin*`。最终文件字节 SHA-256 前 12 位参与文件名，当前 10 个资源，构建限定 8–12；后端/Hub 32 资源白名单不放宽。相对 `admin-assets/` 保留反代前缀；不得手改产物或引入 CSP 内联样式/脚本。
+- [影院片库与追更](docs/unified-cinema.md#影院片库与追更)按本地 STRM 映射与严格单类型 NFO 身份分页，发现页最近转存排除已被换源替代的旧记录。「在看作品」只展示已订阅且未完结的季；订阅与取消写库均持片库共享 `playback_lease()`（维护锁下返回 409 `cinema_busy`），支持未开播正季提前订阅并拒绝 `Season 00` 特典季，取消追更保留日历、文件和其他原因的置顶。前端以修订序号隔离静默片目刷新与订阅切换竞态，切季/切版本请求失败回滚原选择。智能点播首轮可请求 `prefer_saved`，仅远端确认成功时直接签发复用候选。变更后回归 `tests/test_cinema_collections.py`、`tests/test_search_recall_ticket_b.py` 和 `tests/verify_cinema_collections_ui.py`。
 
 视觉契约是方案 A「客厅影院」与无框工作台：默认深海午夜蓝深色主题（`#101925` 画布、`#192639` 柔面、`#26364B` 轻面、`#FFE1A9` 暖金主动作），并提供配套浅色主题（`#F6F7FA` / `#FFFFFF` / `#8E5E19` 文字强调）。实心动作与选中态使用 `--accent-action` / `--accent-ink` 配对，浅色动作背景为 `#F0C97E`。主容器保留舒展留白、行高和发丝线分隔；管理 KPI 使用 30px tabular 数字，无外框或竖线。次按钮与输入用柔和底色，轻动作透明，危险动作淡红底。
 
-壳层采用双模式：`#cinema` 为全宽影院，管理路由宽于 960px 时使用 190px 三组侧栏。顶栏 76px，730px 及以下 58px，另计安全区；实际 Hero 可见性决定顶栏渐变。桌面全部功能面板和移动抽屉共享焦点循环、背景 inert、关闭回焦，抽屉纵向滚动。控件默认至少 44px，仅宽于 730px 的精细指针模式可降至 36px。片库/发现使用整页海报网格（桌面五列、390px 三列、320px 两列）；搜索在最宽 560px 的原生弹窗中，结果按容器排两列、内容宽达到 440px 时三列，加载/错误/空结果就近显示。页面留白不得覆盖业务 `dialog`，吸顶筛选与页签保留不透明主题背景。海报仅允许规范 HTTPS TMDB 图片，沿用 `img-src 'self' data: https://image.tmdb.org`，全部 lazy/async/no-referrer；无图或失败使用确定性文字封面。零外链字体/脚本，零内联样式/脚本。当前实现及验收边界见 [UI 样式修复](docs/ui-style-fixes-20261223.md)。
+壳层采用双模式：`#cinema` 为全宽影院，管理路由宽于 960px 时使用 190px 三组侧栏。顶栏 76px，730px 及以下 58px，另计安全区；实际 Hero 可见性决定顶栏渐变。桌面全部功能面板和移动抽屉共享焦点循环、背景 inert、关闭回焦，抽屉纵向滚动。控件默认至少 44px，仅宽于 730px 的精细指针模式可降至 36px。片库/发现使用整页海报网格（桌面五列、390px 三列、320px 两列）；搜索在最宽 560px 的原生弹窗中，结果按容器排两列、内容宽达到 440px 时三列，加载/错误/空结果就近显示。页面留白不得覆盖业务 `dialog`，吸顶筛选与页签保留不透明主题背景。海报仅允许规范 HTTPS TMDB 图片，沿用 `img-src 'self' data: https://image.tmdb.org`，首屏精选图 eager，片卡 lazy，均使用 async/no-referrer；无图或失败使用确定性文字封面。零外链字体/脚本，零内联样式/脚本。手机底栏当前项使用文字强调色，详情主操作在海报下方同行。当前验证范围见[影院界面验收](docs/web-ui-acceptance.md#2026-12-25-影院界面修复)。
 
 详情保留单张海报 Hero、季集与并排四步真实点播状态，960px 及以下单列；视觉上只保留一个 `#cinemaSeason` 选季控件，版本选择同行。保留智能择源同步操作门禁、generation 隔离、独立 pollError；`preserved` 不标记重新核验完成。管理页统一使用候选分享的业务弹窗交互：主面保留摘要，详情、编辑和结果按需打开；720px 及以下为底部抽屉。字段保持挂载、关闭保留草稿、隐藏校验主动定位、检查结果可重开，危险确认与 dirty/CAS 不变。实现与验收见 `docs/management-interactions.md`。精细指针桌面控件至少 36px、触屏/窄屏至少 44px，320–1440px 零横向溢出。完整视觉与可访问性以 `DESIGN.md` 和浏览器实测为准。
 
+[登录与跨页点播修复](docs/web-ui-acceptance.md#2026-12-25-登录与跨页点播)已在本机部署。普通登录直接进入目标页。影院浮条只操作当前播放器，管理页通过顶栏「点播任务」恢复原任务，重新查询播放入口，保留草稿离页确认。对应浏览器回归为 `tests/verify_task_shortcut_ui.py`。
+
 ## 业务与数据保护
+
+[日更阶段续跑](docs/automation.md#同日续跑)仅复用同日未完成报告中的白名单成功阶段。本地淘汰与末尾清理均在独占维护锁及事务内实时重查非 STRM 真实媒体、`user_pinned`（含 NFKC 半全角标点、可选年份与历史 `(OVA)` 归一化）及活跃转存保护集，孤儿元数据清理须确认本轮 Jellyfin 扫描成功。[待上架批量与顺序](docs/automation.md#待上架批量与顺序)按到期积压在 20–60 项间动态扩容并受日更剩余时间限制，上架阶段在确认时间预算未耗尽后才推进 `next_check_at`。worker 启动补排沿用原任务队列、时间表、失主恢复核验，且在 `daily_update_status.json` 已记录同 `run_id` 完整完成时跳过重复入队。专项回归见 `tests/test_daily_resume.py`。
 
 `drives.py` 按分享调用 `driver_for_share`，已有任务按持久 `pan_type` 调用 `driver_for_row`。内建五盘与插件均组合为 `TransferService(drive)`。作品身份、选集、季锁和保存意图留在公共层。`Drive` 描述协议，`DrivePaths` 解释读写路径，原生操作走 `service.drive`。`QuarkDrive` 负责夸克协议与 OpenList 挂载操作。`LeasedOperations` 在服务和适配器公开方法调用时校验同一驱动代次，已取出的绑定方法也受控。跨调用持锁用 `operation(service)`。
 
@@ -56,7 +59,7 @@
 
 `drive_plugins.py` 在共享 `DATA_DIR/drive-runtime/plugins.json`（schema 2、0600）保存 active/draining/unloaded、revision 与不可变 generation，通过同一控制锁和每盘 flock 实现停止新接单、等待在途、空闲卸载与 resume。内建五盘也受门禁，初始 active；四个新增账号 enabled 默认 false 是独立设置。busy 只表示在途网盘调用，不统计物理播放器。API/Worker 使用同一插件目录和共享运行状态，`VOD_DRIVE_PLUGIN_DIR[_FILE]` 默认回退 BASE_DIR/drive-plugins；GET发现不执行，PUT统一Bearer/CAS，旧实例不可接管新generation。
 
-点播与预热只共享同一作品、季集、版本尚未完成的任务。`server.py` 对等待结果和就绪缓存命中执行同一复核，在片库共享租约与驱动租约内确认当前发布记录、路径、owner、代次和媒体版本。`media_api.py` 对每次新 `/media` 请求和带 `transfer_id` 的 `/clean` 请求重新核验并持租约至首个上游响应打开，后者还须匹配播放挂载路径。独立 `/clean` 仍受来源白名单约束。卸载不能撤回已打开的主机流和外部直链。
+点播与预热只共享同一作品、季集、版本尚未完成的任务；`POST /preheat` 校验 Cookie 会话同源 Origin（缺失或跨源返回 403 `csrf_rejected`），并区分显式 `Season 00` 特典集（`s=0, e>0`）与电影（`s=0, e=0`）。`server.py` 对等待结果和就绪缓存命中执行同一复核，在片库共享租约与驱动租约内确认当前发布记录、路径、owner、代次和媒体版本；网页试播（`web=1`）统一签发同源 `/media/{id}` 或 `/clean` 代理流并遵守 `media-src 'self'` CSP。`media_api.py` 对每次新 `/media` 请求和带 `transfer_id` 的 `/clean` 请求重新核验并持租约至首个上游响应打开，后者还须匹配播放挂载路径。独立 `/clean` 仍受来源白名单约束。卸载不能撤回已打开的主机流和外部直链。
 
 原生公共 HTTP/路径实现位于 `drive_common.py`，内建盘只访问源码限定 HTTPS 主机，外部盘使用经审阅且与类声明一致的 manifest api_hosts；公共 HTTP 不随重定向、不自动重发云写，可信 Python 不具有沙箱隔离。保存前复核原父目录中的精确文件身份；未知提交只查原任务/目标。115 分享接收没有任务查询协议，不得虚构 ID 或在未知时重收。天翼完成状态缺少明确合法失败计数仍为 unknown。百度 `root_id` 是原生绝对目录路径，不能填数字 fs_id 或 OpenList 路径；保存仅允许经 `folder_id` 回映射确认的直接 `vod_…` 子槽位。OpenList 原生授权必须同账号、同根目录，启用的各盘读写根目录不得重叠；完整协议与限制见 `docs/multi-drive.md` 和 `docs/providers/`。
 

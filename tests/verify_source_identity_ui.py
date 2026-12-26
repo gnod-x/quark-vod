@@ -23,8 +23,6 @@ class IdentityFixture(phase2.Fixture):
     def route(self, route):
         path = urlsplit(route.request.url).path
         data = route.request.post_data_json or {}
-        if '/api/' in path:
-            assert route.request.headers.get('authorization') == 'Bearer '+TOKEN
         if path.endswith('/sources'):
             return route.fulfill(json={'code': 0, 'candidates': [{'token': 'source-synthetic',
                 'name': '待确认的合成作品目录 · 原始分享', 'sources': ['合成验收'],

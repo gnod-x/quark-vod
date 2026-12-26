@@ -218,8 +218,13 @@ class PlaybackTests(unittest.TestCase):
         self.assertIsNone(db.find_done_transfer('国产剧集','同名 (2026)',1,1))
 
     def test_legacy_missing_year_uses_library_mapping(self):
+        # setUp already registers the dated folder, which now proves the year.
+        with db._conn() as connection:
+            connection.execute("DELETE FROM strm_map WHERE cat=? AND title=?", self.work.args[:2])
         db.upsert_transfer('电影','样例',0,0,status='done',remote_path=self.remote)
         self.assertIsNone(db.find_done_transfer(*self.work.args))
+        db.save_strm_map(*self.work.args, str(self.path))
+        self.assertIsNotNone(db.find_done_transfer(*self.work.args))
         db.save_strm_map('电影','样例',0,0,str(self.path))
         self.assertIsNotNone(db.find_done_transfer(*self.work.args))
         self.assertIsNone(db.find_done_transfer('电影','样例 (1995)',0,0))

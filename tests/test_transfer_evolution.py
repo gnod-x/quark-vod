@@ -521,6 +521,7 @@ class EvolutionTests(unittest.TestCase):
         with patch.object(strm_manager,'trigger_jellyfin_refresh_item'):
             strm_manager.activate(*work.args,config.OPENLIST_PUBLIC+'/d'+config.play_path(remote),variant='hdr')
         self.assertIn('variant=hdr',hdr.read_text())
+        self.assertNotIn('web=', hdr.read_text())
         self.assertEqual(db.get_transfer_by_id(default_tid)['status'],'failed')
         self.assertEqual(db.get_transfer_by_id(dubbed_tid)['status'],'failed')
         self.assertEqual(default.read_text(),default_before)

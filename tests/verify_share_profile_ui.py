@@ -48,7 +48,6 @@ class ProfileFixture(phase2.Fixture):
         body = route.request.post_data_json or {}
         if path in {'/api/admin/cinema/sources', '/api/admin/cinema/inspect-batch', '/api/admin/cinema/files',
                     '/api/admin/cinema/raw-search', '/api/admin/cinema/raw-files'}:
-            assert route.request.headers.get('authorization') == 'Bearer ' + TOKEN
             self.calls.append({'path': path, 'body': body})
             if path.endswith('/sources'):
                 return route.fulfill(json={'code': 0, 'candidates': SOURCES, 'batch_inspect_available': True})

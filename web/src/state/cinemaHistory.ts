@@ -1,12 +1,13 @@
 import { computed, signal, type Signal } from '@preact/signals';
-import type { CinemaItem, SearchMeta } from '../pages/cinema/types';
+import type { CinemaItem, RetainedTask, SearchMeta, Work } from '../pages/cinema/types';
 
 export type CinemaSection = 'today' | 'library' | 'discover' | 'following';
 
 export interface CinemaDestination {
   section: CinemaSection;
-  item?: CinemaItem;
+  item?: CinemaItem & Partial<Work>;
   search?: boolean;
+  focus?: string;
 }
 
 interface Filters {
@@ -14,6 +15,8 @@ interface Filters {
   localFilter: string;
   sortBy: 'default' | 'year' | 'title';
   followingView: 'series' | 'calendar';
+  savedOnly: boolean;
+  calendarAll: boolean;
 }
 
 export interface CinemaSearchResults {
@@ -27,12 +30,12 @@ interface CinemaVisit extends CinemaDestination {
   filters: Signal<Filters>;
   scrollY?: number;
   sheetScroll?: number;
-  focus?: string;
   results?: CinemaSearchResults;
 }
 
 function newVisit(destination: CinemaDestination, filters = signal<Filters>({
   categoryFilter: 'all', localFilter: '', sortBy: 'default', followingView: 'series',
+  savedOnly: false, calendarAll: false,
 })): CinemaVisit {
   return { ...destination, filters };
 }
@@ -41,6 +44,14 @@ function newVisit(destination: CinemaDestination, filters = signal<Filters>({
 const visits = new Map<number, CinemaVisit>();
 export const cinemaVisit = signal(newVisit({ section: 'today' }));
 export const cinemaSection = computed(() => cinemaVisit.value.section);
+
+export function taskDestination({ catalogue, work }: RetainedTask): CinemaDestination {
+  return {
+    section: cinemaSection.peek(),
+    item: { ...catalogue.item, ...work },
+    focus: '#cinemaPlaybackStatus',
+  };
+}
 
 export function updateCinemaFilters(next: Partial<Filters>) {
   const { filters } = cinemaVisit.peek();

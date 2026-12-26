@@ -14,16 +14,19 @@ import sys
 import time
 import shutil
 import sqlite3
+import stat
 from contextlib import closing
 import subprocess
 import urllib.request
 import urllib.parse
 import xml.etree.ElementTree as ET
+from zoneinfo import ZoneInfo
 
 BASE = paths.BASE_DIR
 from quark_vod.integrations.hometheater import tmdb_populate
-from quark_vod import cleanup, db as vod_db, strm_manager
+from quark_vod import automation_settings, cleanup, db as vod_db, runtime_settings, strm_manager
 from quark_vod.coordination import maintenance, Busy
+from quark_vod.identity import Work, normalize
 
 CINEMA2 = paths.CINEMA2_DIR
 DATA_DIR = paths.DATA_DIR
@@ -38,6 +41,10 @@ MAX_PER_CATEGORY = host_config._number("VOD_HOST_MAX_PER_CATEGORY", 200, 1, 1000
 PROTECTED_CATEGORIES = set()  # 港台经典不设免死保护，所有专区均受配额与淘汰治理
 TV_CATEGORIES = {name for name, cfg in tmdb_populate.CATEGORIES.items() if cfg['kind'] == 'series'}
 LIBRARY_REFRESH_MAX_WAIT = 2700
+REPORT_FILE = automation_settings.DAILY_REPORT_FILE
+RESUMABLE_STAGES = frozenset({
+    'staging', 'tmdb', 'episodes', 'episode_artwork', 'ghosts', 'sources', 'canary',
+})
 
 CURRENT_YEAR = datetime.datetime.now().year
 _YEAR_RE = re.compile(r"\((\d{4})\)$")
@@ -77,7 +84,7 @@ def get_protected_titles():
     """Share viewing/pin policy. Local pruning also preserves every active transfer."""
     if not os.path.isfile(QUARK_DB):
         raise RuntimeError("转存保护数据库不可访问，停止清理")
-    protected = cleanup.get_protected_titles(JF_DB)
+    protected = set(cleanup.get_protected_titles(JF_DB))
     try:
         uri = "file:" + urllib.parse.quote(QUARK_DB, safe="/") + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=2)) as con:
@@ -92,10 +99,41 @@ def get_protected_titles():
             for (title,) in rows:
                 if not title or not title.strip():
                     raise RuntimeError("转存保护缺少作品名称")
-                protected.update((title.strip(), title.rsplit(" (", 1)[0].strip()))
+                protected.add(title.strip())
     except sqlite3.Error as exc:
         raise RuntimeError("读取转存保护失败，停止清理") from exc
-    return protected
+    return _protection_keys(protected)
+
+
+def _protection_keys(titles):
+    # A dated protected work must not become an undated wildcard for remakes.
+    if isinstance(titles, cleanup.ProtectedTitles):
+        return titles
+    return cleanup.ProtectedTitles(set(titles) | {normalize(title).casefold() for title in titles})
+
+
+def title_protected(name, protected):
+    return cleanup.protected_title(name, protected)
+
+
+_SIDECARS = {".nfo", ".jpg", ".jpeg", ".png", ".webp", ".xml"}
+
+
+def _valid_placeholder(value):
+    if (not strm_manager.is_pending(value) or not value.startswith(strm_manager.PENDING_PREFIX + "?")
+            or any(ord(c) < 32 for c in value) or "#" in value
+            or re.search(r"%(?![0-9a-fA-F]{2})", value)):
+        return False
+    parsed = urllib.parse.urlsplit(value)
+    query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True,
+                                  max_num_fields=5, errors="strict")
+    if (parsed.path != "/pending" or not {"cat", "t"} <= query.keys()
+            or query.keys() - {"cat", "t", "s", "e", "variant"}
+            or any(len(values) != 1 for values in query.values())
+            or any(not re.fullmatch(r"[0-9]{1,9}", query[k][0]) for k in ("s", "e") if k in query)):
+        return False
+    params = strm_manager.parse_pending_params(value)
+    return bool(params and Work(**params).cat)
 
 
 def is_item_active_or_done(full_path, cat, name):
@@ -103,22 +141,32 @@ def is_item_active_or_done(full_path, cat, name):
     def walk_error(error):
         raise error
 
-    if (os.path.realpath(full_path) != os.path.abspath(full_path)
+    if (not cat or cat in (".", "..") or os.path.basename(cat) != cat
+            or os.path.realpath(full_path) != os.path.abspath(full_path)
             or os.path.dirname(os.path.abspath(full_path)) != os.path.abspath(os.path.join(CINEMA2, cat))):
         return True
+    strm_count = 0
     try:
         for root, dirs, files in os.walk(full_path, onerror=walk_error):
             if any(os.path.islink(os.path.join(root, entry)) for entry in dirs + files):
                 return True
             for filename in files:
-                if filename.endswith(".strm"):
-                    with open(os.path.join(root, filename), encoding="utf-8") as stream:
-                        value = stream.read().strip()
-                    if not strm_manager.is_pending(value) or urllib.parse.urlsplit(value).path != "/pending":
+                path = os.path.join(root, filename)
+                info = os.lstat(path)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    return True
+                suffix = os.path.splitext(filename)[1].casefold()
+                if suffix in _SIDECARS:
+                    continue
+                if suffix != ".strm" or info.st_size > 16384:
+                    return True
+                with open(path, encoding="utf-8") as stream:
+                    if not _valid_placeholder(stream.read().strip()):
                         return True
+                strm_count += 1
     except (OSError, ValueError):
         return True
-    return False
+    return strm_count == 0
 
 
 def _prune_pending(path, cat, title):
@@ -127,6 +175,8 @@ def _prune_pending(path, cat, title):
         return False
     with closing(sqlite3.connect("file:" + urllib.parse.quote(QUARK_DB, safe="/") + "?mode=rw",
                                  uri=True, timeout=2)) as con, con:
+        if vod_db.is_pinned(title, cat) or is_item_active_or_done(path, cat, title):
+            return False
         shutil.rmtree(path)
         vod_db.remove_strm_maps_below(path, con)
     return True
@@ -146,17 +196,16 @@ def prune_category(cat, protected_titles, limit=MAX_PER_CATEGORY, current_year=C
     pruned = 0
     failures = 0
 
+    protected_titles = _protection_keys(protected_titles)
     remaining_entries = []
     for d in entries:
         full_p = os.path.join(cat_dir, d)
         if not os.path.isdir(full_p):
             continue
 
-        clean_name = d.rsplit(" (", 1)[0].strip() if " (" in d else d
         is_user_protected = (
-            d in protected_titles or
-            clean_name in protected_titles or
-            is_item_active_or_done(full_p, cat, clean_name)
+            title_protected(d, protected_titles) or
+            is_item_active_or_done(full_p, cat, d)
         )
 
         item_year = get_item_year(full_p)
@@ -170,14 +219,14 @@ def prune_category(cat, protected_titles, limit=MAX_PER_CATEGORY, current_year=C
                 failures += 1
                 log(f"删除老旧资源失败 {full_p}: {type(e).__name__}")
         else:
-            remaining_entries.append((d, full_p, clean_name, is_user_protected))
+            remaining_entries.append((d, full_p, is_user_protected))
 
     rem_total = len(remaining_entries)
     if rem_total > limit:
         excess = rem_total - limit
         log(f"专区【{cat}】清理后尚存 {rem_total} 部，超出配额上限 {excess} 部，执行配额淘汰")
         candidates = []
-        for d, full_p, clean_name, is_user_protected in remaining_entries:
+        for d, full_p, is_user_protected in remaining_entries:
             if is_user_protected:
                 continue
             mtime = os.path.getmtime(full_p)
@@ -219,7 +268,7 @@ def prune_ai_shows():
     log("=== 开始执行 AI剧 / AIGC 劣质资源智能清理过滤 ===")
     total_ai_pruned = 0
     failures = 0
-    protected = get_protected_titles()
+    protected = _protection_keys(get_protected_titles())
     if not os.path.isdir(CINEMA2):
         return 0
 
@@ -250,8 +299,7 @@ def prune_ai_shows():
             show_path = os.path.join(cat_dir, show_dir_name)
             if not os.path.isdir(show_path):
                 continue
-            clean_name = show_dir_name.rsplit(' (', 1)[0]
-            if show_dir_name in protected or clean_name in protected or is_item_active_or_done(show_path, cat, show_dir_name):
+            if title_protected(show_dir_name, protected) or is_item_active_or_done(show_path, cat, show_dir_name):
                 continue
             # Only unprotected pending entries may be filtered.
 
@@ -283,6 +331,7 @@ def prune_ai_shows():
     return total_ai_pruned
 
 
+@maintenance
 def run_pruning():
     """全库执行存储配额与年份智能治理。"""
     log(f"=== 开始执行当前年度 ({CURRENT_YEAR}) 资源保留、历史老旧清理与上限 ({MAX_PER_CATEGORY}部/区) 智能治理 ===")
@@ -355,8 +404,7 @@ def prune_unaired_pending_strms(dry_run=False):
             if status == "Ended":
                 continue
 
-            show_title = show_dir_name.rsplit(" (", 1)[0].strip() if " (" in show_dir_name else show_dir_name
-            if show_dir_name in protected or show_title in protected:
+            if title_protected(show_dir_name, protected):
                 continue
 
             # 遍历该连载剧各季
@@ -737,18 +785,57 @@ def run_vod_canary_test(sample_count=10):
 
 
 def _save_run_report(report):
-    path = os.path.join(DATA_DIR, 'daily_update_status.json')
-    temp = path + '.tmp'
-    with open(temp, 'w', encoding='utf-8') as stream:
-        json.dump(report, stream, ensure_ascii=False, indent=2)
-    os.replace(temp, path)
+    raw = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False).encode()
+    directory = os.open(DATA_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        runtime_settings._write_atomic(directory, REPORT_FILE, raw)
+    finally:
+        os.close(directory)
 
 
+def _resume_entries(started):
+    """Only carry explicit successes from the last unfinished local day run."""
+    try:
+        directory = os.open(DATA_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            previous = automation_settings.read_daily_report(directory)
+        finally:
+            os.close(directory)
+        status = previous.get('status')
+        if (previous.get('prune_only') or not isinstance(status, str) or not status
+                or status == 'complete' or not isinstance(previous.get('stages'), list)
+                or not isinstance(previous.get('resume_pending', []), list)):
+            return {}
+        stamp = datetime.datetime.fromisoformat(previous['started_at'])
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=started.tzinfo)
+        if stamp.astimezone(started.tzinfo).date() != started.date():
+            return {}
+        # A second interruption may have occurred before the first resumed stage.
+        entries = previous.get('resume_pending', []) + previous['stages']
+        completed = {}
+        for entry in entries:
+            name = entry['name']
+            if name in RESUMABLE_STAGES:
+                if entry.get('status') == 'complete':
+                    completed[name] = entry
+                else:
+                    completed.pop(name, None)
+        return completed
+    except (runtime_settings.RuntimeSettingsError, OSError, KeyError, ValueError, TypeError,
+            OverflowError, RecursionError):
+        return {}
+
+
+@maintenance
 def run_inline_cleanup():
     # The daily pipeline already owns vod_maintenance.lock. Calling main()
     # here would reacquire that flock in a separate descriptor and deadlock.
     from quark_vod.cleanup import clean_mismatched_short_dramas, enforce_vod_quota, run_cleanup
     from quark_vod.openlist_client import OpenListClient
+    # Fail closed before any deletion. Each cleanup also rechecks its own
+    # registration, viewing and pin protections under this exclusive lease.
+    get_protected_titles()
     mismatched = clean_mismatched_short_dramas()
     quota = enforce_vod_quota(OpenListClient())
     expiry = run_cleanup()
@@ -767,6 +854,8 @@ def _stage_summary(entry):
     """Map internal reports to the bounded, credential-free task vocabulary."""
     result = entry.get('result')
     summary = {'name':entry['name'], 'status':entry['status']}
+    if entry.get('resumed'):
+        summary['reason'] = 'resumed'
     if entry.get('error_code'):
         summary['error_code'] = entry['error_code']
     if isinstance(result, dict):
@@ -783,6 +872,9 @@ def _stage_summary(entry):
                                 if isinstance(code,str) and type(count) is int][:12]
         if type(result.get('deferred')) is int:
             summary['skipped'] = summary.get('skipped',0) + result['deferred']
+        if entry['name'] == 'episode_artwork':
+            summary['warnings'] = result.get('pending', 0)
+            summary['message'] = '分集补图按季检查，新增数仅包含媒体库已确认的图片。'
     return summary
 
 
@@ -799,11 +891,23 @@ def main():
         log('其他影院维护任务尚未结束，跳过本次日更，等待下次调度')
         return 75
 
-    report = {'started_at': datetime.datetime.now().astimezone().isoformat(), 'stages': [],
-              'run_id': os.environ.get('VOD_AUTOMATION_RUN_ID','')}
+    def checkpoint():
+        if pending:
+            report['resume_pending'] = list(pending.values())
+        else:
+            report.pop('resume_pending', None)
+        _save_run_report(report)
 
     def stage(name, action):
-        entry = {'name': name}
+        if name in pending:
+            entry = dict(pending.pop(name), resumed=True)
+            report['stages'].append(entry)
+            checkpoint()
+            emit({'stage': name, **_stage_summary(entry), 'message': '复用当日已完成的阶段。'})
+            return True
+        entry = {'name': name, 'status': 'running'}
+        report['stages'].append(entry)
+        checkpoint()
         emit({'stage':name,'status':'running'})
         try:
             result = action()
@@ -814,6 +918,9 @@ def main():
                 if result.get('status') == 'deferred':
                     entry['status'] = 'deferred'
             if result is False:
+                entry['status'] = 'unconfirmed'
+            if name == 'jellyfin_refresh' and result is not True and not (
+                    isinstance(result, dict) and result.get('confirmed') is True):
                 entry['status'] = 'unconfirmed'
             if name == 'canary' and (not result['sampled'] or result['readable'] != result['sampled']):
                 entry['status'] = 'unconfirmed'
@@ -829,33 +936,46 @@ def main():
             log(f'{name} {entry["status"]}: {type(exc).__name__}')
         if entry['status'] != 'complete' and 'error_code' not in entry:
             entry['error_code'] = 'stage_incomplete'
-        report['stages'].append(entry)
+        checkpoint()
         emit({'stage':name, **_stage_summary(entry)})
         return entry['status'] == 'complete'
 
     try:
+        zone = ZoneInfo(os.environ.get('TZ') or 'Asia/Shanghai')
+        started = datetime.datetime.now(zone)
+        job_deadline = time.monotonic() + host_config._number('VOD_AUTOMATION_TIMEOUT_SECONDS', 10800, 1, 86400)
+        prune_only = '--prune-only' in sys.argv
+        pending = {} if prune_only or '--fresh' in sys.argv else _resume_entries(started)
+        report = {'started_at': started.isoformat(), 'stages': [], 'status': 'running',
+                  'prune_only': prune_only, 'run_id': os.environ.get('VOD_AUTOMATION_RUN_ID','')}
+        checkpoint()
         # A failed protection/prune stage stops the pipeline; destructive work
         # must never interpret unavailable protection data as an empty set.
         if stage('pruning', run_pruning):
-            if '--prune-only' not in sys.argv:
+            if not prune_only:
                 from quark_vod.integrations.hometheater.vod_automation import run_staging, retire_ghosts, airing_chase
-                stage('staging', run_staging)
+                stage('staging', lambda: run_staging(job_deadline=job_deadline))
                 stage('tmdb', run_update)
                 stage('episodes', airing_chase)
+                from quark_vod.integrations.hometheater import episode_artwork
+                stage('episode_artwork', episode_artwork.run)
                 stage('ghosts', retire_ghosts)
                 stage('sources', lambda: precheck_newly_added(limit=30))
+            # Pruning or an interrupted publisher may have changed the library
+            # without returning a count. Always require a new confirmed scan.
             if stage('jellyfin_refresh', refresh_jellyfin):
                 stage('orphan_metadata', clean_orphan_people)
             else:
                 report['stages'].append({'name': 'orphan_metadata', 'status': 'skipped',
                                          'reason': 'scan_not_confirmed'})
+                checkpoint()
                 emit({'stage':'orphan_metadata','status':'skipped','reason':'scan_not_confirmed'})
-            if '--prune-only' not in sys.argv:
+            if not prune_only:
                 stage('canary', lambda: run_vod_canary_test(sample_count=10))
             stage('cleanup', run_inline_cleanup)
         report['status'] = ('complete' if all(s['status'] == 'complete' for s in report['stages']) else 'partial')
-        report['finished_at'] = datetime.datetime.now().astimezone().isoformat()
-        _save_run_report(report)
+        report['finished_at'] = datetime.datetime.now(zone).isoformat()
+        checkpoint()
         emit({'stage':'result', 'error_code':'daily_incomplete' if report['status'] != 'complete' else None,
               'result':{'status':report['status'], 'total':len(report['stages']),
                         'completed':sum(s['status']=='complete' for s in report['stages']),

@@ -15,6 +15,7 @@ strm 生命周期管理
 """
 
 import os
+import re
 import tempfile
 import stat
 import urllib.parse
@@ -29,8 +30,10 @@ from . import api_http, download_http
 VARIANT_LABELS={'hdr':'4K HDR 原声','sdr':'SDR 兼容','dubbed':'1080P 国配','remux':'4K REMUX'}
 
 def variant_from_path(path):
-    stem=os.path.splitext(os.path.basename(path))[0]
-    return next((key for key,label in VARIANT_LABELS.items() if stem.endswith(' - '+label)),'')
+    stem = os.path.splitext(os.path.basename(path))[0]
+    if re.search(r"(?:^| - )S\d{1,3}E\d{1,4} - HDR$", stem):
+        return "hdr"
+    return next((key for key, label in VARIANT_LABELS.items() if stem.endswith(' - ' + label)), '')
 
 PENDING_PREFIX = f"{config.PENDING_BASE_URL}/pending"
 

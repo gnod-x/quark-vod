@@ -1,4 +1,4 @@
-"""Regression for the ten findings in docs/ui-style-audit-20261222.md.
+"""Cinema layout, touch targets, theme contrast and search regressions.
 
 Uses the production CSP/assets with loopback synthetic data and local artwork.
 Default: Chromium/WebKit x 320/390/768/1440 x light/dark, including search
@@ -27,7 +27,7 @@ def artwork(route):
     url = route.request.url
     if url.startswith('https://image.tmdb.org/'):
         route.fulfill(body=poster_svg(url), content_type='image/svg+xml')
-    elif url.startswith('http://127.0.0.1:'):
+    elif url.startswith(('http://127.0.0.1:', 'blob:http://127.0.0.1:')):
         route.continue_()
     else:
         route.abort()
@@ -176,7 +176,54 @@ def check_history(page):
     expect(page.locator('#cinemaSearchTable .cinema-item').last).to_be_visible()
 
 
+def check_cinema_home(page, width, output):
+    page.locator('.cinema-hero .button-primary').wait_for()
+    page.locator('#cinemaLibraryTable .cinema-item').first.wait_for()
+    page.evaluate('() => document.fonts.ready.then(() => true)')
+    home = page.evaluate("""() => {
+      const cards = [...document.querySelectorAll('#cinemaLibraryTable .cinema-item')];
+      const actions = [...document.querySelectorAll('.cinema-hero-actions button')];
+      return {
+        actionCenters: actions.map(button => {
+          const box = button.getBoundingClientRect();
+          return box.top + box.height / 2;
+        }),
+        badMetadata: cards.filter(card => {
+          const meta = card.querySelector('.cinema-item-meta').innerText;
+          const visual = card.querySelector('.cinema-tile-visual').innerText;
+          return !meta.includes(' · ') || meta.split(' · ').some(part => visual.includes(part));
+        }).length,
+        firstRowBottom: cards[0].getBoundingClientRect().bottom
+      };
+    }""")
+    output['home'] = home
+    centers = home['actionCenters']
+    assert len(centers) == 3 and max(centers) - min(centers) <= 1, home
+    assert not home['badMetadata'], home
+    expect(page.locator('#cinemaRefresh')).to_have_accessible_name('刷新片库')
+    targets(page, '.cinema-hero-actions button')
+    if width == 1440:
+        assert home['firstRowBottom'] <= page.viewport_size['height'], home
+    if width <= 730:
+        current = style(page, '.mobile-bottom button[aria-current="page"]')
+        output['bottom_contrast'] = contrast(current['color'], style(page, 'body')['background'])
+        assert output['bottom_contrast'] >= 4.5, current
+
+
+def check_thumbnail(page):
+    letters = page.locator('.search-quick-row .record-thumb .cinema-cover-letter')
+    letters.first.wait_for()
+    offsets = letters.evaluate_all("""letters => letters.map(el => {
+      const box = el.getBoundingClientRect();
+      const frame = el.closest('.record-thumb').getBoundingClientRect();
+      return [box.top - frame.top, frame.bottom - box.bottom];
+    })""")
+    assert offsets and all(min(top, bottom) >= 0 and abs(top - bottom) <= 1 for top, bottom in offsets), offsets
+    return offsets
+
+
 def check(page, width, theme, engine, output):
+    check_cinema_home(page, width, output)
     minimum = page.evaluate("() => innerWidth <= 730 || matchMedia('(pointer: coarse)').matches ? 44 : 36")
     # UI-04/05: names survive hidden labels; the header follows actual hero.
     expect(page.locator('.admin-tool')).to_have_accessible_name('管理')
@@ -195,6 +242,11 @@ def check(page, width, theme, engine, output):
     page.locator('#cinemaEpisodes [aria-pressed=true]').wait_for()
     page.wait_for_function("() => !document.querySelector('.topbar').classList.contains('over-hero')")
     selected = style(page, '#cinemaEpisodes [aria-pressed=true]')
+    if width <= 730:
+        smart, sources = (style(page, selector) for selector in ('#cinemaSmart', '#cinemaSourcesButton'))
+        assert smart['y'] >= style(page, '#cinemaPoster')['bottom'], smart
+        assert abs(smart['y'] - sources['y']) <= 1, (smart, sources)
+        targets(page, '#cinemaSmart, #cinemaSourcesButton')
     output['episode_contrast'] = contrast(selected['color'], selected['background'])
     assert output['episode_contrast'] >= 4.5, selected
     page.locator('#cinemaSmart').click()
@@ -217,6 +269,7 @@ def check(page, width, theme, engine, output):
     # UI-03: all three search modes own loading/error/empty feedback.
     page.locator('.search-tool').click()
     output['search_field'] = check_search_field(page)
+    output['thumbnail_room'] = check_thumbnail(page)
     page.locator('#cinemaKeyword').fill('样式回归合成查询')
     failures = {'enabled': True}
     rows = catalogue()

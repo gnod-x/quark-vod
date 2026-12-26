@@ -78,6 +78,80 @@ class AuditFixTests(unittest.TestCase):
             env['PYTHONPATH']=str(Path(__file__).resolve().parents[1]/'app')
         return env
 
+    def test_prune_removes_only_regular_pending_entries_with_known_sidecars(self):
+        cat = "电影"
+        self.stack.enter_context(patch.object(daily, "CINEMA2", config.CINEMA2_DIR))
+        self.stack.enter_context(patch.object(daily, "QUARK_DB", config.STATE_DB))
+        old = self.pending(cat, "纯占位 (2020)")
+        old.write_text(strm_manager.PENDING_PREFIX + "?cat=movie&t=old\n")
+        old.with_suffix(".NFO").write_text("<movie/>")
+        old.with_suffix(".JPG").write_bytes(b"picture")
+        keep = []
+        for index, suffix in enumerate((".mkv", ".MP4", ".ass", ".srt", ".zip", ".unknown", "")):
+            path = self.pending(cat, f"混放{index} (2020)")
+            sidecar = path.parent / "Season 01" / ("local" + suffix)
+            sidecar.parent.mkdir()
+            sidecar.write_bytes(b"local")
+            keep.append(sidecar)
+        local = Path(config.CINEMA2_DIR) / cat / "本地 (2020)" / "only.mkv"
+        local.parent.mkdir()
+        local.write_bytes(b"local")
+        keep.append(local)
+        metadata = self.pending(cat, "只有元数据 (2020)")
+        metadata.unlink()
+        metadata.with_suffix(".nfo").write_text("<movie/>")
+        keep.append(metadata.with_suffix(".nfo"))
+        for index, query in enumerate(("?x=1", "?cat=a&t=b&s=1&s=2", "?cat=a&t=b\nhttp://invalid",
+                                      "?cat=a&t=b&variant=unknown", "more?cat=a&t=b")):
+            malformed = self.pending(cat, f"异常{index} (2020)")
+            malformed.write_text(strm_manager.PENDING_PREFIX + query)
+            keep.append(malformed)
+        linked = self.pending(cat, "硬链接 (2020)")
+        os.link(linked, linked.with_suffix(".jpg"))
+        symlinked = self.pending(cat, "符号链接 (2020)")
+        symlinked.with_suffix(".jpg").symlink_to(local)
+        keep.extend((linked, symlinked))
+        self.assertEqual(daily.prune_category(cat, set(), current_year=2026), 1)
+        self.assertFalse(old.parent.exists())
+        for path in keep:
+            self.assertTrue(path.is_file(), path.name)
+
+    def test_pruning_rechecks_late_pin_and_inventory_before_removing_maps(self):
+        cat, title = "电影", "临时置顶？ (2020)"
+        self.stack.enter_context(patch.object(daily, "CINEMA2", config.CINEMA2_DIR))
+        self.stack.enter_context(patch.object(daily, "QUARK_DB", config.STATE_DB))
+        path = self.pending(cat, title)
+        with patch.object(daily, "is_item_active_or_done", side_effect=[False, True]) as check:
+            self.assertFalse(daily._prune_pending(path.parent, cat, title))
+            self.assertEqual(check.call_count, 2)
+        with patch.object(db, "is_pinned", side_effect=RuntimeError("unavailable")):
+            with self.assertRaises(RuntimeError):
+                daily._prune_pending(path.parent, cat, title)
+        db.pin_item(cat, "临时置顶?", "manual")
+        self.assertEqual(daily.prune_category(cat, set(), current_year=2026), 0)
+        self.assertTrue(path.is_file())
+        self.assertEqual(db.get_strm_path(cat, title, 0, 0), str(path))
+
+    def test_daily_transfer_protection_normalizes_width_and_case_but_keeps_year(self):
+        cat = "电影"
+        self.stack.enter_context(patch.object(daily, "CINEMA2", config.CINEMA2_DIR))
+        self.stack.enter_context(patch.object(daily, "QUARK_DB", config.STATE_DB))
+        self.stack.enter_context(patch.object(daily, "JF_DB", str(self.root / "no-jellyfin")))
+        self.stack.enter_context(patch.object(cleanup, "get_protected_titles", side_effect=set))
+        active = self.pending(cat, "Test？：！ (2020)")
+        remake = self.pending(cat, "Test？：！ (2010)")
+        legacy = self.pending(cat, "未标年？ (2021)")
+        db.upsert_transfer(cat, "TEST?:! (2020)", 0, 0, status="searching")
+        db.upsert_transfer(cat, "未标年?", 0, 0, status="done", remote_path="/fixture")
+        self.assertEqual(daily.prune_category(cat, daily.get_protected_titles(), current_year=2026), 1)
+        self.assertFalse(remake.exists())
+        with patch.object(tm, "read_tmdb_key", return_value=None), \
+                patch.object(tm, "is_ai_directory", return_value=(True, "fixture")) as classify:
+            self.assertEqual(daily.prune_ai_shows(), 0)
+            classify.assert_not_called()
+        self.assertTrue(active.exists())
+        self.assertTrue(legacy.exists())
+
     def test_r08_incomplete_inventory_never_falls_back_to_empty(self):
         client = object.__new__(OpenListClient)
         entry = {'name':'video.mkv','is_dir':False,'size':1024}
@@ -349,7 +423,8 @@ class AuditFixTests(unittest.TestCase):
         for quota,expiry,status in ((cleanup.QuotaResult(0,0,0),(0,2,3),'partial'),
                                     (cleanup.QuotaResult(0,0,0,deferred=1),(0,0,3),'deferred'),
                                     (cleanup.QuotaResult(0,0,0),(1,0,3),'complete')):
-            with patch.object(cleanup,'clean_mismatched_short_dramas',return_value=0), \
+            with patch.object(daily,'get_protected_titles',return_value=set()), \
+                    patch.object(cleanup,'clean_mismatched_short_dramas',return_value=0), \
                     patch.object(cleanup,'enforce_vod_quota',return_value=quota), \
                     patch.object(cleanup,'run_cleanup',return_value=expiry),patch('quark_vod.openlist_client.OpenListClient'):
                 result=daily.run_inline_cleanup()
@@ -394,6 +469,8 @@ with ExitStack() as stack:
     for name,value in {'run_pruning':0,'run_update':None,'refresh_jellyfin':True,'clean_orphan_people':None,'precheck_newly_added':None,'run_vod_canary_test':{'sampled':1,'readable':1},'run_inline_cleanup':{'complete':False,'errors':2,'skipped':3}}.items():
         stack.enter_context(patch.object(d,name,return_value=value))
     stack.enter_context(patch.object(v,'run_staging',return_value={'errors':0}))
+    stack.enter_context(patch.object(v.episode_artwork,'run',return_value={
+        'status':'complete','checked':2,'added':4,'pending':0,'errors':0}))
     stack.enter_context(patch.object(v,'airing_chase',return_value={'checked':2,'added':0,'errors':1,'partial':True,'error_counts':{'source_incomplete':1}}))
     stack.enter_context(patch.object(v,'retire_ghosts',return_value={'retired':0}))
     raise SystemExit(execute.main(['daily_update_and_prune']))
@@ -407,6 +484,8 @@ with ExitStack() as stack:
         self.assertEqual(result['status'],'partial');self.assertEqual(detail['run']['error'],'daily_incomplete')
         self.assertEqual(detail['result']['status'],'partial');self.assertEqual(detail['result']['failed'],2)
         self.assertTrue(any(event.get('stage')=='episodes' and event.get('failed')==1 for event in detail['events']))
+        self.assertTrue(any(event.get('stage')=='episode_artwork' and event.get('changed')==4
+                            for event in detail['events']))
         self.assertTrue(any(event.get('stage')=='cleanup' and event.get('failed')==2 for event in detail['events']))
         report=json.loads((self.root/'data/daily_update_status.json').read_text())
         self.assertEqual(report['run_id'],job['run_id'])

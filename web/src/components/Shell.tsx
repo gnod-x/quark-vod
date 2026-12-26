@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { groups, groupFor, pageInfo, state } from '../core/model';
+import { groups, groupFor, pageInfo } from '../core/model';
 import { route, navigate, visitCinema } from '../state/router';
 import { cinemaSection, cinemaVisit, type CinemaSection } from '../state/cinemaHistory';
 import {
@@ -22,6 +22,7 @@ import {
 } from '../state/workspace';
 import { clearNotifications, notify } from '../state/feedback';
 import { ConnectScreen } from './ConnectScreen';
+import { TaskShortcut } from './TaskShortcut';
 import { BrandMark, Icon } from './Icons';
 
 const cinemaSections: Array<[CinemaSection, string]> = [
@@ -308,7 +309,7 @@ export function Shell({ children }: { children?: ComponentChildren }) {
       + (heroMode ? ' over-hero' : '')
       + (scrolled ? ' is-scrolled' : '')}>
       <div className="mast-start brand-area">
-        <a className="brand" href="#cinema" data-page="cinema" onClick={(event) => {
+        <a className="brand" aria-label="夸克点播" href="#cinema" data-page="cinema" onClick={(event) => {
           event.preventDefault();
           void openCinema();
         }}>
@@ -327,6 +328,7 @@ export function Shell({ children }: { children?: ComponentChildren }) {
 
       <div className="tools top-actions">
         {authenticated.value && <>
+          {!isCinema && backgroundJob.value && <TaskShortcut key={current} task={backgroundJob.value} />}
           <button type="button" className="topbar-tool search-tool" onClick={() => void requestSearch()}
             aria-label="搜索作品">
             <Icon name="search" />
@@ -464,23 +466,19 @@ export function Shell({ children }: { children?: ComponentChildren }) {
       </main>
     </div>}
 
-    {authenticated.value && (dock || backgroundJob.value) && <aside id="dock" className="activity-dock dock-floating"
+    {authenticated.value && isCinema && dock && <aside id="dock" className="activity-dock dock-floating"
       role="status" aria-live="polite" aria-label="当前播放与任务">
       <div className="dock-thumb" aria-hidden="true">
-        {dock?.poster ? <img src={dock.poster} alt="" referrerPolicy="no-referrer" /> : <Icon name="play" />}
+        {dock.poster ? <img src={dock.poster} alt="" referrerPolicy="no-referrer" /> : <Icon name="play" />}
       </div>
       <div className="dock-copy">
-        <strong className="activity-title">{dock?.title || backgroundJob.value?.title}</strong>
-        <small className="activity-state">
-          {dock?.subtitle ? `${dock.subtitle} · ${dock.status}` : state(backgroundJob.value?.status ?? 'running')}
-        </small>
+        <strong className="activity-title">{dock.title}</strong>
+        <small className="activity-state">{dock.subtitle} · {dock.status}</small>
       </div>
-      {dock?.onPrimary ? <button type="button" className="button button-primary dock-primary" onClick={dock.onPrimary}>
+      {dock.onPrimary && <button type="button" className="button button-primary dock-primary" onClick={dock.onPrimary}>
         {dock.jellyfinUrl ? '在 Jellyfin 播放' : dock.playUrl ? '试播 / 查看' : '查看详情'}
-      </button> : <button type="button" className="button-secondary dock-primary" onClick={() => void openCinema()}>
-        查看任务
       </button>}
-      {dock?.onDismiss && <button type="button" className="icon-button dock-close" aria-label="收起播放条" onClick={dock.onDismiss}>
+      {dock.onDismiss && <button type="button" className="icon-button dock-close" aria-label="收起播放条" onClick={dock.onDismiss}>
         <Icon name="close" />
       </button>}
     </aside>}

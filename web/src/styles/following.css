@@ -177,7 +177,41 @@
     padding: 0;
   }
 
-  .following-day li,
+  .following-modes {
+    display: flex;
+    gap: 8px;
+    margin-block: 12px 4px;
+  }
+
+  .following-modes button[aria-pressed="true"] {
+    color: var(--accent-ink);
+    background: var(--accent-action);
+  }
+
+  .following-entry {
+    width: 100%;
+    min-height: var(--control-min-height);
+    text-align: left;
+    font-weight: 400;
+    background: transparent;
+    border: 0;
+    scroll-margin-block: calc(var(--topbar-height) + 104px) 80px;
+  }
+
+  .following-entry .following-info {
+    flex: 1;
+  }
+
+  .following-entry svg {
+    flex-shrink: 0;
+    color: var(--ink-muted);
+  }
+
+  button.following-entry:is(:hover, :focus-visible) strong {
+    color: var(--accent);
+  }
+
+  .following-entry,
   .following-error {
     display: flex;
     justify-content: space-between;

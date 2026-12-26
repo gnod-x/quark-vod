@@ -34,6 +34,13 @@ def main():
         }, ensure_ascii=False), flush=True)
         return 1
 
+    if art := result.get('artwork'):
+        automation_events.emit({
+            'stage': 'episode_artwork', 'status': art['status'], 'count': art['checked'],
+            'changed': art['added'], 'failed': art['errors'], 'warnings': art['pending'],
+            'skipped': art['skipped'], 'remaining': art['remaining'],
+            'message': '分集补图按季检查，新增数仅包含媒体库已确认的图片。',
+        })
     for code, count in sorted((result.get('error_counts') or {}).items()):
         automation_events.emit({
             'stage': 'airing_item_failure',

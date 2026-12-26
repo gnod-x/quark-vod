@@ -16,7 +16,8 @@ class CatalogueVariantTests(unittest.TestCase):
         detail = {"id": 1, "seasons": [{"season_number": 1, "episode_count": 2}]}
         episodes = {"episodes": [{"episode_number": 1}, {"episode_number": 2}]}
         self.db = SimpleNamespace(validate_variant=Mock(side_effect=self.validate),
-                                  get_transfer=Mock(side_effect=self.transfer))
+                                  season_subscription=Mock(return_value=None),
+                                  find_done_transfer=Mock(side_effect=self.transfer))
         self.ns = {"db": self.db, "_tmdb": lambda path, **kw: episodes if "/season/" in path else detail.copy(),
                    "_remember": Mock(), "_details": {}, "_summary": lambda obj: {"cat": "TV", "title": "Sample", "year": "2024"},
                    "_library_folder": lambda *args: None,
@@ -37,16 +38,19 @@ class CatalogueVariantTests(unittest.TestCase):
     def test_saved_status_and_response_use_requested_variant(self):
         for variant, expected in (("hdr", [False, True]), ("sdr", [False, False]), ("", [False, False])):
             with self.subTest(variant=variant):
-                self.db.get_transfer.reset_mock()
+                self.db.find_done_transfer.reset_mock()
                 result = self.ns["catalogue"]({"id": 1, "media_type": "tv", "season": 1, "variant": variant})
+                self.assertFalse(result["subscribed"])
                 self.assertEqual(result["variant"], variant)
                 self.assertEqual([ep["saved"] for ep in result["episodes"]], expected)
-                self.assertTrue(all(call.kwargs == {"variant": variant} for call in self.db.get_transfer.call_args_list))
+                self.assertEqual(self.db.find_done_transfer.call_count, 2)
+                self.assertTrue(all(call.kwargs == {"variant": variant}
+                                    for call in self.db.find_done_transfer.call_args_list))
 
     def test_invalid_variant_rejected_before_catalogue_calls(self):
         with self.assertRaises(ValueError):
             self.ns["catalogue"]({"id": 1, "media_type": "tv", "variant": "unknown"})
-        self.db.get_transfer.assert_not_called()
+        self.db.find_done_transfer.assert_not_called()
 
 
 if __name__ == "__main__":

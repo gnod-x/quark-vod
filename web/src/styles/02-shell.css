@@ -478,7 +478,7 @@
   .dock-floating {
     position: fixed;
     left: 50%;
-    bottom: 20px;
+    bottom: var(--dock-offset);
     z-index: 48;
     width: min(560px, calc(100vw - 32px));
     padding: 10px 14px;
@@ -491,6 +491,40 @@
     align-items: center;
     gap: 12px;
     transform: translateX(-50%);
+  }
+
+  .task-shortcut .dock-expand {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .task-shortcut .dock-expand[aria-expanded="true"] {
+    background: var(--accent-action);
+    color: var(--accent-ink);
+  }
+
+  .dock-details {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: max(var(--edge), env(safe-area-inset-right, 0px));
+    width: min(380px, calc(100% - 2 * var(--edge)));
+    max-height: calc(100dvh - var(--topbar-height) - 24px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-surface);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-float);
+  }
+
+  .dock-details .activity-title,
+  .dock-details .activity-state {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .dock-thumb {
@@ -534,7 +568,7 @@
   }
 
   .dock-primary {
-    min-height: 36px;
+    min-height: var(--control-min-height);
     padding: 7px 14px;
     border-radius: var(--radius-pill);
     font-size: 13px;
@@ -733,6 +767,28 @@
     .launcher-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+
+    .dock-expand span {
+      display: none;
+    }
+  }
+
+  @media (min-width: 731px) and (max-width: 880px) {
+    .top-actions:has(.task-shortcut) .topbar-tool span {
+      display: none;
+    }
+  }
+
+  @media (max-width: 374px) {
+    .mast:has(.task-shortcut) .brand span {
+      display: none;
+    }
+
+    .mast:has(.task-shortcut) .brand {
+      min-width: 44px;
+      min-height: 44px;
+      justify-content: center;
+    }
   }
 
   @media (max-width: 730px) {
@@ -774,10 +830,6 @@
       padding: 0;
     }
 
-    .dock-floating {
-      bottom: calc(72px + env(safe-area-inset-bottom, 0px));
-    }
-
     .mobile-bottom {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -806,7 +858,7 @@
     }
 
     .mobile-bottom button[aria-current="page"] {
-      color: var(--accent-action);
+      color: var(--accent);
       font-weight: 650;
     }
 

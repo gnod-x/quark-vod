@@ -427,12 +427,12 @@ def admin_test_node(payload: dict):
 
 
 @router.get("/api/admin/staging")
-def admin_staging():
+def admin_staging(include_retired: bool = False):
     from quark_vod.season_queue import staging_snapshot
 
     with db._conn() as con:
         con.execute("BEGIN")
-        totals, calendar = staging_snapshot(con, db.now())
+        totals, calendar = staging_snapshot(con, db.now(), include_retired=include_retired)
         items = [
             dict(row)
             for row in con.execute("""

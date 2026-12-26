@@ -9,7 +9,17 @@ export interface CinemaItem {
   overview?: string;
   poster?: string;
   rating?: number;
+  saved?: boolean;
+  in_library?: boolean;
+  source_status?: 'saved' | 'in_library' | 'unchecked';
   next_air_date?: string
+}
+export interface LibraryPage {
+  items: CinemaItem[];
+  total: number;
+  offset: number;
+  limit: number;
+  has_more: boolean;
 }
 export interface Work {
   id: number;
@@ -60,6 +70,7 @@ export interface SeasonLock {
 }
 export interface Catalogue {
   item: CinemaItem;
+  subscribed?: boolean;
   season: number;
   seasons: Array<{
     number: number;
@@ -267,8 +278,8 @@ export interface Envelope {
 export interface Activity {
   id: number;
   scope: number;
-  kind: 'smart' | 'sources' | 'files' | 'add' | 'replace' | 'subscribe' | 'populate';
-  phase: 'searching' | 'submitting' | 'expanding' | 'subscribing' | 'confirming' | 'populating';
+  kind: 'smart' | 'sources' | 'files' | 'add' | 'replace' | 'subscribe' | 'unsubscribe' | 'populate';
+  phase: 'searching' | 'submitting' | 'expanding' | 'subscribing' | 'unsubscribing' | 'confirming' | 'populating';
   startedAt: number;
   sourceName?: string;
 }
@@ -276,6 +287,7 @@ export interface Activity {
 
 export interface SourcesResponse {
   candidates: Source[];
+  saved_unconfirmed?: boolean;
   partial?: boolean;
   batch_inspect_available?: boolean;
   can_deep_search?: boolean;

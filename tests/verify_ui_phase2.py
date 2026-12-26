@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 from quark_vod.admin_assets import ADMIN_HEADERS
-from ui_media_fixture import catalogue, poster_svg
+from ui_media_fixture import catalogue, library_page, poster_svg
 from ui_navigation import cinema_section, navigate, set_theme
 from verify_webui_refactor import (
     GROUPS, ROOT, ROUTES as LEGACY_ROUTES, RUN, SESSION_COOKIE, TOKEN, WIDTHS, install_fixture,
@@ -108,6 +108,8 @@ class Fixture:
     def route(self, route):
         request = route.request
         path = urlsplit(request.url).path.removeprefix('/services/vod')
+        if path == '/api/admin/cinema/library':
+            return route.fulfill(json=library_page(request.url, catalogue()))
         body = request.post_data_json or {}
         sources = [{'token': char * 24, 'name': name, 'size': size,
                     'quality': {'level': quality}, 'sources': [source],

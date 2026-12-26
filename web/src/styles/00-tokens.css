@@ -55,6 +55,9 @@
     --space-4: 32px;
     --rail-width: 190px;
     --control-min-height: 44px;
+    --dock-offset: calc(20px + env(safe-area-inset-bottom, 0px));
+    /* Two text lines or a 44px button, 22px frame and 16px separation. */
+    --dock-clearance: calc(var(--dock-offset) + 82px);
     --ease-out: cubic-bezier(.23, 1, .32, 1);
     --ease-drawer: cubic-bezier(.32, .72, 0, 1);
     --paper: var(--bg-canvas);
@@ -121,6 +124,7 @@
       --pad: 16px;
       --edge: 16px;
       --topbar-height: calc(58px + env(safe-area-inset-top, 0px));
+      --dock-offset: calc(72px + env(safe-area-inset-bottom, 0px));
     }
   }
 }

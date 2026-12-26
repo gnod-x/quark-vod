@@ -577,6 +577,7 @@
   }
   .cinema-player-actions {
     gap: 9px;
+    scroll-margin-block-end: var(--dock-clearance);
   }
   #cinemaPreview {
     min-height: 48px;
@@ -725,6 +726,50 @@
       padding: 24px;
     }
   }
+  @media (max-width: 730px) {
+    .cinema-detail-hero {
+      padding: 16px;
+      gap: 12px;
+    }
+    .cinema-detail-header {
+      grid-template-columns: clamp(76px, 23vw, 108px) minmax(0, 1fr);
+      grid-template-rows: auto auto 1fr auto;
+      gap: 8px 14px;
+    }
+    .cinema-detail-header .cinema-poster-frame {
+      grid-row: 1 / 4;
+      grid-column: 1;
+    }
+    .cinema-detail-summary {
+      display: contents;
+    }
+    .cinema-detail-summary > :is(.cinema-meta, h1, #cinemaOverview) {
+      grid-column: 2;
+      min-width: 0;
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+    .cinema-detail-summary .cinema-primary-action {
+      grid-column: 1 / -1;
+      margin-top: 6px;
+      gap: 6px;
+    }
+    .cinema-primary-action .toolbar {
+      display: grid;
+      grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+      gap: 8px;
+    }
+    .cinema-primary-action .toolbar > button {
+      min-width: 0;
+      min-height: 44px;
+      padding-inline: 4px;
+    }
+    .cinema-primary-action p {
+      font-size: 12px;
+      line-height: 1.55;
+      text-wrap: balance;
+    }
+  }
   @media (max-width: 720px) {
     .cinema-page, #cinemaWork {
       gap: 16px;
@@ -786,22 +831,13 @@
       margin-top: 2px;
       font-size: 11px;
     }
-    .cinema-detail-hero {
-      padding: 18px;
-    }
-    .cinema-detail-header {
-      grid-template-columns: 96px minmax(0, 1fr);
-      gap: 16px;
-    }
     .cinema-detail-summary h1,
     .cinema-detail-summary h2,
     .cinema-selection .cinema-detail-summary h1,
     .cinema-selection .cinema-detail-summary h2 {
       font-size: 22px;
-      margin-bottom: 10px;
     }
     .cinema-detail-summary #cinemaOverview {
-      margin-bottom: 14px;
       font-size: 12px;
       -webkit-line-clamp: 3;
     }
@@ -811,15 +847,6 @@
     }
     .cinema-detail-summary .cinema-meta {
       gap: 4px;
-      margin-bottom: 12px;
-    }
-    .cinema-primary-action > button {
-      min-height: 44px;
-      padding-inline: 10px;
-      font-size: 12px;
-    }
-    .cinema-primary-action p {
-      font-size: 11px;
     }
     .cinema-secondary-actions {
       grid-column: 1 / -1;
@@ -981,17 +1008,6 @@
     }
     .cinema-poster-frame .cinema-cover-title {
       -webkit-line-clamp: 1;
-    }
-    .cinema-detail-header {
-      grid-template-columns: 76px minmax(0, 1fr);
-      gap: 12px;
-    }
-    .cinema-detail-hero {
-      padding: 16px;
-    }
-    .cinema-primary-action > button {
-      font-size: 11px;
-      padding-inline: 8px;
     }
   }
 }

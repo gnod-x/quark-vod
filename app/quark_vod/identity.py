@@ -1,5 +1,6 @@
 """Work identity shared by playback, state lookup and STRM activation."""
 from dataclasses import dataclass
+from functools import lru_cache
 import re
 import unicodedata
 
@@ -20,6 +21,23 @@ def same_title(a, b):
     an, ay = split_title(a)
     bn, by = split_title(b)
     return bool(an) and an.casefold() == bn.casefold() and ay == by
+
+
+@lru_cache(maxsize=4096)
+def protection_key(title):
+    core, year = split_title(title)
+    return core.casefold(), year
+
+
+def matches_protection(title, years_by_core):
+    """Undated pins and undated requests match any year of the same title."""
+    core, year = protection_key(title)
+    years = years_by_core.get(core)
+    if years and (not year or "" in years or year in years):
+        return True
+    # Older pins stripped the last parenthesized suffix, even for e.g. (OVA).
+    legacy, separator, _ = core.rpartition(" (")
+    return bool(separator and core.endswith(")") and "" in years_by_core.get(legacy, ()))
 
 
 def aliases_from_detail(detail):

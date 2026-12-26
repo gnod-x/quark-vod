@@ -1,4 +1,4 @@
-"""Browser checks for the compiled V2 shell.
+"""Browser checks for the compiled cinema and management shell.
 
 Responsive route coverage lives in verify_webui_refactor; session/dialog races
 live in verify_navigation_contract; queue and feedback timers are Vitest tests.
@@ -9,7 +9,8 @@ import os
 
 from playwright.sync_api import expect, sync_playwright
 
-from verify_webui_refactor import OUT, TOKEN, install_fixture, navigate
+from ui_navigation import navigate, set_theme
+from verify_webui_refactor import OUT, TOKEN, install_fixture
 
 
 def connect(page):
@@ -33,7 +34,9 @@ def drawer_focus_matrix(browser, calls, unexpected, errors):
                 install_fixture(page, {}, calls, unexpected)
                 page.goto("http://fixture.test/services/vod/admin#configuration")
                 connect(page)
-                page.wait_for_function("!document.querySelector('#configurationFields').disabled")
+                expect(page.locator('#configurationFields')).to_be_enabled()
+                set_theme(page, theme)
+                expect(page.locator('#workspaceRail')).to_be_hidden()
                 page.evaluate("window.scrollTo(0, 240)")
                 before = page.evaluate("scrollY")
                 toggle = page.locator("#mobileNavToggle")
@@ -53,8 +56,9 @@ def drawer_focus_matrix(browser, calls, unexpected, errors):
                     "width": width, "theme": theme, "motion": motion,
                     "before": before, "after_open": after_open,
                 }
-                controls = rail.locator('a[href], button:not([disabled])')
-                assert controls.first.evaluate("element => element.matches('a.brand')")
+                controls = rail.locator('a[href]:visible, button:visible:not([disabled]):not([tabindex="-1"])')
+                expect(controls.first).to_have_id('mobileNavClose')
+                expect(controls.last).to_have_id('disconnect')
                 controls.first.focus()
                 page.keyboard.press("Shift+Tab")
                 assert controls.last.evaluate("element => element === document.activeElement")
@@ -110,27 +114,35 @@ def main():
         page.goto("http://fixture.test/services/vod/admin#cinema")
         page.wait_for_function("document.documentElement.dataset.theme === 'dark'")
         connect(page)
-        assert page.locator('.subtabs').is_visible()
+        expect(page.locator('.mobile-bottom button:visible')).to_have_count(4)
+        expect(page.locator('.mobile-bottom [aria-current="page"]')).to_have_text('首页')
+        expect(page.locator('#workspaceRail')).to_be_hidden()
         page.set_viewport_size({"width": 1440, "height": 900})
-        assert page.locator('.subtabs').is_hidden()
+        expect(page.locator('.mobile-bottom')).to_be_hidden()
+        expect(page.locator('.topbar .cinema-nav button:visible')).to_have_count(4)
+        expect(page.locator('#workspaceRail')).to_be_hidden()
+        page.locator('.admin-tool').click()
+        expect(page.locator('#panel-admin')).to_be_visible()
         expect(page.locator('#workspaceRail [data-page]:visible')).to_have_count(11)
         page.set_viewport_size({"width": 390, "height": 844})
-        checks.append("desktop-single-rail-mobile-group-tabs")
-        page.locator("#themeToggle").click()
-        page.wait_for_function("document.documentElement.dataset.theme === 'light'")
+        expect(page.locator('#workspaceRail')).to_be_hidden()
+        expect(page.locator('.mobile-bottom [aria-current="page"]')).to_have_text('管理')
+        checks.append("cinema-mobile-bottom-and-desktop-admin-rail")
+        set_theme(page, 'light')
         navigate(page, "configuration")
-        page.wait_for_function("!document.getElementById('configurationFields').disabled")
+        expect(page.locator('#configurationFields')).to_be_enabled()
         assert page.locator("html").get_attribute("data-theme") == "light"
         assert page.evaluate("localStorage.length + sessionStorage.length") == 0
-        checks.append("system-theme-and-memory-only-toggle")
+        checks.append("default-dark-and-memory-only-toggle")
 
         page.locator("#integrationSubscriptionsTrigger").click()
         page.locator("#config-rss_url").fill("https://example.invalid/dirty")
         page.keyboard.press("Escape")
         page.locator("#integrationSubscriptionsDialog").wait_for(state="hidden")
         page.locator("#mobileNavToggle").click()
-        assert page.locator('[data-group="settings"]').get_attribute("data-dirty") == "true"
-        assert page.locator('[data-group="settings"]').get_attribute("aria-label").endswith("有未保存的更改")
+        group = page.locator('[data-group="access"]')
+        expect(group).to_have_attribute('data-dirty', 'true')
+        assert group.get_attribute('aria-label').endswith('有未保存的更改')
         page.keyboard.press("Escape")
         page.locator("#workspaceRail").wait_for(state="hidden")
         assert page.locator("#mobileNavToggle").evaluate("e => e === document.activeElement")
@@ -144,19 +156,19 @@ def main():
         assert page.locator(".topbar").evaluate("e => e.inert")
         page.locator("#config-rss_url").evaluate("e => e.focus()")
         assert not page.locator("#config-rss_url").evaluate("e => e === document.activeElement")
-        rail_controls = page.locator('#workspaceRail a[href], #workspaceRail button:not([disabled])')
+        rail_controls = page.locator('#workspaceRail button:visible:not([disabled]):not([tabindex="-1"])')
         rail_controls.last.focus()
         page.keyboard.press("Tab")
         assert rail_controls.first.evaluate("e => e === document.activeElement")
         page.keyboard.press("Shift+Tab")
         assert rail_controls.last.evaluate("e => e === document.activeElement")
-        page.locator("#navigationBackdrop").click(position={"x": 370, "y": 500}, force=True)
+        page.locator("#navigationBackdrop").click(position={"x": 370, "y": 500})
         assert page.locator("#mobileNavToggle").get_attribute("aria-expanded") == "false"
         assert not page.locator(".topbar").evaluate("e => e.inert")
         checks.append("drawer-overlay-trap-inert-and-no-content-push")
 
         page.locator("#mobileNavToggle").click()
-        page.locator('[data-group="cinema"]').click()
+        page.locator('#workspaceRail .rail-back-cinema').click()
         page.locator("dialog#confirmDialog").wait_for()
         assert page.locator("#confirmDialogCancel").evaluate("e => e === document.activeElement")
         page.keyboard.press("Escape")
@@ -169,7 +181,7 @@ def main():
         page.wait_for_function("document.documentElement.dataset.theme === 'dark'")
         page.locator("#workspace").wait_for(state="visible")
         assert page.locator("#token").count() == 0
-        checks.append("reload-restores-system-theme-and-browser-session")
+        checks.append("reload-restores-default-theme-and-browser-session")
         assert not errors, errors
         assert not unexpected, unexpected
         context.close()

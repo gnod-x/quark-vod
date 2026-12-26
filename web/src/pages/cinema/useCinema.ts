@@ -1,20 +1,26 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { BASE } from '../../core/base';
-import { usePageScope } from '../../core/hooks';
+import { usePageScope, type Requester } from '../../core/hooks';
 import { backgroundJob, session } from '../../state/session';
-import type { CinemaSearchResults } from '../../state/cinemaHistory';
+import { cinemaVisit, type CinemaSearchResults } from '../../state/cinemaHistory';
 import { notify } from '../../state/feedback';
 import { confirmDialog } from '../../state/dialog';
 import { errorMessage, isAbort, type NoticeState } from '../settings/pageSupport';
 import { getQualityBadge, qualityTiers } from './quality';
 import type {
   Activity, BatchInspectResultItem, CandidateInspection, Catalogue, CinemaItem, Discovery, Envelope, Episode, InspectionState, IdentityOption,
-  Job, JobData, QualityHint, RawInspection, RawPanItem, RawPanResponse, RetainedTask, SearchMeta, ShareSummary,
+  Job, JobData, LibraryPage, QualityHint, RawInspection, RawPanItem, RawPanResponse, RetainedTask, SearchMeta, ShareSummary,
   Source, SourcesResponse, SourceInspection, SourceLookupState, TreeDirGroup, Work, FollowScope,
 } from './types';
 
-let retainedTask: RetainedTask | null = null;
 export const terminal = (job: Job | null) => Boolean(job?.data && ['ready', 'preserved', 'failed'].includes(job.data.state));
+
+function taskForReturn(task: RetainedTask | null): RetainedTask | null {
+  if (!task?.job.data) return task;
+  // Playback links can expire while the user is on a management page.
+  const { state, message } = task.job.data;
+  return { ...task, job: { ...task.job, data: { state, message } } };
+}
 
 export function safeCinemaPlayUrl(value: string,
   base = BASE): string | null {
@@ -33,9 +39,62 @@ export function safeCinemaPlayUrl(value: string,
   }
 }
 
+function useLocalLibrary(request: Requester) {
+  const visit = cinemaVisit.value;
+  const { localFilter, categoryFilter, sortBy, savedOnly } = visit.filters.value;
+  const query = visit.section === 'library' ? new URLSearchParams({
+    q: localFilter.trim(), category: categoryFilter, saved_only: savedOnly ? '1' : '0', sort: sortBy,
+  }).toString() : '';
+  const [page, setPage] = useState<LibraryPage | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const pending = useRef<AbortController | null>(null);
+
+  async function load(append = false) {
+    if (!query || pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    const previous = append && page ? page.items : [];
+    setBusy(true);
+    setError('');
+    try {
+      const data = await request<LibraryPage>(
+        `/api/admin/cinema/library?${query}&offset=${previous.length}&limit=60`,
+        { sequenceKey: 'cinema:library', signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
+      if (!Array.isArray(data.items) || data.offset !== previous.length) throw new Error('片库分页异常，请刷新。');
+      setPage({ ...data, items: [...previous, ...data.items] });
+    } catch (reason) {
+      if (!controller.signal.aborted && !isAbort(reason)) setError(errorMessage(reason));
+    } finally {
+      if (pending.current === controller) {
+        pending.current = null;
+        setBusy(false);
+      }
+    }
+  }
+
+  useLayoutEffect(() => {
+    setPage(null);
+    setError('');
+    setBusy(Boolean(query));
+    if (!query) return;
+    const timer = window.setTimeout(() => void load(), localFilter.trim() ? 200 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, [query]);
+
+  return { page, busy, error, refresh: () => load(), more: () => load(true) };
+}
+
 export function useCinema() {
   const { request } = usePageScope();
-  const initial = retainedTask && backgroundJob.value?.id === retainedTask.job.id ? retainedTask : null;
+  const library = useLocalLibrary(request);
+  const initial = backgroundJob.peek();
   const [discovery, setDiscovery] = useState<Discovery | null>(null);
   const [libraryTab, setLibraryTab] = useState<'saved' | 'watching' | 'trending'>('saved');
   const [searchResults, setSearchResults] = useState<CinemaItem[] | null>(null);
@@ -73,9 +132,14 @@ export function useCinema() {
   const [reason, setReason] = useState('corrupted');
   const [job, setJob] = useState<Job | null>(initial?.job || null);
   const [parked, setParked] = useState<RetainedTask | null>(null);
+  const [dockHidden, setDockHidden] = useState(false);
   const [playerUrl, setPlayerUrl] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [discoveryBusy, setDiscoveryBusy] = useState(false);
+  const loading = searching || discoveryBusy;
+  const discoveryGeneration = useRef(0);
   const [catalogueBusy, setCatalogueBusy] = useState(false);
+  const catalogueMutation = useRef(0);
   const [activity, setActivity] = useState<Activity | null>(null);
   const operation = useRef<Activity | null>(null);
   const operationId = useRef(0);
@@ -94,18 +158,13 @@ export function useCinema() {
   listGeneration = useRef(0),
   player = useRef<HTMLVideoElement>(null),
   epoch = useRef(session.epoch);
-  const current = useRef({
-      work,
-      catalogue,
-      job,
-      parked
-    });
-  current.current = {
-    work,
-    catalogue,
-    job,
-    parked
-  };
+  const current = useRef({ work, catalogue, job, parked, dockHidden });
+  current.current = { work, catalogue, job, parked, dockHidden };
+  function commitCatalogue(next: Catalogue | null) {
+    catalogueMutation.current++;
+    current.current.catalogue = next;
+    setCatalogue(next);
+  }
   async function cinemaRequest<T>(path: string,
     body?: unknown,
     key = path,
@@ -189,7 +248,7 @@ export function useCinema() {
     if (!searchController.current) return;
     searchController.current.abort();
     searchController.current = null;
-    setLoading(false);
+    setSearching(false);
     setSearchNotice({ text: '' });
   }
   function clearSearchFeedback() {
@@ -217,40 +276,41 @@ export function useCinema() {
   function browse() {
     cancelSearch();
     listGeneration.current++;
-    setLoading(false);
+    setSearching(false);
     detachTask();
     clearSources();
     clearRawInspection();
     setWork(null);
-    setCatalogue(null);
+    commitCatalogue(null);
     setSelectedItem(null);
     setCatalogueBusy(false);
     setNotice({ text: '选择作品，或输入片名开始查找。' });
-    if (!discovery && loading) void loadDiscovery(true);
+    if (!discovery && !loading) void loadDiscovery(true);
   }
   async function loadDiscovery(initialLoad = false) {
     if (!initialLoad) resetSearch();
-    const list = ++listGeneration.current;
-    setLoading(true);
+    const list = ++discoveryGeneration.current;
+    const silent = initialLoad && Boolean(discovery);
+    setDiscoveryBusy(!silent);
     try {
       const data = await cinemaRequest<Discovery>('discovery',
         undefined,
-        'list');
-      if (list !== listGeneration.current) return;
+        'discovery');
+      if (list !== discoveryGeneration.current) return;
       setDiscovery(data);
       setLibraryTab(data.saved?.length ? 'saved' : data.watching?.length ? 'watching' : data.trending?.length ? 'trending' : 'saved');
-      setNotice({
+      if (!silent && !current.current.work) setNotice({
           text: '选择作品，或输入片名开始查找。'
         });
     }
     catch (error) {
-      if (!isAbort(error) && list === listGeneration.current) setNotice({
+      if (!isAbort(error) && list === discoveryGeneration.current) setNotice({
           text: errorMessage(error),
           tone: 'error'
         });
     }
     finally {
-      if (list === listGeneration.current) setLoading(false);
+      if (list === discoveryGeneration.current) setDiscoveryBusy(false);
     }
   }
   async function runCinemaSearch(smart = false) {
@@ -260,7 +320,7 @@ export function useCinema() {
     const controller = new AbortController();
     searchController.current = controller;
     const list = ++listGeneration.current;
-    setLoading(true);
+    setSearching(true);
     setSearchNotice({
         text: smart ? '正在通过 AI 与相近读音扩展查找作品…' : '正在查找作品…'
       });
@@ -298,7 +358,7 @@ export function useCinema() {
     }
     finally {
       if (searchController.current === controller) searchController.current = null;
-      if (!controller.signal.aborted && list === listGeneration.current) setLoading(false);
+      if (!controller.signal.aborted && list === listGeneration.current) setSearching(false);
     }
   }
   async function search(event: Event) {
@@ -312,7 +372,7 @@ export function useCinema() {
     const controller = new AbortController();
     searchController.current = controller;
     const list = ++listGeneration.current;
-    setLoading(true);
+    setSearching(true);
     setSearchNotice({
         text: '正在直搜夸克网盘资源（跳过 TMDB 匹配）…'
       });
@@ -336,20 +396,25 @@ export function useCinema() {
     }
     finally {
       if (searchController.current === controller) searchController.current = null;
-      if (!controller.signal.aborted && list === listGeneration.current) setLoading(false);
+      if (!controller.signal.aborted && list === listGeneration.current) setSearching(false);
     }
   }
   async function loadCatalogue(next: Work,
     item?: CinemaItem, refreshProgramme = false) {
+    // A second event can arrive before the disabled controls have rendered.
+    if (operation.current) return;
+    const prevWork = current.current.work;
+    const prevVariant = variant;
+    const prevCatalogue = current.current.catalogue;
+    const sameWork = Boolean(prevWork && prevCatalogue && prevWork.id === next.id
+      && prevWork.media_type === next.media_type && prevCatalogue.item.id === next.id);
     detachTask();
     clearSources();
     const version = generation.current;
-    setWork({
-        ...next,
-        episode: 0
-      });
-    setCatalogue(previous => previous?.item.id === next.id ? previous : null);
-    if (item) setSelectedItem(item);
+    commitCatalogue(sameWork ? prevCatalogue : null);
+    setVariant(next.variant);
+    setWork({ ...next, episode: 0 });
+    if (item && !sameWork) setSelectedItem(item);
     setCatalogueBusy(true);
     try {
       const data = await cinemaRequest<Catalogue>('catalogue',
@@ -360,58 +425,75 @@ export function useCinema() {
         },
         'catalogue');
       if (version !== generation.current) return;
-      setCatalogue(data);
+      const main = data.programme ? data.episodes.filter(ep => ep.aired && ep.kind === 'main') : [];
+      const requested = next.episode ?? 0;
+      const keep = requested > 0 ? data.episodes.find(ep => ep.aired && ep.number === requested) : undefined;
+      const episode = keep?.number ?? main.at(-1)?.number ?? data.episodes.find(ep => ep.aired)?.number ?? 0;
+      commitCatalogue(data);
       setSelectedItem(data.item);
       if (!refreshProgramme) setFollow(data.programme?.follow || 'main');
-      const main = data.programme ? data.episodes.filter(ep => ep.aired && ep.kind === 'main') : [];
-      const keep = refreshProgramme && data.episodes.find(ep => ep.aired && ep.number === next.episode);
       setWork({
           ...next,
           season: data.season,
-          episode: (keep && keep.number) || main?.at(-1)?.number || data.episodes?.find(episode => episode.aired)?.number || 0
+          episode
         });
+      if (requested > 0 && !keep) {
+        setSourceNotice({
+          text: `当前版本暂无第 ${requested} 集，` + (episode ? `已切换到第 ${episode} 集` : '暂无可播集'),
+          tone: 'warning',
+        });
+      }
       setNotice({
           text: data.programme ? '已选定节目，选择期数和分段后即可点播。' : '已选定作品。确认季集后，点击智能择源并点播。'
         });
     }
     catch (error) {
-      if (!isAbort(error) && version === generation.current) setNotice({
-          text: errorMessage(error),
-          tone: 'error'
-        });
+      if (isAbort(error) || version !== generation.current) return;
+      if (sameWork && prevWork) {
+        setVariant(prevVariant);
+        setWork(prevWork);
+        current.current.work = prevWork;
+      }
+      setNotice({ text: errorMessage(error), tone: 'error' });
     }
     finally {
       if (version === generation.current) setCatalogueBusy(false);
     }
   }
-  async function refreshCatalogueSilent(targetWork: Work) {
+  async function refreshCatalogueSilent(targetWork: Work, retried = false) {
     const version = generation.current;
+    const mutation = catalogueMutation.current;
     try {
       const data = await cinemaRequest<Catalogue>('catalogue', { ...targetWork, episode: 0 }, 'catalogue-refresh');
       const activeWork = current.current.work;
       if (version !== generation.current || !activeWork || activeWork.id !== targetWork.id
         || activeWork.media_type !== targetWork.media_type || activeWork.season !== targetWork.season
         || activeWork.variant !== targetWork.variant) return;
-      current.current.catalogue = data;
-      setCatalogue(data);
+      if (mutation !== catalogueMutation.current) {
+        if (!retried) void refreshCatalogueSilent(targetWork, true);
+        return;
+      }
+      commitCatalogue(data);
     } catch {
       // Catalogue status is supplementary; a refresh failure cannot change playback.
     }
   }
-  function choose(item: CinemaItem) {
+  function choose(item: CinemaItem & Partial<Work>) {
     cancelSearch();
     clearRawInspection();
     listGeneration.current++;
-    setLoading(false);
+    setSearching(false);
     void loadCatalogue({
         id: item.id,
         media_type: item.media_type,
         ...(item.season !== undefined ? { season: item.season } : {}),
-        variant
+        episode: item.episode,
+        variant: item.variant ?? variant
       },
       item);
   }
   function chooseEpisode(episode: Episode) {
+    if (operation.current || !episode.aired) return;
     detachTask();
     clearSources();
     setWork(previous => previous ? {
@@ -421,7 +503,8 @@ export function useCinema() {
       : previous);
   }
   function begin(kind: Activity['kind'], phase: Activity['phase']): Activity | null {
-    if (!work || catalogueBusy || operation.current || (current.current.job && !terminal(current.current.job))) return null;
+    if (!work || !catalogue || catalogueBusy || operation.current || (current.current.job && !terminal(current.current.job))) return null;
+    if (work.media_type === 'tv' && !work.episode && kind !== 'subscribe' && kind !== 'unsubscribe') return null;
     const next: Activity = { id: ++operationId.current, scope: generation.current, kind, phase, startedAt: Date.now() };
     operation.current = next;
     setActivity(next);
@@ -470,7 +553,7 @@ export function useCinema() {
     active: Activity,
     waitForBatch = false,
     deep = false,
-  ): Promise<{ rows: Source[]; batchInspectionAvailable: boolean; canDeepSearch?: boolean }> {
+  ): Promise<{ rows: Source[]; batchInspectionAvailable: boolean; canDeepSearch?: boolean; savedUnconfirmed?: boolean }> {
     setFilesDialogOpen(false);
     setSourceLookup('searching');
     resetInspections();
@@ -478,7 +561,10 @@ export function useCinema() {
     setCanDeepSearch(false);
     setDeepSearched(false);
     setSourceNotice({ text: '' });
-    const data = await cinemaRequest<SourcesResponse>('sources', { ...work, ...(deep ? { deep: true } : {}) }, 'sources');
+    const data = await cinemaRequest<SourcesResponse>('sources', {
+      ...work,
+      ...(deep ? { deep: true } : waitForBatch ? { prefer_saved: true } : {}),
+    }, 'sources');
     if (!owns(active)) return { rows: [], batchInspectionAvailable: false };
     const rows = data.candidates || [];
     const canDeepSearch = data.can_deep_search === true;
@@ -492,6 +578,16 @@ export function useCinema() {
     setBatchInspectAvailable(Boolean(data.batch_inspect_available));
     setSourceLookup(rows.length ? data.partial ? 'partial' : 'found' : 'empty');
     setReplacement(null);
+    if (data.saved_unconfirmed) {
+      if (data.batch_inspect_available) void runBatchInspect(uncheckedTokens(rows), active.scope);
+      setSourceNotice({
+        text: rows.length
+          ? '无法确认已转存文件，已重新查源。请核对候选后从「更多」选择「换用此源」。'
+          : '无法确认已转存文件，重新查源也未找到候选。请稍后重试。',
+        tone: 'warning',
+      });
+      return { rows, batchInspectionAvailable: Boolean(data.batch_inspect_available), savedUnconfirmed: true };
+    }
     if (data.batch_inspect_available === true) {
       if (waitForBatch) {
         if (rows.some(isSmartReady)) {
@@ -607,7 +703,7 @@ export function useCinema() {
     if (!active) return;
     try {
       let result = await requestSources(active, true);
-      if (!owns(active)) return;
+      if (!owns(active) || result.savedUnconfirmed) return;
       if (!result.rows.some(isSmartReady) && result.canDeepSearch) {
         result = await requestSources(active, true, true);
       }
@@ -713,20 +809,27 @@ export function useCinema() {
       if (rawController.current === controller) rawController.current = null;
     }
   }
-  async function subscribe() {
-    const active = begin('subscribe', 'subscribing');
+  async function changeSubscription(subscribed: boolean) {
+    if (!work || work.media_type !== 'tv' || !work.season || !catalogue
+      || catalogue.item.id !== work.id || catalogue.season !== work.season) {
+      setSourceNotice({ text: '无法确认当前作品和季号，请重新选择正季后再操作追更。', tone: 'error' });
+      return;
+    }
+    const active = subscribed ? begin('subscribe', 'subscribing') : begin('unsubscribe', 'unsubscribing');
     if (!active) return;
+    catalogueMutation.current++;
     try {
-      setSourceNotice({ text: '正在提交本季追更订阅…' });
-      const payload = catalogue?.programme ? { ...work, follow } : work;
-      const data = await cinemaRequest<Envelope>('subscribe', payload, 'subscribe');
-      if (!owns(active)) return;
-      if (catalogue?.programme) setCatalogue({
-        ...catalogue,
-        programme: { ...catalogue.programme, subscribed: true, follow },
+      setSourceNotice({ text: subscribed ? '正在提交本季追更订阅…' : '正在取消本季追更…' });
+      const payload = subscribed && catalogue.programme ? { ...work, follow } : work;
+      const data = await cinemaRequest<Envelope>(active.kind, payload, 'subscribe');
+      void loadDiscovery(true);
+      const previous = current.current.catalogue;
+      if (!owns(active) || !previous) return;
+      commitCatalogue({
+        ...previous, subscribed,
+        programme: previous.programme && { ...previous.programme, subscribed, follow },
       });
-      setSourceNotice({ text: data.msg || '本季已提交追更订阅。', tone: 'success' });
-      setDiscovery(null);
+      setSourceNotice({ text: data.msg || (subscribed ? '本季已提交追更订阅。' : '已取消本季追更。'), tone: 'success' });
     }
     catch (error) { operationError(error, active); }
     finally { finish(active); }
@@ -800,19 +903,19 @@ export function useCinema() {
     }
   }
   function restoreTask() {
-    if (!parked) return;
+    if (!parked || operation.current) return false;
     stopPlayer();
     clearSources();
     setWork(parked.work);
-    setCatalogue(parked.catalogue);
+    commitCatalogue(parked.catalogue);
     setFollow(parked.catalogue.programme?.follow || 'main');
     setSelectedItem(parked.catalogue.item);
     setVariant(parked.work.variant);
-    current.current.job = parked.job;
-    current.current.parked = null;
+    current.current = { ...current.current, ...parked, parked: null };
     setJob(parked.job);
     setParked(null);
     setCatalogueBusy(false);
+    return true;
   }
   function preview() {
     if (!job?.data?.play_url) return;
@@ -825,7 +928,15 @@ export function useCinema() {
       return;
     }
     setPlayerNotice({ text: '正在连接播放入口…' });
-    setPlayerUrl(url);
+    const target = new URL(url, location.origin);
+    const flags = target.searchParams.getAll('web');
+    // Avoid re-encoding the original query on normal links and old receipts.
+    if (!flags.length) setPlayerUrl(url + (url.includes('?') ? '&' : '?') + 'web=1');
+    else if (flags.length === 1 && flags[0] === '1') setPlayerUrl(url);
+    else {
+      target.searchParams.set('web', '1');
+      setPlayerUrl(target.pathname + target.search);
+    }
   }
   async function copyShare(href: string) {
     try {
@@ -872,10 +983,10 @@ export function useCinema() {
   }, [job?.id, replacement, filesDialogOpen]);
   useEffect(() => {
       backgroundJob.value = null;
-      retainedTask = null;
       void loadDiscovery(true);
       return () => {
         generation.current++;
+        discoveryGeneration.current++;
         listGeneration.current++;
         searchController.current?.abort();
         batchController.current?.abort();
@@ -886,24 +997,23 @@ export function useCinema() {
           video.removeAttribute('src');
           video.load();
         }
-        const snapshot = current.current;
-        const save = snapshot.job && snapshot.work && snapshot.catalogue && !terminal(snapshot.job) ? {
-          work: snapshot.work,
-          catalogue: snapshot.catalogue,
-          job: snapshot.job
-        }
-        : snapshot.parked;
-        retainedTask = session.epoch === epoch.current ? save : null;
-        if (save && session.epoch === epoch.current) backgroundJob.value = {
-          id: save.job.id,
-          title: save.job.title,
-          status: save.job.data?.state || 'queued'
-        };
+        if (session.epoch !== epoch.current) return;
+        // Keep the task data, never the previous page's player or callbacks.
+        const { job, work, catalogue, parked, dockHidden } = current.current;
+        backgroundJob.value = taskForReturn(job && work && catalogue && (!terminal(job) || !dockHidden)
+          ? { job, work, catalogue }
+          : parked);
       };
     },
     []);
   useEffect(() => {
-      if (!job || terminal(job)) return;
+      if (!job) return;
+      if (terminal(job)) {
+        // Refresh a completed task once on re-entry. A normal poll finishing
+        // on the current page does not change job.id or restart this effect.
+        if (job.data?.state !== 'failed' && current.current.job?.id === job.id) void poll(job.id);
+        return;
+      }
       let timer: ReturnType<typeof setTimeout> | undefined;
       let cancelled = false;
       async function tick() {
@@ -974,12 +1084,14 @@ export function useCinema() {
     },
     []);
   return {
-    discovery, libraryTab, setLibraryTab, searchResults, searchMeta, rawPan, keyword, editKeyword, resetSearch, restoreSearch, cancelSearch,
+    discovery, library, libraryTab, setLibraryTab, searchResults, searchMeta, rawPan, keyword, editKeyword, resetSearch, restoreSearch, cancelSearch,
     inspections, activeInspectionToken, batchInspectAvailable, batchBusy, onlyMatched, setOnlyMatched, inspectMoreSources, sortSourcesByQuality,
     inspectRaw, rawInspection, rawFilesDialogOpen, setRawFilesDialogOpen,
-    work, catalogue, selectedItem, variant, setVariant, canDeepSearch, deepSearched, follow, setFollow, sources, files, sourceLookup, sourceInspection, replacement, setReplacement, filesDialogOpen, setFilesDialogOpen,
-    reason, setReason, applySeason, setApplySeason, job, parked, playerUrl, player, loading, catalogueBusy, sourceBusy, actionBusy,
+    work, catalogue, selectedItem, variant, canDeepSearch, deepSearched, follow, setFollow, sources, files, sourceLookup, sourceInspection, replacement, setReplacement, filesDialogOpen, setFilesDialogOpen,
+    reason, setReason, applySeason, setApplySeason, job, parked, dockHidden, setDockHidden,
+    playerUrl, player, loading, catalogueBusy, sourceBusy, actionBusy,
     notice, searchNotice, sourceNotice, playerNotice, setPlayerNotice, activity, generation, browse, loadDiscovery, search, rawSearch, runCinemaSearch,
-    loadCatalogue, choose, chooseEpisode, findSources, smartPlay, start, expand, subscribe, populateSeason, poll, restoreTask, preview, copyShare,
+    loadCatalogue, choose, chooseEpisode, findSources, smartPlay, start, expand, populateSeason, poll, restoreTask, preview, copyShare,
+    subscribe: () => changeSubscription(true), unsubscribe: () => changeSubscription(false),
   };
 }

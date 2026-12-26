@@ -7,15 +7,18 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import time
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import notification_settings as private
+from . import notification_settings as private, runtime_settings
 
 MAX_BYTES = 32768
 STATE_MAX_BYTES = 65536
 FILENAME = 'automation-settings.json'
+DAILY_REPORT_FILE = 'daily_update_status.json'
+MAX_REPORT_BYTES = 1024 * 1024
 TASKS = {
     'ai_night_worker': ('夜间维护', ['0 23 * * *'], 16200),
     'rss_subscriber': ('影视推荐', ['0 3,15 * * *'], 1800),
@@ -186,6 +189,28 @@ def locked():
 
 def storage_limit(name):
     return MAX_BYTES if name == FILENAME else STATE_MAX_BYTES
+
+
+def read_daily_report(directory):
+    """Use the same trusted checkpoint for worker recovery and daily stage reuse."""
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        fd = os.open(DAILY_REPORT_FILE, flags, dir_fd=directory)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or info.st_uid != os.geteuid() or info.st_mode & 0o002):
+                return {}
+            # Legacy reports used the process umask. Only trust group-writable
+            # reports inside an owner-only directory.
+            if info.st_mode & 0o020:
+                parent = os.fstat(directory)
+                if parent.st_uid != os.geteuid() or parent.st_mode & 0o077:
+                    return {}
+            raw = stream.read(MAX_REPORT_BYTES + 1)
+        return runtime_settings.parse_json_bytes(raw, max_bytes=MAX_REPORT_BYTES)
+    except (OSError, runtime_settings.RuntimeSettingsError):
+        return {}
 
 
 def read_json(directory, name):

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/preact';
 import CinemaPage from '../src/pages/cinema/CinemaPage';
+import { useCinema } from '../src/pages/cinema/useCinema';
 import { formatDuration, formatQualityCounts, formatSeasons, getQualityBadge } from '../src/pages/cinema/quality';
 import type { InspectionState, QualityCounts, QualityHint, ShareSummary, Source, TreeDirGroup } from '../src/pages/cinema/types';
 import { ToastRegion } from '../src/components/ToastRegion';
@@ -8,7 +9,7 @@ import { ConfirmDialog } from '../src/components/ConfirmDialog';
 import { cancelDialogs, confirmDialog as mockedConfirm } from '../src/state/dialog';
 import { clearNotifications, notices } from '../src/state/feedback';
 import { backgroundJob, session } from '../src/state/session';
-import { adminAttentionCount } from '../src/state/workspace';
+import { adminAttentionCount, playbackDock } from '../src/state/workspace';
 import { cinemaVisit, resetCinemaHistory } from '../src/state/cinemaHistory';
 import { startRouter, stopRouter, visitCinema } from '../src/state/router';
 
@@ -32,10 +33,11 @@ function deferred<T>() {
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
-function fixture(extra: (path: string, options?: RequestInit) => unknown) {
+function fixture(extra: (path: string, options?: RequestInit) => unknown,
+  getCatalogue: (body: { season?: number; variant: string }) => unknown = () => catalogue) {
   request.mockImplementation(async (path: string, options?: RequestInit) => {
     if (path.endsWith('/discovery')) return { saved: [item], watching: [], trending: [] };
-    if (path.endsWith('/catalogue')) return catalogue;
+    if (path.endsWith('/catalogue')) return getCatalogue(JSON.parse(String(options?.body)));
     return extra(path, options);
   });
 }
@@ -90,7 +92,144 @@ beforeEach(async () => {
   vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
 });
 
+describe('cinema collections', () => {
+  it('opens a confirmed saved file without inspecting or deep searching', async () => {
+    fixture(path => path.endsWith('/sources') ? {
+      candidates: [{ ...source, reuse_saved: true }], can_deep_search: true, batch_inspect_available: false,
+    } : { job: 'saved-task', state: 'ready' });
+    await openWork();
+    click('cinemaSmart');
+    await waitFor(() => expect(count('/add')).toBe(1));
+    expect(count('/sources')).toBe(1);
+    expect(count('/inspect-batch')).toBe(0);
+    expect(count('/replace')).toBe(0);
+  });
+
+  it('keeps replacement manual when a saved file cannot be confirmed', async () => {
+    fixture(() => ({ candidates: [source], saved_unconfirmed: true, can_deep_search: true }));
+    await openWork();
+    click('cinemaSmart');
+    await screen.findByText(/无法确认已转存文件，已重新查源/);
+    expect(screen.getByText('换用此源')).toBeTruthy();
+    expect(count('/sources')).toBe(1);
+    expect(count('/add') + count('/replace')).toBe(0);
+  });
+
+  it('prefers saved files only on the initial smart request, never on manual or deep search', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    fixture((path, options) => {
+      if (path.endsWith('/sources')) bodies.push(JSON.parse(String(options?.body)));
+      return { candidates: [], can_deep_search: true };
+    });
+    await openWork();
+    click('cinemaSourcesButton');
+    await waitFor(() => expect(document.getElementById('cinemaSmart')!.hasAttribute('disabled')).toBe(false));
+    click('cinemaSmart');
+    await waitFor(() => expect(bodies).toHaveLength(3));
+    expect(bodies[0]).not.toHaveProperty('prefer_saved');
+    expect(bodies[1].prefer_saved).toBe(true);
+    expect(bodies[2].deep).toBe(true);
+    expect(bodies[2]).not.toHaveProperty('prefer_saved');
+  });
+
+  it('retains the home catalogue during silent refresh and keeps only watched seasons in following', async () => {
+    const next = deferred<unknown>();
+    const saved = { ...item, id: 88, title: '仅转存' };
+    const watched = { ...item, season: 1 };
+    request.mockImplementation((path: string) => {
+      if (path.endsWith('/discovery')) return count('/discovery') === 1
+        ? { saved: [saved], watching: [], trending: [item] } : next.promise;
+      if (path.endsWith('/catalogue')) return { ...catalogue, subscribed: false };
+      return { code: 0 };
+    });
+    await openWork();
+    click('cinemaSubscribe');
+    await screen.findByRole('button', { name: '取消追更' });
+    expect(screen.getByText('已订阅')).toBeTruthy();
+    await act(async () => { await visitCinema({ section: 'today' }); });
+    expect(screen.getByRole('button', { name: saved.title })).toBeTruthy();
+    next.resolve({ saved: [saved], watching: [watched, watched, { ...watched, season: 2 }], trending: [] });
+    await screen.findByRole('button', { name: /流程验证剧集 第 2 季/ });
+    await act(async () => { await visitCinema({ section: 'following' }); });
+    expect(screen.getAllByRole('button', { name: /查看季集/ })).toHaveLength(2);
+    expect(screen.queryByText(saved.title)).toBeNull();
+  });
+
+  it('cancels one watched season, refreshes without clearing discovery and sends no follow field', async () => {
+    fixture(() => ({ code: 0 }), () => ({ ...catalogue, subscribed: true }));
+    await openWork();
+    click('cinemaUnsubscribe');
+    await screen.findByRole('button', { name: '加入追更' });
+    expect(count('/discovery')).toBe(2);
+    const [, options] = request.mock.calls.find(([path]) => path.endsWith('/unsubscribe'))!;
+    const body = JSON.parse(options.body);
+    expect(body).toMatchObject({ id: 42, season: 1, media_type: 'tv' });
+    expect(body).not.toHaveProperty('follow');
+  });
+
+  it('paginates local results and ignores a slow previous filter', async () => {
+    const slow = deferred<unknown>();
+    const queries: URLSearchParams[] = [];
+    fixture(path => {
+      const query = new URL(path, 'http://localhost').searchParams;
+      queries.push(query);
+      if (query.get('q') === '慢') return slow.promise;
+      const offset = Number(query.get('offset'));
+      return { items: [{ ...item, id: offset + 10, title: '本地' + offset }],
+        total: 2, offset, limit: 60, has_more: offset === 0 };
+    });
+    await visitCinema({ section: 'library' });
+    render(<CinemaPage />);
+    await screen.findByText('已显示 1 / 共 2 部作品');
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+    await screen.findByText('已显示 2 / 共 2 部作品');
+    expect(queries[1].get('offset')).toBe('1');
+    expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull();
+    const input = document.getElementById('cinemaLocalFilter')!;
+    fireEvent.input(input, { target: { value: '慢' } });
+    await waitFor(() => expect(queries.at(-1)?.get('q')).toBe('慢'));
+    fireEvent.input(input, { target: { value: '快' } });
+    click('cinemaTab-tv');
+    fireEvent.change(screen.getByLabelText('排序方式'), { target: { value: 'year' } });
+    fireEvent.click(screen.getByRole('button', { name: '仅看已转存' }));
+    await screen.findByText('已显示 1 / 共 2 部作品');
+    expect(Object.fromEntries(queries.at(-1)!)).toMatchObject({
+      q: '快', category: 'tv', saved_only: '1', sort: 'year', offset: '0',
+    });
+    expect(queries.filter(query => query.get('q') === '快')).toHaveLength(1);
+    await act(async () => slow.resolve({ items: [], offset: 0, total: 0, has_more: false }));
+    expect(screen.getByRole('button', { name: '本地0' })).toBeTruthy();
+  });
+});
+
 describe('variety programming', () => {
+  it('retains a local segment on another version and selects the latest aired main segment on a new season', async () => {
+    fixture(() => ({}), ({ season = 1, variant }) => ({
+      ...catalogue, season, seasons: [{ number: 1 }, { number: 2 }],
+      programme: { subscribed: false, follow: 'main', status: 'ok', pending: [] },
+      episodes: [
+        { number: 1, issue: 1, part: '上', name: '第一集', kind: 'main', aired: true, local: true },
+        { number: 2, issue: 1, part: '下', kind: 'main', aired: true },
+        { number: 3, issue: 1, kind: 'bonus', aired: true },
+        { number: 4, issue: 2, kind: 'main', aired: false },
+      ].filter(ep => !ep.local || variant !== 'remux'),
+    }));
+    render(<CinemaPage />);
+    fireEvent.click(await screen.findByRole('button', { name: item.title }));
+    const upper = () => screen.getByRole('button', { name: /第1期上/ });
+    const lower = () => screen.getByRole('button', { name: /第1期下/ });
+    await waitFor(() => expect(lower().getAttribute('aria-pressed')).toBe('true'));
+    fireEvent.click(upper());
+    fireEvent.change(document.getElementById('cinemaVariant')!, { target: { value: 'hdr' } });
+    await waitFor(() => expect(upper().getAttribute('aria-pressed')).toBe('true'));
+    fireEvent.change(document.getElementById('cinemaSeason')!, { target: { value: '2' } });
+    await waitFor(() => expect(lower().getAttribute('aria-pressed')).toBe('true'));
+    fireEvent.click(upper());
+    fireEvent.change(document.getElementById('cinemaVariant')!, { target: { value: 'remux' } });
+    await screen.findByText('当前版本暂无第 1 集，已切换到第 2 集');
+    expect(lower().getAttribute('aria-pressed')).toBe('true');
+  });
+
   it('keeps verified season, groups parts by issue and submits only the correct action fields', async () => {
     const variety = { ...item, title: '旅行节目', variety: true, season: 2 };
     const received: Record<string, unknown>[] = [];
@@ -123,7 +262,11 @@ describe('variety programming', () => {
     fireEvent.click(upper);
     fireEvent.change(screen.getByLabelText('追更范围'), { target: { value: 'bonus' } });
     click('cinemaSubscribe');
+    expect(upper.hasAttribute('disabled')).toBe(true);
     await screen.findByText('已追更');
+    expect(screen.getByRole('button', { name: '更新追更' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '取消追更' })).toBeTruthy();
+    expect(upper.hasAttribute('disabled')).toBe(false);
     expect(received[1]).toMatchObject({ episode: 17, season: 2, follow: 'bonus' });
     fireEvent.click(screen.getByText('检查新一期'));
     await waitFor(() => expect(received[2]).toMatchObject({ season: 2, episode: 0, refresh_variety: true }));
@@ -133,7 +276,249 @@ describe('variety programming', () => {
   });
 });
 
+describe('cinema scope and preview', () => {
+  const change = (id: string, value: string) => fireEvent.change(document.getElementById(id)!, { target: { value } });
+  const selected = () => document.querySelector('#cinemaEpisodes [aria-pressed="true"]')?.textContent;
+  const series = {
+    ...catalogue, seasons: [{ number: 1 }, { number: 2 }],
+    episodes: [...catalogue.episodes, { number: 7, name: '第七集', aired: true, local: true }],
+  };
+  const seventh = () => screen.getByRole('button', { name: '第 7 集 第七集' });
+
+  it.each([
+    ['cinemaSeason', '2'],
+    ['cinemaVariant', 'hdr'],
+  ])('restores the selected episode and unsubscribe target after a failed %s change', async (id, value) => {
+    fixture(() => ({ code: 0 }), ({ season, variant }) => season === 2 || variant === 'hdr'
+      ? { code: 1, msg: '季集读取失败' }
+      : { ...series, subscribed: true });
+    await openWork();
+    fireEvent.click(seventh());
+    change(id, value);
+    await screen.findByText('季集读取失败');
+    expect(document.querySelector<HTMLSelectElement>('#cinemaSeason')?.value).toBe('1');
+    expect(document.querySelector<HTMLSelectElement>('#cinemaVariant')?.value).toBe('');
+    expect(selected()).toBe('7');
+    click('cinemaUnsubscribe');
+    await screen.findByRole('button', { name: '加入追更' });
+    const [, options] = request.mock.calls.find(([path]) => path.endsWith('/unsubscribe'))!;
+    expect(JSON.parse(options.body)).toMatchObject({ id: 42, season: 1, episode: 7, variant: '' });
+  });
+
+  it('disables playback and subscription when the first catalogue request fails', async () => {
+    const movie = { ...item, media_type: 'movie' };
+    request.mockImplementation((path: string) => path.endsWith('/discovery')
+      ? { saved: [movie], watching: [], trending: [] } : { code: 1, msg: '作品读取失败' });
+    render(<CinemaPage />);
+    fireEvent.click(await screen.findByRole('button', { name: movie.title }));
+    await screen.findByText('作品读取失败');
+    for (const id of ['cinemaSmart', 'cinemaSourcesButton', 'cinemaSubscribe']) {
+      expect(document.getElementById(id)?.hasAttribute('disabled')).toBe(true);
+    }
+  });
+
+  it('rejects subscription changes when the retained season and catalogue disagree', async () => {
+    fixture(() => ({ code: 0 }));
+    backgroundJob.value = {
+      work: { id: 42, media_type: 'tv', season: 2, episode: 1, variant: '' },
+      catalogue: { ...catalogue, item: { ...item, media_type: 'tv' } },
+      job: { id: 'mismatched', title: item.title, data: { state: 'failed', message: '' }, message: '' },
+    };
+    const { result } = renderHook(() => useCinema());
+    await act(async () => { await result.current.subscribe(); });
+    await act(async () => { await result.current.unsubscribe(); });
+    expect(count('/subscribe')).toBe(0);
+    expect(count('/unsubscribe')).toBe(0);
+    expect(result.current.sourceNotice).toMatchObject({ tone: 'error', text: expect.stringMatching(/季/) });
+  });
+
+  it('allows following and unfollowing an unaired season without enabling playback', async () => {
+    fixture(() => ({ code: 0 }), ({ season = 1 }) => season === 2
+      ? { ...series, season, episodes: [{ number: 1, name: '首播', aired: false }] } : series);
+    await openWork();
+    change('cinemaSeason', '2');
+    await screen.findByRole('button', { name: /首播 尚未播出/ });
+    expect(selected()).toBeUndefined();
+    expect(document.getElementById('cinemaSmart')?.hasAttribute('disabled')).toBe(true);
+    expect(document.getElementById('cinemaSourcesButton')?.hasAttribute('disabled')).toBe(true);
+    const subscribe = screen.getByRole('button', { name: '加入追更' });
+    expect(subscribe.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(subscribe);
+    const unsubscribe = await screen.findByRole('button', { name: '取消追更' });
+    expect(unsubscribe.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(unsubscribe);
+    await screen.findByRole('button', { name: '加入追更' });
+    for (const endpoint of ['/subscribe', '/unsubscribe']) {
+      const [, options] = request.mock.calls.find(([path]) => path.endsWith(endpoint))!;
+      expect(JSON.parse(options.body)).toMatchObject({ id: 42, season: 2, episode: 0 });
+    }
+  });
+
+  it.each([false, true])('hides season subscriptions on specials even when subscribed is %s', async subscribed => {
+    fixture(() => ({}), ({ season = 1 }) => ({
+      ...series, season, seasons: [{ number: 0 }, { number: 1 }], subscribed,
+    }));
+    await openWork();
+    change('cinemaSeason', '0');
+    await screen.findByRole('button', { name: '第 1 集 第一集' });
+    expect(document.querySelector<HTMLSelectElement>('#cinemaSeason')?.value).toBe('0');
+    expect(document.getElementById('cinemaSubscribe')?.hidden).toBe(true);
+    expect(screen.queryByRole('button', { name: '取消追更' })).toBeNull();
+    expect(document.getElementById('cinemaSmart')?.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('keeps the aired episode across variants, sends it to source selection and resets on season change', async () => {
+    fixture(() => ({ candidates: [] }), ({ season = 1 }) => ({ ...series, season }));
+    await openWork();
+    fireEvent.click(seventh());
+    for (const variant of ['hdr', 'sdr', 'dubbed', 'remux']) {
+      change('cinemaVariant', variant);
+      await waitFor(() => expect(selected()).toBe('7'));
+    }
+    click('cinemaSourcesButton');
+    const lookup = request.mock.calls.find(([path]) => String(path).endsWith('/sources'))!;
+    expect(JSON.parse(lookup[1].body)).toMatchObject({ season: 1, episode: 7, variant: 'remux' });
+    await screen.findByText(/暂未找到候选片源/);
+    change('cinemaSeason', '2');
+    await waitFor(() => expect(selected()).toBe('1'));
+    expect(document.getElementById('cinemaSourceMessage')?.textContent).not.toContain('暂无第');
+  });
+
+  it.each(['missing', 'unaired', 'none'])('announces a variant fallback when the selected episode is %s', async mode => {
+    fixture(() => ({}), ({ variant }) => {
+      if (!variant) return series;
+      const episodes = mode === 'missing' ? catalogue.episodes
+        : series.episodes.map(ep => ({ ...ep, aired: mode !== 'none' && ep.number !== 7 }));
+      return { ...series, episodes };
+    });
+    await openWork();
+    fireEvent.click(seventh());
+    change('cinemaVariant', 'hdr');
+    const message = mode === 'none' ? '当前版本暂无第 7 集，暂无可播集' : '当前版本暂无第 7 集，已切换到第 1 集';
+    await screen.findByText(message);
+    expect(selected()).toBe(mode === 'none' ? undefined : '1');
+    expect(document.getElementById('cinemaSmart')?.hasAttribute('disabled')).toBe(mode === 'none');
+  });
+
+  it.each([
+    ['/play?t=a%20b&web=1&v=7', '/play?t=a%20b&web=1&v=7'],
+    ['/play?t=a%20b&v=7', '/play?t=a%20b&v=7&web=1'],
+    ['/play', '/play?web=1'],
+    ['/play?t=demo&web=0', '/play?t=demo&web=1'],
+    ['/play?web=1&t=demo&web=0', '/play?web=1&t=demo'],
+    ['https://outside.invalid/play?web=1', null],
+  ])('only starts same-origin web playback for %s', async (url, expected) => {
+    fixture(path => {
+      if (path.endsWith('/sources')) return { candidates: [source] };
+      if (path.endsWith('/add')) return { job: 'web-job' };
+      return { state: 'ready', message: '已完成', play_url: url };
+    });
+    await openWork();
+    click('cinemaSmart');
+    await screen.findByText('播放入口已就绪');
+    click('cinemaPreview');
+    expect(document.getElementById('cinemaPlayer')?.getAttribute('src')).toBe(expected);
+  });
+
+  it.each(['add', 'replace'])('rejects scope changes before the first render of %s', async action => {
+    const submission = deferred<unknown>();
+    fixture(path => path.endsWith('/' + action) ? submission.promise : { state: 'saving', message: '合成任务处理中' });
+    const { result } = renderHook(() => useCinema());
+    const scope = { id: 42, media_type: 'tv' as const, season: 1, episode: 2, variant: 'hdr' };
+    await act(async () => { await result.current.loadCatalogue(scope); });
+    const before = result.current;
+    const version = before.generation.current;
+    act(() => {
+      void before.start(source, version, action === 'replace');
+      before.chooseEpisode(catalogue.episodes[0]);
+      void before.loadCatalogue({ ...scope, variant: 'sdr' });
+    });
+    await waitFor(() => expect(count('/' + action)).toBe(1));
+    expect(result.current.work).toEqual(scope);
+    expect(result.current.generation.current).toBe(version);
+    expect(count('/catalogue')).toBe(1);
+    submission.resolve({ job: 'manual-job' });
+    await waitFor(() => expect(result.current.job?.id).toBe('manual-job'));
+    act(() => { result.current.chooseEpisode(catalogue.episodes[0]); });
+    expect(result.current.parked).toMatchObject({ work: scope, job: { id: 'manual-job' } });
+  });
+
+  it('locks pending submissions and restores the same job after episode, variant, season and home changes', async () => {
+    const add = deferred<unknown>();
+    fixture(path => {
+      if (path.endsWith('/sources')) return { candidates: [source] };
+      if (path.endsWith('/add')) return add.promise;
+      return { state: 'saving', message: '正在转存第七集' };
+    }, ({ season = 1 }) => ({ ...series, season }));
+    await openWork();
+    change('cinemaSeason', '2');
+    await waitFor(() => expect(selected()).toBe('1'));
+    change('cinemaVariant', 'hdr');
+    await waitFor(() => expect(selected()).toBe('1'));
+    fireEvent.click(seventh());
+    click('cinemaSmart');
+    await waitFor(() => expect(count('/add')).toBe(1));
+    const controls = '#cinemaSeason, #cinemaVariant, #cinemaEpisodes button';
+    expect(document.querySelectorAll(controls)).toHaveLength(5);
+    expect([...document.querySelectorAll(controls)].every(node => node.hasAttribute('disabled'))).toBe(true);
+    change('cinemaSeason', '1');
+    change('cinemaVariant', 'sdr');
+    fireEvent.click(screen.getByRole('button', { name: '第 2 集 第二集' }));
+    expect(count('/catalogue')).toBe(3);
+    expect(selected()).toBe('7');
+    add.resolve({ job: 'seven-job' });
+    await screen.findByText('正在转存第七集');
+    expect([...document.querySelectorAll(controls)].every(node => !node.hasAttribute('disabled'))).toBe(true);
+    for (const action of [
+      () => fireEvent.click(screen.getByRole('button', { name: '第 2 集 第二集' })),
+      () => change('cinemaVariant', 'sdr'),
+      () => change('cinemaSeason', '1'),
+      () => window.history.back(),
+    ]) {
+      action();
+      fireEvent.click(await screen.findByRole('button', { name: '恢复作品与任务' }));
+      await waitFor(() => expect(document.getElementById('cinemaTask')?.textContent).toContain('seven-job'));
+      expect(selected()).toBe('7');
+      expect((document.getElementById('cinemaVariant') as HTMLSelectElement).value).toBe('hdr');
+      expect((document.getElementById('cinemaSeason') as HTMLSelectElement).value).toBe('2');
+      expect(cinemaVisit.value.item).toMatchObject({ id: 42, media_type: 'tv', season: 2, episode: 7, variant: 'hdr' });
+      expect(cinemaVisit.value.focus).toBe('#cinemaPlaybackStatus');
+    }
+    expect(count('/add')).toBe(1);
+  });
+});
+
 describe('cinema history', () => {
+  it('restores a ready episode by job ID and refreshes its playback link without repeating the add', async () => {
+    let polls = 0;
+    fixture(path => {
+      if (path.endsWith('/sources')) return { candidates: [source] };
+      if (path.endsWith('/add')) return { job: 'ready-job' };
+      if (path.includes('/job?')) return {
+        state: 'ready', message: '播放就绪', play_url: '/play?revision=' + ++polls,
+      };
+      return {};
+    });
+    const first = render(<CinemaPage />);
+    fireEvent.click(await screen.findByRole('button', { name: item.title }));
+    fireEvent.click(await screen.findByRole('button', { name: '第 2 集 第二集' }));
+    click('cinemaSmart');
+    await waitFor(() => expect(playbackDock.value?.playUrl).toBe('/play?revision=1'));
+    first.unmount();
+    expect(playbackDock.value).toBeNull();
+    expect(backgroundJob.value?.work.episode).toBe(2);
+    expect(backgroundJob.value?.job.data?.play_url).toBeUndefined();
+
+    const next = render(<CinemaPage />);
+    await waitFor(() => expect(playbackDock.value?.playUrl).toBe('/play?revision=2'));
+    expect(document.getElementById('cinemaPlayer')?.getAttribute('src')).toBeNull();
+    expect(count('/add')).toBe(1);
+    expect(polls).toBe(2);
+    fireEvent.click(screen.getByRole('button', { name: '第 1 集 第一集' }));
+    next.unmount();
+    expect(backgroundJob.value).toBeNull();
+  });
+
   it('restores a search result on Back and reopens the work on Forward without repeating the search', async () => {
     fixture(path => path.includes('/search?') ? { data: [item] } : {});
     render(<CinemaPage />);
@@ -682,6 +1067,35 @@ describe('cinema action feedback and isolation', () => {
     expect(count('/catalogue')).toBe(2);
   });
 
+  it.each(['subscribe', 'unsubscribe'])('ignores a ready-job snapshot that arrives after %s', async action => {
+    const initial = { ...catalogue, subscribed: action === 'unsubscribe' };
+    const stale = deferred<typeof initial>();
+    const latest = deferred<unknown>();
+    fixture(path => {
+      if (path.endsWith('/sources')) return { candidates: [source] };
+      if (path.endsWith('/add')) return { job: 'follow-refresh' };
+      if (path.includes('/job?')) return { state: 'ready', message: '入口读取已核验', play_url: '/play?id=fixture' };
+      return { code: 0 };
+    }, () => count('/catalogue') === 1 ? initial : count('/catalogue') === 2 ? stale.promise : latest.promise);
+    await openWork();
+    click('cinemaSmart');
+    await screen.findByText('播放入口已就绪');
+    expect(count('/catalogue')).toBe(2);
+    click(initial.subscribed ? 'cinemaUnsubscribe' : 'cinemaSubscribe');
+    const nextAction = initial.subscribed ? '加入追更' : '取消追更';
+    await screen.findByRole('button', { name: nextAction });
+    stale.resolve(initial);
+    await waitFor(() => expect(count('/catalogue')).toBe(3));
+    expect(screen.getByRole('button', { name: nextAction })).toBeTruthy();
+    latest.resolve({
+      ...catalogue, subscribed: !initial.subscribed,
+      episodes: catalogue.episodes.map(episode => ({ ...episode, saved: true })),
+    });
+    await screen.findByRole('button', { name: /第 1 集 第一集 已转存/ });
+    expect(Boolean(screen.queryByText('已订阅'))).toBe(!initial.subscribed);
+    expect(count('/catalogue')).toBe(3);
+  });
+
   it('mixes lazy TMDB posters and deterministic covers while rejecting untrusted image URLs', async () => {
     const poster = 'https://image.tmdb.org/t/p/w500/synthetic.jpg';
     const unsafe = ['https://untrusted.invalid/poster.jpg', `${poster}?token=private`, `${poster}#fragment`,
@@ -799,7 +1213,7 @@ describe('cinema action feedback and isolation', () => {
     expect((document.getElementById('cinemaTask') as HTMLElement).hidden).toBe(true);
     expect((document.getElementById('cinemaSmart') as HTMLButtonElement).disabled).toBe(false);
   });
-  it('keeps a new episode operation busy when an old search completes late', async () => {
+  it('locks smart search and ignores a late result after leaving and reopening detail', async () => {
     const first = deferred<unknown>(), second = deferred<unknown>();
     let searches = 0;
     fixture(path => {
@@ -808,6 +1222,11 @@ describe('cinema action feedback and isolation', () => {
     });
     await openWork();
     click('cinemaSmart');
+    expect(screen.getByRole('button', { name: '第 2 集 第二集' }).hasAttribute('disabled')).toBe(true);
+    window.history.back();
+    await waitFor(() => expect(document.getElementById('cinemaWork')?.hidden).toBe(true));
+    window.history.forward();
+    await screen.findByRole('button', { name: '第 2 集 第二集' });
     fireEvent.click(screen.getByRole('button', { name: '第 2 集 第二集' }));
     click('cinemaSmart');
     first.resolve({ candidates: [source] });
@@ -1338,7 +1757,7 @@ describe('on-demand deep source search', () => {
     expect(count('/sources')).toBe(1);
   });
 
-  it('ignores a deep response after changing episode and clears deep capability', async () => {
+  it('locks episode changes during deep search and clears deep capability on the next episode', async () => {
     const pending = deferred<unknown>();
     fixture((path, options) => path.endsWith('/sources')
       ? JSON.parse(String(options?.body)).deep ? pending.promise : { candidates: [], can_deep_search: true }
@@ -1346,8 +1765,12 @@ describe('on-demand deep source search', () => {
     await openWork();
     click('cinemaSourcesButton');
     fireEvent.click(await screen.findByRole('button', { name: '深度查源' }));
-    fireEvent.click(screen.getByRole('button', { name: '第 2 集 第二集' }));
+    const next = screen.getByRole('button', { name: '第 2 集 第二集' });
+    expect(next.hasAttribute('disabled')).toBe(true);
     pending.resolve({ candidates: [source], deep_searched: true, can_deep_search: true });
+    await waitFor(() => expect(next.hasAttribute('disabled')).toBe(false));
+    expect(screen.getByText('已深度查源')).toBeTruthy();
+    fireEvent.click(next);
     await waitFor(() => expect(screen.queryByText('已深度查源')).toBeNull());
     expect(screen.queryByRole('button', { name: '深度查源' })).toBeNull();
     expect(count('/add')).toBe(0);

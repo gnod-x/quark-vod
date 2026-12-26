@@ -729,10 +729,6 @@
     box-shadow: var(--shadow-float);
   }
 
-  body:has(.activity-dock) .toast-region {
-    bottom: calc(76px + env(safe-area-inset-bottom, 0px));
-  }
-
   .toast.error {
     background: var(--danger-soft);
     color: var(--danger);

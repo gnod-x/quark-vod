@@ -106,9 +106,6 @@ class SeasonFixture(phase2.Fixture):
     def route(self, route):
         path = urlsplit(route.request.url).path.removeprefix("/services/vod")
         body = route.request.post_data_json or {}
-        if path.startswith("/api/"):
-            assert route.request.headers.get("authorization") == "Bearer " + TOKEN
-            assert TOKEN not in route.request.url
         if path == "/api/admin/cinema/discovery":
             return route.fulfill(json={"code": 0, "saved": [ITEM], "watching": [], "trending": [ITEM]})
         if path == "/api/admin/cinema/catalogue":
@@ -265,6 +262,10 @@ def main():
                     assert page.locator("#cinemaEpisodes button[title*='未入库']").count() == 1
                     assert page.locator(".cinema-episode-legend").inner_text().count("已入库占位") == 1
                     states = {"detail": _visible_layout(page)}
+                    if width in (320, 390):
+                        first = page.locator("#cinemaEpisodes button").first.bounding_box()
+                        nav = page.locator(".mobile-bottom").bounding_box()
+                        assert first["y"] + first["height"] <= nav["y"], (first, nav)
                     for episode in page.locator("#cinemaEpisodes button:not([disabled])").all():
                         geometry = _assert_reachable(episode)
                         assert geometry["width"] >= 44 and geometry["height"] >= 44

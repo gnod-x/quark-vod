@@ -619,7 +619,7 @@ class DiscoveryCacheTests(OfflineTests):
         connection = Mock()
         connection.execute.return_value = []
         self.enterContext(patch.object(portal.db, "_conn", return_value=connection))
-        self.enterContext(patch.object(portal.db, "list_airing_calendar", return_value=[]))
+        self.enterContext(patch.object(portal.db, "watching_seasons", return_value=[]))
         self.library = self.enterContext(patch.object(portal, "check_in_library", return_value=False))
 
     def test_fresh_cache_avoids_tmdb_but_rechecks_library(self):

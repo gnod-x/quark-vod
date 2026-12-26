@@ -8,7 +8,7 @@ import { CalibratedGauge } from '../src/components/CalibratedGauge';
 import { ReportViewer } from '../src/components/ReportViewer';
 import { ResponsiveTable } from '../src/components/ResponsiveTable';
 import { notify, notices, clearNotifications } from '../src/state/feedback';
-import { authenticated, connectSession, disconnect, theme } from '../src/state/session';
+import { authenticated, backgroundJob, connectSession, disconnect, theme } from '../src/state/session';
 import { BusinessDialog } from '../src/components/BusinessDialog';
 import { dirtyRegistry } from '../src/state/dirty';
 import { cinemaSection, cinemaVisit, resetCinemaHistory } from '../src/state/cinemaHistory';
@@ -16,6 +16,7 @@ import { route, startRouter, stopRouter } from '../src/state/router';
 import {
   adminAttentionCount,
   launcherOpenRequested,
+  playbackDock,
 } from '../src/state/workspace';
 
 afterEach(() => {
@@ -189,6 +190,52 @@ describe('Plan A launcher and mobile bottom navigation', () => {
     await waitFor(() => expect(route.value.tab).toBe('admin'));
     expect(container.querySelector('#launcherPanel')).toBeNull();
     expect(container.querySelector('[style]')).toBeNull();
+  });
+
+  it('opens the task from the management header and restores focus after Escape', async () => {
+    const item = { id: 42, media_type: 'tv' as const, title: '合成作品' };
+    backgroundJob.value = {
+      catalogue: { item, season: 2, episodes: [], seasons: [] },
+      work: { id: 42, media_type: 'tv', season: 2, episode: 3, variant: 'hdr' },
+      job: { id: 'job-a', title: item.title, message: '已就绪', data: { state: 'ready', message: '已就绪' } },
+    };
+    const { container } = await mountShell('#configuration');
+    const trigger = screen.getByRole('button', { name: /点播任务，合成作品，离开时播放就绪/ });
+    expect(trigger.closest('.topbar')).toBeTruthy();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const primary = screen.getByRole('button', { name: '返回任务' });
+    primary.focus();
+    fireEvent.keyDown(primary, { key: 'Escape' });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(trigger);
+    fireEvent.click(primary);
+    await waitFor(() => expect(route.value.tab).toBe('cinema'));
+    expect(cinemaVisit.value.item).toMatchObject({ id: 42, media_type: 'tv', season: 2, episode: 3, variant: 'hdr' });
+    expect(container.querySelector('.task-shortcut')).toBeNull();
+    expect(JSON.stringify(history.state)).not.toMatch(/合成作品|job-a/);
+    disconnect();
+    expect(backgroundJob.value).toBeNull();
+  });
+
+  it('keeps the active player actions on the cinema page only', async () => {
+    const onPrimary = vi.fn();
+    const onDismiss = vi.fn();
+    playbackDock.value = {
+      title: '合成作品', subtitle: '第 1 季 · 第 1 集', status: '已就绪',
+      playUrl: '/play?fixture=1', onPrimary, onDismiss,
+    };
+    const { container } = await mountShell();
+    fireEvent.click(screen.getByRole('button', { name: '试播 / 查看' }));
+    expect(onPrimary).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: '收起播放条' }));
+    expect(onDismiss).toHaveBeenCalledOnce();
+    fireEvent.click(container.querySelector('.admin-tool')!);
+    await waitFor(() => expect(route.value.tab).toBe('admin'));
+    expect(screen.queryByRole('button', { name: '试播 / 查看' })).toBeNull();
   });
 });
 

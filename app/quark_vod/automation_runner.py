@@ -21,6 +21,7 @@ MAX_RUNS = 32
 MAX_QUEUE = 16
 MAX_ACTIVE = 2
 OPERATION_TASK = 'workbench_operation'
+DAILY_TASK = 'daily_update_and_prune'
 RETIRED = {'auto_sync'}
 FINAL = {'complete','partial','failed','busy','timeout','interrupted','dry_run','cancelled','unknown'}
 _TERMINATE_GRACE = 3
@@ -104,6 +105,7 @@ def _work_titles():
 def _public_run(row, work_titles=None):
     """Attach presentation-only fields without changing persisted run records."""
     result = dict(row)
+    result.pop('resume_of', None)
     if row.get('task') == OPERATION_TASK:
         from .workbench_operations import all_specs
         operation = row.get('operation_id', '')
@@ -493,6 +495,69 @@ def recover(terminate=False):
     return {'recovered':recovered, 'pending':pending}
 
 
+def _daily_resume_window(config, slot, stamp):
+    """Keep the original scheduled minute, even after a long outage or a config change."""
+    spec = config['tasks'][DAILY_TASK]
+    if not config['enabled'] or not spec['enabled'] or not 5 <= stamp.hour < 23:
+        return False
+    try:
+        planned = datetime.strptime(slot, '%Y-%m-%dT%H:%M').replace(tzinfo=stamp.tzinfo)
+    except (TypeError, ValueError):
+        return False
+    return (planned.date() == stamp.date()
+            and 0 <= stamp.timestamp() - planned.timestamp() < spec['timeout_seconds']
+            and any(due(expr, planned) for expr in spec['schedules']))
+
+
+def _resume_interrupted_daily(stamp=None):
+    """Claim at most one restart for the latest real scheduled daily run."""
+    with settings.locked() as directory:
+        config = settings.load_locked(directory)
+        if not config['enabled'] or not config['tasks'][DAILY_TASK]['enabled']:
+            return
+        zone = ZoneInfo(config['timezone'])
+        stamp = stamp.astimezone(zone) if stamp else datetime.now(zone)
+        state = _state(directory)
+        for row in reversed(state['runs']):
+            if row['task'] != DAILY_TASK:
+                continue
+            if row['status'] in ('complete', 'queued', 'running'):
+                return
+            if row.get('source') != 'schedule':
+                continue
+            if (row['status'] != 'interrupted' or row.get('dry_run') is not False
+                    or row.get('error') not in ('worker_stopped', 'execution_owner_lost')
+                    or row.get('resume_of')):
+                return
+            try:
+                queued = datetime.fromisoformat(row['queued_at'])
+                if queued.tzinfo is None:
+                    return
+                queued = queued.astimezone(zone)
+            except (KeyError, ValueError, TypeError, OverflowError):
+                return
+            # tick persists the scheduled minute. Older rows without a slot
+            # must themselves have been queued at a configured cron minute.
+            slot = state['slots'].get(DAILY_TASK, queued.strftime('%Y-%m-%dT%H:%M'))
+            if queued.date() != stamp.date() or not _daily_resume_window(config, slot, stamp):
+                return
+            report = settings.read_daily_report(directory)
+            if (report.get('run_id') == row['id'] and report.get('status') == 'complete'
+                    and not report.get('prune_only')):
+                # The child committed its final report before the worker lost ownership.
+                return
+            try:
+                resumed = _enqueue(state, DAILY_TASK, config, 'schedule', False, slot)
+            except settings.AutomationError as exc:
+                if exc.code in ('automation_task_busy', 'automation_queue_full'):
+                    return
+                raise
+            # The new row and the original slot are persisted in a single save.
+            resumed['resume_of'] = row['id']
+            _save(directory, state)
+            return resumed['id']
+
+
 def run_next(stop_event=None, run_id=None):
     with settings.locked() as directory:
         state = _state(directory)
@@ -510,6 +575,12 @@ def run_next(stop_event=None, run_id=None):
         # Changes to task enablement apply before execution; never run disabled queued work.
         if row['task'] in RETIRED or (row['task'] != OPERATION_TASK and not row.get('manual_run') and not config['tasks'][row['task']]['enabled']):
             row.update(status='interrupted', finished_at=now(), error='task_disabled')
+            _save(directory, state)
+            return dict(row)
+        if (row['task'] == DAILY_TASK and row.get('resume_of')
+                and not _daily_resume_window(config, state['slots'].get(DAILY_TASK),
+                                             datetime.now(ZoneInfo(config['timezone'])))):
+            row.update(status='interrupted', finished_at=now(), error='resume_window_closed')
             _save(directory, state)
             return dict(row)
         row.update(**execution_context())
@@ -645,6 +716,9 @@ def worker(*, stop_event=None, dry_run=True, poll_seconds=1):
         # A prior worker owning this queue has exited. In-flight writes must be recovered
         # by each job's existing intent/checkpoint logic, never automatically duplicated.
         recover()
+        if not dry_run:
+            _resume_interrupted_daily()
+
         def execute_queue():
             while not stop_event.is_set():
                 try:

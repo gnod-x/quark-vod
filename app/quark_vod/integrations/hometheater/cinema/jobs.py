@@ -330,6 +330,12 @@ def job_status(ident):
     message = job.get("message", "")
     opts = {"variant": job["variant"]} if job.get("variant") else {}
     row = db.find_done_transfer(*job["key"], **opts) or db.get_transfer(*job["key"], **opts)
+    if row is None:
+        from quark_vod.identity import normalize
+        cat, title, season, episode = job["key"]
+        canonical = normalize(title)
+        if canonical != title:
+            row = db.get_transfer(cat, canonical, season, episode, **opts)
     if state == "ready" or (job.get("recovered") and state == "preserved"):
         path = db.get_strm_path(*job["key"], **opts)
         current = strm_manager.read_strm(path) if path else ""

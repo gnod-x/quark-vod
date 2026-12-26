@@ -177,7 +177,13 @@ if (!await confirmDialog({ title: force ? '核查并强制重置这条转存？'
     setBusyId(String(item.id)); setFailed(false);
     try {
       if (kind === 'preheat') {
-        await request<unknown>('/preheat?' + new URLSearchParams({ cat: item.cat || '', t: item.title, s: String(item.season || 0), e: String(item.episode || 0), variant: item.variant || '' }), { sequenceKey: 'transfer-action' });
+        await request<unknown>('/preheat', {
+          method: 'POST',
+          sequenceKey: 'transfer-action',
+          body: JSON.stringify({
+            cat: item.cat || '', t: item.title, s: item.season ?? 0, e: item.episode ?? 0, variant: item.variant || '',
+          }),
+        });
         notify('“' + item.title + '”预热已提交。', 'success');
       } else if (kind === 'pin') {
         await request<unknown>('/api/admin/lifecycle', { method: 'POST', sequenceKey: 'transfer-action', body: JSON.stringify({ action: 'pin', cat: item.cat, title: item.title }) });

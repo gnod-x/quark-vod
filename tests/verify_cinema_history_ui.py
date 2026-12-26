@@ -16,7 +16,7 @@ def check_flow(page, url, out, engine, width, theme):
 
     def inspect_request(request):
         path = urlsplit(request.url).path
-        if request.method not in ("GET", "HEAD") and not path.endswith('/cinema/catalogue'):
+        if request.method not in ("GET", "HEAD") and not path.endswith(('/cinema/catalogue', '/session/login')):
             writes.append((request.method, path))
 
     page.on('request', inspect_request)

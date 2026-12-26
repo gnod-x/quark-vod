@@ -62,11 +62,13 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 
 影院本地片名/分类、候选筛选、季集范围、转存筛选、作品查询和维护能力采用限定列表范围的 `.list-filter-bar`。吸顶条与配置/任务分节页签保留不透明主题背景；包内文件页签及识别记忆查询使用弹窗内部 `.dialog-filter-bar`，高度不超过 500px 时页面筛选回到正常流。搜索另在 `#cinemaSearchSheet` 内展示完整反馈；页面直接子元素的留白规则排除全部 `dialog`。手机输入、安全区、抽屉内部滚动和弹窗背景锁滚动见[筛选与 H5 布局](../docs/filter-mobile-layout.md)。
 
-## 追更与存储诊断
+## 片库、追更与存储诊断
 
-影院「我的追更」由 `pages/cinema/Following.tsx` 和 `styles/following.css` 实现。作品列表沿用发现接口的在看与已保存剧集、综艺，按类型和作品 ID 去重，保留服务端顺序。列表成员身份无法证明自动任务已开启。共用管理入口在页头，整行进入季集，返回恢复焦点与滚动位置。
+`useCinema.ts` 中的 `useLocalLibrary` 只在片库栏目请求 `/api/admin/cinema/library`。片名输入防抖 200 毫秒，分类、排序及「仅看已转存」与片名共同决定请求参数。筛选变更先中止旧请求，通过 `cinema:library` 请求序列隔离迟到结果。按当前列表长度加载下一页，返回详情前保留已加载页和筛选。发现栏目继续在热门片目内筛选。
 
-首次切换到「追更日历」时读取 `/api/admin/staging`。日历展示返回范围内的所有季，按浏览器本地日期先显示今天和后续日期，再倒序显示历史日期，待确认日期在最后。同日保留服务端顺序，常见时段仅作参考。两个页签各自刷新当前视图，失败时提供重试，刷新失败仍可查看原日历。通过 `web/test/following.test.tsx` 和 `tests/verify_following_ui.py` 检查日期分组、异常与空态、海报比例、吸顶和返回定位。
+「我的追更」只展示发现接口的 `watching`，按类型、作品 ID 和季号去重。「今日」首排另含最近保存。普通剧集已订阅时显示状态和取消操作，综艺可并排更新范围或取消。操作成功后立即更新本季状态，保留已有片目并用独立请求序列静默刷新发现数据，避免返回首页时列表闪空。
+
+首次切换到「追更日历」时读取 `/api/admin/staging?include_retired=1`。默认过滤完结季和超过七天的非在看历史排期。「全部日历」单列已完结组，未知日期另列。有效 TMDB ID 对应原生按钮，带指定季号进入详情。返回后恢复日历模式、焦点和滚动位置。两个页签分别刷新当前视图，日历刷新失败时保留上次结果并提供重试。回归见 `web/test/following.test.tsx`、`web/test/cinema-flow.test.tsx`、`tests/verify_following_ui.py` 和 `tests/verify_cinema_collections_ui.py`。
 
 管理区的待上架与追更页使用 `/api/admin/staging` 的全表汇总与最多 500 行的两个独立列表。无统计数据时显示破折号。季详情展示上次尝试、退避和待交付状态，错误码由 `core/model.ts` 映射为中文。
 
@@ -82,7 +84,10 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 - 维护使用唯一作品/季集状态，不存在第二个手输季号。参数或范围变化立即作废预检；到期门禁、显式勾选、冻结 `preview_id`、revision 和 idempotency key 同时约束执行。
 - 集成、自动化、通知和识别记忆保存绑定读取 revision；Sources 绑定服务器 snapshot fingerprint，服务端在注册表锁内 CAS。409 保留本地输入，重新读取必须显式放弃或人工合并。
 - 通知 token 不从响应回填，成功保存清空新输入；测试只用已保存且就绪配置，429 显示 `Retry-After` 且不自动重试。更新 Cookie 提交立即清空。
-- 影院切作品/季集/版本立即暂停并卸载旧视频与片源。离页的未完成任务保留内存上下文，回页恢复完整作品/任务；登出后不得恢复旧任务。网页试播仅接受同源 `/play` 并保留 BASE 前缀。
+- 切换版本或刷新节目单时，如果原集仍在已播列表中，`loadCatalogue` 会继续选中它。切季显式传入 `episode: 0`，剧集默认首个已播集，综艺优先最新已播正片。原集缺失或未播时，`#cinemaSourceMessage` 标明替代集号或暂无可播集。
+- `actionBusy` 期间禁用季、版本、分集和节目分段，事件入口同步检查 `operation.current`。收到任务 ID 后，轮询允许切换范围并将任务放入 `parked`。切换会停止旧播放器并移除旧片源。详情内恢复直接调用 `restoreTask()`，更新当前影院视图并回焦播放区。首页与管理页通过 `visitCinema()` 进入详情，三个入口共用 `taskDestination()`。
+- 离开影院时，`playbackDock` 清空页面回调，`backgroundJob` 在会话内保留未完成任务或尚未手动收起的已结束任务、原目录及完整作品范围。返回时按原任务 ID 查询进度或刷新 ready / preserved 的入口，退出、重连和刷新清空内存状态。试播校验同源 `/play` 后保留 BASE 前缀和查询参数，旧入口补齐 `web=1`。
+- 转存页预热通过 `POST /preheat` 提交 JSON 字段 `cat`、`t`、`s`、`e`、`variant`。Cookie 请求由浏览器携带同源 Origin，成功提示只确认服务端收到请求。
 - 可见且有活动记录时任务中心低频轮询。隐藏/卸载停止页面计时器；定时任务是否运行由独立 worker 与服务端设置决定。
 - 转存「核验并恢复」先获取只读冻结预检，展示原任务/候选和重复文件风险，确认后提交同一 preview、revision 与幂等 key；取消/Escape 不写入，过期后须重新核验。旧任务和对象保留，成功后显示新任务 ID，协议见[转存恢复](../docs/transfer-recovery.md)。
 
@@ -92,7 +97,9 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 
 视觉以 `DESIGN.md` 为准：方案 A（“客厅影院”）默认使用深海午夜蓝（`#101925` 主区、`#192639` 柔面、`#FFE1A9` 暖金强调、`#202434` 强调文字），并提供配套浅色主题。按钮与管理面采用极淡发丝线分隔、无框大数字 KPI 与 `.inset` 柔面卡片。
 
-全站统一 76px `.mast` 顶栏（左侧标志与 `今日 / 片库 / 发现 / 追更`，右侧 `搜索 / 管理 / 主题 / ⊞ 全部功能`）。点播 `今日` 采用无框全幅 Hero 与两行 `1.86:1` 横图栏目，`片库` 与 `发现` 使用 5 列 2:3 竖版海报网格，`搜索` 收口至 `#cinemaSearchSheet` 搜索弹层，活跃任务/播放状态显示底部居中浮条 `#dock`。管理工作台采用 190px 3 组左侧栏、`#admin` 总览首页（“今晚，让影片准备好”）及 730px 以下移动端四项底部导航栏 `.mobile-bottom`。
+全站共用 `.mast` 顶栏，桌面高 76px，730px 及以下高 58px，另加顶部安全区。点播“今日”采用全幅 Hero 和横图栏目，片库与发现使用响应式 2:3 海报网格，搜索使用 `#cinemaSearchSheet`。管理工作台有三组 11 个管理入口，宽于 960px 时显示 190px 侧栏，较窄时使用抽屉。730px 及以下另有四项底部导航。
+
+`#dock` 在影院详情中是带播放动作的浮条，管理页有可恢复任务时由 `TaskShortcut` 在顶栏显示同一入口。管理页展示离开时的快照，不轮询、试播或重复提交。展开后支持键盘访问、Escape 回焦和外部收起。影院播放条使用 `--dock-offset` 定位，`--dock-clearance` 同时控制提示、页面末端留白及播放操作的滚动余量。普通登录不发成功提示，首次初始化保留配置指引。
 
 影院片库/发现/作品搜索使用 `cinema-poster-grid`，稳定 `#cinemaLibraryTable`/`#cinemaSearchTable` 保留为语义列表 ID；网盘直搜、候选源和包内文件使用无图分隔列表。海报 2:3、12px 圆角，整页桌面五列、961–1220px 四列、361–960px 三列、320–360px 两列。最宽 560px 宽的搜索弹窗以容器查询排两列，结果区达到 440px 时三列；文字封面用卡片容器单位适配首字与片名。真实海报与六种确定性文字封面混排，失败沿用同一回退。图源、lazy/async/no-referrer 与 CSP 继续受约束。详情保留 `#cinemaPoster` 与唯一可见 `#cinemaSeason`，顶栏仅在真实首页 Hero 可见时叠放渐变。普通表格接入 `ResponsiveTable`，持续状态用 `InlineNotice`，瞬态反馈用 Toast。
 
@@ -105,6 +112,10 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 顶栏吸附页面顶部，桌面内容区从固定侧栏右侧开始；锚点滚动预留顶栏高度和间距。960px 以下导航使用遮罩抽屉，不推动正文，支持 Escape、焦点约束、返回焦点和页面滚动位置保留；720px 以下单列表单与记录卡；320px 仍保留所有操作。精细指针桌面控件至少 36px，触屏/窄屏目标至少 44px，并支持可见键盘焦点、语义状态文字和 reduced-motion。
 
 ## 验证与发行边界
+
+浏览器回归先通过合成登录接口取得 HttpOnly Cookie，再进入业务页面。共用的 `tests/verify_ui_phase2.py` 按每个请求核验合成会话或兼容的令牌认证。更换设备视口且需要重新登录时，先清理测试上下文的 Cookie。生产会话的安全属性和同源写入规则由 API 测试验证。
+
+`tests/verify_ui_style_fixes.py` 检查首屏三项操作同行、横卡说明去重、桌面首排可见、底栏当前项与画布的对比度、详情主操作位置和无图缩略图的首字边界。`tests/verify_season_consistency_ui.py` 同时核对 320px、390px 的合成锁源剧集首排按钮与底栏的相对位置。布局要求见 [设计约定](../DESIGN.md#cinema-home)。
 
 `verify_ui_style_fixes.py` 在 Chromium 和 WebKit 检查搜索栏焦点线、图标对齐、搜索弹窗与详情前进后退、栏目筛选和回焦。`verify_filter_bars_ui.py` 选中长列表第 37 部作品并验证返回后的滚动位置。`verify_cinema_history_ui.py` 从片库别名进入，重复检查最近片目、详情内搜索和未保存设置的后退确认。`web/test/cinema-flow.test.tsx` 检查搜索恢复、后台任务、重复提交与会话清理。
 
@@ -120,10 +131,13 @@ PYTHONPATH=app python tests/verify_webui_refactor.py
 PYTHONPATH=app python tests/verify_navigation_contract.py
 PYTHONPATH=app VOD_UI_EVIDENCE=/path/to/evidence python -B tests/verify_ui_phase2.py
 PYTHONPATH=app VOD_UI_EVIDENCE=/path/to/evidence VOD_UI_CAPTURE=1 python -B tests/verify_cinema_history_ui.py
+PYTHONPATH=app VOD_UI_EVIDENCE=/path/to/evidence python -B tests/verify_task_shortcut_ui.py
 PYTHONPATH=app VOD_UI_EVIDENCE=/path/to/evidence python -B tests/verify_management_interactions_ui.py
 PYTHONPATH=app VOD_UI_EVIDENCE=/path/to/evidence VOD_UI_CAPTURE=1 python -B tests/verify_mobile_ui.py
 PYTHONPATH=app python tests/verify_workbench_live.py
 ```
+
+跨页任务回归默认在 Chromium 和 WebKit 各跑 10 种视口与浅深主题，覆盖无冗余提示、顶栏命中、第二集恢复、未保存草稿、播放地址重查、单次提交和页脚链接。设置 `VOD_UI_CAPTURE=1` 时该脚本只在 Chromium 留图，避免 WebKit 截图时插入内联样式干扰 CSP 检查。
 
 Chromium 使用合成凭据/状态/媒体。矩阵要求 1440 / 1024 / 820 / 768 / 390 / 320 × 浅深 × 点播及 11 个管理路由；`VOD_UI_SCREENSHOTS=1` 显式保留关键截图，矩阵证据路径以测试参数为准。非 editable wheel 另用 `--runtime-python` 验证实际安装版本的 API/worker。
 
@@ -139,6 +153,20 @@ Chromium 使用合成凭据/状态/媒体。矩阵要求 1440 / 1024 / 820 / 768
 `VOD_UI_WIDTHS=320,390`、`VOD_UI_SCENARIOS`、`VOD_UI_SCENARIOS_ONLY=1`、`VOD_UI_SCENARIO_WIDTHS` 仅供局部调试，不得用于完整验收时缩减矩阵。
 
 Python 包包含已生成资源、TS/TSX 源码及锁文件，不包含 `node_modules`、构建缓存、证据或真实凭据。无 Node 或未安装 Vite 的 sdist 离线 Python 回归跳过前端重建，不能误称其已验证前端构建。API/worker、wheel/sdist、受限容器、实际代理与设备播放各有独立门禁，见[验收记录](../docs/web-ui-acceptance.md)。
+
+### 选集、恢复和真实浏览器试播
+
+`tests/verify_cinema_interactions_ui.py` 使用生产静态资源、FastAPI 会话、影院请求校验、媒体代理和相邻工作区的 `hometheater/web/server.py`。片目、查源、入队、预热执行和远端文件读取使用合成数据。测试容器应禁用外网，不映射宿主端口，只读挂载所需源码、门户文件和合成样本。将 `VOD_UI_EVIDENCE` 指向临时验收目录，`VOD_UI_MEDIA` 指向样本目录。
+
+样本可在临时目录用本机 FFmpeg 离线生成。以下命令使用同一段无声 VP9 画面，在两个封装格式下检查 Range、同源跳转和解码。
+
+```sh
+ffmpeg -f lavfi -i testsrc2=size=320x180:rate=15 -t 4 -an -c:v libvpx-vp9 \
+  -threads 2 -deadline realtime -cpu-used 6 -pix_fmt yuv420p "$VOD_UI_MEDIA/fixture.mkv"
+ffmpeg -i "$VOD_UI_MEDIA/fixture.mkv" -c copy -movflags faststart "$VOD_UI_MEDIA/fixture.mp4"
+```
+
+在有项目依赖和 Playwright 的隔离容器内运行 `python -B tests/verify_cinema_interactions_ui.py`。脚本仅监听容器回环的 8099 和 8091，按 390×844、1440×900 分别从直连和门户访问。用 `VOD_UI_ENGINES=chromium python -B tests/verify_task_shortcut_ui.py` 另行检查十种视口、浅深主题、未保存输入确认和回焦。
 
 ## V4 点播流程与列表
 

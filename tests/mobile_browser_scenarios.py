@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from PIL import Image, ImageDraw
 from cinema_dialog_checks import check_cinema_dialogs
+from ui_media_fixture import library_page
 from ui_navigation import cinema_section, set_theme
 
 FONT_SCENARIO_IDS = count(1)
@@ -125,6 +126,8 @@ def run_scenarios(playwright, url, fixture, catalogue, checks, out, capture):
         path = urlsplit(request.request.url).path
         if path.endswith('/cinema/discovery'):
             return request.fulfill(json=shape_discovery(catalogue))
+        if path.endswith('/cinema/library'):
+            return request.fulfill(json=library_page(request.request.url, shape_discovery(catalogue)['saved']))
         return original(self, request)
 
     fixture.Fixture.route = route
@@ -185,8 +188,8 @@ def run_scenarios(playwright, url, fixture, catalogue, checks, out, capture):
                     page.route('**/api/admin/cinema/catalogue', detail)
                     for width in selected_widths:
                         page.set_viewport_size({'width': width, 'height': 844})
-                        # A changed query forces a new document instead of a hash-only
-                        # navigation that would retain the preceding in-memory session.
+                        # A new document alone restores the login cookie from the last width.
+                        context.clear_cookies()
                         page.goto(url + '?mobile-width=' + str(width) + '#cinema')
                         page.locator('#token').fill(fixture.TOKEN)
                         page.locator('#connect button').click()

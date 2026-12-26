@@ -186,6 +186,57 @@ class TicketBTests(unittest.TestCase):
         self.assertFalse(result["can_deep_search"])
         self.assertEqual(result["candidates"][0]["share_url"], candidate("deep").share_url)
 
+    def test_saved_shortcut_issues_exact_work_handle_without_search_or_ai(self):
+        work = self.portal(report())
+        work["variant"] = "hdr"
+        saved = {"remote_path": "/fixture.mkv"}
+        db.find_done_transfer.return_value = saved
+        check = self.mock(server, "_remote_still_exists", return_value=True)
+        deep = self.mock(search, "search_report_with_deep")
+        payload = {"id": 42, "media_type": "tv", "prefer_saved": True}
+        self.assertTrue(cinema_api._valid_payload("sources", payload))
+        for value in (1, "true", None):
+            self.assertFalse(cinema_api._valid_payload("sources", dict(payload, prefer_saved=value)))
+        result = sources.source_search(payload)
+        db.find_done_transfer.assert_called_once_with("国产剧集", work["folder"], 2, 1, variant="hdr")
+        check.assert_called_once_with(saved)
+        search.search_report.assert_not_called()
+        deep.assert_not_called()
+        sources.search_ai.is_available.assert_not_called()
+        source, = result["candidates"]
+        self.assertTrue(source["reuse_saved"])
+        self.assertEqual(sources._recall(sources._candidates, source["token"]),
+                         {"work": work, "candidate": None})
+        for field, value in dict(saved=True, queries=[], nodes=[], partial=False, cached=True,
+                                 can_deep_search=True, batch_inspect_available=False).items():
+            self.assertEqual(result[field], value)
+
+    def test_missing_and_unconfirmed_saved_files_fall_back_without_reselecting_them(self):
+        self.portal(report(candidate()))
+        db.find_done_transfer.return_value = {"remote_path": "/fixture.mkv"}
+        self.mock(server, "_remote_still_exists", side_effect=[False, None, RuntimeError()])
+        for _ in range(3):
+            result = sources.source_search({"prefer_saved": True})
+            self.assertFalse(result["saved"])
+            self.assertTrue(result["saved_unconfirmed"])
+            self.assertEqual(result["candidates"][0]["share_url"], candidate().share_url)
+        self.assertEqual(search.search_report.call_count, 3)
+
+    def test_manual_search_preserves_saved_and_only_deepens_on_request(self):
+        self.portal(report())
+        db.find_done_transfer.return_value = {"remote_path": "/fixture.mkv"}
+        check = self.mock(server, "_remote_still_exists")
+        deep = self.mock(search, "search_report_with_deep", return_value=report(candidate()))
+        result = sources.source_search({})
+        self.assertTrue(result["can_deep_search"])
+        self.assertTrue(result["candidates"][0]["reuse_saved"])
+        self.assertEqual(search.search_report.call_args.kwargs["deadline_seconds"], 7.5)
+        deep.assert_not_called()
+        result = sources.source_search({"deep": True, "prefer_saved": True})
+        self.assertEqual(len(result["candidates"]), 2)
+        check.assert_not_called()
+        deep.assert_called_once()
+
     def test_portal_empty_filtered_results_auto_deep(self):
         self.portal(report(candidate()))
         self.mock(source_selection, "score_candidate", side_effect=[0, 100])

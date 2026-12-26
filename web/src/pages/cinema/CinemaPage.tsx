@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { BASE } from '../../core/base';
 import { Following } from './Following';
 import { navigate, visitCinema } from '../../state/router';
-import { cinemaVisit, updateCinemaFilters, type CinemaSection } from '../../state/cinemaHistory';
+import { cinemaVisit, taskDestination, updateCinemaFilters, type CinemaSection } from '../../state/cinemaHistory';
 import { cinemaHeroVisible, maintainWork, playbackDock } from '../../state/workspace';
 import { BusinessDialog } from '../../components/BusinessDialog';
 import { Icon } from '../../components/Icons';
@@ -56,7 +56,7 @@ function PosterArtwork({ item, titleFallback }: { item: CinemaItem | null; title
     {poster && failedPoster !== poster ? <img src={poster} alt={title} loading="lazy" decoding="async"
       referrerPolicy="no-referrer" onError={() => setFailedPoster(poster)} />
       : <span class="cinema-cover-type cinema-poster-placeholder" aria-hidden="true">
-        <small>{item?.media_type === 'tv' ? '剧集' : '电影'}</small>
+        <small>{item ? workTypeLabel(item) : '电影'}</small>
         <strong class="cinema-cover-letter">{Array.from(title)[0]}</strong>
         <span class="cinema-cover-title">{title}</span>
       </span>}
@@ -77,10 +77,8 @@ function workTypeLabel(item: CinemaItem): string {
 }
 
 function workSubtitle(item: CinemaItem): string {
-  if (item.season) return `更新至第 ${item.season} 季`;
-  if (item.next_air_date) return `下期 ${item.next_air_date}`;
-  if (item.year) return `${item.year} · ${workTypeLabel(item)}`;
-  return item.cat || workTypeLabel(item);
+  const detail = item.season ? `第 ${item.season} 季` : item.next_air_date ? `下期 ${item.next_air_date}` : '';
+  return [item.year, workTypeLabel(item), detail].filter(Boolean).join(' · ');
 }
 
 export default function CinemaPage() {
@@ -92,25 +90,29 @@ export default function CinemaPage() {
   const filesFocusPending = useRef(false);
   const replaceWasBusy = useRef(false);
   const {
-    discovery, searchResults, searchMeta, rawPan, keyword, editKeyword, resetSearch, restoreSearch, cancelSearch,
-    work, catalogue, selectedItem, variant, setVariant, canDeepSearch, deepSearched, sources, files, sourceLookup, sourceInspection,
+    discovery, library, searchResults, searchMeta, rawPan, keyword, editKeyword, resetSearch, restoreSearch, cancelSearch,
+    work, catalogue, selectedItem, variant, canDeepSearch, deepSearched, sources, files, sourceLookup, sourceInspection,
     replacement, setReplacement, filesDialogOpen, setFilesDialogOpen,
     inspections, activeInspectionToken, batchInspectAvailable, batchBusy, onlyMatched, setOnlyMatched,
     inspectMoreSources, sortSourcesByQuality,
     inspectRaw, rawInspection, rawFilesDialogOpen, setRawFilesDialogOpen,
-    reason, setReason, applySeason, setApplySeason, job, parked, loading, catalogueBusy, sourceBusy,
+    reason, setReason, applySeason, setApplySeason, job, parked, dockHidden, setDockHidden, loading, catalogueBusy, sourceBusy,
     actionBusy, activity, notice, searchNotice, sourceNotice, generation, browse, loadDiscovery, search, rawSearch,
     runCinemaSearch, loadCatalogue, choose, chooseEpisode, findSources, smartPlay, start, expand,
-    subscribe, populateSeason, restoreTask, copyShare, preview,
+    subscribe, unsubscribe, populateSeason, restoreTask, copyShare, preview,
   } = cinema;
 
   const scopeWork = work || { id: 0, media_type: 'movie' as const, variant: '' };
   const taskBusy = Boolean(job && !terminal(job));
   const blocked = actionBusy || taskBusy;
-  const unavailable = !work || catalogueBusy || work.media_type === 'tv' && !work.episode;
+  const unavailable = !work || !catalogue || catalogueBusy || work.media_type === 'tv' && !work.episode;
+  const subscriptionUnavailable = !work || !scopeWork.season || catalogueBusy || blocked
+    || !catalogue || catalogue.season !== scopeWork.season;
   const version = generation.current;
   const seasonLock = catalogue?.season_lock;
   const programme = catalogue?.programme;
+  const subscribed = catalogue?.subscribed ?? programme?.subscribed ?? false;
+  const seasonSubscribed = scopeWork.media_type === 'tv' && Boolean(scopeWork.season) && subscribed;
   const chosen = catalogue?.episodes.find(ep => ep.number === scopeWork.episode);
   const seasonLabel = scopeWork.season === 0 ? '特别篇' : `第 ${scopeWork.season || '—'} 季`;
   const partLabel = programme && chosen ? programmeLabel(chosen) : `第 ${scopeWork.episode || '—'} 集`;
@@ -125,10 +127,11 @@ export default function CinemaPage() {
 
   const visit = cinemaVisit.value;
   const { section, search: searchOpen = false } = visit;
-  const { categoryFilter, localFilter, sortBy } = visit.filters.value;
+  const { categoryFilter, localFilter, sortBy, savedOnly } = visit.filters.value;
+  const localLibrary = section === 'library';
+  const listBusy = localLibrary ? library.busy : loading;
   const [filesTab, setFilesTab] = useState<'matches' | 'tree'>('matches');
   const [heroPosterFailed, setHeroPosterFailed] = useState<string | null>(null);
-  const [dockHidden, setDockHidden] = useState(false);
 
   const openSearchSheet = () => void visitCinema({ section, item: visit.item, search: true });
   const closeSearchSheet = () => { if (searchOpen) window.history.back(); };
@@ -137,6 +140,18 @@ export default function CinemaPage() {
     visit.focus = focus;
     if (searchOpen) visit.results = { keyword, items: searchResults, meta: searchMeta, message: searchNotice.text };
     void visitCinema({ section, item });
+  }
+
+  function resumeTask() {
+    if (!parked || !restoreTask()) return;
+    const destination = taskDestination(parked);
+    if (work) {
+      // A scope change within detail must not add a duplicate history entry.
+      cinemaVisit.value = { ...visit, ...destination, scrollY: undefined };
+    } else {
+      visit.focus = '#cinemaBackgroundTask button';
+      void visitCinema(destination);
+    }
   }
 
   function changeKeyword(value: string) {
@@ -150,7 +165,9 @@ export default function CinemaPage() {
     if (item) {
       const matches = (target: typeof work) => target?.id === item.id
         && target.media_type === item.media_type
-        && (item.season === undefined || target.season === item.season);
+        && (item.season === undefined || target.season === item.season)
+        && (item.episode === undefined || target.episode === item.episode)
+        && (item.variant === undefined || target.variant === item.variant);
       if (!matches(work)) {
         if (parked && matches(parked.work)) restoreTask();
         else choose(item);
@@ -193,7 +210,13 @@ export default function CinemaPage() {
           input?.select();
         }
         dialog.scrollTop = visit.sheetScroll ?? 0;
-      } else if (origin) origin.focus({ preventScroll: true });
+      } else if (origin) {
+        origin.focus({ preventScroll: true });
+        if (visit.scrollY === undefined && origin.id === 'cinemaPlaybackStatus') {
+          const actions = origin.querySelector('.cinema-player-actions');
+          actions?.scrollIntoView({ block: 'center', behavior: 'instant' });
+        }
+      }
       if (visit.scrollY !== undefined) window.scrollTo({ top: visit.scrollY, behavior: 'instant' });
     });
     return () => cancelAnimationFrame(focusFrame);
@@ -232,12 +255,11 @@ export default function CinemaPage() {
     }
   }, [replacement, actionBusy]);
 
-  useEffect(() => {
-    if (!job && !activity) {
-      playbackDock.value = null;
-      return;
-    }
-    if (dockHidden) {
+  useLayoutEffect(() => () => { playbackDock.value = null; }, []);
+
+  // The dock also reserves footer space. Publish it before focus and scroll restoration.
+  useLayoutEffect(() => {
+    if ((!job && !activity) || dockHidden) {
       playbackDock.value = null;
       return;
     }
@@ -263,7 +285,7 @@ export default function CinemaPage() {
           preview();
           return;
         }
-        if (parked && !work) openWork(parked.catalogue.item, '#cinemaBackgroundTask button');
+        if (parked && !work) resumeTask();
         else if (work) document.getElementById('cinemaPlaybackStatus')?.scrollIntoView({ behavior: 'smooth' });
       },
       onDismiss: () => setDockHidden(true),
@@ -374,14 +396,13 @@ export default function CinemaPage() {
     return <div id={gridId} class={gridClass} role="list"
       aria-label={gridId === 'cinemaSearchTable' ? '作品搜索结果' : '影院作品'}>
       {items.map((item, index) => {
-        const saved = (discovery?.saved || []).some(entry => entry.id === item.id && entry.media_type === item.media_type);
+        const saved = item.saved ?? (item.source_status === 'saved' ||
+          (discovery?.saved || []).some(entry => entry.id === item.id && entry.media_type === item.media_type));
         const rating = typeof item.rating === 'number' && item.rating > 0 ? item.rating.toFixed(1) : '';
-        const caption = item.season
-          ? `第 ${item.season} 季`
-          : workTypeLabel(item);
+        const caption = item.season === 0 ? '特别篇' : item.season ? `第 ${item.season} 季` : workTypeLabel(item);
         return <article class={cardClass} role="listitem" key={`${item.media_type}-${item.id}-${item.season ?? ''}`}>
           <button type="button" class="cinema-item" data-id={String(item.id)}
-            aria-label={item.season ? item.title + ' ' + caption : item.title}
+            aria-label={item.season !== undefined ? item.title + ' ' + caption : item.title}
             title={item.title} onClick={() => openWork(item, `#${gridId} > article:nth-child(${index + 1}) button`)}>
             <span class={visualClass}>
               <PosterArtwork item={item} />
@@ -389,7 +410,6 @@ export default function CinemaPage() {
                 <path d="m12 3 2.8 5.7 6.3.9-4.55 4.43 1.07 6.27L12 17.34l-5.62 2.96 1.07-6.27L2.9 9.6l6.3-.9L12 3Z" />
               </svg>{rating}</span>}
               {saved && <span class="cinema-poster-saved"><Icon name="check" />已保存</span>}
-              {landscapeShelf && <span class="cinema-tile-spot">{caption} · {item.year || '更新中'}</span>}
             </span>
             <strong class="cinema-item-title">{item.title}</strong>
             <span class="cinema-item-meta">
@@ -402,31 +422,34 @@ export default function CinemaPage() {
     </div>;
   }
 
-  const dedupe = (list: CinemaItem[]) =>
-    list.filter((item, index, arr) => arr.findIndex(other => other.id === item.id && other.media_type === item.media_type) === index);
+  function dedupe(list: CinemaItem[]) {
+    const seen = new Set<string>();
+    return list.filter(item => {
+      const key = `${item.media_type}-${item.id}-${item.season ?? ''}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
 
   const watchingItems = dedupe(discovery?.watching || []);
   const savedItems = dedupe(discovery?.saved || []);
   const trendingItems = dedupe(discovery?.trending || []);
   const todayItems = dedupe([...watchingItems, ...savedItems]);
-  const followingItems = dedupe([
-    ...watchingItems,
-    ...savedItems.filter(item => item.media_type === 'tv' || item.variety || item.cat === '综艺'),
-  ]);
+  const followingItems = watchingItems;
   const featured = watchingItems[0] || savedItems[0] || trendingItems[0] || null;
   const heroPoster = safePosterUrl(featured?.poster);
   const heroPalette = itemPalette(featured, '客厅影院');
 
-  const libraryBase = section === 'discover' ? trendingItems : savedItems.length ? savedItems : todayItems;
   const normalizedQuery = localFilter.trim().toLowerCase();
-  const filteredLibrary = libraryBase
+  const sortedTrending = trendingItems
     .filter(item => categoryMatch(item, categoryFilter))
-    .filter(item => !normalizedQuery || item.title.toLowerCase().includes(normalizedQuery));
-  const sortedLibrary = [...filteredLibrary].sort((a, b) => {
-    if (sortBy === 'year') return Number(b.year || 0) - Number(a.year || 0);
-    if (sortBy === 'title') return a.title.localeCompare(b.title, 'zh-Hans-CN');
-    return 0;
-  });
+    .filter(item => !normalizedQuery || item.title.toLowerCase().includes(normalizedQuery))
+    .sort((a, b) => {
+      if (sortBy === 'year') return Number(b.year || 0) - Number(a.year || 0);
+      if (sortBy === 'title') return a.title.localeCompare(b.title, 'zh-Hans-CN');
+      return 0;
+    });
 
   const allLocalCatalog = dedupe([...watchingItems, ...savedItems, ...trendingItems]);
   const kwLower = keyword.trim().toLowerCase();
@@ -482,36 +505,37 @@ export default function CinemaPage() {
       work && notice.tone !== 'error' || notice.text === '选择作品，或输入片名开始查找。' ? { text: '' } : notice
     } />
 
+    {heroVisible && renderHero()}
+
     {parked && !job && <aside id="cinemaBackgroundTask" class="inset cinema-parked-task">
       <div>
         <strong>正在处理：《{parked.job.title}》</strong>
         <p class="quiet">{parked.job.message}</p>
       </div>
       <div class="toolbar">
-        <button type="button" class="button-secondary"
-          onClick={() => openWork(parked.catalogue.item, '#cinemaBackgroundTask button')}>恢复作品与任务</button>
+        <button type="button" class="button-secondary" disabled={actionBusy}
+          onClick={resumeTask}>恢复作品与任务</button>
         <button type="button" class="button-ghost" onClick={() => void navigate('#transfers')}>查看转存任务</button>
       </div>
     </aside>}
 
     {!work && <>
-      {heroVisible && renderHero()}
-
       {(section === 'library' || section === 'discover') && <div class="cinema-browse-header">
         <div class="cinema-page-head">
           <div>
             <h1>{section === 'discover' ? '热门发现' : '我的片库'}</h1>
-            <p class="quiet">{section === 'discover'
+            <p class="quiet" aria-live="polite">{section === 'discover'
               ? '浏览作品，查看详情后即可查找片源。'
-              : '电影、剧集和综艺放在一起，追更与片库随时可找。'}</p>
+              : library.page ? `已显示 ${library.page.items.length} / 共 ${library.page.total} 部作品`
+              : library.error ? '片库读取失败' : '正在读取片库…'}</p>
           </div>
           <div class="toolbar">
             <button type="button" class="button-secondary" onClick={openSearchSheet}>
               <Icon name="search" />搜索作品
             </button>
-            <button id="cinemaRefresh" type="button" class="button-ghost" disabled={loading}
-              onClick={() => void loadDiscovery()} aria-label="刷新片库">
-              <Icon name="refresh" class={loading ? 'is-spinning' : undefined} />
+            <button id="cinemaRefresh" type="button" class="button-ghost" disabled={listBusy}
+              onClick={() => localLibrary ? void library.refresh() : void loadDiscovery()} aria-label="刷新片库">
+              <Icon name="refresh" class={listBusy ? 'is-spinning' : undefined} />
             </button>
           </div>
         </div>
@@ -521,7 +545,7 @@ export default function CinemaPage() {
         hidden={section === 'today' || section === 'following'}>
         <label class="field cinema-local-filter">
           <span class="screen-reader-only">筛选片名</span>
-          <input id="cinemaLocalFilter" type="search" placeholder="筛选片名" value={localFilter}
+          <input id="cinemaLocalFilter" type="search" maxLength={100} placeholder={localLibrary ? '搜索本地片库' : '筛选片名'} value={localFilter}
             onInput={event => updateCinemaFilters({ localFilter: event.currentTarget.value })} />
         </label>
         <div class="library-toolbar">
@@ -532,7 +556,10 @@ export default function CinemaPage() {
             </button>)}
           </div>
           <div class="library-sort">
-            <span class="cinema-count quiet">{sortedLibrary.length} / {libraryBase.length} 部作品</span>
+            {localLibrary ? <button type="button" class="button-secondary library-saved-only"
+              aria-pressed={savedOnly} onClick={() => updateCinemaFilters({ savedOnly: !savedOnly })}>
+              {savedOnly && <Icon name="check" />}仅看已转存
+            </button> : <span class="cinema-count quiet">{sortedTrending.length} / {trendingItems.length} 部作品</span>}
             <label class="field">
               <span class="quiet">排序</span>
               <select aria-label="排序方式" value={sortBy}
@@ -546,16 +573,16 @@ export default function CinemaPage() {
         </div>
       </div>
 
-      <div id="cinemaGroups" aria-busy={loading}>
-        {loading && <div class="cinema-loading" role="status">
+      <div id="cinemaGroups" aria-busy={listBusy}>
+        {listBusy && !(localLibrary && library.page) && <div class="cinema-loading" role="status">
           <span class="loading-line" /><span class="loading-line" /><span class="loading-line" />
           <span class="muted">正在读取片目…</span>
         </div>}
 
         {section === 'today' && <>
-          <section class="cinema-shelf" aria-label="你在追的剧">
+          <section class="cinema-shelf" aria-label="在看与最近保存">
             <div class="cinema-shelf-heading">
-              <h2>你在追的剧</h2>
+              <h2>在看与最近保存</h2>
               <button type="button" class="cinema-shelf-link" onClick={() => switchSection('following')}>
                 全部追更<Icon name="chevron" />
               </button>
@@ -575,11 +602,20 @@ export default function CinemaPage() {
           {discovery?.trending_error && <p class="muted cinema-trending-hint">{discovery.trending_error}</p>}
         </>}
 
-        {(section === 'library' || section === 'discover') && <section class="cinema-library-section">
-          {renderPosterGrid(sortedLibrary,
-            section === 'discover' ? (discovery?.trending_error || '暂无热门片目，可点击「搜索作品」查找。')
-              : '没有符合筛选条件的作品，尝试清空筛选或搜索网盘。',
-            'cinemaLibraryTable', false)}
+        {section === 'discover' && <section class="cinema-library-section">
+          {renderPosterGrid(sortedTrending, discovery?.trending_error || '暂无热门片目，可点击「搜索作品」查找。', 'cinemaLibraryTable')}
+        </section>}
+
+        {localLibrary && <section class="cinema-library-section">
+          {library.page && renderPosterGrid(library.page.items, '没有符合条件的作品，请调整片名或筛选条件。', 'cinemaLibraryTable')}
+          {library.error && <div role="alert" class="library-more">
+            <span>{library.error}</span>
+            <button type="button" class="button-secondary" onClick={() => void library.refresh()}>刷新片库</button>
+          </div>}
+          {library.page?.has_more && <div class="library-more">
+            <button type="button" class="button-secondary" disabled={library.busy}
+              onClick={() => void library.more()}>{library.busy ? '正在加载…' : '加载更多'}</button>
+          </div>}
         </section>}
 
         {section === 'following' && <Following items={followingItems} loading={loading}
@@ -675,12 +711,12 @@ export default function CinemaPage() {
           </section> : <section class="stack">
             <h3 class="quiet">{kwLower ? '站内匹配作品' : '最近片目'}</h3>
             <div class="search-quick-list">
-              {quickMatches.map((item, index) => <button key={`${item.media_type}-${item.id}`} type="button"
+              {quickMatches.map((item, index) => <button key={`${item.media_type}-${item.id}-${item.season ?? ''}`} type="button"
                 class="search-quick-row" onClick={() => openWork(item, `.search-quick-row:nth-child(${index + 1})`)}>
                 <span class="record-thumb"><PosterArtwork item={item} /></span>
                 <span class="search-quick-meta">
                   <strong>{item.title}</strong>
-                  <small class="quiet">{item.year || '更新中'} · {workTypeLabel(item)}</small>
+                  <small class="quiet">{workSubtitle(item)}</small>
                 </span>
                 <Icon name="chevron" />
               </button>)}
@@ -727,7 +763,7 @@ export default function CinemaPage() {
                       <Icon name="search" />{activity?.kind === 'sources' ? '正在查找…' : '手动查源'}
                     </button>
                   </div>
-                  <p class="quiet">优先检索并核验当前季集文件，准备就绪后即可选择播放器观看。</p>
+                  <p class="quiet">自动检索并核验片源，就绪后可选择播放器。</p>
                 </div>
               </div>
             </div>
@@ -740,12 +776,18 @@ export default function CinemaPage() {
                   <option value="all">全部内容</option>
                 </select>
               </label>}
+              {seasonSubscribed && !programme && <span class="chip success">已订阅</span>}
               <button id="cinemaSubscribe" type="button" class="button-secondary"
-                hidden={scopeWork.media_type !== 'tv' || Boolean(programme && !scopeWork.season)}
-                disabled={unavailable || blocked} aria-busy={activity?.kind === 'subscribe'}
+                hidden={scopeWork.media_type !== 'tv' || !scopeWork.season || (!programme && subscribed)}
+                disabled={subscriptionUnavailable} aria-busy={activity?.kind === 'subscribe'}
                 onClick={() => void subscribe()}>
-                {activity?.kind === 'subscribe' ? '正在订阅…' : programme?.subscribed ? '更新追更' : '加入追更'}
+                {activity?.kind === 'subscribe' ? '正在订阅…' : subscribed ? '更新追更' : '加入追更'}
               </button>
+              {seasonSubscribed && <button id="cinemaUnsubscribe"
+                type="button" class="button-secondary" disabled={subscriptionUnavailable}
+                aria-busy={activity?.kind === 'unsubscribe'} onClick={() => void unsubscribe()}>
+                {activity?.kind === 'unsubscribe' ? '正在取消…' : '取消追更'}
+              </button>}
               <button id="cinemaMaintain" type="button" class="button-ghost"
                 onClick={() => void maintainWork(selectedItem?.title || '')}>作品维护</button>
             </div>
@@ -764,19 +806,15 @@ export default function CinemaPage() {
             </div>
             <div class="toolbar cinema-scope list-filter-bar">
               <label id="cinemaSeasonLabel" class="field" hidden={scopeWork.media_type !== 'tv'}>选择季
-                <select id="cinemaSeason" disabled={catalogueBusy} value={String(scopeWork.season ?? '')}
-                  onChange={event => void loadCatalogue({ ...scopeWork, season: Number(event.currentTarget.value) })}>
+                <select id="cinemaSeason" disabled={catalogueBusy || actionBusy} value={String(scopeWork.season ?? '')}
+                  onChange={event => void loadCatalogue({ ...scopeWork, season: Number(event.currentTarget.value), episode: 0 })}>
                   {(catalogue?.seasons || []).map(season => <option key={season.number} value={String(season.number)}>
                     {season.name || `第 ${season.number} 季`}</option>)}
                 </select>
               </label>
               <label class="field">版本
-                <select id="cinemaVariant" disabled={catalogueBusy} value={variant}
-                  onChange={event => {
-                    const next = event.currentTarget.value;
-                    setVariant(next);
-                    void loadCatalogue({ ...scopeWork, variant: next });
-                  }}>
+                <select id="cinemaVariant" disabled={catalogueBusy || actionBusy} value={variant}
+                  onChange={event => void loadCatalogue({ ...scopeWork, variant: event.currentTarget.value })}>
                   {[['', '标准版本'], ['sdr', 'SDR'], ['dubbed', '国语'], ['hdr', 'HDR'], ['remux', 'REMUX']].map(
                     ([value, label]) => <option value={value} key={value}>{label}</option>)}
                 </select>
@@ -809,14 +847,14 @@ export default function CinemaPage() {
 
             {programme && catalogue && !catalogueBusy ? <ProgrammeList
               catalogue={catalogue} programme={programme} current={scopeWork.episode}
-              saved={episodeSaved} pending={episodePending} onChoose={chooseEpisode}
+              disabled={actionBusy} saved={episodeSaved} pending={episodePending} onChoose={chooseEpisode}
             /> : <div id="cinemaEpisodes" class="episode-list" aria-label="选择播放集数">
               {(catalogueBusy ? [] : catalogue?.episodes || []).map(episode => {
                 const isSaved = episodeSaved(episode);
                 const isPending = episodePending(episode);
                 const epState = !episode.aired ? '尚未播出' : isSaved ? '已转存' : isPending ? '已入库待点播' : '';
                 return <button key={episode.number} type="button"
-                  disabled={!episode.aired || catalogueBusy}
+                  disabled={!episode.aired || catalogueBusy || actionBusy}
                   aria-pressed={episode.number === scopeWork.episode}
                   aria-label={`第 ${episode.number} 集 ${episode.name || ''}${epState ? ` ${epState}` : ''}`}
                   class={isSaved ? 'episode-saved' : isPending ? 'episode-in-library' : ''}

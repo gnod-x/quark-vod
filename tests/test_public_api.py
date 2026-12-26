@@ -44,6 +44,50 @@ class PublicAPI(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(response.headers.get("set-cookie"))
 
+    def test_preheat_bearer_get_and_bounded_post(self):
+        with patch.object(main.playback, "trigger_preheat_task", return_value=(True, "started")) as trigger:
+            result = self.client.get("/preheat?t=Fixture", headers=AUTH)
+            self.assertEqual(result.status_code, 202)
+            trigger.assert_called_once_with("", "Fixture", 0, 0, variant="", season_explicit=False)
+            trigger.reset_mock()
+            for body in ([], {"s": True}, {"s": -1}, {"episode": 2**31}, {"title": []},
+                         {"variant": "invalid"}, {"e": "2"}, {"cat": None}):
+                with self.subTest(body=body):
+                    result = self.client.post("/preheat?t=Fixture", headers=AUTH, json=body)
+                    self.assertEqual(result.status_code, 400)
+            for raw, status in ((b'{"t":', 400), (b" " * 8193, 413)):
+                result = self.client.post("/preheat", headers=AUTH, content=raw)
+                self.assertEqual(result.status_code, status)
+            trigger.assert_not_called()
+
+    def test_preheat_distinguishes_specials_from_omitted_seasons(self):
+        server = main.playback
+        title = "特别篇测试 (2026)"
+        for season in (0, 1):
+            server.db.save_strm_map("日本动漫", title, season, 2, f"/test/{season}/2.strm")
+        with patch.object(server, "_submit", return_value=(None, False)) as submit:
+            for params, body, expected in (
+                ({}, {"cat": "日本动漫", "s": 0, "e": 2}, ("日本动漫", 0)),
+                ({}, {"season": 0, "episode": 2}, ("日本动漫", 0)),
+                ({"s": 0}, {"cat": "国产剧集", "season": 1, "e": 2}, ("国产剧集", 0)),
+                ({"s": 0}, {"cat": "日本动漫", "e": 2}, ("日本动漫", 0)),
+                ({}, {"cat": "日本动漫", "e": 2}, ("日本动漫", 1)),
+            ):
+                with self.subTest(params=params, body=body):
+                    submit.reset_mock()
+                    response = self.client.post("/preheat", params=params, json=dict(body, t=title), headers=AUTH)
+                    self.assertEqual(response.status_code, 202)
+                    submit.assert_called_once()
+                    work = submit.call_args.args[0]
+                    self.assertEqual(work.args, (expected[0], title, expected[1], 2))
+            submit.reset_mock()
+            server.db.save_strm_map("国产剧集", title, 0, 2, "/test/other/2.strm")
+            for cat in ("", "国产电影"):
+                response = self.client.post("/preheat", json={"cat": cat, "t": title, "s": 0, "e": 2},
+                                            headers=AUTH)
+                self.assertEqual(response.status_code, 400)
+            submit.assert_not_called()
+
     def test_browser_session_login_restore_logout_and_csrf_boundary(self):
         rejected = self.client.post("/api/session/login", json={"token": "wrong-synthetic-token"})
         self.assertEqual(rejected.status_code, 401)
@@ -80,6 +124,7 @@ class PublicAPI(unittest.TestCase):
         with patch.object(main.playback, "trigger_preheat_task", return_value=(True, "started")) as preheat:
             denied_preheat = self.client.get("/preheat", params={"t": "synthetic-title"})
             self.assertEqual(denied_preheat.status_code, 403)
+            self.assertEqual(denied_preheat.json()["code"], "csrf_rejected")
             allowed_preheat = self.client.get(
                 "/preheat",
                 params={"t": "synthetic-title"},
@@ -87,6 +132,20 @@ class PublicAPI(unittest.TestCase):
             )
             self.assertEqual(allowed_preheat.status_code, 202)
             preheat.assert_called_once()
+            for headers in ({}, {"Origin": "https://foreign.invalid"}):
+                denied = self.client.post("/preheat?t=Fixture", headers=headers)
+                self.assertEqual(denied.status_code, 403)
+                self.assertEqual(denied.json()["code"], "csrf_rejected")
+            for params, body in (
+                ({"cat": "剧集", "t": "Fixture", "s": 1, "e": 2, "variant": "hdr"}, None),
+                ({}, {"cat": "剧集", "title": "Fixture", "season": 1, "episode": 2, "variant": "hdr"}),
+                ({"cat": "剧集", "t": "", "s": 1}, {"t": "Fixture", "s": 3, "e": 2, "variant": "hdr"}),
+            ):
+                preheat.reset_mock()
+                result = self.client.post("/preheat", params=params, json=body,
+                                          headers={"Origin": "http://testserver"})
+                self.assertEqual(result.status_code, 202)
+                preheat.assert_called_once_with("剧集", "Fixture", 1, 2, variant="hdr", season_explicit=True)
 
         logout = self.client.post("/api/session/logout", headers={"Origin": "http://testserver"})
         self.assertEqual(logout.status_code, 200)

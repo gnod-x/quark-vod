@@ -15,7 +15,7 @@ from .source_resolution import IdentityResolutionError
 
 _OPERATIONS = {
     'catalogue': ('catalogue', {'id', 'media_type', 'season', 'episode', 'variant', 'refresh_variety'}),
-    'sources': ('source_search', {'id', 'media_type', 'season', 'episode', 'variant', 'deep'}),
+    'sources': ('source_search', {'id', 'media_type', 'season', 'episode', 'variant', 'deep', 'prefer_saved'}),
     'files': ('list_source_files', {'token'}),
     'inspect-batch': ('inspect_batch', {'tokens', 'force'}),
     'raw-files': ('inspect_raw_share', {'token'}),
@@ -23,6 +23,7 @@ _OPERATIONS = {
     'replace': ('replace_to_library', {'token', 'reason', 'apply_season'}),
     'populate-season': ('populate_season', {'token'}),
     'subscribe': ('subscribe_season', {'id', 'media_type', 'season', 'episode', 'variant', 'follow'}),
+    'unsubscribe': ('unsubscribe_season', {'id', 'media_type', 'season', 'episode', 'variant'}),
     'identity-preview': ('preview_source_identity', {'token'}),
     'identity-confirm': ('confirm_source_identity', {'token'}),
     'identity-revoke': ('revoke_source_identity', {'token'}),
@@ -36,6 +37,7 @@ _HANDLERS = {
     'catalogue': 'catalog',
     'confirm_source_identity': 'confirmation',
     'discovery': 'catalog',
+    'library': 'catalog',
     'inspect_batch': 'sources',
     'inspect_raw_share': 'sources',
     'job_status': 'jobs',
@@ -50,6 +52,7 @@ _HANDLERS = {
     'source_identity_status': 'confirmation',
     'source_search': 'sources',
     'subscribe_season': 'catalog',
+    'unsubscribe_season': 'catalog',
 }
 
 
@@ -119,7 +122,9 @@ def _valid_payload(operation, payload):
         return False
     if payload.get('media_type') not in ('movie', 'tv'):
         return False
-    if 'deep' in payload and type(payload['deep']) is not bool:
+    if operation == 'unsubscribe' and (payload['media_type'] != 'tv' or 'season' not in payload):
+        return False
+    if any(key in payload and type(payload[key]) is not bool for key in ('deep', 'prefer_saved')):
         return False
     if 'refresh_variety' in payload and type(payload['refresh_variety']) is not bool:
         return False
@@ -141,6 +146,16 @@ def create_router(require_admin):
     @router.get('/discovery')
     def discovery(request: Request):
         return _call('discovery', public_prefix=request.scope.get('root_path', '').rstrip('/'))
+
+    @router.get('/library')
+    def library(q: str = '', category: str = 'all', saved_only: str = '0',
+                sort: str = 'default', offset: int = 0, limit: int = 60):
+        if (len(q) > 100 or any(ord(c) < 32 for c in q)
+                or category not in ('all', 'movie', 'tv', 'variety')
+                or saved_only not in ('0', '1') or sort not in ('default', 'year', 'title')
+                or offset < 0 or not 1 <= limit <= 120):
+            return JSONResponse({'error': 'cinema_invalid_request'}, status_code=400)
+        return _call('library', q.strip(), category, saved_only == '1', sort, offset, limit)
 
     @router.get('/search')
     def search(kw: str = '', smart: int = 0):

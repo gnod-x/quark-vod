@@ -4,6 +4,7 @@ import { cancelDialogs } from './dialog';
 import { dirtyRegistry } from './dirty';
 import { adminAttentionCount, playbackDock } from './workspace';
 import { cinemaSection, resetCinemaHistory } from './cinemaHistory';
+import type { RetainedTask } from '../pages/cinema/types';
 
 export function createSession() {
   let token = '';
@@ -33,7 +34,7 @@ export const session = createSession();
 export const authenticated = signal(false);
 export const sessionEpoch = signal(0);
 export const connecting = signal(false);
-export const backgroundJob = signal<{ id: string; title: string; status?: string } | null>(null);
+export const backgroundJob = signal<RetainedTask | null>(null);
 export const health = signal({ status: '正在检查服务', version: '', needsSetup: false });
 export type Theme = 'light' | 'dark';
 export const theme = signal<Theme>('dark');

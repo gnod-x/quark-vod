@@ -20,7 +20,7 @@ from .drives import (
     persisted_drive_id,
     require_drive,
 )
-from .identity import Work
+from .identity import Work, normalize
 from .transfer_runtime import TransferNotReady, pending_save
 
 
@@ -389,8 +389,8 @@ def _belongs_to(row, work):
     if (row["cat"], row["season"], row["episode"], row["variant"]) != (
             work.cat, work.season, work.episode, work.variant):
         return False
-    return row["title"] == work.title or db.library_title(
-        row["cat"], row["title"], row["season"], row["episode"], variant=row["variant"]) == work.title
+    return row["title"] == work.title or normalize(db.library_title(
+        row["cat"], row["title"], row["season"], row["episode"], variant=row["variant"])) == work.title
 
 
 def _publish(work, req, state, staged, service, old, checked, quality):

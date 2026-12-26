@@ -17,7 +17,7 @@ from playwright.sync_api import expect, sync_playwright
 
 import verify_ui_phase2 as fixture
 from mobile_browser_scenarios import scale_text
-from ui_media_fixture import catalogue, poster_svg
+from ui_media_fixture import catalogue, library_page, poster_svg
 from ui_navigation import cinema_section, navigate, set_theme
 
 
@@ -67,6 +67,8 @@ class FilterFixture(fixture.Fixture):
             }
             record = {'path': path, 'method': request.method, 'query': query}
             (self.reads if request.method == 'GET' or read_post else self.writes).append(record)
+        if path == '/api/admin/cinema/library':
+            return route.fulfill(json=library_page(request.url, self.movies))
         if path == '/api/admin/cinema/discovery':
             return route.fulfill(json={'code': 0, 'saved': self.movies,
                                       'watching': self.movies, 'trending': self.movies})
@@ -313,6 +315,8 @@ def check_hero(page, movie=False):
 
 def cinema_checks(page, touch):
     cinema_section(page, 'library')
+    expect(page.locator('#cinemaLibraryTable .cinema-item')).to_have_count(60)
+    page.get_by_role('button', name='加载更多').click()
     expect(page.locator('#cinemaLibraryTable .cinema-item')).to_have_count(80)
     stick(page, '#cinemaBrowseControls.list-filter-bar')
     cinema_section(page, 'discover')
@@ -324,8 +328,10 @@ def cinema_checks(page, touch):
     expect(page.locator('#cinemaSearchSheet')).to_be_visible()
     page.keyboard.press('Escape')
     cinema_section(page, 'library')
-    page.locator('#cinemaLocalFilter').fill('合成影片')
-    expect(page.locator('#cinemaLibraryTable .cinema-item')).to_have_count(80)
+    with page.expect_response(lambda r: urlsplit(r.url).path.endswith('/cinema/library')
+                              and parse_qs(urlsplit(r.url).query).get('q') == ['合成影片']):
+        page.locator('#cinemaLocalFilter').fill('合成影片')
+    expect(page.get_by_text('已显示 60 / 共 80 部作品')).to_be_visible()
     stick(page, '#cinemaBrowseControls.list-filter-bar')
     show = page.locator('#cinemaLibraryTable .cinema-item').nth(36)
     reveal(page, show)

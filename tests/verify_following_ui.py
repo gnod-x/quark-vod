@@ -43,8 +43,8 @@ def follow(page, url, width, theme):
     items[1].update(title='雨夜调查：消失的列车与走失的旅人', cat='综艺')
     items[2].update(title='WithoutSpaces' * 6, poster='https://image.tmdb.org/t/p/w500/broken.jpg')
     items += [dict(row, id=row['id'] + batch * 100) for batch in range(1, 7) for row in items]
-    days = [dict(row, typical_air_hour=0 if i % 2 else None, is_user_watching=i == 0,
-                 next_air_date='2026-12-27' if i % 2 else '2026-12-28') for i, row in enumerate(items)]
+    days = [dict(row, tmdb_id=row['id'], typical_air_hour=0 if i % 2 else None, is_user_watching=i == 0,
+                 next_air_date='2098-12-27' if i % 2 else '2098-12-28') for i, row in enumerate(items)]
     calls = []
 
     def calendar(route):
@@ -60,7 +60,7 @@ def follow(page, url, width, theme):
     page.route('https://image.tmdb.org/**', poster)
     page.route('**/api/admin/cinema/discovery', lambda r: r.fulfill(json={
         'watching': items, 'saved': items[:1], 'trending': [], 'code': 0}))
-    page.route('**/api/admin/staging', calendar)
+    page.route('**/api/admin/staging?include_retired=1', calendar)
     page.goto(url + '#cinema')
     page.locator('#token').fill(TOKEN)
     page.locator('#connect button').click()
@@ -83,7 +83,8 @@ def follow(page, url, width, theme):
     expect(schedule.get_by_role('heading')).to_have_count(2)
     expect(schedule.get_by_role('listitem')).to_have_count(len(days))
     expect(schedule.get_by_text('常见 00:00').first).to_be_visible()
-    expect(schedule.get_by_role('button')).to_have_count(0)
+    expect(schedule.get_by_role('button', name='有效排期')).to_have_attribute('aria-pressed', 'true')
+    expect(schedule.locator('button.following-entry')).to_have_count(len(days))
     assert schedule.get_by_role('heading').first.bounding_box()['y'] >= tabs.bounding_box()['y']
     assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')
     assert len(calls) == 1

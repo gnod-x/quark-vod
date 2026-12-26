@@ -79,7 +79,7 @@ def _read(path):
     return ET.fromstring(raw)
 
 
-def metadata(cat, title, season, *, episode=None):
+def metadata(cat, title, season, *, episode=None, allow_missing_title=False):
     directory = library_directory(cat, title)
     if directory is None:
         return Metadata(title, issue="metadata_conflict")
@@ -100,7 +100,7 @@ def metadata(cat, title, season, *, episode=None):
             raise ValueError("inconsistent TMDB id")
         ident = int(next(iter(ids), "0"))
         name, folder_year = split_title(directory.name)
-        raw_title = doc.findtext("title") or ""
+        raw_title = doc.findtext("title") or (name if allow_missing_title else "")
         nfo_name, nfo_year = split_title(raw_title)
         stored_name, stored_year = split_title(storage_name(raw_title))
         if not name or name.casefold() not in (nfo_name.casefold(), stored_name.casefold()):

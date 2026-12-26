@@ -85,6 +85,17 @@ describe('transfer filter scrolling', () => {
   const rows = (title = '原转存列表') => ({
     items: [{ id: 1, title, status: 'failed' }], total: 1, page: 1, size: 30,
   });
+  it('posts the exact preheat scope as JSON and confirms submission', async () => {
+    mocks.request.mockResolvedValueOnce({
+      ...rows(), items: [{ ...rows().items[0], cat: '剧集', season: 2, episode: 7, variant: 'hdr' }],
+    }).mockResolvedValueOnce({ ok: true, status: 'queued' });
+    render(<TransfersPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '预热' }));
+    await settle();
+    expect(mocks.request).toHaveBeenCalledWith('/preheat', expect.objectContaining({ method: 'POST' }));
+    expect(bodyAt('/preheat')).toEqual({ cat: '剧集', t: '原转存列表', s: 2, e: 7, variant: 'hdr' });
+    expect(mocks.notify).toHaveBeenCalledWith('“原转存列表”预热已提交。', 'success');
+  });
   it('applies one status at a time and keeps the title across both ways of filtering', async () => {
     mocks.request.mockResolvedValue(rows());
     render(<TransfersPage />);

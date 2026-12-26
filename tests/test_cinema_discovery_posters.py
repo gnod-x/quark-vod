@@ -26,13 +26,13 @@ class DiscoveryPosterTests(unittest.TestCase):
         with ExitStack() as stack:
             stack.enter_context(patch.object(portal, "CINEMA2", self.library.name))
             stack.enter_context(patch.object(portal.db, "_conn", return_value=connection))
-            calendar = stack.enter_context(patch.object(portal.db, "list_airing_calendar", return_value=watching))
+            calendar = stack.enter_context(patch.object(portal.db, "watching_seasons", return_value=watching))
             trending = stack.enter_context(patch.object(portal, "_tmdb", return_value={"results": []}))
             network = stack.enter_context(patch("urllib.request.urlopen", side_effect=AssertionError("no new fetches")))
             stack.enter_context(patch.object(Path, "iterdir", side_effect=AssertionError("no directory scans")))
             stack.enter_context(patch.object(Path, "glob", side_effect=AssertionError("no directory scans")))
             result = portal.discovery()
-            calendar.assert_called_once_with(limit=30)
+            calendar.assert_called_once_with()
             trending.assert_called_once_with("trending/all/day")
             network.assert_not_called()
         return result

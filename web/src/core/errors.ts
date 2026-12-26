@@ -137,6 +137,7 @@ export const catalog: Record<string, string> = {
   "preflight_failed": "执行前保护核验未通过。",
   "previous_boot": "任务属于上一次系统启动，原执行已结束。",
   "recovery_required": "任务需要确认进程身份后恢复。",
+  "resume_window_closed": "日更已超出续跑时段或调度已关闭，本次补排已停止。",
   "reference_mapping_unconfigured": "尚未配置外部媒体引用映射。",
   "reference_sample_too_small": "有效媒体引用样本不足，不能证明清理安全。",
   "referenced_files_missing": "被引用的媒体文件缺失。",

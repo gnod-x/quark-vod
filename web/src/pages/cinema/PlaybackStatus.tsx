@@ -18,6 +18,7 @@ const phases: Record<string, [string, string]> = {
   submitting: ['正在提交点播任务', '正在向服务端提交所选片源，请稍候。'],
   expanding: ['正在读取包内文件', '只查找当前作品和季集对应的文件。'],
   subscribing: ['正在订阅本季', '订阅提交后，可在“待上架与追更”中查看。'],
+  unsubscribing: ['正在取消本季追更', '保留片库文件和历史排期。'],
   confirming: ['等待换源确认', '确认框中会列出新片源、季集和换源原因。'],
   populating: ['正在同步本季占位', '只写入零空间的片库入口，不会重复转存文件。'],
 };
@@ -34,7 +35,8 @@ export function PlaybackStatus({ cinema }: { cinema: ReturnType<typeof useCinema
   const activityStep: Record<string, number> = { searching: 0, expanding: 1, submitting: 2 };
   const jobStep: Record<string, number> = { queued: 0, checking: 1, saving: 2, preparing: 2, submitted: 2, ready: 3, preserved: -1 };
   const currentStep = activity ? activityStep[activity.phase] ?? -1 : job ? jobStep[status] ?? -1 : -1;
-  return <aside id="cinemaPlaybackStatus" class={'section stack cinema-playback ' + (job ? tone : '')} aria-label="点播进度">
+  return <aside id="cinemaPlaybackStatus" class={'section stack cinema-playback ' + (job ? tone : '')}
+    tabIndex={-1} aria-label="点播进度">
     <div class="section-head"><h2>点播进度</h2>{running && <span class="chip running">处理中</span>}</div>
     <ol class="cinema-steps" aria-label="点播流程">
       {flowSteps.map((label, index) => <li key={label}

@@ -588,7 +588,7 @@ def playback_links(key, *, variant=""):
     params = urllib.parse.urlencode(
         {**dict(zip(("cat", "t", "s", "e"), key)), **({"variant": variant} if variant else {})}
     )
-    result = {"play_url": "/services/vod/play?" + params, "jellyfin_item_id": None}
+    result = {"play_url": "/services/vod/play?" + params + "&web=1", "jellyfin_item_id": None}
     try:
         result["jellyfin_item_id"] = _jellyfin_id(key[0], key[1])
     except Exception:

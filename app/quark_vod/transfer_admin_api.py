@@ -550,7 +550,8 @@ def admin_lifecycle_update(req: LifecycleRequest):
                 with db._conn() as con:
                     if req.action == "unpin":
                         change = con.execute(
-                            "DELETE FROM user_pinned WHERE cat=? AND title=?", (req.cat, req.title)
+                            "DELETE FROM user_pinned WHERE cat=? AND qv_pin_matches(title, ?)",
+                            (req.cat, req.title),
                         )
                     elif req.action == "extend":
                         change = con.execute(
