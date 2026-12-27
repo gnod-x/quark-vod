@@ -17,7 +17,7 @@ import uvicorn
 
 import test_web_media_proxy as media
 from quark_vod import cinema_api
-from ui_navigation import navigate
+from ui_navigation import menu, navigate
 from verify_ui_phase2 import ITEM, TOKEN
 from verify_ui_style_fixes import artwork, settle
 
@@ -107,7 +107,7 @@ def shot(page, name):
 
 def preview(page, case, base, extension, episode):
     payload = (Path(os.environ["VOD_UI_MEDIA"]) / f"fixture.{extension}").read_bytes()
-    target = "/media/7" if extension == "mp4" else "/clean"
+    target = "/media/7" if extension == "mp4" or media.config.VOD_MKV_RANGE_CACHE else "/clean"
     video = page.locator("#cinemaPlayer")
     expect(video).to_be_hidden()
     with case.sample(payload, extension):
@@ -178,7 +178,10 @@ def check(page, case, cinema, preheat, base):
     expect(selected).to_have_text("7")
     page.locator("#cinemaSmart").click()
     expect(page.locator("#cinemaPreview")).to_be_visible()
-    expected = {"id": ITEM["id"], "media_type": "tv", "season": 2, "episode": 7, "variant": "hdr"}
+    expected = {
+        "id": ITEM["id"], "media_type": "tv", "season": 2, "episode": 7, "variant": "hdr",
+        "prefer_saved": True,
+    }
     assert list(cinema.jobs.values()) == [expected]
     preview(page, case, base, "mp4", 7)
 
@@ -230,7 +233,10 @@ def check(page, case, cinema, preheat, base):
     headers = request.all_headers()
     assert request.method == "POST" and headers["origin"] == origin and response.status == 202
     assert "authorization" not in headers and "cookie" in headers
-    preheat.assert_called_once_with("剧集", ITEM["title"], 2, 7, variant="hdr", season_explicit=True)
+    preheat.assert_called_once_with(
+        "剧集", ITEM["title"], 2, 7,
+        variant="hdr", season_explicit=True, episode_explicit=True,
+    )
     expect(page.locator("#notice .toast").filter(has_text="预热已提交")).to_be_visible()
     shot(page, "preheat")
     cinema.ready = True
@@ -242,6 +248,16 @@ def check(page, case, cinema, preheat, base):
     preview(page, case, base, "mkv", 5)
     assert len(cinema.jobs) == len(cinema.sources) == 2
     assert media_urls and all(url.startswith(base + "/") for url in media_urls)
+    panel = menu(page)
+    with page.expect_response(base + "/api/session/logout") as logout:
+        panel.get_by_role("button", name="退出管理", exact=True).click()
+    assert logout.value.status == 200 and logout.value.json()["ok"] is True
+    expect(page.locator("#connection")).to_be_visible()
+    expect(page.locator("#notice")).to_contain_text("已退出管理")
+    with page.expect_response(base + "/api/session/status") as restored:
+        page.reload()
+    assert restored.value.status == 200 and restored.value.json()["authenticated"] is False
+    expect(page.locator("#workspace")).to_have_count(0)
     assert not page.evaluate("window.violations"), "CSP violation"
     assert not errors, errors
 
@@ -259,7 +275,8 @@ def main():
                     page = browser.new_page(viewport={"width": width, "height": height}, has_touch=width == 390,
                                             locale="zh-CN", reduced_motion="reduce")
                     try:
-                        with patch.object(cinema_api, "_integration", return_value=cinema), \
+                        with patch.object(media.config, "VOD_MKV_RANGE_CACHE", width == 1440), \
+                                patch.object(cinema_api, "_integration", return_value=cinema), \
                                 patch.object(media.server, "trigger_preheat_task", return_value=(True, "started")) as preheat:
                             check(page, case, cinema, preheat, base)
                         print(width, suffix, "HDR E7, delayed E5, resume, POST 202, MP4 + MKV, CSP OK", flush=True)

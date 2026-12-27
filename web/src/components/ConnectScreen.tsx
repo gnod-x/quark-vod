@@ -9,6 +9,7 @@ import {
   connecting,
   disconnect,
   health,
+  loggingOut,
   session,
 } from '../state/session';
 import { notify } from '../state/feedback';
@@ -57,7 +58,7 @@ export function ConnectScreen() {
 
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
-    if (connecting.value) return;
+    if (connecting.value || loggingOut.value) return;
     const token = (input.current?.value ?? '').trim();
     const confirmToken = (confirmInput.current?.value ?? '').trim();
     if (input.current) input.current.value = '';
@@ -166,8 +167,9 @@ export function ConnectScreen() {
         <input id="tokenConfirm" ref={confirmInput} type="password" autoComplete="off" spellcheck={false}
           required minLength={16} maxLength={256} pattern="[!-~]{16,256}" placeholder="再次输入确认" />
       </>}
-      <button className="button-primary" type="submit" disabled={connecting.value} aria-busy={connecting.value}>
-        {connecting.value
+      <button className="button-primary" type="submit"
+        disabled={connecting.value || loggingOut.value} aria-busy={connecting.value || loggingOut.value}>
+        {loggingOut.value ? '正在退出…' : connecting.value
           ? (setupMode ? '正在初始化…' : '正在连接…')
           : (setupMode ? '保存令牌并进入配置' : '连接工作台')}
         <Icon name="arrow" />

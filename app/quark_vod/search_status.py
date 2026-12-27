@@ -144,7 +144,7 @@ def freshness_status() -> dict | None:
         return None
 
     raw_status = str(doc.get("status", "")).strip().lower()
-    sync_status = raw_status if raw_status in ("ok", "unchanged", "degraded") else "unknown"
+    sync_status = raw_status if raw_status in ("ok", "unchanged", "degraded", "probed") else "unknown"
 
     updated_at = str(doc.get("updated_at", "")).strip()
     if not _TIME_RE.fullmatch(updated_at):
@@ -168,6 +168,8 @@ def freshness_status() -> dict | None:
         "invalid_json",
         "unsupported_version",
         "invalid_schema",
+        "lock_unavailable",
+        "source_unreadable",
     } else ""
 
     sites: list[dict] = []

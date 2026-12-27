@@ -1,7 +1,6 @@
 """Trusted title discovery, episode metadata, catalogue and subscriptions."""
 
 import json
-import os
 import re
 import stat
 import threading
@@ -100,46 +99,86 @@ def _has_library_media(path):
     return path.is_dir() and (any(path.glob("*.strm")) or any(path.glob("Season */*.strm")))
 
 
-def _tmdb_ids(root):
-    found = {(root.findtext("tmdbid") or "").strip()}
-    found.update((node.text or "").strip() for node in root.findall("uniqueid")
-                 if (node.get("type") or "").casefold() == "tmdb")
-    return found - {""}
-
-
-def _nfo_tmdb_ids(path):
-    found = set()
-    for name in ("tvshow.nfo", "movie.nfo"):
+def _work_nfo(directory):
+    """Distinguish an absent sidecar from an unsafe or conflicting one."""
+    if directory.is_symlink():
+        raise ValueError("片库作品目录不能是符号链接")
+    selected = None
+    for name in ("movie.nfo", "tvshow.nfo"):
+        path = directory / name
         try:
-            root = ET.parse(path / name).getroot()
-        except (OSError, ET.ParseError):
+            info = path.stat(follow_symlinks=False)
+        except FileNotFoundError:
             continue
-        found.update(_tmdb_ids(root))
-    return found
+        if selected is not None or not stat.S_ISREG(info.st_mode) or info.st_size > workbench_library.MAX_FILE:
+            raise ValueError("作品 NFO 类型冲突或文件无效")
+        selected = path, info
+    return selected
 
 
-def _library_folder(cat, title, year, tmdb_id=None):
+def _read_work_identity(path):
+    """All TMDB fields must agree, regardless of XML element order."""
+    try:
+        root = ET.parse(path).getroot()
+    except (ET.ParseError, LookupError, ValueError) as exc:
+        raise ValueError("作品 NFO 无法解析") from exc
+    if root.tag != path.stem:
+        raise ValueError("作品 NFO 类型不符")
+    ids = {
+        (node.text or "").strip()
+        for node in root
+        if node.tag == "tmdbid"
+        or (node.tag == "uniqueid" and node.get("type", "").strip().casefold() == "tmdb")
+    }
+    if len(ids) != 1:
+        raise ValueError("作品 NFO 缺少唯一的 TMDB ID")
+    ident = ids.pop()
+    if not re.fullmatch(r"[0-9]{1,16}", ident) or not 0 < int(ident) < 2**53:
+        raise ValueError("作品 NFO 的 TMDB ID 无效")
+    return root, ident
+
+
+def _nfo_tmdb_ids(path, *, strict=False, media_type=None, max_bytes=workbench_library.MAX_FILE):
+    """Invalid neighbors cannot match. Invalid metadata at the target blocks writes."""
+    try:
+        selected = _work_nfo(path)
+        if selected is None:
+            return set()
+        nfo, info = selected
+        if info.st_size > max_bytes:
+            raise ValueError("作品 NFO 超过读取上限")
+        if media_type and nfo.stem != {"movie": "movie", "tv": "tvshow"}.get(media_type):
+            raise ValueError("片目与本地作品类型不符")
+        _, ident = _read_work_identity(nfo)
+        return {ident}
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise ValueError("同名年份目录的 NFO 无效或冲突，已停止覆盖片库内容") from exc
+        return set()
+
+
+def has_work_nfo(directory, media_type, tmdb_id, *, max_bytes=workbench_library.MAX_FILE):
+    """Only a genuinely absent sidecar may be created at a publication target."""
+    ids = _nfo_tmdb_ids(directory, strict=True, media_type=media_type, max_bytes=max_bytes)
+    if ids and tmdb_id and ids != {str(tmdb_id)}:
+        raise ValueError("同名年份目录的 NFO 身份不符，已停止覆盖片库内容")
+    return bool(ids)
+
+
+def _library_folder(cat, title, year, tmdb_id=None, media_type=None):
     """Return the one existing folder whose NFO proves this TMDB identity."""
     root = Path(CINEMA2) / cat
     expected = root / (f"{title} ({year})" if year else title)
+    matched = has_work_nfo(expected, media_type, tmdb_id)
     if not tmdb_id:
         return expected if _has_library_media(expected) else None
     wanted = str(tmdb_id)
     matches = []
-    if expected.is_dir():
-        ids = _nfo_tmdb_ids(expected)
-        if ids and ids != {wanted}:
-            raise ValueError("同名年份目录的 NFO 身份不符，已停止覆盖片库内容")
-        if wanted in ids or (not ids and _has_library_media(expected)):
-            matches.append(expected)
-    if root.is_dir():
-        for path in root.iterdir():
-            if path == expected or not _has_library_media(path):
-                continue
-            if not path.is_symlink() and _nfo_tmdb_ids(path) == {wanted}:
-                matches.append(path)
+    if matched or _has_library_media(expected):
+        matches.append(expected)
+    categories = [root]
     if cat == "综艺":
-        for legacy_cat in (
+        categories.extend(Path(CINEMA2) / name for name in (
             "国产剧集",
             "欧美剧集",
             "热门韩剧",
@@ -149,30 +188,27 @@ def _library_folder(cat, title, year, tmdb_id=None):
             "韩国综艺",
             "日本综艺",
             "欧美综艺",
-        ):
-            legacy_root = Path(CINEMA2) / legacy_cat
-            if not legacy_root.is_dir() or legacy_root.is_symlink():
+        ))
+    for category in categories:
+        if category.is_symlink() or not category.is_dir():
+            continue
+        for path in category.iterdir():
+            if path == expected or path.is_symlink() or not _has_library_media(path):
                 continue
-            for path in legacy_root.iterdir():
-                if (
-                    path.is_dir()
-                    and not path.is_symlink()
-                    and _has_library_media(path)
-                    and _nfo_tmdb_ids(path) == {wanted}
-                ):
-                    matches.append(path)
+            if _nfo_tmdb_ids(path, media_type=media_type) == {wanted}:
+                matches.append(path)
     if len(matches) > 1:
         raise ValueError("片库中有多个目录记录了相同 TMDB ID，已停止重复入库")
     return matches[0] if matches else None
 
 
-def check_in_library(cat, title, year, tmdb_id=None):
+def check_in_library(cat, title, year, tmdb_id=None, media_type=None):
     # Prefix matches conflate sequels and remakes. Prefer the stable TMDB identity
     # recorded in NFO when legacy folders do not include their release year.
     try:
-        return _library_folder(cat, title, year, tmdb_id) is not None
+        return _library_folder(cat, title, year, tmdb_id, media_type) is not None
     except ValueError:
-        return True
+        return False
 
 
 def _summary(item):
@@ -180,7 +216,10 @@ def _summary(item):
     year = (tmdb_populate.fmt_date(item) or "")[:4]
     cat = guess_category(item)
     if cat == "综艺":
-        existing = _library_folder(cat, title, year, item.get("id"))
+        try:
+            existing = _library_folder(cat, title, year, item.get("id"), "tv")
+        except ValueError:
+            existing = None
         if existing:
             cat = existing.parent.name
     return {
@@ -194,7 +233,7 @@ def _summary(item):
         "poster": IMG_BASE + "/w500" + item["poster_path"] if item.get("poster_path") else "",
         "rating": round(item.get("vote_average") or 0, 1),
         "overview": (item.get("overview") or "").strip(),
-        "in_library": check_in_library(cat, title, year, item.get("id")),
+        "in_library": check_in_library(cat, title, year, item.get("id"), item["media_type"]),
         "source_status": "unchecked",
         "has_4k_quark": None,
     }
@@ -398,7 +437,7 @@ def _work(payload, *, require_episode=True):
         raise ValueError("该条目属于已过滤的微短剧或 AIGC 内容")
     item = _summary(detail)
     requested_folder = f"{item['title']} ({item['year']})" if item["year"] else item["title"]
-    existing_folder = _library_folder(item["cat"], item["title"], item["year"], ident)
+    existing_folder = _library_folder(item["cat"], item["title"], item["year"], ident, kind)
     folder = existing_folder.name if existing_folder else requested_folder
     if not folder or folder in (".", "..") or "/" in folder or "\\" in folder:
         raise ValueError("片名无效")
@@ -495,7 +534,7 @@ def catalogue(payload):
         for row in detail.get("seasons", [])
         if row.get("season_number", -1) >= 0
     ]
-    existing = _library_folder(item["cat"], item["title"], item["year"], ident)
+    existing = _library_folder(item["cat"], item["title"], item["year"], ident, kind)
     folder = (
         existing.name
         if existing
@@ -745,30 +784,25 @@ def _nfo_poster(nfo):
 def _library_metadata(path, mtime_ns, size, inode):
     """Cache metadata only. Transfer status and pagination always come from this request."""
     try:
-        root = ET.parse(path).getroot()
-    except (ET.ParseError, LookupError, ValueError):
-        return None
-    if root.tag != path.stem:
-        return None
-    ids = _tmdb_ids(root)
-    if len(ids) != 1:
-        return None
-    value = ids.pop()
-    if not re.fullmatch(r"[0-9]{1,16}", value) or not 0 < int(value) < 2**53:
+        root, value = _read_work_identity(path)
+    except (OSError, ValueError):
         return None
     cat = path.parent.parent.name
     kind = "movie" if path.name == "movie.nfo" else "tv"
     title, year = split_title(path.parent.name)
-    raw_title = (root.findtext("title") or "").strip()
-    if raw_title:
-        nfo_title, title_year = split_title(raw_title)
-        stored_title, _ = split_title(storage_name(raw_title))
-        if title.casefold() not in (nfo_title.casefold(), stored_title.casefold()):
-            return None
-        if year and title_year and year != title_year:
-            return None
-        year = year or title_year
-    nfo_year = normalize(root.findtext("year"))
+    titles = {(node.text or "").strip() for node in root.findall("title")}
+    years = {normalize(node.text) for node in root.findall("year")}
+    if len(titles) != 1 or "" in titles or len(years) > 1:
+        return None
+    raw_title = titles.pop()
+    nfo_title, title_year = split_title(raw_title)
+    stored_title, _ = split_title(storage_name(raw_title))
+    if title.casefold() not in (nfo_title.casefold(), stored_title.casefold()):
+        return None
+    if year and title_year and year != title_year:
+        return None
+    year = year or title_year
+    nfo_year = years.pop() if years else ""
     if re.fullmatch(r"[1-9][0-9]{3}", nfo_year):
         if year and year != nfo_year:
             return None
@@ -788,15 +822,14 @@ def _library_metadata(path, mtime_ns, size, inode):
 
 
 def _local_item(directory, episodic):
-    movie, show = directory / "movie.nfo", directory / "tvshow.nfo"
-    if directory.is_symlink() or (os.path.lexists(movie) and os.path.lexists(show)):
-        return None
-    path = show if episodic else movie
     try:
-        info = path.stat(follow_symlinks=False)
-    except FileNotFoundError:
+        selected = _work_nfo(directory)
+    except (OSError, ValueError):
         return None
-    if stat.S_ISREG(info.st_mode) and info.st_size <= workbench_library.MAX_FILE:
+    if selected is None:
+        return None
+    path, info = selected
+    if (path.stem == "tvshow") == bool(episodic):
         return _library_metadata(path, info.st_mtime_ns, info.st_size, info.st_ino)
 
 
@@ -946,37 +979,35 @@ def discovery():
         key = (row["cat"], normalize(path.name).casefold())
         if key in seen:
             continue
-        for kind, name in (("movie", "movie.nfo"), ("tv", "tvshow.nfo")):
-            try:
-                if (path / name).is_symlink():
-                    continue
-                nfo = ET.parse(path / name).getroot()
-                year = split_title(path.name)[1]
-                if year and normalize(nfo.findtext("year")) not in ("", "0", year):
-                    continue
-                ident = nfo.findtext("tmdbid") or next(
-                    (v.text for v in nfo.findall("uniqueid") if v.get("type") == "tmdb"), None
-                )
-                if not ident:
-                    continue
-                poster = _nfo_poster(nfo)
-                if poster:
-                    local_posters[(kind, int(ident))] = poster
-                groups["saved"].append(
-                    {
-                        "id": int(ident),
-                        "media_type": kind,
-                        "title": search.sanitize_title(path.name),
-                        "cat": row["cat"],
-                        "poster": poster,
-                        "year": nfo.findtext("year") or year,
-                        "source_status": "saved",
-                    }
-                )
-                seen.add(key)
-                break
-            except (OSError, ET.ParseError, ValueError):
-                pass
+        try:
+            selected = _work_nfo(path)
+            if selected is None:
+                continue
+            nfo_path, info = selected
+            meta = _library_metadata(
+                nfo_path, info.st_mtime_ns, info.st_size, info.st_ino,
+            )
+            if meta is None:
+                continue
+        except (OSError, ValueError):
+            continue
+        ident = meta["id"]
+        kind = meta["media_type"]
+        poster = meta["poster"]
+        if poster:
+            local_posters[(kind, int(ident))] = poster
+        groups["saved"].append(
+            {
+                "id": int(ident),
+                "media_type": kind,
+                "title": search.sanitize_title(path.name),
+                "cat": row["cat"],
+                "poster": poster,
+                "year": meta["year"],
+                "source_status": "saved",
+            }
+        )
+        seen.add(key)
     for row in db.watching_seasons():
         groups["watching"].append(
             {

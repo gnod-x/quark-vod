@@ -1,5 +1,5 @@
 """Fixed workbench operations with immutable previews and cooperative cancellation."""
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from datetime import datetime, timezone
 import hashlib
 import importlib
@@ -212,17 +212,23 @@ def queued_payload(token):
     return record['operation_id'],record['scope'],{'_preview_id':token}
 
 def _protected(found):
-    # No business DB helper here: those would initialize/migrate on a read.
-    from .workbench_library import readonly
-    con=readonly()
-    try:
-        for row in found:
-            pending=con.execute("SELECT 1 FROM transfers WHERE cat=? AND title=? AND season=? AND episode=? AND variant=? AND (status IN ('saving','searching') OR save_target IS NOT NULL OR save_task_id IS NOT NULL OR save_started_at IS NOT NULL) LIMIT 1",(row['cat'],row['title'],row['season'],row['episode'],row['variant'])).fetchone()
-            if pending:raise Busy('该作品存在未决保存意图，暂缓维护')
-    finally:con.close()
     from .cleanup import get_protected_titles, protected_title
-    protected=get_protected_titles()
-    if any(protected_title(r['title'],protected) for r in found):raise Busy('该作品受到收藏、置顶或未完播保护')
+    from .workbench_library import readonly
+
+    with closing(readonly()) as con:
+        for row in found:
+            pending = con.execute("""
+                SELECT 1 FROM transfers
+                WHERE cat=? AND title=? AND season=? AND episode=? AND variant=?
+                  AND (status IN ('saving','searching') OR save_target IS NOT NULL
+                       OR save_task_id IS NOT NULL OR save_started_at IS NOT NULL)
+                LIMIT 1
+            """, (row["cat"], row["title"], row["season"], row["episode"], row["variant"])).fetchone()
+            if pending:
+                raise Busy('该作品存在未决保存意图，暂缓维护')
+    protected = get_protected_titles()
+    if any(protected_title(row["title"], protected, row["cat"]) for row in found):
+        raise Busy('该作品受到收藏、置顶或未完播保护')
 
 def execute_operation(operation_id,scope,parameters,*,emit,cancelled):
     operation_spec(operation_id)

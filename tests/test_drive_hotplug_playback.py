@@ -623,10 +623,13 @@ class RealRangeAdmissionTests(RealLeaseCase):
             value = original_version(row)
             observed.extend(self.change_in_other_process("drain", "unload"))
             return value
-        def first_block(identity, url, skip, range_header):
+        def first_block(identity, url, skip, range_header, *, known_total, content_type):
             self.assertEqual(identity, version)
             self.assertTrue(drive_plugins._held())
             self.assertIn("/d/", url)
+            self.assertEqual((skip, range_header), (0, "bytes=0-3"))
+            self.assertEqual(known_total, 1024)
+            self.assertEqual(content_type, "video/x-matroska")
             return 206, {"Content-Length": "4"}, self.host_chunks()
         with patch.object(media_cache, "version", side_effect=change_after_read), \
                 patch.object(media_cache.cache, "open", side_effect=first_block) as opened:

@@ -14,9 +14,11 @@ import xml.etree.ElementTree as ET
 from quark_vod import config, db, search, strm_manager, source_selection, season_queue
 from quark_vod import variety
 from quark_vod.integrations.hometheater import episode_artwork, programme_updates
-from quark_vod.coordination import work_lock_name, maintenance_window, playback_lease, file_lock, Busy
+from quark_vod.coordination import (
+    AUTOMATION_TASKS, Busy, file_lock, maintenance_window, playback_lease, work_lock_name,
+)
 from quark_vod.openlist_client import OpenListClient
-from quark_vod.identity import Work, aliases_from_detail
+from quark_vod.identity import Work, aliases_from_detail, protection_key
 from quark_vod.transfer_runtime import _request_context
 
 BASE = Path(paths.BASE_DIR)
@@ -206,14 +208,45 @@ def retry_delay(release_date, retries=0, today=None):
     return (1 if age <= 30 else 3 if age <= 90 else 7) * 86400
 
 
+def _release_date(item, detail, kind):
+    field = "release_date" if kind == "movie" else "first_air_date"
+    return item.get(field) or detail.get(field) or ""
+
+
 def stage(item, detail, cat, title, kind, *, status='pending', preserve_progress=False):
     media_type = 'movie' if kind == 'movie' else 'tv'
-    release = item.get('release_date') or item.get('first_air_date') or ''
+    release = _release_date(item, detail, kind)
     year = release[:4]
     return db.upsert_staging_media(item['id'], cat, title, year, media_type,
         popularity=float(item.get('popularity') or 0), release_date=release, status=status,
         metadata={'item': item, 'detail': detail, 'aliases': aliases_from_detail(detail)},
         preserve_progress=preserve_progress)
+
+
+def _auto_watch_authorized(cat, title, tmdb_id):
+    """Only explicit interest in a series may authorize a future cloud save."""
+    from quark_vod.cleanup import jellyfin_viewing_items
+
+    try:
+        if db.has_scoped_watch_interest(cat, title, tmdb_id):
+            return True
+        if not config.VOD_JELLYFIN_ENABLED or not Path(config.JELLYFIN2_DB).is_file():
+            return False
+        core, _ = protection_key(title)
+        titles = set()
+        for item_type, name, series_name in jellyfin_viewing_items(config.JELLYFIN2_DB, series_only=True):
+            kind = item_type.rsplit('.', 1)[-1].casefold()
+            if kind not in {'series', 'season', 'episode'}:
+                continue
+            # An episode or season name alone does not identify the parent show.
+            show = series_name or (name if kind == 'series' else None)
+            # Restrict the title set before applying year compatibility so
+            # retention's main-title fallback cannot subscribe a spin-off.
+            if show and core and protection_key(show)[0] == core:
+                titles.add(show.strip())
+        return db.ProtectedTitles(titles).matches(title, cat)
+    except Exception:
+        return False
 
 
 def seed_calendar(item, detail, cat, title, *, series_id=''):
@@ -227,13 +260,7 @@ def seed_calendar(item, detail, cat, title, *, series_id=''):
         # them or authorize background cloud saves just because they have gaps.
         return
     season = max(seasons, key=lambda s: s['season_number'])
-    watching = False
-    try:
-        from quark_vod.integrations.hometheater.daily_update_and_prune import get_protected_titles
-        protected = get_protected_titles()
-        watching = title in protected or title.rsplit(' (', 1)[0] in protected
-    except Exception:
-        pass  # Unknown protection never authorizes background transfer.
+    watching = _auto_watch_authorized(cat, title, item['id'])
     number = season['season_number']
     upcoming = detail.get('next_episode_to_air') or {}
     last = detail.get('last_episode_to_air') or {}
@@ -251,7 +278,11 @@ def seed_calendar(item, detail, cat, title, *, series_id=''):
 def gate_media(item, detail, cat, title, kind, targets, *, episode_maps=None, issues=None,
                scans=None, update_schedule=True):
     """Return only proven episode identities, after persisting the incubation row."""
-    stage(item, detail, cat, title, kind, preserve_progress=True)
+    staged = stage(item, detail, cat, title, kind, preserve_progress=True)
+    # Daily discovery enters here directly. Calendar and repair callers own
+    # their schedules and must not be deferred by the discovery policy.
+    if update_schedule and staged["status"] == "pending" and _defer_unreleased(staged):
+        return {}, True
     aliases = aliases_from_detail(detail)
     found = {}
     complete = True
@@ -277,9 +308,8 @@ def gate_media(item, detail, cat, title, kind, targets, *, episode_maps=None, is
         complete = complete and (evidence['complete'] or set(episodes).issubset(found[season]))
     _remaining_budget()
     if update_schedule:
-        release = item.get('release_date') or item.get('first_air_date') or ''
         db.update_staging_media(item['id'], 'movie' if kind == 'movie' else 'tv',
-                                next_check_at=int(time.time()) + retry_delay(release))
+                                next_check_at=int(time.time()) + retry_delay(staged["release_date"]))
     if kind != 'movie' and any(found.values()):
         seed_calendar(item, detail, cat, title)
     return found, complete
@@ -333,10 +363,50 @@ def _present_entry(path, cat, title, season, episode):
             and _episode_nfo_present(path.with_suffix('.nfo'), season, episode))
 
 
+def _future_release_defer_until(row, now_ts, today=None):
+    """Wake a pending discovery a week before release, checking dates at least fortnightly."""
+    today = today or dt.date.today()
+    raw = db.staging_release_date(row.get("release_date"), row.get("year"))
+    if not raw:
+        return None
+    release = dt.date.fromisoformat(raw)
+    if (release - today).days <= db.RELEASE_LEAD_DAYS:
+        return None
+    tv_id = row.get("tmdb_id") if row.get("media_type") == "tv" else None
+    if db.is_pinned(row["title"], row["cat"], watching_tmdb_id=tv_id):
+        return None
+    check_date = release - dt.timedelta(days=db.RELEASE_LEAD_DAYS)
+    release_check = int(dt.datetime.combine(check_date, dt.time.min).timestamp())
+    return min(max(now_ts + 86400, release_check), now_ts + 14 * 86400)
+
+
+def _defer_unreleased(row, **learned):
+    now = int(time.time())
+    until = _future_release_defer_until({**row, **learned}, now)
+    if until is None:
+        return None
+    # Repeated discovery must not push an already scheduled recheck into the future.
+    if row.get("next_check_at", 0) > now:
+        until = min(row["next_check_at"], until)
+    _remaining_budget()
+    db.update_staging_media(row["tmdb_id"], row["media_type"], next_check_at=until, **learned)
+    return {
+        "published": 0, "partial": False, "deferred_unreleased": True,
+        "season_complete": False, "reasons": [],
+    }
+
+
 def publish_staged(row, *, max_episodes=500, only_season=None):
     from quark_vod.integrations.hometheater import tmdb_populate as tm
-    metadata = row.get('metadata') or json.loads(row.get('metadata_json') or '{}')
+    from .cinema.catalog import has_work_nfo
+
     repairing = 'partial_season' in row
+    calendar = bool(row.get('calendar'))
+    full_pass = not calendar and only_season is None and not repairing
+    discovery = full_pass and row.get('status', 'pending') == 'pending'
+    if discovery and (deferred := _defer_unreleased(row)):
+        return deferred
+    metadata = row.get('metadata') or json.loads(row.get('metadata_json') or '{}')
     if metadata.get('needs_tmdb_refresh') or repairing:
         media = row['media_type']
         key = tm.read_tmdb_key()
@@ -358,9 +428,15 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
     if (not cat or not title or directory.resolve() != directory
             or item.get('id') != row['tmdb_id'] or detail.get('id', row['tmdb_id']) != row['tmdb_id']):
         raise ValueError('staging identity mismatch')
+    # A TMDB refresh can provide the first reliable date before any season or pan query.
+    release = _release_date(item, detail, kind)
+    if discovery and release and release != row.get("release_date"):
+        if deferred := _defer_unreleased(row, release_date=release):
+            return deferred
     key = tm.read_tmdb_key() if kind != 'movie' else None
     maps = {}
     finished_seasons = set()
+    filtered_gaps = set()
     programme = kind == 'series' and variety.is_variety(detail, cat)
     scope = row.get('variety_follow', 'main')
     targets = {0: [0]} if kind == 'movie' else {}
@@ -385,13 +461,15 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
         if programme:
             targets[number] = [n for n in targets[number] if variety.follows(
                 variety.segment(maps[number][n].get('name'), number)['kind'], scope)]
+        if declared and len(targets[number]) < declared:
+            filtered_gaps.add(number)
         if numbers and declared == len(maps[number]):
             finished_seasons.add(number)
     if only_season is not None and only_season not in maps:
         raise ValueError('missing season')
     if sum(len(x) for x in targets.values()) > max_episodes:
         raise ValueError('episode budget exceeded')
-    if row.get('calendar') and only_season in maps:
+    if calendar and only_season in maps:
         # Keep only the verified fields needed to repair previously indexed episodes.
         row['artwork'] = {
             n: {k: info[k] for k in ('id', 'show_id', 'season_number', 'episode_number',
@@ -425,30 +503,56 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
         for n, eps in targets.items()
     }
     missing = {n: sorted(set(missing_strm[n]) | set(missing_nfo_only[n])) for n in targets}
+    ready = any(targets.values()) and not any(missing.values())
+    rotate_filtered = repairing and ready and only_season in filtered_gaps
     issues = set()
     scans = {}
-    if row.get('calendar'):
+    stored = metadata.get('source_scans')
+    if not isinstance(stored, dict):
+        stored = {}
+    if calendar:
         scans[only_season] = row['scan']
     else:
-        stored = metadata.get('source_scans')
-        if not isinstance(stored, dict):
-            stored = {}
         retries = max(0, int(row.get('retry_count') or 0))
         for season in missing_strm:
             position = source_selection.ScanPosition.from_metadata(stored.get(str(season)))
-            scans[season] = position or source_selection.ScanPosition.for_staging(retries)
+            if rotate_filtered:
+                scans[season] = position or source_selection.ScanPosition()
+            else:
+                scans[season] = position or source_selection.ScanPosition.for_staging(retries)
 
-    def save_progress(*, retry, **fields):
+    def save_progress(*, retry):
         _remaining_budget()
-        # Calendar checks have their own cursor and only a subset of the staging metadata.
-        if retry and not row.get('calendar'):
-            metadata['source_scans'] = {str(s): [pos.offset, pos.round] for s, pos in scans.items()}
+        # Only a full pass owns the work's status. A calendar pass owns no
+        # staging fields, and a gap repair advances only its own season cursor.
+        if calendar:
+            return
+        if ready:
+            next_check_at = db.now() + 86400
+        else:
+            next_check_at = int(time.time()) + retry_delay(row.get('release_date', ''))
+        fields = {
+            'retry_count': retries + 1 if retry else 0,
+            'next_check_at': next_check_at,
+        }
+        if full_pass:
+            fields['status'] = 'pending' if retry else 'live'
+        positions = {} if full_pass else dict(stored)
+        for season, pos in scans.items():
+            if retry:
+                positions[str(season)] = [pos.offset, pos.round]
+            elif rotate_filtered:
+                # The SQL gap includes excluded extras, so yield to other seasons.
+                positions[str(season)] = [0, pos.round + 1]
+            else:
+                positions.pop(str(season), None)
+        if positions or 'source_scans' in metadata:
+            if positions:
+                metadata['source_scans'] = positions
+            else:
+                metadata.pop('source_scans')
             fields['metadata'] = metadata
-        elif not retry and 'source_scans' in metadata:
-            metadata.pop('source_scans')
-            fields['metadata'] = metadata
-        if fields:
-            db.update_staging_media(row['tmdb_id'], row['media_type'], **fields)
+        db.update_staging_media(row['tmdb_id'], row['media_type'], **fields)
 
     if any(missing_strm.values()):
         proven, complete = gate_media(item, detail, cat, title, kind, missing_strm,
@@ -458,28 +562,36 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
     for season, nfo_eps in missing_nfo_only.items():
         if nfo_eps:
             proven[season] = set(proven.get(season, ())) | set(nfo_eps)
-    if not any(proven.values()):
+    # A pending refresh can also outlive just tvshow.nfo. Even with every
+    # episode present, restore the missing file under the same publication lock.
+    restore_show = calendar and ready and not has_work_nfo(directory, 'tv', row['tmdb_id'])
+    if not any(proven.values()) and not restore_show:
         finished = season_complete()
-        if (repairing or row.get('calendar')) and any(missing.values()):
+        if (repairing or calendar) and any(missing.values()):
             complete = False
-        if any(targets.values()) and not any(missing.values()):
-            save_progress(retry=False, status='live', retry_count=0, next_check_at=db.now() + 86400)
-        else:
-            save_progress(retry=True, next_check_at=int(time.time()) + retry_delay(row.get('release_date', '')))
+        save_progress(retry=not ready)
         return {'published': 0, 'partial': not complete, 'season_complete': finished,
                 'reasons': sorted(issues), 'next_scan': scans.get(only_season)}
     created = []
     nfo_repaired = []
     pending_nfo_repaired = []
     added = 0
+    write_seasons = {number for number, episodes in proven.items() if episodes}
+    if restore_show:
+        write_seasons.add(only_season)
     with playback_lease(), ExitStack() as locks:
-        for season in sorted(proven):
-            if proven[season]:
-                _remaining_budget()
-                locks.enter_context(file_lock(work_lock_name(cat, title, season), timeout=2))
+        for season in sorted(write_seasons):
+            _remaining_budget()
+            locks.enter_context(file_lock(work_lock_name(cat, title, season), timeout=2))
         _remaining_budget()
         if directory.resolve() != directory or (repairing and not _partial_series_identity_matches(row, only_season)):
             raise ValueError('staging target changed')
+        if restore_show and not all(
+            _present_entry(episode_path(only_season, ep), cat, title, only_season, ep)
+            for ep in targets[only_season]
+        ):
+            raise ValueError('season entries changed')
+        existing_nfo = has_work_nfo(directory, row['media_type'], row['tmdb_id'])
         directory.mkdir(parents=True, exist_ok=True)
         if kind == 'movie':
             tm.gen_movie_nfo(str(directory), item, detail)
@@ -490,7 +602,7 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
             added += int(outcome)
             db.save_strm_map(cat, title, 0, 0, str(path))
         else:
-            if not (directory / 'tvshow.nfo').exists():
+            if not existing_nfo:
                 tm.gen_tv_nfo(str(directory), item, detail)
             for season, episodes in proven.items():
                 if not episodes:
@@ -540,17 +652,13 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
                         issues.add('episode_nfo_incomplete')
                     if info.get('still_path'):
                         tm.download_image(tm.IMG_BASE + '/w500' + info['still_path'], str(Path(path).with_suffix('')) + '-thumb.jpg')
-        tm.download_poster(str(directory), item, kind)
-        tm.download_fanart(str(directory), item)
+        if not restore_show:
+            tm.download_poster(str(directory), item, kind)
+            tm.download_fanart(str(directory), item)
     covered = all(set(eps).issubset(proven.get(n, ())) for n, eps in missing.items())
     retry = not covered or not complete
     finished = season_complete()
-    save_progress(
-        retry=retry,
-        status='live' if repairing or row.get('calendar') or not retry else 'pending',
-        retry_count=int(row.get('retry_count') or 0) + 1 if retry else 0,
-        next_check_at=int(time.time()) + retry_delay(row.get('release_date', '')),
-    )
+    save_progress(retry=retry)
     if added:
         notify('media_published', '新片已入库', title, 'P2')
     return {'published': added, 'partial': retry, 'season_complete': finished,
@@ -561,6 +669,8 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
 
 def _partial_series_identity_matches(row, season):
     """Verify the local work identity and at least one mapped season entry before backfill."""
+    from .cinema.catalog import has_work_nfo
+
     cat, title = row.get('cat'), row.get('title')
     if (not isinstance(cat, str) or not isinstance(title, str)
             or not cat or not title or Path(cat).name != cat or Path(title).name != title
@@ -573,12 +683,7 @@ def _partial_series_identity_matches(row, season):
         if (directory.resolve(strict=True) != directory or season_dir.is_symlink()
                 or season_dir.resolve(strict=True) != season_dir or not season_dir.is_dir()):
             return False
-        nfo = directory / 'tvshow.nfo'
-        info = nfo.lstat()
-        if nfo.is_symlink() or not nfo.is_file() or info.st_size > 128 * 1024:
-            return False
-        tree = ET.parse(nfo).getroot()
-        if tree.tag != 'tvshow' or (tree.findtext('tmdbid') or '').strip() != str(row['tmdb_id']):
+        if not has_work_nfo(directory, 'tv', row['tmdb_id'], max_bytes=128 * 1024):
             return False
         season_nfo = season_dir / 'season.nfo'
         info = season_nfo.lstat()
@@ -633,7 +738,8 @@ def run_staging(limit=None, *, job_deadline=None):
 
 def _run_staging(limit, deadline):
     stats = {'checked': 0, 'published': 0, 'errors': 0, 'error_counts': {},
-             'backfill_checked': 0, 'backfill_published': 0, 'discovery_checked': 0}
+             'backfill_checked': 0, 'backfill_published': 0, 'discovery_checked': 0,
+             'deferred_unreleased': 0}
     if limit is not None and limit <= 0:
         return stats
     if deadline - time.monotonic() < .05:
@@ -656,23 +762,21 @@ def _run_staging(limit, deadline):
                 raise ValueError('local backfill identity unconfirmed')
             _remaining_budget()
             result = publish_staged(row, only_season=only_season)
+            if result.get('deferred_unreleased'):
+                stats['deferred_unreleased'] += 1
+                continue
             stats['published'] += result['published']
             if only_season is not None:
                 stats['backfill_published'] += result['published']
             if result['partial']:
                 _remaining_budget()
                 _record_issue(stats, result)
-            if not result['published'] or result['partial']:
-                db.update_staging_media(row['tmdb_id'], row['media_type'],
-                    retry_count=int(row.get('retry_count') or 0) + 1,
-                    next_check_at=int(time.time()) + retry_delay(row.get('release_date', '')))
         except Exception as exc:
             if deadline - time.monotonic() < .05:
                 stats.update(partial=True, budget_exhausted=True, remaining=len(queue) - index)
                 break
             _record_issue(stats, {'reasons': [_failure_kind(exc)]})
-            db.update_staging_media(row['tmdb_id'], row['media_type'],
-                retry_count=int(row.get('retry_count') or 0) + 1, next_check_at=int(time.time()) + 86400)
+            db.defer_failed_staging(row, int(time.time()) + 86400)
     return stats
 
 
@@ -746,7 +850,7 @@ def retire_ghosts(limit=20):
             continue
         with maintenance_window():
             protected = daily.get_protected_titles()
-            if daily.title_protected(folder.name, protected):
+            if daily.title_protected(folder.name, protected, folder.parent.name):
                 stats['protected'] += 1
                 continue
             con = db._conn()
@@ -780,22 +884,69 @@ def retire_ghosts(limit=20):
     return stats
 
 
+def _mark_refresh_pending(row):
+    db.mark_airing_refresh_pending(row['tmdb_id'], row['season'])
+    row['refresh_pending'] = 1
+
+
+def _set_delivery(row, attempted_at, **fields):
+    """Advance the local snapshot only after the calendar accepts this attempt."""
+    db.update_airing_delivery(
+        row['tmdb_id'], row['season'], attempted_at=attempted_at, revision=row['revision'], **fields,
+    )
+    row.update(fields)
+
+
+def _refresh_airing(row, attempted_at):
+    refresh_series(row['tmdb_id'], row['title'], row['cat'])
+    _set_delivery(row, attempted_at, refresh_pending=None)
+
+
 def _deliver_airing(row, attempted_at):
-    """Finish previous local publication before depending on another upstream search."""
-    key = row['tmdb_id'], row['season']
+    """Notify the published directory, then check live consent just before preheating."""
     if row.get('refresh_pending'):
-        refresh_series(row['tmdb_id'], row['title'], row['cat'])
-        db.update_airing_delivery(*key, attempted_at=attempted_at, revision=row['revision'], refresh_pending=None)
-        row.pop('refresh_pending', None)
+        _refresh_airing(row, attempted_at)
     episode = row.get('preheat_episode')
-    if episode:
-        if row.get('is_user_watching'):
-            from quark_vod.server import resolve_playback
-            if type(episode) is not int or not 0 < episode <= 10000:
-                raise ValueError('invalid preheat episode')
-            resolve_playback(Work(row['cat'], row['title'], row['season'], episode))
-        db.update_airing_delivery(*key, attempted_at=attempted_at, revision=row['revision'], preheat_episode=None)
-        row.pop('preheat_episode', None)
+    if episode is None:
+        return
+
+    from quark_vod.server import SUBSCRIPTION_CHANGED, PlaybackUnavailable, resolve_playback
+
+    # A queued worker may outlive the caller. Capture immutable coordinates
+    # and always query through the executing thread's own connection.
+    attempt = (row['tmdb_id'], row['season'], row['revision'], attempted_at)
+
+    def current_attempt():
+        return db._conn().execute("""
+            SELECT is_user_watching, next_air_date, preheat_episode, refresh_pending
+            FROM airing_calendar
+            WHERE tmdb_id=? AND season=? AND revision=? AND last_attempt_at=?
+        """, attempt).fetchone()
+
+    def pending(live):
+        return (live is not None and live['preheat_episode'] == episode
+                and not live['refresh_pending'] and live['next_air_date'] != '9999-12-31')
+
+    def authorize():
+        live = current_attempt()
+        return pending(live) and live['is_user_watching'] == 1
+
+    live = current_attempt()
+    if not pending(live):
+        return
+    if live['is_user_watching'] == 1:
+        if type(episode) is not int or not 0 < episode <= 10000:
+            raise ValueError('invalid preheat episode')
+        work = Work(row['cat'], row['title'], row['season'], episode)
+        try:
+            resolve_playback(work, authorize=authorize)
+        except PlaybackUnavailable as exc:
+            if exc.code != SUBSCRIPTION_CHANGED:
+                raise
+            if current_attempt() is None:
+                raise db.AiringAttemptChanged("airing calendar changed") from exc
+            return
+    _set_delivery(row, attempted_at, preheat_episode=None)
 
 
 def _record_issue(stats, result):
@@ -817,8 +968,20 @@ def _failure_kind(exc):
     return 'operation_failed'
 
 
+def chase_incomplete(result):
+    """Artwork has an independent counter domain but contributes to the run status."""
+    art = result.get("artwork")
+    if result.get("partial") or result.get("errors"):
+        return True
+    if art is None:
+        return False
+    return art.get("errors", 0) > 0 or art.get("status") not in ("complete", "skipped")
+
+
 def airing_chase(limit=20):
     from quark_vod.integrations.hometheater import tmdb_populate as tm
+    from .cinema.library import LibraryMediaMissing
+
     stats = {'checked': 0, 'added': 0, 'errors': 0, 'error_counts': {}}
     artwork = {}
     today = dt.date.today().isoformat()
@@ -828,8 +991,12 @@ def airing_chase(limit=20):
         try:
             attempted_at = db.record_airing_attempt(row)
             metadata = row.get('metadata') or {}
-            if row.get('refresh_pending') or row.get('preheat_episode'):
-                _deliver_airing(row, attempted_at)
+            if row.get('refresh_pending'):
+                try:
+                    _refresh_airing(row, attempted_at)
+                except LibraryMediaMissing:
+                    # Keep the pending flag. Only publication can restore local entries.
+                    pass
             key = tm.read_tmdb_key()
             detail = tm.tmdb_object(f"https://api.themoviedb.org/3/tv/{row['tmdb_id']}?api_key={key}&language=zh-CN&append_to_response=alternative_titles,translations", 'seasons')
             latest = max(int(s.get('season_number') or 0) for s in detail['seasons'])
@@ -847,13 +1014,17 @@ def airing_chase(limit=20):
             staged.update(watch_programme=watched,
                           variety_follow=metadata.get('variety_follow', 'main'))
             result = publish_staged(staged, only_season=row['season'])
+            # Reconciliation can itself lose the subscription or fail. Record
+            # successful disk writes before starting that independent phase.
+            if result['published'] or result.get('nfo_repaired'):
+                _mark_refresh_pending(row)
             if staged.get('artwork'):
                 artwork[f"{row['tmdb_id']}:{row['season']}"] = staged['artwork']
-            programme_delivery = False
             if variety.is_variety(detail, row['cat']) and row.get('is_user_watching'):
                 reconciliation = programme_updates.reconcile(row, attempted_at, detail)
                 stats['added'] += reconciliation['added']
-                programme_delivery = bool(reconciliation.get('delivery'))
+                if reconciliation.get('delivery'):
+                    _mark_refresh_pending(row)
                 result['programme_reconciled'] = reconciliation
             if 'observed' in staged:
                 observed = staged['observed']
@@ -865,16 +1036,11 @@ def airing_chase(limit=20):
                                            if variety.follows(v['kind'], staged['variety_follow'])],
                     )
             stats['added'] += result['published']
-            repaired_nfos = result.get('nfo_repaired') or []
-            if result['published'] or repaired_nfos or programme_delivery:
-                delivery = {'refresh_pending': True}
-                created = result.get('created_episodes') or []
-                pending_repaired = result.get('pending_nfo_repaired') or []
-                preheat_targets = created or pending_repaired
-                if row.get('is_user_watching') and preheat_targets:
-                    delivery['preheat_episode'] = max(preheat_targets)
-                db.update_airing_delivery(row['tmdb_id'], row['season'], attempted_at=attempted_at, revision=row['revision'], **delivery)
-                row.update(delivery)
+            preheat_targets = result.get('created_episodes') or result.get('pending_nfo_repaired')
+            if preheat_targets and row.get('is_user_watching'):
+                episode = max(row.get('preheat_episode') or 0, max(preheat_targets))
+                _set_delivery(row, attempted_at, preheat_episode=episode)
+            if row.get('refresh_pending') or row.get('preheat_episode'):
                 _deliver_airing(row, attempted_at)
             if result.get('partial'):
                 reason = _record_issue(stats, result)
@@ -901,6 +1067,9 @@ def airing_chase(limit=20):
             db.update_airing_calendar(row['tmdb_id'], row['season'],
                 next_air_date=next_date or (dt.date.today() + dt.timedelta(days=1)).isoformat(),
                 attempted_at=attempted_at, revision=row['revision'], metadata=dict(metadata, item=item, detail=detail))
+        except db.AiringAttemptChanged:
+            # The new subscription/attempt retains its own delivery and schedule.
+            continue
         except Exception as exc:
             reason = _record_issue(stats, {'reasons': [_failure_kind(exc)]})
             # A shared upstream outage should rotate normally on the next run.
@@ -908,11 +1077,11 @@ def airing_chase(limit=20):
             # can be retried without re-probing every calendar row at once.
             if attempted_at is not None and reason not in {'upstream_unavailable', 'resource_busy'}:
                 season_queue.defer_source(db._conn(), row, reason, attempted_at, db.now())
-    stats['partial'] = bool(stats['errors'])
-    if stats['errors']:
-        notify('airing_partial', '追更有未确认条目', '本轮追更存在失败，请查看任务中心的脱敏阶段诊断。')
     if artwork and config.VOD_MAINTENANCE_ENABLED and config.VOD_JELLYFIN_ENABLED:
         stats['artwork'] = episode_artwork.run(cached=artwork, max_images=12, seconds=40)
+    stats['partial'] = chase_incomplete(stats)
+    if stats['partial']:
+        notify('airing_partial', '追更有未确认条目', '本轮追更或补图未完成，请查看任务中心的阶段诊断。')
     return stats
 
 
@@ -976,7 +1145,7 @@ def quality_upgrade(limit=10):
         if stats['checked'] >= limit:
             break
         cursor = row['saved_id']
-        if row['title'] not in protected and row['title'].rsplit(' (', 1)[0] not in protected:
+        if not daily.title_protected(row['title'], protected, row['cat']):
             continue
         stats['checked'] += 1
         try:
@@ -1091,7 +1260,7 @@ def quality_upgrade(limit=10):
 def main():
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument('task', choices=['staging', 'ghosts', 'airing', 'upgrade', 'digest'])
+    parser.add_argument('task', choices=AUTOMATION_TASKS)
     args = parser.parse_args()
     try:
         with file_lock('automation:' + args.task):

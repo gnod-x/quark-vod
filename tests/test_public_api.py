@@ -48,7 +48,10 @@ class PublicAPI(unittest.TestCase):
         with patch.object(main.playback, "trigger_preheat_task", return_value=(True, "started")) as trigger:
             result = self.client.get("/preheat?t=Fixture", headers=AUTH)
             self.assertEqual(result.status_code, 202)
-            trigger.assert_called_once_with("", "Fixture", 0, 0, variant="", season_explicit=False)
+            trigger.assert_called_once_with(
+                "", "Fixture", 0, 0,
+                variant="", season_explicit=False, episode_explicit=False,
+            )
             trigger.reset_mock()
             for body in ([], {"s": True}, {"s": -1}, {"episode": 2**31}, {"title": []},
                          {"variant": "invalid"}, {"e": "2"}, {"cat": None}):
@@ -145,7 +148,10 @@ class PublicAPI(unittest.TestCase):
                 result = self.client.post("/preheat", params=params, json=body,
                                           headers={"Origin": "http://testserver"})
                 self.assertEqual(result.status_code, 202)
-                preheat.assert_called_once_with("剧集", "Fixture", 1, 2, variant="hdr", season_explicit=True)
+            preheat.assert_called_once_with(
+                "剧集", "Fixture", 1, 2,
+                variant="hdr", season_explicit=True, episode_explicit=True,
+            )
 
         logout = self.client.post("/api/session/logout", headers={"Origin": "http://testserver"})
         self.assertEqual(logout.status_code, 200)
@@ -225,7 +231,7 @@ class PublicAPI(unittest.TestCase):
 
     def test_preheat_pin_uses_the_resolved_library_title(self):
         server = main.playback
-        with patch.object(server, "_resolve_strm_row", return_value=("电影", 0, 0, None)), \
+        with patch.object(server, "_resolve_strm_row", return_value=("电影", 0, 0, True)), \
              patch.object(server.db, "library_title", return_value="Fixture (2026)"), \
              patch.object(server, "_submit", return_value=(Mock(), True)), \
              patch.object(server.db, "pin_item") as pin:

@@ -1,9 +1,8 @@
 import { BASE } from './base';
 import { friendly, errorCode } from './errors';
 import { combineSignals, staleSession } from './sequence';
-import { session, disconnect, revokeBrowserSession } from '../state/session';
+import { session, disconnect } from '../state/session';
 import { notify } from '../state/feedback';
-import { cancelDialogs } from '../state/dialog';
 
 export class ApiError extends Error {
   constructor(message: string, public status: number, public code: string) { super(message); }
@@ -59,8 +58,7 @@ export const api = createHttpClient({
   base: BASE,
   onUnauthorized(epoch) {
     if (!session.isCurrent(epoch)) return;
-    void revokeBrowserSession();
-    disconnect(); cancelDialogs();
+    disconnect();
     notify('管理会话已失效，请重新连接。', 'error');
   },
 });

@@ -9,6 +9,9 @@ export const catalog: Record<string, string> = {
   "drive_runtime_limit": "驱动运行状态超过大小或版本上限。",
   "drive_runtime_busy": "仍有网盘操作或维护进程持锁，请确认全部写者已停止。",
   "drive_runtime_apply_confirmation_required": "离线修复需要确认写者已停止，并提供本次预检摘要。",
+  "lock_directory_unavailable": "无法安全访问运行锁目录，本次维护已停止。",
+  "quark_inspection_failed": "未能核实夸克网盘对象的归属信息。",
+  "digest_mismatch": "没有可认领的对象或预检摘要已变化，本次未写入归属文件。",
   "drive_not_ready": "该网盘账号、授权或点播目录未通过只读核验。",
 
   "unsupported_drive": "该网盘当前不支持此操作，原任务和文件已保留。",
@@ -28,6 +31,8 @@ export const catalog: Record<string, string> = {
   "invalid_title": "请输入准确的作品名。",
   "resource_busy": "当前正在执行维护，请稍后重试。",
   "lifecycle_changed": "记录已变更，请刷新列表后再操作。",
+  "pin_protected_by_subscription": "该作品正处于追更订阅保护中，不能直接移除保护标记。",
+  "ambiguous_pin_match": "匹配到多部同名或衍生保护作品，已阻止批量误删。",
   "invalid_lifecycle_action": "生命周期操作不在允许范围内。",
   "invalid_transfer_status": "转存状态筛选无效。",
   "quark_share_required": "需要有效的夸克分享信息。",
@@ -59,6 +64,7 @@ export const catalog: Record<string, string> = {
   "plugin_node_not_found": "找不到这个搜索节点。",
   "admin_assets_unavailable": "管理台静态资源缺失或完整性校验失败。",
   "admin_not_configured": "服务端尚未配置管理认证。",
+  "session_store_unavailable": "服务端无法安全核验或保存会话吊销记录。",
   "csrf_rejected": "请求来源未通过校验，操作未执行。",
   "asset_not_found": "请求的管理台资源不在发布清单中。",
   "automation_ai_snapshot_invalid": "任务冻结的 AI 设置无效。",
@@ -84,6 +90,10 @@ export const catalog: Record<string, string> = {
   "automation_unknown_task": "找不到这个固定任务。",
   "automation_worker_busy": "独立 worker 或执行槽正被占用。",
   "cinema_busy": "作品正在处理，或当前有播放保护冲突。",
+  "library_busy": "片库正在播放或维护中，请等当前操作完成后再试。",
+  "cinema_inspect_busy": "片源检查通道繁忙，请稍后重试。",
+  "cinema_candidates_expired": "当前片源候选已过期，请重新检索片源。",
+  "cinema_saved_entry_no_files": "已保存的本地复用条目无需展开分享文件。",
   "cinema_integration_unavailable": "点播集成尚未配置或不可用。",
   "cinema_invalid_request": "点播请求的作品、季集或版本参数无效。",
   "cinema_request_too_large": "点播请求超过允许的大小。",
@@ -327,11 +337,20 @@ export const catalog: Record<string, string> = {
   "oauth_session_invalid": "夸克授权会话无效，请重新开始授权。"
 };
 
-export const errorNames = Object.freeze(catalog);
-export const codeMessages = errorNames;
+Object.freeze(catalog);
 
 const recovery: Readonly<Record<string, string>> = Object.freeze({
-  "csrf_rejected": "请从原管理入口重新打开页面后再试。",
+  unauthorized: '请重新连接。',
+  csrf_rejected: '请从原管理入口重新打开页面后再试。',
+  session_store_unavailable: '请联系管理员检查会话吊销文件及数据目录权限，确认退出结果后再登录。',
+  lock_directory_unavailable: '请核对数据目录权限和任务占用情况，不要删除运行锁。',
+  quark_inspection_failed: '请核对夸克账号和 OpenList 挂载路径，再执行只读预检。',
+  digest_mismatch: '请重新预检，核对候选范围后再使用新摘要确认认领。',
+  cinema_inspect_busy: '后台正在批量核对其他分享，请等待几秒后再点开文件列表。',
+  cinema_candidates_expired: '请点击“查找片源”或“智能点播”刷新候选列表后再操作。',
+  cinema_saved_entry_no_files: '可直接点播已保存视频，或选择下方网盘分享候选查看包内文件。',
+  pin_protected_by_subscription: '如需停止保护，请先在影院详情或“我的追更”页面取消对应季的追更订阅。',
+  ambiguous_pin_match: '请先点击“刷新保护状态”，再按具体作品条目单独取消保护。',
   admin_not_configured: '请在服务端配置管理令牌后重新连接。',
   admin_already_configured: '请直接使用已配置的管理员令牌连接工作台。',
   invalid_admin_token: '请重新填写 16 至 256 个英文字母、数字或符号；不要使用中文、空格或换行。',
@@ -387,12 +406,13 @@ const recovery: Readonly<Record<string, string>> = Object.freeze({
 export function errorCode(value: unknown): string {
   const data = value as Record<string, unknown> | null;
   if (!data || typeof data !== 'object') return '';
-  const candidates = [data.code, data.error, data.detail, (data.detail as Record<string, unknown>)?.error, (data.detail as Record<string, unknown>)?.code];
+  const detail = data.detail as Record<string, unknown> | null;
+  const candidates = [data.code, data.error, data.detail, detail?.error, detail?.code];
   return candidates.find((value): value is string => typeof value === 'string' && /^[a-z][a-z0-9_]{0,95}$/.test(value)) || '';
 }
 
 function suggestion(code: string) {
-  if (recovery[code]) return recovery[code];
+  if (Object.hasOwn(recovery, code)) return recovery[code];
   if (code.startsWith('notification_')) return '请在通知页面核对渠道设置和发送状态后重试。';
   if (code.startsWith('cinema_')) return '请返回片库核对作品与季集，必要时到账号与诊断检查依赖。';
   if (code.startsWith('workbench_mkv_')) return '请检查该版本媒体或选择其他已登记文件；不要绕过解析上限。';
@@ -406,36 +426,32 @@ function suggestion(code: string) {
   return '请保留当前输入，核对任务状态或到账号与诊断查看依赖。';
 }
 
-export function friendly(data: unknown, status: number = 400, { retryAfter }: { retryAfter?: string | null } = {}) {
-  const code = errorCode(data);
-  let message;
-  if (status === 401 || code === 'unauthorized') {
-    return '管理令牌无效或已经失效，请重新连接。';
+const statusMessages: Readonly<Record<number, string>> = {
+  400: '提交内容未通过校验，请检查必填字段、范围和数值。',
+  403: '当前请求没有访问权限，请核对管理权限和同源入口。',
+  404: '找不到对应记录，请刷新当前列表后重试。',
+  409: '当前数据存在冲突、占用或保护限制，请检查任务状态。未保存输入应保留后人工合并。',
+  429: '请求过于频繁，请等待限流窗口结束后重试。',
+  503: '后端或依赖服务暂未就绪，请到账号与诊断核对服务状态后重试。',
+};
+
+function messageFor(code: string, status: number): string {
+  if (Object.hasOwn(catalog, code)) return catalog[code] + ' ' + suggestion(code);
+  const fallback = statusMessages[status === 422 ? 400 : status];
+  if (fallback) return fallback;
+  if (/^(workbench|automation|cinema|notification)_/.test(code)) {
+    return '当前操作未完成。 ' + suggestion(code);
   }
-  if (catalog[code]) {
-    message = catalog[code] + ' ' + suggestion(code);
-  } else if (status === 403) {
-    message = '当前请求没有访问权限，请核对管理权限和同源入口。';
-  } else if (status === 404) {
-    message = '找不到对应记录，请刷新当前列表后重试。';
-  } else if (status === 409) {
-    message = '当前数据存在冲突、占用或保护限制，请检查任务状态；未保存输入应保留后人工合并。';
-  } else if (status === 422 || status === 400) {
-    message = '提交内容未通过校验，请检查必填字段、范围和数值。';
-  } else if (status === 429) {
-    message = '请求过于频繁，请等待限流窗口结束后重试。';
-  } else if (status === 503) {
-    message = '后端或依赖服务暂未就绪，请到账号与诊断核对服务状态后重试。';
-  } else if (/^(workbench|automation|cinema|notification)_/.test(code)) {
-    message = '当前操作未完成。 ' + suggestion(code);
-  } else {
-    message = '操作未完成，请保留当前输入，稍后重试或检查服务端日志。';
-  }
-  if (status === 429 || code === 'notification_rate_limited') {
-    const seconds = Number(retryAfter);
-    if (Number.isFinite(seconds) && seconds > 0) {
-      message += ' 请等待 ' + Math.ceil(Math.min(seconds, 86400)) + ' 秒后再试。';
-    }
+  return '操作未完成，请保留当前输入，稍后重试或检查服务端日志。';
+}
+
+export function friendly(data: unknown, status = 400, { retryAfter }: { retryAfter?: string | null } = {}) {
+  const code = status === 401 ? 'unauthorized' : errorCode(data);
+  const message = messageFor(code, status);
+  const seconds = Number(retryAfter);
+  const rateLimited = status === 429 || code === 'notification_rate_limited';
+  if (rateLimited && Number.isFinite(seconds) && seconds > 0) {
+    return message + ' 请等待 ' + Math.ceil(Math.min(seconds, 86400)) + ' 秒后再试。';
   }
   return message;
 }

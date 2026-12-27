@@ -40,9 +40,9 @@ class DiscoveryPosterTests(unittest.TestCase):
     def nfo(self, kind, ident, thumb):
         folder = Path(self.library.name) / "Fixture" / (kind + str(ident))
         folder.mkdir(parents=True)
-        name = "movie.nfo" if kind == "movie" else "tvshow.nfo"
-        (folder / name).write_text(
-            f"<{kind}><tmdbid>{ident}</tmdbid><year>2026</year>{thumb}</{kind}>",
+        tag = "movie" if kind == "movie" else "tvshow"
+        (folder / f"{tag}.nfo").write_text(
+            f"<{tag}><title>{folder.name}</title><tmdbid>{ident}</tmdbid><year>2026</year>{thumb}</{tag}>",
             encoding="utf-8",
         )
         return {"cat": "Fixture", "title": folder.name}

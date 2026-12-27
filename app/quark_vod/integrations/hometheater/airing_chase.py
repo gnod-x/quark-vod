@@ -1,14 +1,24 @@
 #!/usr/bin/env python3
 """Run one bounded chase and emit a result attributable to its run window."""
 
-from quark_vod.integrations.hometheater import paths
-from quark_vod import config as host_config
 import datetime as dt
 import json
 
-from quark_vod.integrations.hometheater.vod_automation import airing_chase
-from quark_vod import db
-from quark_vod import automation_events
+from quark_vod import automation_events, db
+from quark_vod.integrations.hometheater.vod_automation import airing_chase, chase_incomplete
+
+
+def _emit_artwork(art):
+    fields = {
+        "count": "checked", "changed": "added", "failed": "errors",
+        "warnings": "pending", "skipped": "skipped", "remaining": "remaining",
+    }
+    automation_events.emit({
+        "stage": "episode_artwork",
+        "status": art.get("status", "partial"),
+        **{key: art.get(source, 0) for key, source in fields.items()},
+        "message": "分集补图按季检查，新增数仅包含媒体库已确认的图片。",
+    })
 
 
 def main():
@@ -16,7 +26,8 @@ def main():
     try:
         try:
             result = airing_chase()
-            failed = bool(result.get('errors') or result.get('partial'))
+            failed = chase_incomplete(result)
+            status = 'partial' if failed else 'complete'
         finally:
             db.close()
     except Exception as exc:
@@ -34,13 +45,8 @@ def main():
         }, ensure_ascii=False), flush=True)
         return 1
 
-    if art := result.get('artwork'):
-        automation_events.emit({
-            'stage': 'episode_artwork', 'status': art['status'], 'count': art['checked'],
-            'changed': art['added'], 'failed': art['errors'], 'warnings': art['pending'],
-            'skipped': art['skipped'], 'remaining': art['remaining'],
-            'message': '分集补图按季检查，新增数仅包含媒体库已确认的图片。',
-        })
+    if result.get('artwork') is not None:
+        _emit_artwork(result['artwork'])
     for code, count in sorted((result.get('error_counts') or {}).items()):
         automation_events.emit({
             'stage': 'airing_item_failure',
@@ -53,7 +59,7 @@ def main():
     automation_events.emit({
         'stage': 'result',
         'result': {
-            'status': 'partial' if failed else 'complete',
+            'status': status,
             'count': result.get('checked', 0),
             'changed': result.get('added', 0),
             'failed': result.get('errors', 0),
@@ -65,7 +71,7 @@ def main():
         'task': 'airing_chase',
         'started_at': started_at,
         'finished_at': dt.datetime.now(dt.timezone.utc).isoformat(),
-        'status': 'partial' if failed else 'complete',
+        'status': status,
     }, ensure_ascii=False), flush=True)
     return int(failed)
 

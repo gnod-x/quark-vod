@@ -59,7 +59,7 @@ def _reset_protection(row):
             )
         if config.VOD_JELLYFIN_ENABLED:
             protected = cleanup.get_protected_titles()
-            if cleanup.protected_title(row["title"], protected):
+            if cleanup.protected_title(row["title"], protected, row["cat"]):
                 return JSONResponse(
                     status_code=409,
                     content={"error": "条目受观看或收藏保护，已保留", "code": "transfer_protected"},
@@ -504,13 +504,7 @@ def admin_lifecycle():
     with con:
         con.execute("BEGIN")
         result = snapshot(con, now)
-        result["pins"] = [
-            dict(row)
-            for row in con.execute("""
-            SELECT cat,title,reason,pinned_at FROM user_pinned
-            WHERE reason NOT IN ('preheated','manual_add','played') ORDER BY pinned_at DESC LIMIT 500
-        """)
-        ]
+        result["pins"] = db.explicit_pins(con)
         result["bans"] = [
             dict(row)
             for row in con.execute(
@@ -528,8 +522,46 @@ class LifecycleRequest(BaseModel):
     action: str
     cat: str = ""
     title: str = Field(default="", max_length=200)
-    id: int = 0
+    id: int = Field(default=0, ge=0, le=2**63 - 1)
     source_url: str = Field(default="", max_length=500)
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def record_id(cls, value):
+        # Older clients can send decimal strings. Never coerce true to row 1.
+        if type(value) is int or (isinstance(value, str) and value.isascii() and value.isdecimal()):
+            return value
+        raise ValueError("invalid record ID")
+
+
+_LIFECYCLE_CONFLICTS = {
+    "lifecycle_changed": "记录已变更，请刷新列表",
+    "pin_protected_by_subscription": "作品仍在追更订阅中，请先在影院或追更页取消本季追更",
+    "ambiguous_pin_match": "存在多部同名或衍生保护作品，请刷新列表后按具体条目取消",
+}
+
+
+def _change_lifecycle(req):
+    if req.action == "pin":
+        db.pin_item(req.cat, req.title, reason="manual")
+    elif req.action == "unpin":
+        db.unpin_item(req.cat, req.title, pin_id=req.id)
+    elif req.action == "ban":
+        db.mark_dead_source(req.source_url, reason="manual")
+    else:
+        with db._conn() as con:
+            if req.action == "extend":
+                change = con.execute("""
+                    UPDATE cleanup_queue SET due_at=MAX(due_at,?)+?
+                    WHERE id=? AND cleaned=0
+                """, (db.now(), 7 * 86400, req.id))
+            else:
+                change = con.execute(
+                    "DELETE FROM dead_sources WHERE source_url=?",
+                    (db._canonical_source(req.source_url),),
+                )
+            if not change.rowcount:
+                return "lifecycle_changed"
 
 
 @router.post("/api/admin/lifecycle")
@@ -538,41 +570,20 @@ def admin_lifecycle_update(req: LifecycleRequest):
         return JSONResponse(
             status_code=422, content={"error": "未知操作", "code": "invalid_lifecycle_action"}
         )
-    if req.action in {"pin", "unpin"} and not req.title.strip():
+    needs_title = req.action == "pin" or (req.action == "unpin" and not req.id)
+    if needs_title and not db._pin_title(req.title):
         return JSONResponse(status_code=422, content={"error": "请输入作品名", "code": "invalid_title"})
     try:
         with coordination.playback_lease():
-            if req.action == "pin":
-                db.pin_item(req.cat, req.title, reason="manual")
-            elif req.action == "ban":
-                db.mark_dead_source(req.source_url, reason="manual")
-            else:
-                with db._conn() as con:
-                    if req.action == "unpin":
-                        change = con.execute(
-                            "DELETE FROM user_pinned WHERE cat=? AND qv_pin_matches(title, ?)",
-                            (req.cat, req.title),
-                        )
-                    elif req.action == "extend":
-                        change = con.execute(
-                            """
-                            UPDATE cleanup_queue SET due_at=MAX(due_at,?)+?
-                            WHERE id=? AND cleaned=0
-                        """,
-                            (db.now(), 7 * 86400, req.id),
-                        )
-                    else:
-                        change = con.execute(
-                            "DELETE FROM dead_sources WHERE source_url=?",
-                            (db._canonical_source(req.source_url),),
-                        )
-                    if not change.rowcount:
-                        return JSONResponse(
-                            status_code=409,
-                            content={"error": "记录已变更，请刷新列表", "code": "lifecycle_changed"},
-                        )
+            conflict = _change_lifecycle(req)
+    except db.PinConflict as exc:
+        conflict = exc.code
     except coordination.Busy:
         return JSONResponse(
             status_code=409, content={"error": "正在执行维护，请稍后重试", "code": "resource_busy"}
+        )
+    if conflict:
+        return JSONResponse(
+            status_code=409, content={"error": _LIFECYCLE_CONFLICTS[conflict], "code": conflict}
         )
     return {"ok": True}

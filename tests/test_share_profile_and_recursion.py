@@ -324,11 +324,18 @@ class PersistentProfileTests(IsolatedCase):
         self.assertIsNone(share_profile.get_cached_profile(URL))
         self.assertFalse(self.data.exists())
 
-    def test_existing_cache_lookup_does_not_create_sidecars_or_change_mtime(self):
+    def test_existing_cache_lookup_leaves_database_intact_and_only_allows_wal_sidecars(self):
         self.inspect([file('01.mp4')])
-        before = {p.name: (p.stat().st_mtime_ns, p.stat().st_size) for p in self.data.iterdir()}
+        path = self.data / 'share_profile_cache.db'
+        before = (path.stat().st_mtime_ns, path.read_bytes())
         self.assertIsNotNone(share_profile.get_cached_profile(URL))
-        self.assertEqual(before, {p.name: (p.stat().st_mtime_ns, p.stat().st_size) for p in self.data.iterdir()})
+        self.assertEqual(before, (path.stat().st_mtime_ns, path.read_bytes()))
+        for sidecar in set(self.data.iterdir()) - {path}:
+            self.assertIn(sidecar.name, (path.name + '-wal', path.name + '-shm'))
+            self.assertTrue(stat.S_ISREG(sidecar.lstat().st_mode))
+            self.assertEqual(stat.S_IMODE(sidecar.stat().st_mode), 0o600)
+            if sidecar.name.endswith('-wal'):
+                self.assertEqual(sidecar.stat().st_size, 0)
 
     def test_profile_summary_does_not_call_model_with_ai_enabled(self):
         profile = self.inspect([file('单身即地狱/S05/E01.mp4')])
@@ -345,19 +352,24 @@ class PersistentProfileTests(IsolatedCase):
         self.assertEqual(result['status'], 'ok')
         self.tr.drive.resolve_share.assert_called_once()
 
-    def test_pending_wal_is_a_readonly_cache_miss(self):
-        self.inspect([file('01.mp4')])
+    def test_readonly_lookup_sees_committed_wal_without_checkpoint_or_lru_update(self):
+        original = self.inspect([file('01.mp4')])
         path = self.data / 'share_profile_cache.db'
+        before = path.read_bytes()
         con = sqlite3.connect(path)
         try:
             con.execute('PRAGMA wal_autocheckpoint=0')
-            con.execute('UPDATE profiles SET accessed_at=0')
+            updated = dict(original, checked_at=123)
+            con.execute('UPDATE profiles SET accessed_at=0, profile=?', (json.dumps(updated),))
+            self.assertEqual(share_profile.get_cached_profile(URL), original)
             con.commit()
             self.assertGreater(Path(str(path) + '-wal').stat().st_size, 0)
-            self.assertIsNone(share_profile.get_cached_profile(URL))
+            self.assertEqual(share_profile.get_cached_profile(URL), updated)
+            self.assertEqual(con.execute('SELECT accessed_at FROM profiles').fetchone()[0], 0)
+            self.assertEqual(path.read_bytes(), before)
         finally:
             con.close()
-        self.assertIsNotNone(share_profile.get_cached_profile(URL))
+        self.assertEqual(share_profile.get_cached_profile(URL), updated)
 
     def test_permissions_wal_and_zero_credentials(self):
         item = file('单身即地狱/S05/01.mp4', share_fid_token='synthetic-secret-file-token',
@@ -665,7 +677,13 @@ class PortalTests(IsolatedCase):
             response = client.post('/api/admin/cinema/inspect-batch', json={'tokens': [self.token], 'force': True}, headers=self.auth)
             self.assertEqual(response.status_code, 200)
             inspect.assert_called_once_with({'tokens': [self.token], 'force': True})
-        self.assertEqual(client.post('/api/admin/cinema/raw-files', json={'token': 'expired_token_000'}, headers=self.auth).status_code, 400)
+        expired = 'missing_handle_1234'
+        response = client.post('/api/admin/cinema/raw-files', json={'token': expired}, headers=self.auth)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json(), {
+            'error': 'cinema_candidates_expired',
+            'code': 'cinema_candidates_expired',
+        })
 
     def test_raw_candidate_cache_is_bounded(self):
         for i in range(325):

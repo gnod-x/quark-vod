@@ -72,11 +72,11 @@ Vite dev server 仅用于开发，默认代理端口使用前须确认属于自�
 
 管理区的待上架与追更页使用 `/api/admin/staging` 的全表汇总与最多 500 行的两个独立列表。无统计数据时显示破折号。季详情展示上次尝试、退避和待交付状态，错误码由 `core/model.ts` 映射为中文。
 
-到期与保护页展示登记大小、归属证据和后继任务。保护及未决记录弹窗只读取已加载的数据。转存详情仅展示有限的阶段记录，`manual_review` 为真时保留查看和置顶，禁用预热和重置。由 `verify_storage_governance_ui.py`、`verify_transfer_recovery_ui.py` 和 `verify_staging_ui.py` 验证控件状态及窄屏焦点恢复。
+到期与保护页展示登记大小、归属证据和后继任务。保护及未决记录弹窗只读取已加载的数据。手动保护忽略末尾年份，取消时优先提交稳定 ID 和原分类、标题。收到 409 后按提示刷新或先取消追更。转存详情仅展示有限的阶段记录，`manual_review` 为真时保留查看和置顶，禁用预热和重置。由 `web/test/lifecycle.test.tsx`、`verify_storage_governance_ui.py` 和 `verify_transfer_recovery_ui.py` 验证窄屏交互。
 
 ## 状态与安全流程
 
-- 管理 token 只在内存，提交连接立即清空输入；不写浏览器存储、Cookie、URL 或 DOM 属性。退出/重连旋转 epoch 并中止旧请求，旧 401 不能断开新会话。
+- 管理员令牌只用于登录，提交后清空。退出时立即取消页面请求并关闭弹窗，等服务端确认后才显示成功。吊销存储失败与网络结果未知分别提示。等待退出时禁止重复提交和重新连接。旧 401、旧登录状态探测和迟到的退出结果都不能切换新会话。
 - 页面统一通过 `usePageScope().request<T>`，相同 sequence key 的后到请求使旧请求失效；卸载 abort 全部请求。作品范围额外以 generation 隔离跨季、跨作品和已失效预检。
 - dirty 登记以独立子节 ID 和所属路由页聚合；保存或卸载一节不能清除其他节草稿或待核对结果。
 - 三组 11 个管理路由和点播主视图 `#cinema` 共用 `state/router.ts`。保留 `#tasks`、`#storage`、`#settings` 别名和 `#tasks/<run-id>` 深链。任务详情通过浏览器前进、后退进出，顶部关闭按钮返回任务列表并替换当前历史条目。离开有未保存内容的页面使用统一 Dialog。
@@ -156,7 +156,7 @@ Python 包包含已生成资源、TS/TSX 源码及锁文件，不包含 `node_mo
 
 ### 选集、恢复和真实浏览器试播
 
-`tests/verify_cinema_interactions_ui.py` 使用生产静态资源、FastAPI 会话、影院请求校验、媒体代理和相邻工作区的 `hometheater/web/server.py`。片目、查源、入队、预热执行和远端文件读取使用合成数据。测试容器应禁用外网，不映射宿主端口，只读挂载所需源码、门户文件和合成样本。将 `VOD_UI_EVIDENCE` 指向临时验收目录，`VOD_UI_MEDIA` 指向样本目录。
+`tests/verify_cinema_interactions_ui.py` 使用构建后的静态资源、FastAPI 会话、影院请求校验、媒体代理和相邻工作区的 `hometheater/web/server.py`。隔离网络内从直连与挂载入口验证选集、任务恢复和同源播放。使用无声 VP9 的 MP4 与 MKV 合成媒体，390px 保留 MKV 默认路径，1440px 启用 MKV 分块。`verify_mobile_ui.py` 在 Chromium 与 WebKit 同样核对页面、布局和控制台，截图只使用 Chromium，避免 WebKit 截图工具注入内联样式与严格 CSP 冲突。
 
 样本可在临时目录用本机 FFmpeg 离线生成。以下命令使用同一段无声 VP9 画面，在两个封装格式下检查 Range、同源跳转和解码。
 

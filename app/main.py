@@ -29,9 +29,8 @@ from quark_vod import (
 )
 from quark_vod import server as playback
 from quark_vod.admin_auth import (
-    authentication_mode,
+    authenticate_admin,
     cookie_request_allowed,
-    issue_session,
     require_admin,
     set_session_cookie,
 )
@@ -124,7 +123,7 @@ async def admin_auth(request: Request, call_next):
     if root_path and path.startswith(root_path + "/"):
         path = path[len(root_path) :]
     protected = path.startswith("/api/admin/") or path in {"/stats", "/capability", "/preheat"}
-    auth_mode = None
+    access = None
     if protected:
         token = config.get_admin_token()
         if not token:
@@ -133,23 +132,22 @@ async def admin_auth(request: Request, call_next):
                 content={"error": "admin_not_configured"},
                 headers={"Cache-Control": "no-store"},
             )
-        auth_mode = authentication_mode(request, token)
-        if auth_mode is None:
+        access = authenticate_admin(request, token)
+        if access is None:
             return JSONResponse(
                 status_code=401,
                 content={"error": "unauthorized"},
                 headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"},
             )
-        if auth_mode == "cookie" and not cookie_request_allowed(request):
+        if access.renewal is not None and not cookie_request_allowed(request):
             return JSONResponse(
                 status_code=403,
                 content={"error": "csrf_rejected", "code": "csrf_rejected"},
                 headers={"Cache-Control": "no-store"},
             )
     response = await call_next(request)
-    if protected and auth_mode == "cookie" and response.status_code != 401:
-        session_value, _expires_at = issue_session(token)
-        set_session_cookie(response, session_value, request)
+    if access is not None and access.renewal is not None and response.status_code != 401:
+        set_session_cookie(response, access.renewal.signed(token), request)
     if protected or path == "/admin" or path.startswith("/api/session/") or path.startswith("/api/setup/"):
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"

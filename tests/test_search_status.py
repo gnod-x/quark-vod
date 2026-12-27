@@ -260,6 +260,84 @@ class SearchStatusTests(unittest.TestCase):
                      for path in root.iterdir()}
             self.assertEqual(after, before)
 
+    def test_status_only_publishes_observations_without_merging_locking_or_alerting(self):
+        module = self.host_sync()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "xiaosa.json").write_text("{}")
+        config_path = root / "search.json"
+        config_path.write_text("preserve operator configuration")
+        before = config_path.stat()
+        status = root / search_status.FRESHNESS_STATUS_FILE
+        args = module.parse_args([
+            "--xiaosa", str(root / "xiaosa.json"), "--search-config", str(config_path),
+            "--status-file", str(status), "--status-only",
+        ])
+        with (
+            patch.object(config, "DATA_DIR", str(root)),
+            patch.object(module, "extract_managed_candidates", return_value=[
+                ("huanjuan", "花卷", 4, ["https://search.example.test"])]),
+            patch.object(module, "probe_candidate_url") as probe,
+            patch.object(module, "collect_pansou_health", return_value={
+                "reachable": False, "plugin_total": 10, "active_plugins": 0}),
+            patch.object(module, "_load_existing_search_config", side_effect=AssertionError("read config")),
+            patch.object(module, "_search_config_lock", side_effect=AssertionError("locked config")),
+            patch.object(module, "_send_alert", side_effect=AssertionError("notified")),
+            redirect_stdout(io.StringIO()),
+        ):
+            for alive in (True, False):
+                probe.return_value = self.host_probe_result() if alive else {"alive": False}
+                self.assertEqual(module.run_sync(args), 0)
+                doc = search_status.freshness_status()
+                self.assertEqual(doc["status"], "probed" if alive else "degraded")
+                self.assertEqual(doc["summary"]["alive_html_nodes"], int(alive))
+                self.assertEqual(doc["summary"]["preserved_on_failure"], not alive)
+                self.assertFalse(doc["config_updated"])
+                self.assertNotIn("search.example.test", status.read_text())
+                self.assertEqual(config_path.stat(), before)
+            args.status_file = str(config_path)
+            with self.assertRaises(ValueError):
+                module.run_sync(args)
+        self.assertEqual(config_path.read_text(), "preserve operator configuration")
+
+    def test_broken_tv_feed_replaces_stale_probe_success_without_merging_or_disclosing_input(self):
+        module = self.host_sync()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        status = root / search_status.FRESHNESS_STATUS_FILE
+        config_path = root / "search.json"
+        config_path.write_text("operator preferences")
+        (root / "xiaosa.json").write_text('{"private-fixture":')
+        with (
+            patch.object(config, "DATA_DIR", str(root)),
+            patch.object(module, "collect_pansou_health", return_value={"reachable": False, "plugin_total": 0,
+                                                                       "active_plugins": 0}),
+            patch.object(module, "_sync_search_config", side_effect=AssertionError("merged")),
+            redirect_stdout(io.StringIO()),
+        ):
+            for flags in ([], ["--status-only"]):
+                status.write_text('{"status":"probed"}')
+                args = self.host_sync_args(module, root, *flags)
+                args.status_file = str(status)
+                self.assertEqual(module.run_sync(args), 0)
+                doc = search_status.freshness_status()
+                self.assertEqual(doc["status"], "degraded")
+                self.assertEqual(doc["config_error"], "source_unreadable")
+                self.assertFalse(doc["config_updated"])
+                self.assertNotIn("private-fixture", status.read_text())
+                self.assertEqual(config_path.read_text(), "operator preferences")
+
+    def test_node_limit_never_truncates_operator_configuration(self):
+        module = self.host_sync()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / "search.json"
+        original = json.dumps({"version": 1, "nodes": [
+            {"id": f"custom-{i}", "provider": "json"} for i in range(32)
+        ]})
+        path.write_text(original)
+        new = {"id": "huanjuan", "provider": "html", "base": "https://search.example.test"}
+        result = module._sync_search_config(path, [(1, new, {})], dry_run=False)
+        self.assertEqual(result, ("degraded", "invalid_schema", False))
+        self.assertEqual(path.read_text(), original)
+
     def test_host_sync_rereads_preferences_after_waiting_for_api_lock(self):
         module = self.host_sync()
         requested = threading.Event()

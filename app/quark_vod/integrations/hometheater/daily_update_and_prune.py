@@ -8,6 +8,7 @@ from quark_vod import config as host_config
 
 import datetime
 import json
+import math
 import os
 import re
 import sys
@@ -16,29 +17,26 @@ import shutil
 import sqlite3
 import stat
 from contextlib import closing
+from pathlib import Path
 import subprocess
 import urllib.request
 import urllib.parse
 import xml.etree.ElementTree as ET
 from zoneinfo import ZoneInfo
 
-BASE = paths.BASE_DIR
 from quark_vod.integrations.hometheater import tmdb_populate
 from quark_vod import automation_settings, cleanup, db as vod_db, runtime_settings, strm_manager
 from quark_vod.coordination import maintenance, Busy
-from quark_vod.identity import Work, normalize
+from quark_vod.identity import Work
 
 CINEMA2 = paths.CINEMA2_DIR
 DATA_DIR = paths.DATA_DIR
-LOG_DIR = paths.LOG_DIR
-QUARK_DB = str(__import__("quark_vod.config", fromlist=["STATE_DB"]).STATE_DB)
+QUARK_DB = host_config.STATE_DB
 JF_DB = paths.JELLYFIN2_DB
 
 # ── 配置策略 ──────────────────────────────────────────
 # 单专区最大保留影片/剧集数（超过时触发淘汰，剧集整部算 1 部）
 MAX_PER_CATEGORY = host_config._number("VOD_HOST_MAX_PER_CATEGORY", 200, 1, 100000)
-# 永久保护免淘汰专区（经典永存）
-PROTECTED_CATEGORIES = set()  # 港台经典不设免死保护，所有专区均受配额与淘汰治理
 TV_CATEGORIES = {name for name, cfg in tmdb_populate.CATEGORIES.items() if cfg['kind'] == 'series'}
 LIBRARY_REFRESH_MAX_WAIT = 2700
 REPORT_FILE = automation_settings.DAILY_REPORT_FILE
@@ -80,50 +78,51 @@ def get_item_year(full_path):
     return None
 
 
+def _transfer_titles(con):
+    rows = con.execute("""
+        SELECT DISTINCT t.title FROM transfers t
+        LEFT JOIN playback_access a ON a.transfer_id=t.id
+        WHERE t.status IN ('done','saving','searching','pending','found')
+           OR t.save_started_at IS NOT NULL OR t.save_target IS NOT NULL
+           OR t.save_task_id IS NOT NULL OR t.save_file_fid IS NOT NULL
+           OR a.accessed_at >= ?
+    """, (vod_db.now() - vod_db.ACCESS_GRACE_SECONDS,))
+    for (title,) in rows:
+        if not title or not title.strip():
+            raise RuntimeError("转存保护缺少作品名称")
+        yield title.strip()
+
+
+def _require_state_db():
+    if not os.path.isfile(QUARK_DB) or not os.path.samefile(QUARK_DB, host_config.STATE_DB):
+        raise RuntimeError("转存保护数据库不可访问或与当前状态库不一致，停止清理")
+
+
 def get_protected_titles():
-    """Share viewing/pin policy. Local pruning also preserves every active transfer."""
-    if not os.path.isfile(QUARK_DB):
-        raise RuntimeError("转存保护数据库不可访问，停止清理")
-    protected = set(cleanup.get_protected_titles(JF_DB))
+    """Local pruning adds active transfers to the shared viewing and pin snapshot."""
+    _require_state_db()
+    protected = vod_db.protection_snapshot(cleanup.get_protected_titles(JF_DB))
     try:
         uri = "file:" + urllib.parse.quote(QUARK_DB, safe="/") + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=2)) as con:
-            rows = con.execute("""
-                SELECT DISTINCT t.title FROM transfers t
-                LEFT JOIN playback_access a ON a.transfer_id=t.id
-                WHERE t.status IN ('done','saving','searching','pending','found')
-                   OR t.save_started_at IS NOT NULL OR t.save_target IS NOT NULL
-                   OR t.save_task_id IS NOT NULL OR t.save_file_fid IS NOT NULL
-                   OR a.accessed_at >= ?
-            """, (vod_db.now() - vod_db.ACCESS_GRACE_SECONDS,))
-            for (title,) in rows:
-                if not title or not title.strip():
-                    raise RuntimeError("转存保护缺少作品名称")
-                protected.add(title.strip())
+            return protected.including(_transfer_titles(con))
     except sqlite3.Error as exc:
         raise RuntimeError("读取转存保护失败，停止清理") from exc
-    return _protection_keys(protected)
 
 
-def _protection_keys(titles):
-    # A dated protected work must not become an undated wildcard for remakes.
-    if isinstance(titles, cleanup.ProtectedTitles):
-        return titles
-    return cleanup.ProtectedTitles(set(titles) | {normalize(title).casefold() for title in titles})
-
-
-def title_protected(name, protected):
-    return cleanup.protected_title(name, protected)
+_protection_keys = vod_db.protection_snapshot
+title_protected = cleanup.protected_title
 
 
 _SIDECARS = {".nfo", ".jpg", ".jpeg", ".png", ".webp", ".xml"}
 
 
-def _valid_placeholder(value):
+def _placeholder(value, path, cat, title):
+    """Require one pending identity, consistent with the physical work and episode."""
     if (not strm_manager.is_pending(value) or not value.startswith(strm_manager.PENDING_PREFIX + "?")
             or any(ord(c) < 32 for c in value) or "#" in value
             or re.search(r"%(?![0-9a-fA-F]{2})", value)):
-        return False
+        return None
     parsed = urllib.parse.urlsplit(value)
     query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True,
                                   max_num_fields=5, errors="strict")
@@ -131,12 +130,51 @@ def _valid_placeholder(value):
             or query.keys() - {"cat", "t", "s", "e", "variant"}
             or any(len(values) != 1 for values in query.values())
             or any(not re.fullmatch(r"[0-9]{1,9}", query[k][0]) for k in ("s", "e") if k in query)):
-        return False
+        return None
     params = strm_manager.parse_pending_params(value)
-    return bool(params and Work(**params).cat)
+    if not params:
+        return None
+    work = Work(**params)
+    if work != Work(cat, title, work.season, work.episode, work.variant):
+        return None
+    if work.variant != strm_manager.variant_from_path(path):
+        return None
+    entry = Path(path)
+    folder = Path(CINEMA2) / cat / title
+    episode = re.search(r"(?:^| - )S([0-9]+)E([0-9]+)(?: - |$)", entry.stem, re.I)
+    if work.episode:
+        if entry.parent != folder / f"Season {work.season:02d}":
+            return None
+        if not episode or tuple(map(int, episode.groups())) != (work.season, work.episode):
+            return None
+    elif entry.parent != folder or episode:
+        return None
+    return work
 
 
-def is_item_active_or_done(full_path, cat, name):
+def _consistent_maps(con, entries, *, directory=None):
+    """Validate all mappings the transaction would delete, including stale and duplicate aliases."""
+    if directory is not None:
+        prefix = os.path.abspath(directory).rstrip(os.sep) + os.sep
+        clause, values = "substr(strm_path,1,?)=?", (len(prefix), prefix)
+    else:
+        (path,) = entries
+        clause, values = "strm_path=?", (path,)
+    rows = con.execute(
+        "SELECT strm_path,cat,title,season,episode,variant FROM strm_map WHERE " + clause, values
+    )
+    for path, cat, title, season, episode, variant in rows:
+        work = entries.get(path)
+        try:
+            mapped = Work(cat, title, season, episode, variant)
+        except (TypeError, ValueError):
+            return False
+        if work != mapped:
+            return False
+    return True
+
+
+def is_item_active_or_done(full_path, cat, name, *, con=None):
     """Only a complete, local inventory of pending entries permits pruning."""
     def walk_error(error):
         raise error
@@ -145,7 +183,7 @@ def is_item_active_or_done(full_path, cat, name):
             or os.path.realpath(full_path) != os.path.abspath(full_path)
             or os.path.dirname(os.path.abspath(full_path)) != os.path.abspath(os.path.join(CINEMA2, cat))):
         return True
-    strm_count = 0
+    entries = {}
     try:
         for root, dirs, files in os.walk(full_path, onerror=walk_error):
             if any(os.path.islink(os.path.join(root, entry)) for entry in dirs + files):
@@ -161,105 +199,110 @@ def is_item_active_or_done(full_path, cat, name):
                 if suffix != ".strm" or info.st_size > 16384:
                     return True
                 with open(path, encoding="utf-8") as stream:
-                    if not _valid_placeholder(stream.read().strip()):
-                        return True
-                strm_count += 1
+                    work = _placeholder(stream.read().strip(), path, cat, name)
+                if not work:
+                    return True
+                entries[path] = work
     except (OSError, ValueError):
         return True
-    return strm_count == 0
+    return not entries or (con is not None and not _consistent_maps(con, entries, directory=full_path))
+
+
+def _live_protection(con, cat, title):
+    return vod_db.is_pinned(title, cat) or title_protected(title, _transfer_titles(con))
 
 
 def _prune_pending(path, cat, title):
-    if (not title or title != os.path.basename(path)
-            or is_item_active_or_done(path, cat, title)):
+    """Recheck the inventory and current DB protections before removing the tree."""
+    if not title or title != os.path.basename(path) or is_item_active_or_done(path, cat, title):
         return False
-    with closing(sqlite3.connect("file:" + urllib.parse.quote(QUARK_DB, safe="/") + "?mode=rw",
-                                 uri=True, timeout=2)) as con, con:
-        if vod_db.is_pinned(title, cat) or is_item_active_or_done(path, cat, title):
+    _require_state_db()
+    with vod_db._conn() as con:
+        con.execute("BEGIN IMMEDIATE")
+        if _live_protection(con, cat, title):
             return False
-        shutil.rmtree(path)
+        if is_item_active_or_done(path, cat, title, con=con):
+            return False
         vod_db.remove_strm_maps_below(path, con)
+        shutil.rmtree(path)
     return True
 
 
+def _eviction_rank(cat, name, path):
+    """Prefer low-quality, poorly rated, then oldest pending works."""
+    rating = 0.0
+    for filename in ("movie.nfo", "tvshow.nfo"):
+        nfo = os.path.join(path, filename)
+        if os.path.isfile(nfo):
+            rating = float(ET.parse(nfo).getroot().findtext("rating") or 0)
+            if not math.isfinite(rating):
+                raise ValueError("invalid rating")
+            break
+    audit = vod_db._conn().execute("""
+        SELECT MAX(is_4k) FROM source_audits
+        WHERE cat=? AND title=? AND has_quark_source=1
+    """, (cat, name)).fetchone()
+    return bool(audit[0]), rating, os.path.getmtime(path), name
+
+
 def prune_category(cat, protected_titles, limit=MAX_PER_CATEGORY, current_year=CURRENT_YEAR):
-    """Prune unprotected pending entries by the rolling three-year window and quota."""
+    """Count every surviving work, including ones vetoed by a live recheck."""
     cat_dir = os.path.join(CINEMA2, cat)
     if not os.path.isdir(cat_dir):
         return 0
-
-    if cat in PROTECTED_CATEGORIES:
-        log(f"专区【{cat}】属于经典保护区，跳过淘汰")
-        return 0
-
-    entries = [d for d in os.listdir(cat_dir) if not d.startswith(".")]
-    pruned = 0
+    protected = vod_db.protection_snapshot(protected_titles)
+    recent = []
     failures = 0
+    evicted_age = 0
+    evicted_quota = 0
 
-    protected_titles = _protection_keys(protected_titles)
-    remaining_entries = []
-    for d in entries:
-        full_p = os.path.join(cat_dir, d)
-        if not os.path.isdir(full_p):
+    def remove(name, path):
+        nonlocal failures
+        try:
+            return _prune_pending(path, cat, name)
+        except Exception as exc:
+            failures += 1
+            log(f"专区【{cat}】删除失败 {type(exc).__name__}")
+            return False
+
+    with os.scandir(cat_dir) as entries:
+        works = [
+            (entry.name, entry.path) for entry in entries
+            if not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False)
+        ]
+    for name, path in works:
+        if protected.matches(name, cat) or is_item_active_or_done(path, cat, name):
             continue
-
-        is_user_protected = (
-            title_protected(d, protected_titles) or
-            is_item_active_or_done(full_p, cat, d)
-        )
-
-        item_year = get_item_year(full_p)
-        if item_year is not None and item_year < current_year - 2 and not is_user_protected:
-            try:
-                if not _prune_pending(full_p, cat, d):
-                    continue
-                log(f"已清理滚动三年窗口之外的资源: 【{cat}】{d} (年份: {item_year})")
-                pruned += 1
-            except Exception as e:
-                failures += 1
-                log(f"删除老旧资源失败 {full_p}: {type(e).__name__}")
+        year = get_item_year(path)
+        if year is None or year >= current_year - 2:
+            recent.append((name, path))
         else:
-            remaining_entries.append((d, full_p, is_user_protected))
+            removed = remove(name, path)
+            if removed or not os.path.lexists(path):
+                evicted_age += 1
 
-    rem_total = len(remaining_entries)
-    if rem_total > limit:
-        excess = rem_total - limit
-        log(f"专区【{cat}】清理后尚存 {rem_total} 部，超出配额上限 {excess} 部，执行配额淘汰")
-        candidates = []
-        for d, full_p, is_user_protected in remaining_entries:
-            if is_user_protected:
-                continue
-            mtime = os.path.getmtime(full_p)
+    remaining = len(works) - evicted_age
+    excess = max(0, remaining - limit)
+    if excess:
+        ranked = []
+        for name, path in recent:
             try:
-                nfo = next((os.path.join(full_p, f) for f in ('movie.nfo','tvshow.nfo')
-                            if os.path.isfile(os.path.join(full_p,f))), None)
-                rating = float(ET.parse(nfo).getroot().findtext('rating') or 0) if nfo else 0.0
-                audit = vod_db._conn().execute(
-                    "SELECT MAX(is_4k) FROM source_audits WHERE cat=? AND title=? AND has_quark_source=1",
-                    (cat, d)).fetchone()
-                has_4k = int(bool(audit and audit[0]))
-            except Exception:
-                # Unknown source or malformed metadata cannot justify eviction.
+                ranked.append((_eviction_rank(cat, name, path), name, path))
+            except (OSError, ValueError, ET.ParseError):
+                # Incomplete metadata is not evidence for quota eviction.
                 continue
-            candidates.append(((has_4k, rating, mtime), d, full_p))
+        for _, name, path in sorted(ranked):
+            if evicted_quota >= excess or failures:
+                break
+            removed = remove(name, path)
+            if removed or not os.path.lexists(path):
+                evicted_quota += 1
 
-        candidates.sort(key=lambda x: x[0])
-        to_delete = candidates[:excess]
-        for _, name, path in to_delete:
-            try:
-                if not _prune_pending(path, cat, name):
-                    continue
-                log(f"已按配额淘汰资源: 【{cat}】{name}")
-                pruned += 1
-            except Exception as e:
-                failures += 1
-                log(f"配额删除失败 {path}: {type(e).__name__}")
-
-    remaining_count = len([d for d in os.listdir(cat_dir) if not d.startswith(".")])
-    log(f"专区【{cat}】清理完成，共淘汰/释放 {pruned} 部资源，现保留 {remaining_count} 部 (近三年作品+预热保留)")
+    log(f"专区【{cat}】按年份淘汰 {evicted_age} 部，按配额淘汰 {evicted_quota} 部，"
+        f"现保留 {remaining - evicted_quota} 部")
     if failures:
-        raise RuntimeError(f'专区清理未完成: {failures}')
-    return pruned
+        raise RuntimeError(f"专区清理未完成: {failures}")
+    return evicted_age + evicted_quota
 
 
 @maintenance
@@ -299,7 +342,7 @@ def prune_ai_shows():
             show_path = os.path.join(cat_dir, show_dir_name)
             if not os.path.isdir(show_path):
                 continue
-            if title_protected(show_dir_name, protected) or is_item_active_or_done(show_path, cat, show_dir_name):
+            if title_protected(show_dir_name, protected, cat) or is_item_active_or_done(show_path, cat, show_dir_name):
                 continue
             # Only unprotected pending entries may be filtered.
 
@@ -354,307 +397,192 @@ def run_pruning():
     return total_pruned
 
 
+def _single_file(path, max_bytes=None):
+    info = path.lstat()
+    return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            and (max_bytes is None or info.st_size <= max_bytes))
+
+
+def _running_show(show):
+    try:
+        nfo = show / "tvshow.nfo"
+        if not _single_file(nfo, 1024 * 1024):
+            return False
+        root = ET.parse(nfo).getroot()
+        status = (root.findtext("status") or "").strip()
+        return root.tag == "tvshow" and bool(status) and status.casefold() != "ended"
+    except (ET.ParseError, OSError, ValueError):
+        return False
+
+
+def _unaired_files(entry, today, *, con=None):
+    """Return only a complete, regular pending entry and its unshared sidecars."""
+    nfo = entry.with_suffix(".nfo")
+    thumb = entry.with_name(entry.stem + "-thumb.jpg")
+    try:
+        if not _single_file(entry, 16384) or not _single_file(nfo, 1024 * 1024):
+            return ()
+        with open(entry, encoding="utf-8") as stream:
+            show = entry.parents[1]
+            work = _placeholder(stream.read().strip(), entry, show.parent.name, show.name)
+            if not work or (con is not None and not _consistent_maps(con, {str(entry): work})):
+                return ()
+        root = ET.parse(nfo).getroot()
+        for field, number in (("season", work.season), ("episode", work.episode)):
+            if any((item.text or "").strip() != str(number) for item in root.findall(field)):
+                return ()
+        if len(root.findall("aired")) != 1:
+            return ()
+        aired = (root.findtext("aired") or "").strip()
+        date = datetime.date.fromisoformat(aired)
+        if root.tag != "episodedetails" or date.isoformat() != aired or date <= today:
+            return ()
+        try:
+            has_thumb = _single_file(thumb)
+        except FileNotFoundError:
+            return entry, nfo
+        return (entry, nfo, thumb) if has_thumb else ()
+    except (ET.ParseError, OSError, ValueError):
+        return ()
+
+
+def _prune_unaired_entry(entry, today, dry_run):
+    show = entry.parents[1]
+    if not _unaired_files(entry, today):
+        return False
+    _require_state_db()
+    with vod_db._conn() as con:
+        con.execute("BEGIN IMMEDIATE")
+        if _live_protection(con, show.parent.name, show.name):
+            return False
+        if entry.resolve() != entry or not _running_show(show):
+            return False
+        files = _unaired_files(entry, today, con=con)
+        if not files:
+            return False
+        if dry_run:
+            return True
+        con.execute("DELETE FROM strm_map WHERE strm_path=?", (str(entry),))
+        entry.unlink()
+    # Sidecar failures must never roll back removal of the deleted entry's map.
+    for path in files[1:]:
+        path.unlink(missing_ok=True)
+    return True
+
+
 @maintenance
 def prune_unaired_pending_strms(dry_run=False):
-    """清理正在连载/更新中（status != 'Ended'）剧集内未来尚未播出的 pending 占位符。
-
-    保护铁律：
-    1. status == 'Ended' 的已完结剧集所有集数均为有效正片，绝不误删；
-    2. live、未知/不可读入口以及用户保护条目保留；
-    3. 仅清理已确认 pending 且 NFO 明确显示未来播出的单集，缺失信息保留；
-    4. 同步移除关联的分集 nfo、剧照及 strm_map 数据库映射；
-    5. 仅回收空目录，保留其他元数据和未登记文件。
-    """
-    log("=== 开始检查并清理连载剧集中未播出的未来占位 (消灭未更新占位) ===")
-    today_str = datetime.date.today().isoformat()
-    total_pruned_strms = 0
-    failures = 0
+    """Recheck pending entries and live protections inside the same transaction as map removal."""
+    today = datetime.date.today()
     protected = get_protected_titles()
-
-    if not os.path.isdir(CINEMA2):
-        return 0
-
-    to_delete_strm_paths = []
-
-    for cat in os.listdir(CINEMA2):
-        if cat not in TV_CATEGORIES:
+    removed = 0
+    for cat in TV_CATEGORIES:
+        directory = Path(CINEMA2) / cat
+        if not directory.is_dir() or directory.resolve() != directory:
             continue
-        cat_dir = os.path.join(CINEMA2, cat)
-        if not os.path.isdir(cat_dir):
-            continue
-
-        for show_dir_name in os.listdir(cat_dir):
-            if show_dir_name.startswith("."):
+        for show in directory.iterdir():
+            if show.name.startswith(".") or show.is_symlink() or not show.is_dir():
                 continue
-            show_path = os.path.join(cat_dir, show_dir_name)
-            if not os.path.isdir(show_path) or os.path.realpath(show_path) != os.path.abspath(show_path):
+            if title_protected(show.name, protected, cat) or not _running_show(show):
                 continue
-
-            nfo_path = os.path.join(show_path, "tvshow.nfo")
-            if not os.path.isfile(nfo_path) or os.path.islink(nfo_path):
-                continue
-
-            try:
-                tree = ET.parse(nfo_path)
-                status = tree.getroot().findtext("status")
-            except Exception:
-                continue
-
-            # 已完结剧集所有集数均已播出，绝不清理
-            if status == "Ended":
-                continue
-
-            if title_protected(show_dir_name, protected):
-                continue
-
-            # 遍历该连载剧各季
-            season_dirs = [d for d in os.listdir(show_path) if d.startswith("Season ") and os.path.isdir(os.path.join(show_path, d))]
-            for s_dir_name in season_dirs:
-                s_dir = os.path.join(show_path, s_dir_name)
-                if os.path.islink(s_dir):
+            for season in show.glob("Season *"):
+                if season.is_symlink() or not season.is_dir():
                     continue
-                for f_name in os.listdir(s_dir):
-                    if not f_name.endswith(".strm"):
-                        continue
-                    strm_path = os.path.join(s_dir, f_name)
-
-                    if os.path.islink(strm_path) or not os.path.isfile(strm_path):
-                        continue
-                    try:
-                        with open(strm_path, "r", encoding="utf-8") as f:
-                            head = f.read().strip()
-                    except (OSError, UnicodeError):
-                        continue
-                    if not strm_manager.is_pending(head) or urllib.parse.urlsplit(head).path != '/pending':
-                        continue
-
-                    # 2. 检查对应 nfo 的 aired 属性
-                    base_name = f_name[:-5]
-                    ep_nfo_path = os.path.join(s_dir, f"{base_name}.nfo")
-                    ep_thumb_path = os.path.join(s_dir, f"{base_name}-thumb.jpg")
-
-                    is_unaired = False
-                    if os.path.isfile(ep_nfo_path) and not os.path.islink(ep_nfo_path):
-                        try:
-                            etree = ET.parse(ep_nfo_path)
-                            aired = etree.getroot().findtext("aired")
-                            is_unaired = datetime.date.fromisoformat((aired or '').strip()) > datetime.date.fromisoformat(today_str)
-                        except Exception:
-                            continue
-
-                    if is_unaired:
-                        if not dry_run:
-                            try:
-                                if (os.path.realpath(strm_path) != os.path.abspath(strm_path)
-                                        or strm_manager.read_strm(strm_path).strip() != head):
-                                    continue
-                                os.remove(strm_path)
-                                to_delete_strm_paths.append(strm_path)
-                                total_pruned_strms += 1
-                                if os.path.isfile(ep_nfo_path):
-                                    os.remove(ep_nfo_path)
-                                if os.path.isfile(ep_thumb_path):
-                                    os.remove(ep_thumb_path)
-                            except Exception as err:
-                                failures += 1
-                                log(f"删除未更新占位异常 {strm_path}: {type(err).__name__}")
-                        else:
-                            total_pruned_strms += 1
-
-                if not dry_run and not os.listdir(s_dir):
-                    os.rmdir(s_dir)
-
-            if not dry_run and not os.listdir(show_path):
-                os.rmdir(show_path)
-
-    # 同步清理 strm_map 记录
-    if to_delete_strm_paths and not dry_run:
-        try:
-            con = vod_db._conn()
-            for p in to_delete_strm_paths:
-                con.execute("DELETE FROM strm_map WHERE strm_path = ?", (p,))
-            con.commit()
-            log(f"已同步从 strm_map 移除 {len(to_delete_strm_paths)} 条未播出占位映射")
-        except Exception as err:
-            failures += 1
-            log(f"清理 strm_map 异常: {type(err).__name__}")
-
-    log(f"=== 未更新占位清理完成，共移除 {total_pruned_strms} 个未播出的未来 pending 占位符 ===")
-    if failures:
-        raise RuntimeError(f'未来占位清理未完成: {failures}')
-    return total_pruned_strms
+                before = removed
+                for entry in season.glob("*.strm"):
+                    if _prune_unaired_entry(entry, today, dry_run):
+                        removed += 1
+                if not dry_run and removed > before and not any(season.iterdir()):
+                    season.rmdir()
+    log(f"未来占位清理{'预演' if dry_run else ''}完成，共 {removed} 集")
+    return removed
 
 
-def sync_airing_episodes():
-    """检索本地连载中的热播剧，向 TMDB 差量同步最新上线的集数（纯轻量占位，零预转存）。"""
-    log("=== 开始检查未完结连载剧集的新集数更新 (追新同步) ===")
-    key = tmdb_populate.read_tmdb_key()
-    total_added_eps = 0
-    failures = 0
+def _checkpoint_identity(info):
+    # TMDB publishes via os.replace. Also recognize rapid in-place writes
+    # on filesystems where successive updates can share a clock tick.
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
-    if not os.path.isdir(CINEMA2):
-        return 0
 
-    for cat in os.listdir(CINEMA2):
-        if cat not in TV_CATEGORIES:
-            continue
-        cat_dir = os.path.join(CINEMA2, cat)
-        if not os.path.isdir(cat_dir):
-            continue
+def _tmdb_state(path, started, previous):
+    """Read only a bounded, regular final checkpoint attributable to this child."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or info.st_mtime_ns // 1_000_000_000 < started
+                    or _checkpoint_identity(info) == previous):
+                return {}
+            limit = automation_settings.MAX_REPORT_BYTES
+            state = runtime_settings.parse_json_bytes(stream.read(limit + 1), max_bytes=limit)
+    except (OSError, runtime_settings.RuntimeSettingsError):
+        return {}
+    return state
 
-        for show_dir_name in os.listdir(cat_dir):
-            if show_dir_name.startswith("."):
-                continue
-            show_path = os.path.join(cat_dir, show_dir_name)
-            if not os.path.isdir(show_path):
-                continue
 
-            # 若为 AI 剧，直接跳过追新同步
-            if tmdb_populate.is_ai_directory(show_path)[0]:
-                continue
+def _metric(row, name, default=0):
+    value = row.get(name, default)
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 15:
+        value = int(value)
+    if type(value) is not int or not 0 <= value < 2**53:
+        raise ValueError("invalid TMDB counter")
+    return value
 
-            nfo_path = os.path.join(show_path, "tvshow.nfo")
-            if not os.path.isfile(nfo_path):
-                continue
 
-            tmdbid = None
-            status = None
-            title = show_dir_name.rsplit(" (", 1)[0].strip() if " (" in show_dir_name else show_dir_name
-            try:
-                tree = ET.parse(nfo_path)
-                root = tree.getroot()
-                tmdbid = root.findtext("tmdbid")
-                status = root.findtext("status")
-            except Exception:
-                failures += 1
-                continue
+def _tmdb_result(state, returncode):
+    """Only the child's final checkpoint can certify completion or supply counts."""
+    incomplete = dict(checked=0, published=0, episodes_added=0, errors=1, partial=True, status="partial")
+    # Running checkpoints may still contain counts from the previous child.
+    if state.get("status") not in ("complete", "partial"):
+        return incomplete
+    categories = state.get("categories", {})
+    if not isinstance(categories, dict) or not all(isinstance(row, dict) for row in categories.values()):
+        return incomplete
+    if not categories and "last_new" not in state and "total_new" not in state:
+        return incomplete
+    try:
+        episodes = _metric(state, "last_eps")
+        errors = _metric(state, "error_count")
+        if categories:
+            # Current producers replace categories but may carry legacy totals forward.
+            new = sum(_metric(row, "new", None) for row in categories.values())
+            skipped = sum(_metric(row, "skipped", None) for row in categories.values())
+            published = _metric(state, "last_new", new)
+            if published != new:
+                return incomplete
+        else:
+            new = published = _metric(state, "last_new", state.get("total_new"))
+            skipped = _metric(state, "total_skip")
+        checked = new + skipped
+    except ValueError:
+        return incomplete
 
-            if status == "Ended" or not tmdbid:
-                continue
-
-            try:
-                url = f"https://api.themoviedb.org/3/tv/{tmdbid}?api_key={key}&language=zh-CN"
-                detail = tmdb_populate.tmdb_object(url, 'seasons')
-                if str(detail.get('id')) != str(tmdbid):
-                    raise ValueError('mismatched TMDB identity')
-            except Exception as e:
-                failures += 1
-                log(f"查询 TMDB 详情失败 《{title}》(id:{tmdbid}): {type(e).__name__}")
-                continue
-
-            latest_status = detail.get("status")
-            show_failures = failures
-
-            seasons = [s for s in detail.get("seasons", []) if s.get("season_number", 0) >= 1]
-            total_show_eps = sum(s.get("episode_count") or 0 for s in seasons)
-            if total_show_eps > 300:
-                continue
-
-            today_str = datetime.date.today().isoformat()
-
-            for s in seasons:
-                s_num = s.get("season_number")
-                tmdb_ep_total = s.get("episode_count") or 0
-                if tmdb_ep_total <= 0:
-                    continue
-
-                # 同步获取该季分集详情：随新集上线同步提取剧照 (still_path) 与分集剧情、播出日期
-                ep_info_map = {}
-                try:
-                    s_url = f"https://api.themoviedb.org/3/tv/{tmdbid}/season/{s_num}?api_key={key}&language=zh-CN"
-                    s_detail = tmdb_populate.tmdb_object(s_url, 'episodes')
-                    for ep_obj in s_detail.get("episodes", []):
-                        e_no = ep_obj.get("episode_number")
-                        if e_no:
-                            ep_info_map[e_no] = ep_obj
-                    if not ep_info_map:
-                        raise ValueError('empty season details')
-                except Exception:
-                    failures += 1
-                    continue
-
-                # 仅筛选已正式播出的有效集数（严禁为连载剧未来未播出集数创建虚假占位）
-                aired_ep_list = [
-                    e for e in range(1, tmdb_ep_total + 1)
-                    if tmdb_populate.is_episode_aired(ep_info_map.get(e), s_num, e, detail, today_str)
-                ]
-                if not aired_ep_list:
-                    continue
-
-                s_dir = os.path.join(show_path, f"Season {s_num:02d}")
-                os.makedirs(s_dir, exist_ok=True)
-
-                # 检查哪些已播集数本地尚未创建
-                missing_eps = []
-                for ep in aired_ep_list:
-                    ep_path = tmdb_populate.episode_strm_path(s_dir, title, s_num, ep)
-                    base_ep = os.path.basename(ep_path)[:-5]
-                    if not os.path.isfile(ep_path):
-                        missing_eps.append((ep, ep_path, base_ep))
-
-                if missing_eps:
-                    log(f"发现新集上线！《{title}》第 {s_num} 季: 新增播出 {len(missing_eps)} 集 (最新播出至第 {max(aired_ep_list)} 集)")
-
-                    created = []
-                    for ep, ep_path, base_ep in missing_eps:
-                        ep_data = ep_info_map.get(ep, {})
-                        thumb_file = f"{base_ep}-thumb.jpg"
-                        ep_nfo_file = f"{base_ep}.nfo"
-
-                        thumb_path = os.path.join(s_dir, thumb_file)
-                        ep_nfo_path = os.path.join(s_dir, ep_nfo_file)
-
-                        # 1. 随追更同步下载分集高清剧照
-                        still_p = ep_data.get("still_path")
-                        if still_p and not os.path.isfile(thumb_path):
-                            tmdb_populate.download_image(f"{tmdb_populate.IMG_BASE}/w500{still_p}", thumb_path)
-
-                        # 2. 随追更同步生成单集 NFO
-                        if not os.path.isfile(ep_nfo_path):
-                            tmdb_populate.gen_episode_nfo(ep_nfo_path, ep_data.get("name"), s_num, ep, ep_data)
-
-                        # 3. 写入占位 strm
-                        if tmdb_populate.write_pending_strm(ep_path, cat, show_dir_name, s_num, ep):
-                            created.append((cat, show_dir_name, s_num, ep, ep_path))
-
-                    if created:
-                        try:
-                            con = vod_db._conn()
-                            for c, t, s_idx, e_idx, p in created:
-                                con.execute(
-                                    "INSERT OR REPLACE INTO strm_map (cat, title, season, episode, strm_path) VALUES (?, ?, ?, ?, ?)",
-                                    (c, t, s_idx, e_idx, p)
-                                )
-                            con.commit()
-                        except Exception as err:
-                            failures += 1
-                            log(f"strm_map 登记异常: {type(err).__name__}")
-                        total_added_eps += len(created)
-
-            # Mark ended only after successful season processing, so failures
-            # are retried on the next run instead of permanently skipped.
-            if latest_status == 'Ended' and failures == show_failures:
-                status_node = root.find('status')
-                if status_node is None:
-                    status_node = ET.SubElement(root, 'status')
-                status_node.text = 'Ended'
-                tmp = nfo_path + '.tmp'
-                tree.write(tmp, encoding='utf-8', xml_declaration=True)
-                os.replace(tmp, nfo_path)
-            time.sleep(0.05)
-
-    log(f"=== 连载追新检查结束，追加 {total_added_eps} 个占位，失败 {failures} 项 ===")
-    if failures:
-        raise RuntimeError(f'追新未完成：新增 {total_added_eps}，失败 {failures}')
-    return total_added_eps
+    complete = returncode == 0 and state["status"] == "complete" and not errors
+    return {
+        "checked": checked,
+        "published": published,
+        "episodes_added": episodes,
+        "errors": errors or int(not complete),
+        "partial": not complete,
+        "status": "complete" if complete else "partial",
+    }
 
 
 def run_update():
-    """每日自动拉取 TMDB 最新热映/热播资源（纯轻量刮削，零预转存）。"""
-    log("=== 开始拉取各大平台最新热播影视资源 (TMDB 增量发现) ===")
+    """Translate TMDB's complete/partial exit protocol into daily stage metrics."""
     cmd = [sys.executable, "-m", "quark_vod.integrations.hometheater.tmdb_populate", "--limit", "15"]
-    subprocess.run(cmd, check=True, timeout=3600)
-    log("最新热播资源增量抓取完成")
+    path = os.path.join(DATA_DIR, "tmdb_populate_state.json")
+    try:
+        previous = _checkpoint_identity(os.lstat(path))
+    except OSError:
+        previous = None
+    started = int(time.time())
+    proc = subprocess.run(cmd, check=False, timeout=3600)
+    if proc.returncode not in (0, 1):
+        raise subprocess.CalledProcessError(proc.returncode, cmd)
+
+    return _tmdb_result(_tmdb_state(path, started, previous), proc.returncode)
 
 
 def precheck_newly_added(limit=35):
@@ -827,7 +755,7 @@ def _resume_entries(started):
         return {}
 
 
-@maintenance
+@maintenance(timeout=30)
 def run_inline_cleanup():
     # The daily pipeline already owns vod_maintenance.lock. Calling main()
     # here would reacquire that flock in a separate descriptor and deadlock.
@@ -839,42 +767,54 @@ def run_inline_cleanup():
     mismatched = clean_mismatched_short_dramas()
     quota = enforce_vod_quota(OpenListClient())
     expiry = run_cleanup()
-    failed = expiry[1] + getattr(quota, 'failed', 0) + getattr(mismatched,'failed',0)
-    deferred = getattr(quota, 'deferred', 0) + getattr(mismatched,'deferred',0)
-    return {'complete': not failed and not deferred,
-            'status': 'partial' if failed else 'deferred' if deferred else 'complete',
-            'errors': failed, 'skipped': expiry[2], 'deferred': deferred,
-            'released_bytes': (quota[1] + getattr(expiry, 'released_bytes', 0)
-                               + getattr(mismatched, 'released_bytes', 0)),
-            'expiry_reasons': getattr(expiry, 'reasons', {}), 'remaining':quota[2],
-            'mismatched': int(mismatched), 'quota': quota, 'expiry': expiry}
+    failed = expiry[1] + getattr(quota, "failed", 0) + getattr(mismatched, "failed", 0)
+    deferred = getattr(quota, "deferred", 0) + getattr(mismatched, "deferred", 0)
+    released = quota[1] + sum(getattr(item, "released_bytes", 0) for item in (expiry, mismatched))
+    return {
+        "complete": not failed and not deferred,
+        "status": "partial" if failed else "deferred" if deferred else "complete",
+        "errors": failed, "skipped": expiry[2], "deferred": deferred,
+        "released_bytes": released, "remaining": quota[2],
+        "expiry_reasons": getattr(expiry, "reasons", {}),
+        "mismatched": int(mismatched), "quota": quota, "expiry": expiry,
+    }
 
 
 def _stage_summary(entry):
     """Map internal reports to the bounded, credential-free task vocabulary."""
-    result = entry.get('result')
-    summary = {'name':entry['name'], 'status':entry['status']}
-    if entry.get('resumed'):
-        summary['reason'] = 'resumed'
-    if entry.get('error_code'):
-        summary['error_code'] = entry['error_code']
-    if isinstance(result, dict):
-        for target, source in (('count','checked'), ('total','sampled'), ('completed','readable'),
-                               ('failed','errors'), ('skipped','skipped'), ('warnings','unknown'),
-                               ('released_bytes','released_bytes'), ('remaining','remaining')):
-            if type(result.get(source)) is int:
-                summary[target] = result[source]
-        summary['changed'] = sum(result.get(k,0) for k in ('added','published','retired','mismatched')
-                                 if type(result.get(k,0)) is int)
-        if isinstance(result.get('error_counts'), dict):
-            summary['items'] = [{'name':code,'failed':count}
-                                for code,count in sorted(result['error_counts'].items())
-                                if isinstance(code,str) and type(count) is int][:12]
-        if type(result.get('deferred')) is int:
-            summary['skipped'] = summary.get('skipped',0) + result['deferred']
-        if entry['name'] == 'episode_artwork':
-            summary['warnings'] = result.get('pending', 0)
-            summary['message'] = '分集补图按季检查，新增数仅包含媒体库已确认的图片。'
+    result = entry.get("result")
+    summary = {"name": entry["name"], "status": entry["status"]}
+    if entry.get("resumed"):
+        summary["reason"] = "resumed"
+    if entry.get("error_code"):
+        summary["error_code"] = entry["error_code"]
+    if not isinstance(result, dict):
+        return summary
+
+    metrics = {
+        "count": "checked", "total": "sampled", "completed": "readable", "failed": "errors",
+        "skipped": "skipped", "warnings": "unknown", "released_bytes": "released_bytes",
+        "remaining": "remaining",
+    }
+    for target, source in metrics.items():
+        if type(result.get(source)) is int:
+            summary[target] = result[source]
+    summary["changed"] = sum(
+        result[key] for key in ("added", "published", "retired", "mismatched")
+        if type(result.get(key)) is int
+    )
+    if isinstance(result.get("error_counts"), dict):
+        summary["items"] = [
+            {"name": code, "failed": count}
+            for code, count in sorted(result["error_counts"].items())
+            if isinstance(code, str) and type(count) is int
+        ][:12]
+    for key in ("deferred", "deferred_unreleased"):
+        if type(result.get(key)) is int:
+            summary["skipped"] = summary.get("skipped", 0) + result[key]
+    if entry["name"] == "episode_artwork":
+        summary["warnings"] = result.get("pending", 0)
+        summary["message"] = "分集补图按季检查，新增数仅包含媒体库已确认的图片。"
     return summary
 
 

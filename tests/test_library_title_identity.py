@@ -110,9 +110,10 @@ class LibraryTitleTests(unittest.TestCase):
     def test_pin_keeps_disk_punctuation_and_protects_normalized_transfer(self):
         db.pin_item(CAT, DISK, "manual")
         pins = db.get_all_pinned_titles()
-        self.assertEqual(pins, {"能帮我弄干净吗？"})
+        self.assertEqual(pins, {DISK})
         self.assert_protection(self.transfers[4]["title"], pins)
         self.assertTrue(db.is_pinned(LEGACY, CAT))
+        self.assertFalse(db.is_pinned(REMAKE, CAT))
         self.assertTrue(db.is_pinned(LEGACY))
         self.assertFalse(db.is_pinned(LEGACY, "国产剧集"))
         req = transfer_admin_api.LifecycleRequest(action="unpin", cat=CAT, title=LEGACY)
@@ -217,7 +218,9 @@ class LibraryTitleTests(unittest.TestCase):
         with db._conn() as con:
             con.execute("UPDATE transfers SET updated_at=CASE WHEN episode=11 THEN 90 "
                         "WHEN cat='日本电影' THEN 80 WHEN episode=7 THEN 60 ELSE 10 END")
-        self.assertEqual([row["id"] for row in catalog.discovery()["saved"]], [510, 409])
+        # Discovery shares library's strict metadata SSOT, so the legacy
+        # movie NFO without a title is excluded from saved results.
+        self.assertEqual([row["id"] for row in catalog.discovery()["saved"]], [409])
 
     def test_job_reads_failed_and_running_canonical_rows(self):
         for status, state in (("failed", "failed"), ("searching", "preparing")):

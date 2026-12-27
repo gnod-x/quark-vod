@@ -45,7 +45,7 @@ class DatabaseLifecycleTests(unittest.TestCase):
             for automatic in ('preheated','manual_add','played'):
                 db.pin_item('电影','Fixture (2026)',reason=automatic)
                 self.assertEqual(db._conn().execute('SELECT reason FROM user_pinned').fetchone()[0],explicit)
-            self.assertIn('Fixture',db.get_all_pinned_titles())
+            self.assertIn('Fixture (2026)', db.get_all_pinned_titles())
 
     def test_legacy_title_mapping_is_one_query_and_preserves_year_identity(self):
         for i in range(20):

@@ -10,11 +10,7 @@ import tempfile
 import time
 import urllib.request
 from playwright.sync_api import sync_playwright, expect
-
-def nav_click(page, selector):
-    if not page.locator(selector).is_visible():
-        page.locator('#mobileNavToggle').click()
-    page.locator(selector).click()
+from ui_navigation import cinema_section, navigate
 
 ROOT=Path(__file__).resolve().parents[1]
 RUNTIME=os.environ.get('VOD_RUNTIME_PYTHON') or sys.executable
@@ -34,12 +30,17 @@ with tempfile.TemporaryDirectory(prefix='quark-unified-browser-') as directory:
             except OSError:time.sleep(.1)
         else:raise RuntimeError('real app did not start')
         with sync_playwright() as p:
-            browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
+            browser = p.chromium.launch(
+                executable_path=os.environ.get('VOD_BROWSER_EXECUTABLE') or p.chromium.executable_path,
+                headless=True, args=['--no-sandbox'],
+            )
             pages=[]
             for width in (1440,390):
                 page=browser.new_page(viewport={'width':width,'height':1000 if width>500 else 844});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
                 page.goto(origin+'/admin');page.locator('#token').fill(token);page.locator('#connect button').click();page.locator('#workspace').wait_for(state='visible')
-                nav_click(page,'[data-group=tasks]')
+                page.set_default_timeout(9500)
+                navigate(page, 'automation')
+                page.locator('#automationSettingsTab').click()
                 settings=page.locator('#automationSettingsDisclosure')
                 if settings.get_attribute('open') is None:
                     settings.locator(':scope > summary').click()
@@ -52,19 +53,29 @@ with tempfile.TemporaryDirectory(prefix='quark-unified-browser-') as directory:
                 if width==1440:
                     if settings.get_attribute('open') is None:
                         settings.locator(':scope > summary').click()
-                    job=page.locator('[data-job=ai_night_worker]');job.locator('.job-edit > summary').click(force=True);job.locator('[data-field=enabled]').check()
-                    page.locator('#automationAiDisclosure > summary').click();page.locator('#automationPrimary').fill('local-config-fixture');page.locator('#automationSave').click();page.locator('#automationMessage').filter(has_text='已保存').wait_for()
+                    job = page.locator('[data-job=ai_night_worker]')
+                    page.locator('#jobEditor-ai_night_workerTrigger').click()
+                    job.locator('[data-field=enabled]').check()
+                    page.locator('#jobEditor-ai_night_workerClose').click()
+                    page.locator('#automationAiDisclosureTrigger').click()
+                    page.locator('#automationPrimary').fill('local-config-fixture')
+                    page.locator('#automationAiDisclosureClose').click()
+                    page.locator('#automationSave').click()
+                    page.locator('#automationMessage').filter(has_text='已保存').wait_for()
                     job.get_by_role('button',name='预演检查').click();page.locator('#runDetail').wait_for()
                     child=subprocess.run([RUNTIME,'-c','from quark_vod.automation_runner import cli_main; raise SystemExit(cli_main(["worker","--once"]))'],env=env,cwd=ROOT,text=True,capture_output=True,timeout=20)
                     assert child.returncode==0,child.stderr
-                    page.locator('#automationRefreshRuns').click();page.locator('#automationRuns').filter(has_text='演练完成').wait_for()
+                    page.locator('#runDetailClose').click()
+                    page.locator('#automationRunsTab').click()
+                    page.locator('#automationRefreshRuns').click()
+                    page.locator('#automationRuns').filter(has_text='演练完成').wait_for()
                 page.screenshot(path=str(OUT/f'actual-automation-{width}.png'),full_page=True)
-                nav_click(page,'[data-group=cinema]');page.locator('#cinemaLibraryTable').wait_for(state='visible')
-                expect(page.locator('#cinemaLibraryTable')).to_contain_text('暂无已存作品')
-                assert '暂无已存作品' in page.locator('#cinemaGroups').inner_text()
+                navigate(page, 'cinema')
+                expect(page.locator('#cinemaLibraryTable')).to_contain_text('订阅或保存作品后')
+                assert '订阅或保存作品后' in page.locator('#cinemaGroups').inner_text()
                 assert page.locator('#cinemaLibraryTable .cinema-item').count()==0
                 expect(page.locator('#cinemaGroups')).to_contain_text('片目信息服务尚未连接')
-                page.locator('#cinemaTab-trending').click()
+                cinema_section(page, 'discover')
                 expect(page.locator('#cinemaLibraryTable')).to_contain_text('片目信息服务尚未连接')
                 page.screenshot(path=str(OUT/f'actual-cinema-empty-{width}.png'),full_page=True)
                 assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')

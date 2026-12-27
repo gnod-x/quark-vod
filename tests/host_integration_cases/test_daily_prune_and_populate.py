@@ -360,13 +360,13 @@ class TestDailyPruneAndPopulate(unittest.TestCase):
             fav_dir = os.path.join(test_cat_dir, "用户收藏影片 (2026)")
             os.makedirs(fav_dir, exist_ok=True)
             with open(os.path.join(fav_dir, "用户收藏影片 (2026).strm"), "w") as f:
-                f.write(f"{vod_cfg.PENDING_BASE_URL}/pending?cat=test&t=fav\n")
+                f.write(f"{vod_cfg.PENDING_BASE_URL}/pending?cat={test_cat}&t=用户收藏影片+(2026)\n")
 
             # 3. 模拟纯未转存旧占位影片 (待淘汰)
             old_dir = os.path.join(test_cat_dir, "冷门旧片 (2020)")
             os.makedirs(old_dir, exist_ok=True)
             with open(os.path.join(old_dir, "冷门旧片 (2020).strm"), "w") as f:
-                f.write(f"{vod_cfg.PENDING_BASE_URL}/pending?cat=test&t=old\n")
+                f.write(f"{vod_cfg.PENDING_BASE_URL}/pending?cat={test_cat}&t=冷门旧片+(2020)\n")
             # 人为设置旧时间
             os.utime(old_dir, (1000000000, 1000000000))
 
@@ -465,13 +465,13 @@ class TestDailyPruneAndPopulate(unittest.TestCase):
 
             # E01: 过去已播出，pending 占位 -> 必须保留
             with open(os.path.join(s1_dir, f"{test_show} - S01E01.strm"), "w") as f:
-                f.write(f"{vod_cfg.PENDING_BASE_URL}/pending?cat=test&t=show&s=1&e=1\n")
+                f.write(f"{vod_cfg.PENDING_BASE_URL}/pending?cat={test_cat}&t={test_show}&s=1&e=1\n")
             with open(os.path.join(s1_dir, f"{test_show} - S01E01.nfo"), "w") as f:
                 f.write(f"<episodedetails><title>第1集</title><aired>{yesterday_str}</aired></episodedetails>")
 
             # E02: 未来未播出，pending 占位 -> 必须清理
             with open(os.path.join(s1_dir, f"{test_show} - S01E02.strm"), "w") as f:
-                f.write(f"{vod_cfg.PENDING_BASE_URL}/pending?cat=test&t=show&s=1&e=2\n")
+                f.write(f"{vod_cfg.PENDING_BASE_URL}/pending?cat={test_cat}&t={test_show}&s=1&e=2\n")
             with open(os.path.join(s1_dir, f"{test_show} - S01E02.nfo"), "w") as f:
                 f.write(f"<episodedetails><title>第2集</title><aired>{future_str}</aired></episodedetails>")
 
@@ -638,25 +638,25 @@ class TestJobEntrypoints(unittest.TestCase):
 
     def test_future_prune_retains_live_unknown_unreadable_and_unknown_dates(self):
         show, season = self.make_show()
-        pending = vod_cfg.PENDING_BASE_URL + '/pending?cat=test&t=show&s=1&e=1'
+        pending = vod_cfg.PENDING_BASE_URL + f'/pending?cat={show.parent.name}&t={show.name}&s=1&e=1'
         future = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()
         sources = [pending, 'http://localhost:8099/play?x=1', 'http://localhost:8099/clean?x=1',
                    'http://localhost:5244/d/test', 'unknown', pending, pending, pending,
                    vod_cfg.PENDING_BASE_URL + '/pending-other?x=1']
         for i, source in enumerate(sources):
-            (season / f'{i}.strm').write_text(source)
-            (season / f'{i}.nfo').write_text(f'<episodedetails><aired>{future if i != 6 else ""}</aired></episodedetails>')
-        (season / '7.nfo').write_text('invalid XML')
+            (season / f'S01E{i + 1:02}.strm').write_text(source.replace('&e=1', f'&e={i + 1}'))
+            (season / f'S01E{i + 1:02}.nfo').write_text(f'<episodedetails><aired>{future if i != 6 else ""}</aired></episodedetails>')
+        (season / 'S01E08.nfo').write_text('invalid XML')
         real_open = open
         def guarded_open(path, *args, **kwargs):
-            if Path(path) == season / '5.strm':
+            if Path(path) == season / 'S01E06.strm':
                 raise PermissionError('fixture')
             return real_open(path, *args, **kwargs)
         with patch('builtins.open', side_effect=guarded_open), \
              patch.object(daily_update_and_prune, 'get_protected_titles', return_value=set()):
             self.assertEqual(daily_update_and_prune.prune_unaired_pending_strms(), 1)
-        self.assertFalse((season / '0.strm').exists())
-        self.assertTrue(all((season / f'{i}.strm').exists() for i in range(1, len(sources))))
+        self.assertFalse((season / 'S01E01.strm').exists())
+        self.assertTrue(all((season / f'S01E{i + 1:02}.strm').exists() for i in range(1, len(sources))))
 
     def test_future_prune_retains_protected_title_with_year(self):
         show, season = self.make_show()
@@ -666,22 +666,51 @@ class TestJobEntrypoints(unittest.TestCase):
             self.assertEqual(daily_update_and_prune.prune_unaired_pending_strms(), 0)
         self.assertTrue((season / '1.strm').exists())
 
+    def chase_fixture(self):
+        vod_db.close()
+        self.stack.enter_context(patch.object(vod_cfg, "STATE_DB", str(self.root / "chase.db")))
+        self.stack.callback(vod_db.close)
+        return self.make_show()
+
+    def chase_series(self, show, episode_response):
+        item = {"id": 9, "name": "测试剧", "first_air_date": "2026-01-01"}
+        detail = dict(item, status="Ended", seasons=[{"season_number": 1, "episode_count": 2}])
+        vod_db.upsert_airing_calendar(
+            9, "国产剧集", show.name, 1, "2020-01-01",
+            is_user_watching=True, metadata={"item": item},
+        )
+        with (
+            patch.object(vod_cfg, "CINEMA2_DIR", str(self.cinema)),
+            patch.object(tmdb_populate, "tmdb_object", side_effect=[detail, episode_response]),
+            patch.object(vod_automation, "gate_media", return_value=({1: {2}}, True)),
+            patch.object(vod_automation, "refresh_series"),
+            patch.object(vod_automation, "notify"),
+            patch("quark_vod.server.resolve_playback"),
+        ):
+            return vod_automation.airing_chase(limit=1)
+
     def test_episode_sync_keeps_year_identity_and_existing_playback(self):
-        show, season = self.make_show()
-        live = season / '测试剧 (2026) - S01E01.strm'
-        live.write_text('http://localhost:8099/play?x=1')
-        with patch.object(tmdb_populate, 'is_ai_directory', return_value=(False, '')), \
-             patch.object(tmdb_populate, 'http_json', side_effect=[
-                 {'id': 9, 'status': 'Ended', 'seasons': [{'season_number': 1, 'episode_count': 2}]},
-                 {'episodes': [{'episode_number': 1, 'air_date': '2020-01-01'},
-                               {'episode_number': 2, 'air_date': '2020-01-02'}]}]):
-            self.assertEqual(daily_update_and_prune.sync_airing_episodes(), 1)
-        new = season / '测试剧 - S01E02.strm'
+        show, season = self.chase_fixture()
+        live = season / "测试剧 (2026) - S01E01.strm"
+        remote = vod_cfg.QUARK_VOD_ROOT + "/vod_fixture/episode.mkv"
+        original = vod_cfg.PENDING_BASE_URL + "/play?" + urllib.parse.urlencode({"r": remote})
+        live.write_text(original)
+        live.with_suffix(".nfo").write_text(
+            "<episodedetails><season>1</season><episode>1</episode></episodedetails>"
+        )
+        vod_db.save_strm_map("国产剧集", show.name, 1, 1, str(live))
+        vod_db.upsert_transfer("国产剧集", show.name, 1, 1, status="done", remote_path=remote)
+        result = self.chase_series(show, {"episodes": [
+            {"episode_number": 1, "air_date": "2020-01-01"},
+            {"episode_number": 2, "air_date": "2020-01-02"},
+        ]})
+        self.assertEqual((result["added"], result["errors"]), (1, 0))
+        new = season / "测试剧 - S01E02.strm"
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(new.read_text()).query)
-        self.assertEqual(query['t'], [show.name])
-        self.assertEqual(vod_db.get_strm_path('国产剧集', show.name, 1, 2), str(new))
-        self.assertEqual(live.read_text(), 'http://localhost:8099/play?x=1')
-        self.assertEqual(len(list(season.glob('*.strm'))), 2)
+        self.assertEqual(query["t"], [show.name])
+        self.assertEqual(vod_db.get_strm_path("国产剧集", show.name, 1, 2), str(new))
+        self.assertEqual(live.read_text(), original)
+        self.assertEqual(len(list(season.glob("*.strm"))), 2)
 
     def test_full_series_reuses_existing_episode_filename_and_live_source(self):
         show = self.cinema / 'series' / '旧剧名 (2026)'
@@ -699,12 +728,11 @@ class TestJobEntrypoints(unittest.TestCase):
         self.assertEqual(live.read_text(), 'http://localhost:8099/play?x=1')
 
     def test_episode_sync_failure_does_not_mark_series_ended(self):
-        show, _ = self.make_show()
-        with patch.object(tmdb_populate, 'is_ai_directory', return_value=(False, '')), \
-             patch.object(tmdb_populate, 'http_json', side_effect=[
-                 {'id': 9, 'status': 'Ended', 'seasons': [{'season_number': 1, 'episode_count': 2}]}, TimeoutError()]):
-            with self.assertRaises(RuntimeError):
-                daily_update_and_prune.sync_airing_episodes()
+        show, _ = self.chase_fixture()
+        result = self.chase_series(show, TimeoutError())
+        self.assertTrue(result["partial"])
+        self.assertEqual(result["errors"], 1)
+        self.assertNotEqual(vod_db.list_airing_calendar()[0]["next_air_date"], "9999-12-31")
         self.assertIn('Returning Series', (show / 'tvshow.nfo').read_text())
         self.assertFalse(list(self.cinema.rglob('*.strm')))
 
@@ -713,7 +741,7 @@ class TestJobEntrypoints(unittest.TestCase):
         for name in ('run_staging', 'retire_ghosts', 'airing_chase'):
             self.stack.enter_context(patch('quark_vod.integrations.hometheater.vod_automation.'+name, return_value={'errors':0}))
         self.stack.enter_context(patch.object(daily_update_and_prune, 'run_inline_cleanup', return_value={'complete':True}))
-        names = ['run_pruning', 'run_update', 'sync_airing_episodes', 'precheck_newly_added',
+        names = ['run_pruning', 'run_update', 'precheck_newly_added',
                  'refresh_jellyfin', 'clean_orphan_people', 'run_vod_canary_test']
         stages = {name: self.stack.enter_context(patch.object(daily_update_and_prune, name, return_value=None))
                   for name in names}
@@ -726,7 +754,7 @@ class TestJobEntrypoints(unittest.TestCase):
 
     def test_daily_reports_tmdb_failure_and_continues_independent_checks(self):
         stages = self.daily_stages()
-        stages['run_update'].side_effect = subprocess.CalledProcessError(1, ['fixture'])
+        stages['run_update'].side_effect = subprocess.CalledProcessError(2, ['fixture'])
         self.assertEqual(daily_update_and_prune.main(), 1)
         self.assertEqual(self.daily_report()['status'], 'partial')
         stages['run_vod_canary_test'].assert_called_once()
@@ -758,7 +786,7 @@ class TestJobEntrypoints(unittest.TestCase):
         self.assertEqual(self.daily_report()['status'], 'complete')
 
     def test_tmdb_child_failure_is_propagated(self):
-        with patch.object(subprocess, 'run', side_effect=subprocess.CalledProcessError(1, ['fixture'])):
+        with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess(['fixture'], 2)):
             with self.assertRaises(subprocess.CalledProcessError):
                 daily_update_and_prune.run_update()
 

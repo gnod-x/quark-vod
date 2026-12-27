@@ -5,7 +5,8 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
-from verify_webui_refactor import OUT, TOKEN, RUN, install_fixture, navigate
+from verify_webui_refactor import OUT, TOKEN, RUN, install_fixture
+from ui_navigation import navigate
 
 def wait_route(page, route):
   page.wait_for_function("hash => location.hash === hash", arg=route)
@@ -80,9 +81,10 @@ def main():
     login(page)
     assert page.locator('.subtabs').is_hidden()
     assert page.locator('#workspaceRail [data-page]').count() == 11
+    assert page.locator('#workspaceRail').is_hidden()
+    navigate(page, "configuration")
     assert page.locator('#workspaceRail [data-page]:visible').count() == 11
     checks.append("desktop-single-navigation-eleven-direct-pages")
-    navigate(page, "configuration")
     page.wait_for_function("!document.getElementById('configurationFields').disabled")
     page.locator("#integrationSubscriptionsTrigger").click()
     page.locator("#config-rss_url").fill("https://example.invalid/unsaved")
@@ -147,7 +149,7 @@ def main():
     assert after - before == 1, ("duplicate same-tab detail requests", before, after)
     list_after = sum(call["path"] == "/api/admin/automation/runs" for call in calls)
     assert list_after - list_before == 0, ("same-tab deep link must not refetch list", list_before, list_after)
-    page.get_by_role("button", name="关闭详情", exact=True).click()
+    page.locator("#runDetailClose").click()
     wait_route(page, "#automation")
     checks.append("same-tab-deep-link-back-forward-open-close-once")
 
@@ -173,12 +175,12 @@ def main():
     for width in [390, 320]:
       page.set_viewport_size({"width": width, "height": 844})
       page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
-      assert page.locator('.subtabs').is_visible()
+      assert page.locator('.mobile-bottom').is_visible()
       health = "服务在线 · " + state["health_version"]
       page.wait_for_function("text => document.getElementById('health').getAttribute('aria-label') === text", arg=health)
       geometry = page.evaluate("""() => {
-        // The V4 topbar shows the page name; .brand belongs to the hidden drawer.
-        const targets = ['#mobileNavToggle', '.topbar-page', '#health', '#themeToggle', '#disconnect']
+        const targets = ['.mast .brand', '.search-tool', '.admin-tool', '#themeToggle', '#mobileNavToggle']
+          .filter(selector => document.querySelector(selector).getClientRects().length)
           .map(selector => {
             const element = document.querySelector(selector), rect = element.getBoundingClientRect();
             return {selector,tag:element.tagName,x:rect.x,y:rect.y,right:rect.right,
@@ -196,6 +198,17 @@ def main():
       assert not geometry["overlaps"], (width, geometry)
       assert not geometry["small"], (width, geometry)
       assert all(rect["x"] >= 0 and rect["right"] <= width for rect in geometry["targets"]), (width, geometry)
+      page.locator('#mobileNavToggle').click()
+      page.locator('#workspaceRail.is-open').wait_for(state='visible')
+      page.wait_for_function("document.querySelector('#workspaceRail').getBoundingClientRect().left >= -0.5")
+      for selector in ('#health', '#disconnect', '.rail-theme-btn'):
+        page.locator(selector).scroll_into_view_if_needed()
+        box = page.locator(selector).bounding_box()
+        assert box and box['x'] + box['width'] <= width + 0.5 and box['x'] >= -0.5, (selector, box)
+        if selector != '#health':
+          assert min(box['width'], box['height']) >= 43.5
+      page.locator('#mobileNavClose').click()
+      page.locator('#workspaceRail').wait_for(state='hidden')
       topbar_stress.append({"width": width, "result": "passed", "targets": geometry["targets"]})
       OUT.mkdir(parents=True, exist_ok=True)
       page.screenshot(path=str(OUT / f"navigation-topbar-{width}-long-version.png"))

@@ -6,14 +6,12 @@ import { cinemaSection, cinemaVisit, type CinemaSection } from '../state/cinemaH
 import {
   authenticated,
   backgroundJob,
-  disconnect,
+  logout,
   health,
   theme,
   toggleTheme,
-  revokeBrowserSession,
 } from '../state/session';
-import { dirtyRegistry, dirtyTabs } from '../state/dirty';
-import { cancelDialogs } from '../state/dialog';
+import { dirtyTabs } from '../state/dirty';
 import {
   adminAttentionCount,
   cinemaHeroVisible,
@@ -235,15 +233,18 @@ export function Shell({ children }: { children?: ComponentChildren }) {
     }
   };
 
-  const logout = async () => {
-    await revokeBrowserSession();
-    disconnect();
-    cancelDialogs();
-    dirtyRegistry.clear();
+  const exitManagement = async () => {
     setDrawer(false);
     setLauncherOpen(false);
     clearNotifications();
-    notify('已退出管理，当前页面令牌已清除。');
+    const result = await logout();
+    if (result === 'confirmed') notify('已退出管理。');
+    if (result === 'storage') {
+      notify('本页已断开，服务器未能保存退出记录。请检查数据目录权限，必要时更换管理员令牌。', 'error');
+    }
+    if (result === 'unknown') {
+      notify('本页已断开，无法确认服务器已退出。请检查连接，刷新页面后再次确认。', 'error');
+    }
   };
 
   const allRailTabs = groups.flatMap(([, , tabs]) => tabs);
@@ -404,7 +405,7 @@ export function Shell({ children }: { children?: ComponentChildren }) {
           <button type="button" className="button-ghost" onClick={toggleTheme}>
             <Icon name="theme" />{theme.value === 'dark' ? '浅色主题' : '深色主题'}
           </button>
-          <button type="button" className="button-ghost" onClick={logout}>退出管理</button>
+          <button type="button" className="button-ghost" onClick={exitManagement}>退出管理</button>
         </div>
       </div>
     </>}
@@ -455,7 +456,7 @@ export function Shell({ children }: { children?: ComponentChildren }) {
             <button type="button" className="button-ghost rail-theme-btn" onClick={toggleTheme}>
               <Icon name="theme" /><span>{theme.value === 'dark' ? '浅色主题' : '深色主题'}</span>
             </button>
-            <button id="disconnect" type="button" className="button-ghost" onClick={logout}>退出管理</button>
+            <button id="disconnect" type="button" className="button-ghost" onClick={exitManagement}>退出管理</button>
           </div>
         </div>
       </aside>

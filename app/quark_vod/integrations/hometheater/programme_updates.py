@@ -186,12 +186,15 @@ def _claim(row, season):
          row["revision"], row["attempted_at"]),
     )
     if not result.fetchone():
-        raise ValueError("superseded subscription")
+        raise db.AiringAttemptChanged("superseded subscription")
 
 
 def _refresh(row, season):
-    db.update_airing_delivery(row["tmdb_id"], season, attempted_at=row["attempted_at"],
-                              revision=row["revision"], refresh_pending=True)
+    """Reserve delivery under the current subscription before replacing NFOs."""
+    db.update_airing_delivery(
+        row["tmdb_id"], season, attempted_at=row["attempted_at"],
+        revision=row["revision"], refresh_pending=True,
+    )
 
 
 def _folder_matches(folder, season, ident):
@@ -405,7 +408,7 @@ def _publish(row, season, path, episode, pref, item):
             )
         if not existing_map:
             db.save_strm_map(*key, str(path))
-        _refresh(row, season)
+        db.mark_airing_refresh_pending(row["tmdb_id"], season)
 
 
 def process(row, season, official, declared, evidence, episode_path, present):
@@ -545,7 +548,4 @@ def reconcile(row, attempted_at, detail):
     added, corrected, delivery = process(
         work, season, official, seasons[0]["episode_count"], evidence, episode_path, present
     )
-    if delivery:
-        _refresh(work, season)
-        row["refresh_pending"] = True
     return {"added": added, "corrected": corrected, "delivery": delivery}

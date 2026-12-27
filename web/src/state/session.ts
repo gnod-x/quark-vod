@@ -34,6 +34,7 @@ export const session = createSession();
 export const authenticated = signal(false);
 export const sessionEpoch = signal(0);
 export const connecting = signal(false);
+export const loggingOut = signal(false);
 export const backgroundJob = signal<RetainedTask | null>(null);
 export const health = signal({ status: '正在检查服务', version: '', needsSetup: false });
 export type Theme = 'light' | 'dark';
@@ -78,8 +79,26 @@ export function connectCookieSession() {
   authenticated.value = false;
 }
 
-export function revokeBrowserSession() {
-  return fetch(BASE + '/api/session/logout', {
-    method: 'POST', cache: 'no-store', credentials: 'same-origin',
-  }).catch(() => undefined);
+export async function logout(): Promise<'confirmed' | 'storage' | 'unknown' | undefined> {
+  if (loggingOut.value || !authenticated.value) return;
+  loggingOut.value = true;
+  disconnect();
+  const epoch = session.epoch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch(BASE + '/api/session/logout', {
+      method: 'POST', cache: 'no-store', credentials: 'same-origin', signal: controller.signal,
+    });
+    const result = await response.json() as { ok?: boolean; code?: string };
+    if (!session.isCurrent(epoch)) return;
+    if (response.ok && result?.ok === true) return 'confirmed';
+    if (response.status === 503 && result?.code === 'session_store_unavailable') return 'storage';
+    return 'unknown';
+  } catch {
+    if (session.isCurrent(epoch)) return 'unknown';
+  } finally {
+    clearTimeout(timer);
+    loggingOut.value = false;
+  }
 }

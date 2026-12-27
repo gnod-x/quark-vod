@@ -50,7 +50,8 @@ def add_work(ident, title, cat="国产电影", year=2024, saved=False):
     kind = "movie" if movie else "tvshow"
     nfo = directory / (kind + ".nfo")
     nfo.write_text(
-        f'<{kind}><uniqueid type="tmdb">{ident}</uniqueid><year>{year}</year><rating>8.5</rating>'
+        f'<{kind}><title>{title}</title><uniqueid type="tmdb">{ident}</uniqueid>'
+        f'<year>{year}</year><rating>8.5</rating>'
         f'<thumb>https://image.tmdb.org/t/p/original/test.jpg</thumb></{kind}>', encoding="utf-8",
     )
     entry = directory / "movie.strm" if movie else directory / "Season 01/S01E01.strm"
@@ -155,12 +156,16 @@ class CinemaCollections(unittest.TestCase):
                 detail = self.post("catalogue", programme)
                 self.assertTrue(detail["subscribed"] and detail["programme"]["subscribed"])
                 self.assertEqual(detail["programme"]["follow"], scope)
-                self.assertIn(TITLES[11], db.get_all_pinned_titles())
+                pins = db.get_all_pinned_titles()
+                self.assertTrue(pins.matches(TITLES[11], "综艺"))
+                self.assertTrue(pins.matches(f"{TITLES[11]} (2021)", "综艺"))
+                if reason == "manual_add":
+                    self.assertFalse(pins.matches(f"{TITLES[11]} (1999)", "综艺"))
             self.post("unsubscribe", programme)
             detail = self.post("catalogue", programme)
             self.assertFalse(detail["subscribed"] or detail["programme"]["subscribed"])
             self.assertEqual(self.pins(), [reason])
-            self.assertEqual(TITLES[11] in db.get_all_pinned_titles(), reason != "manual_add")
+            self.assertEqual(db.get_all_pinned_titles().matches(TITLES[11], "综艺"), reason != "manual_add")
 
     def test_cancel_rejects_other_titles_categories_invalid_seasons_and_movies(self):
         for cat, title in (("欧美剧集", "漫游Ａ (2021)"), ("国产剧集", "漫游Ａ (1999)")):
@@ -233,7 +238,7 @@ class CinemaCollections(unittest.TestCase):
                 self.assertEqual(self.library(q="ＡＬＰ")["total"], 1)
                 self.assertEqual(self.library(saved_only=1)["total"], 1)
                 self.assertEqual(self.library(q="旅行", saved_only=1)["total"], 0)
-            movie.write_text("<movie><tmdbid>32</tmdbid></movie>")
+            movie.write_text("<movie><title>beta</title><tmdbid>32</tmdbid></movie>")
             db.upsert_transfer("国产电影", "beta (2025)", 0, 0, status="done", remote_path="/new")
             self.assertEqual(self.library(q="beta", saved_only=1)["items"][0]["id"], 32)
 
@@ -259,11 +264,13 @@ class CinemaCollections(unittest.TestCase):
             wrong = add_work(base, f"错误类型{base}", cat)
             wrong.rename(wrong.with_name(other + ".nfo"))
             dual = add_work(base + 1, f"双存{base}", cat)
-            dual.with_name(other + ".nfo").write_text(f"<{other}><tmdbid>60</tmdbid></{other}>")
+            dual.with_name(other + ".nfo").write_text(
+                f"<{other}><title>双存{base}</title><tmdbid>60</tmdbid></{other}>"
+            )
             link = add_work(base + 2, f"悬空{base}", cat)
             link.with_name(other + ".nfo").symlink_to("missing")
             root = add_work(base + 3, f"错误根{base}", cat)
-            root.write_text(f"<{other}><tmdbid>61</tmdbid></{other}>")
+            root.write_text(f"<{other}><title>错误根{base}</title><tmdbid>61</tmdbid></{other}>")
             title = add_work(base + 4, f"片名{base}", cat)
             title.write_text(f"<{tag}><tmdbid>62</tmdbid><title>另一部</title></{tag}>")
             valid = add_work(base + 5, "Ａ 旅途", cat)
@@ -282,7 +289,9 @@ class CinemaCollections(unittest.TestCase):
         add_work(21, "同名", year=2021)
         db.upsert_transfer("国产电影", "同名", 0, 0, status="done", remote_path="/old")
         conflict = add_work(22, "冲突")
-        conflict.write_text('<movie><tmdbid>22</tmdbid><uniqueid type="tmdb">33</uniqueid></movie>')
+        conflict.write_text(
+            '<movie><title>冲突</title><tmdbid>22</tmdbid><uniqueid type="tmdb">33</uniqueid></movie>'
+        )
         link = add_work(24, "链接")
         link.unlink()
         link.symlink_to(conflict)

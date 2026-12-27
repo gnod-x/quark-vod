@@ -46,7 +46,7 @@ API 与独立 Worker 均支持 `--env /绝对路径/private.env` 与 `--data-dir
 
 owner 路径为 `drive-owners/<指纹>/<transfer-id>.json`，指纹由 `sha256(os.path.abspath(STATE_DB).encode()).hexdigest()[:24]` 计算。API 与 Worker 必须看到同一状态库绝对路径并共享完整 owner 树。同路径恢复应保持原映射；跨机或容器改路径会改变指纹，即使数据库原样复制也不会自动发现旧 owner。
 
-迁移时逐条保留原绑定。新提交的 `destination` 固定规范父路径与原生目录 ID 的摘要，`object` 保存目标 FID、大小与写路径摘要。旧 owner 按已有字段复核。历史夸克无 owner 可兼容读取，禁止认领或删除。回滚前还要核对目标版本能否识别新增证据，冲突任务暂停。详见[保存确认流程](transfer-recovery.md#保存确认流程)。
+迁移时逐条保留原绑定。新提交的 `destination` 固定规范父路径与原生目录 ID 的摘要，`object` 保存目标 FID、大小与写路径摘要。旧 owner 按已有字段复核。历史夸克无 owner 可兼容读取，迁移时禁止自动认领或删除。确需恢复的旧任务另按[夸克历史归属核查](transfer-recovery.md#夸克历史归属核查)逐批确认，不得用认领命令绕过跨路径迁移。回滚前还要核对目标版本能否识别新增证据，冲突任务暂停。详见[保存确认流程](transfer-recovery.md#保存确认流程)。
 
 确需改路径时，先停 API、Worker 与其他共享写者，核对数据库 transfer ID、真实账号、原生根目录、读写映射与旧 owner，再显式迁移路径对应关系并逐项核验；当前没有自动迁移命令。已有保存意图或远端状态的新盘任务在 owner 缺失或不一致时停止继续操作，不能删除 owner、重建空 owner 或换账号“解锁”。保留完整旧恢复集，核验通过后才恢复任务。
 

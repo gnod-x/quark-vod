@@ -107,7 +107,10 @@ class WebMediaTests(unittest.TestCase):
                     headers["Origin"] = origin
                 result = self.proxy("POST", "/services/vod/preheat", headers, b'{"title":"Fixture"}')
                 self.assertEqual(result.status_code, status)
-            trigger.assert_called_once_with("", "Fixture", 0, 0, variant="", season_explicit=False)
+            trigger.assert_called_once_with(
+                "", "Fixture", 0, 0,
+                variant="", season_explicit=False, episode_explicit=False,
+            )
             headers.pop("Origin")
             denied = self.proxy("GET", "/services/vod/preheat?t=Fixture", headers)
             self.assertEqual(denied.status_code, 403)
@@ -193,6 +196,36 @@ class WebMediaTests(unittest.TestCase):
             self.assertEqual(result.status_code, 200)
             self.assertEqual(result.content, self.raw)
             drive.check_write_ready.assert_called_once()
+
+    def test_cached_matroska_routes_share_one_tail_block_without_losing_skip(self):
+        payload = bytes(range(256)) * 10000
+        for skip in (0, 8):
+            with self.subTest(skip=skip), patch.object(config, "VOD_MKV_RANGE_CACHE", True), \
+                    self.sample(payload, "mkv", skip) as (external, version):
+                self.opened.reset_mock()
+                self.assertEqual(urlsplit(external).path, "/media/7")
+                for method in ("HEAD", "GET"):
+                    for web in (0, 1):
+                        response = self.client.request(method, f"/play?cat=电影&t=样本&web={web}")
+                        self.assertEqual(response.status_code, 302)
+                        target = urlsplit(response.headers["location"])
+                        self.assertEqual(target.path, "/media/7")
+                        self.assertEqual(parse_qs(target.query), {"v": [version], "skip": [str(skip)]})
+                        part = self.client.request(method, target.path + "?" + target.query,
+                                                   headers={"Range": "bytes=-65536"})
+                        self.assertEqual(part.status_code, 206)
+                        self.assertEqual(part.headers["content-type"], "video/x-matroska")
+                        self.assertEqual(part.headers["content-length"], "65536")
+                        self.assertEqual(part.content, payload[-65536:] if method == "GET" else b"")
+                legacy = "/clean?" + urlencode({
+                    "url": self.direct, "transfer_id": 7, "skip": skip, "v": version,
+                })
+                old = self.client.get(legacy, headers={"Range": "bytes=-65536"})
+                self.assertEqual(old.status_code, 206)
+                self.assertEqual(old.content, payload[-65536:])
+                self.opened.assert_called_once()
+                upstream = self.opened.call_args.args[0].get_header("Range")
+                self.assertEqual(cleaner.parse_range_header(upstream)[0], media_cache.BLOCK_SIZE + skip)
 
     def test_web_redirect_does_not_expose_an_unrecognized_origin(self):
         result = server.PlaybackResult("https://other.invalid/d/movie.mkv", 7, "/fixture", media_version="v1")

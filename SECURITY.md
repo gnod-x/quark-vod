@@ -26,10 +26,12 @@ Quark-VOD 4.0.0 是单进程点播服务，可按需接入夸克、阿里、115�
 - `/play`、`/pending`、`/media/{transfer_id}` 与 `/clean`
 
 浏览器向 `POST /api/session/login` 提交管理员令牌后，服务端发放独立签名的 `qv_admin_session` Cookie。
-Cookie 使用 `HttpOnly`、`SameSite=Strict` 和根路径，HTTPS 请求同时设置 `Secure`，有效期为 30 天。
-已登录浏览器访问管理接口时续期。登出会清除当前浏览器的 Cookie，管理员令牌更换会使旧签名失效。
+直连默认使用根路径，应用挂载时使用实际根路径。门户将会话映射为 `qv_hub_session`，限定在 `/services/vod`。Cookie 使用 `HttpOnly`、`SameSite=Strict`，HTTPS 同时设置 `Secure`。同一主机的不同端口共享 Cookie 作用域。需要隔离信任域时使用独立主机名。
+管理请求按 30 天滑动续期。同次登录的标识和原始签发时间保持不变，续期时间取请求获准时刻。服务端吊销覆盖同次登录的历史与并发续期副本。管理员令牌更换使旧签名失效。
 Cookie 认证的有副作用请求要求 `Origin` 与当前请求同源。原管理员令牌不会写入 Cookie、浏览器存储、URL 或响应体。
-`GET /api/session/status` 用于恢复页面状态，`POST /api/session/logout` 清除当前浏览器会话。
+`GET /api/session/status` 用于恢复页面状态。同源 `POST /api/session/logout` 吊销当前登录并清除浏览器 Cookie。记录只保存登录标识的摘要及保留截止时间，位于 `DATA_DIR/admin-session-revocations.json`，权限 0600。写入时清除到期项，超出 512 项会推进全局截止时间，部分较早登录也须重新认证。备份和恢复需保留此文件。
+
+记录不可读、内容损坏或权限异常时拒绝 Cookie 登录。退出写入失败返回 503 `session_store_unavailable`，页面仍断开并提示核查。此时不能认定其余副本已失效。先检查数据目录和快照，必要时轮换管理员令牌。不要移除吊销文件来恢复访问。
 
 接口文档与 schema 路由仅暴露接口定义，不会绕过管理鉴权。`/admin` 页面是静态外壳，管理动作使用管理员 Authorization Bearer [SECRET] 或会话 Cookie。`/play` 可能触发已配置网盘的搜源与转存流程；`/media/{transfer_id}` 中的 `v` 参数用于标识片源版本，不是访问凭据。请勿将监听端口直接暴露到公网，跨不可信网络访问时请配合防火墙、VPN、TLS 及反代访问控制。
 
@@ -83,7 +85,7 @@ AI、Jellyfin 和携带管理 Bearer 的内部 API 请求统一使用拒绝全�
 - 切勿将凭据文件纳入版本控制，并限制宿主访问权限；同一变量同时存在普通变量与 `*_FILE` 时普通变量优先，即使为空。四个新盘的字符串配置支持 `VOD_DRIVE_<盘ID>_<字段>_FILE`；`ENABLED` 不支持文件来源。
 - 应用保存的 `DATA_DIR/admin-token`、`quark_cookie.txt`、`runtime-settings.json`、`notification-settings.json` 和 `drive-settings.json` 均为私密文件。通过目录文件描述符防符号链接遍历（`O_NOFOLLOW`）、互斥文件锁、`0600` 权限与 `os.replace` + `fsync` 原子写入；只写接口不回显秘密，网盘公开配置只返回凭据是否存在。
 - `drive-settings.json` 中已保存字段覆盖环境默认值。保存使用 revision CAS，冲突不能覆盖用户新配置；秘密空值保留原值，显式清除才删除。阿里原生 refresh token 自动轮换仅在旧值仍匹配时原子替换，不增加公共 revision；环境与只读凭据来源不被自动改写。
-- `DATA_DIR/drive-owners/<状态库路径指纹>/<transfer-id>.json` 同样使用私密文件读写机制与 `0600` 权限，绑定驱动、账号摘要、原生目录与 OpenList 读写映射。它不是缓存，已有保存意图或远端状态的任务缺失或不匹配 owner 时会停止自动恢复、读取和清理。
+- `DATA_DIR/drive-owners/<状态库路径指纹>/<transfer-id>.json` 同样使用私密文件读写机制与 `0600` 权限，绑定驱动、账号摘要、原生目录与 OpenList 读写映射。已有保存意图或远端状态的任务缺失或不匹配 owner 时会停止自动恢复、读取和清理。历史夸克无绑定可兼容读取，但不会自动授予删除权限。缺少历史目标 FID 的已完成对象须先经管理员[冻结预检并明确认领](docs/transfer-recovery.md#夸克历史归属核查)，后续清理仍须重新核验保护和准确对象。
 
 `GET /api/admin/drives` 只读本地配置。`POST /api/admin/drives/{drive_id}/test` 只核验账号与已有目录，不保存或删除媒体，但鉴权可能续期、建立阿里设备会话或更新私密令牌。原有夸克 `POST /api/admin/capability/probe` 会执行唯一测试写入/删除；二者都不能替代端到端播放验收。
 

@@ -114,6 +114,7 @@ interface FreshnessStatus {
   source_file?: string;
   status: string;
   config_updated?: boolean;
+  config_error?: string;
   summary?: {
     probed_sites: number;
     alive_html_nodes: number;
@@ -134,9 +135,10 @@ interface PluginStatus {
   freshness?: FreshnessStatus | null;
 }
 function freshnessLabel(status?: string): string {
+  if (status === 'probed') return '已巡检，未改配置';
   if (status === 'ok') return '已同步更新';
   if (status === 'unchanged') return '无变化';
-  if (status === 'degraded') return '异常保底保留';
+  if (status === 'degraded') return '巡检异常，保留原配置';
   return state(status);
 }
 function reasonText(reason: string): string {
@@ -1031,7 +1033,9 @@ export default function SourcesPage() {
           : ''
       }
       {
-        status.freshness.summary?.preserved_on_failure ? ' · 本轮探测全部失败，已保留原配置' : ''
+        status.freshness.config_error === 'source_unreadable' ? ' · 无法读取 TVBox 站点清单'
+          : status.freshness.config_error === 'lock_unavailable' ? ' · 无法锁定搜索配置'
+          : status.freshness.summary?.preserved_on_failure ? ' · 本轮探测全部失败，已保留原配置' : ''
       }
     </p>
     <ResponsiveTable<FreshnessSite> id="freshnessRows" rows={
@@ -1074,7 +1078,7 @@ export default function SourcesPage() {
         {
           key: 'route',
           label: '落点解析',
-          render: row => row.status === 'alive' ? (row.redirected ? '跟跳固化' : '直连') : '—'
+          render: row => row.status === 'alive' ? (row.redirected ? '跟随跳转' : '直连') : '—'
         },
         {
           key: 'quark',

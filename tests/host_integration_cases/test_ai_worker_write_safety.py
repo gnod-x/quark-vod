@@ -90,10 +90,13 @@ class WriteSafetyTests(unittest.TestCase):
             path = Path(directory)/'nfo'
             path.write_text('old')
             fake = SimpleNamespace(st_uid=path.stat().st_uid+1, st_gid=path.stat().st_gid)
-            with patch.object(worker.os,'fstat',return_value=fake), \
-                 patch.object(worker.os,'fchown',side_effect=PermissionError('owner denied')):
+            # Keep real descriptor metadata for the shared maintenance lock.
+            with patch.object(worker, 'os', wraps=os) as writer:
+                writer.fstat.return_value = fake
+                writer.fchown.side_effect = PermissionError('owner denied')
                 with self.assertRaises(PermissionError):
                     worker._atomic_text_replace(str(path),'new')
+                writer.fchown.assert_called_once()
             self.assertEqual(path.read_text(),'old')
             self.assertEqual(list(Path(directory).iterdir()),[path])
 

@@ -3,7 +3,8 @@
 import threading
 import time
 import urllib.parse
-import urllib.request
+from http.client import HTTPException as HTTPClientError
+from pathlib import PurePosixPath
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -23,6 +24,11 @@ from quark_vod.drive_plugins import DrivePluginError
 from quark_vod.identity import Work
 
 router = APIRouter()
+_MEDIA_TYPES = {
+    ".mov": "video/quicktime",
+    ".mkv": "video/x-matroska",
+    ".webm": "video/webm",
+}
 
 
 class MediaResponse(StreamingResponse):
@@ -148,7 +154,11 @@ def _open_registered(request, transfer_id, version, skip, *, clean_url=None):
                     valid = clean_url == config.OPENLIST_PUBLIC + "/d" + path
                 if not valid or version != media_cache.version(row):
                     return Response(status_code=409, headers={"Cache-Control": "no-store"})
-                if clean_url is not None:
+                # Older versioned Matroska links still use /clean. Custom
+                # prefixes and unregistered streams retain the direct cleaner.
+                cached_mkv = (config.VOD_MKV_RANGE_CACHE and skip in (0, 8)
+                              and row["remote_path"].lower().endswith(".mkv"))
+                if clean_url is not None and not cached_mkv:
                     return _clean_stream_open(request, clean_url, skip, transfer_id=transfer_id)
                 return _cached_media_owned(request, version, skip, row, service)
     except (playback.PlaybackUnavailable, coordination.Busy, DrivePluginError, cleaner.CleanStreamError):
@@ -158,28 +168,34 @@ def _open_registered(request, transfer_id, version, skip, *, clean_url=None):
 
 
 def _cached_media_owned(request, v, skip, row, service):
+    path = row["remote_path"]
+    size = row["file_size"]
+    known_total = size - skip if type(size) is int and size > skip >= 0 else None
+    content_type = _MEDIA_TYPES.get(PurePosixPath(path).suffix.lower(), "video/mp4")
     if not media_cache.stream_slots.acquire(timeout=10):
         return Response(status_code=503, headers={"Retry-After": "2"})
+    handed_off = False
     try:
         status, headers, chunks = media_cache.cache.open(
-            v, service.playback_url(row["remote_path"]), skip, request.headers.get("range", "")
+            v, service.playback_url(path), skip, request.headers.get("range", ""),
+            known_total=known_total, content_type=content_type,
         )
-        if request.method != "HEAD":
-            _record_access_throttled(row["id"])
         if request.method == "HEAD":
             chunks.close()
-            media_cache.stream_slots.release()
             return Response(status_code=status, headers=headers)
-        return MediaResponse(chunks, status_code=status, headers=headers)
+        _record_access_throttled(row["id"])
+        response = MediaResponse(chunks, status_code=status, headers=headers)
+        handed_off = True
+        return response
     except playback.PlaybackUnavailable as exc:
-        media_cache.stream_slots.release()
         return JSONResponse(status_code=503, content={"error": str(exc), "code": exc.code})
     except cleaner.CleanStreamError as exc:
-        media_cache.stream_slots.release()
         return JSONResponse(status_code=exc.status, content={"error": str(exc)}, headers=exc.headers)
-    except Exception:
-        media_cache.stream_slots.release()
-        raise
+    except (OSError, HTTPClientError):
+        return JSONResponse(status_code=502, content={"error": "media upstream read failed"})
+    finally:
+        if not handed_off:
+            media_cache.stream_slots.release()
 
 
 async def _preheat_body(request: Request):
@@ -225,13 +241,16 @@ def preheat(
         cat = cat.strip() or body.get("cat", "")
         t = t.strip() or body.get("t") or body.get("title", "")
         season_explicit = s is not None or "s" in body or "season" in body
+        episode_explicit = e is not None or "e" in body or "episode" in body
         s = s if s is not None else body.get("s", body.get("season", 0))
         e = e if e is not None else body.get("e", body.get("episode", 0))
         variant = db.validate_variant(variant.strip() or body.get("variant", ""))
         if not t or min(s, e) < 0 or max(s, e) > 2**31 - 1:
             raise ValueError("标题或季集参数无效")
         ok, status = playback.trigger_preheat_task(
-            cat, t, s, e, variant=variant, season_explicit=season_explicit
+            cat, t, s, e, variant=variant,
+            season_explicit=season_explicit,
+            episode_explicit=episode_explicit,
         )
         return JSONResponse(status_code=202, content={"ok": ok, "status": status})
     except ValueError as exc:

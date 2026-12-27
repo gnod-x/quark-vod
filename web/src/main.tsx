@@ -5,7 +5,7 @@ import { Shell } from './components/Shell';
 import { ToastRegion } from './components/ToastRegion';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { BASE } from './core/base';
-import { authenticated, connectCookieSession, health, session, sessionEpoch, watchSystemTheme } from './state/session';
+import { authenticated, connectCookieSession, connecting, health, session, sessionEpoch, watchSystemTheme } from './state/session';
 import { dirtyRegistry } from './state/dirty';
 import { route, startRouter, stopRouter } from './state/router';
 import './styles/00-tokens.css';
@@ -59,6 +59,7 @@ if (!mount) throw new Error('工作台挂载节点缺失。');
 render(<App />, mount);
 const docs = document.getElementById('docsLink');
 if (docs instanceof HTMLAnchorElement) docs.href = BASE + '/docs';
+const startupEpoch = session.epoch;
 fetch(BASE + '/health', { cache: 'no-store', credentials: 'same-origin' })
   .then(async (response) => {
     if (!response.ok) throw new Error('health');
@@ -72,13 +73,13 @@ fetch(BASE + '/health', { cache: 'no-store', credentials: 'same-origin' })
     };
     const footer = document.getElementById('footerVersion');
     if (footer) footer.textContent = 'Quark VOD' + (version ? ' ' + version : '');
-    if (!data.needs_setup) {
+    if (!data.needs_setup && session.isCurrent(startupEpoch) && !connecting.value) {
       try {
         const response = await fetch(BASE + '/api/session/status', {
           cache: 'no-store', credentials: 'same-origin',
         });
         const sessionStatus = await response.json() as { authenticated?: boolean };
-        if (response.ok && sessionStatus.authenticated) {
+        if (response.ok && sessionStatus.authenticated && session.isCurrent(startupEpoch) && !connecting.value) {
           connectCookieSession();
           authenticated.value = true;
         }

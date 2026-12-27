@@ -83,10 +83,12 @@ class AuditFixTests(unittest.TestCase):
         self.stack.enter_context(patch.object(daily, "CINEMA2", config.CINEMA2_DIR))
         self.stack.enter_context(patch.object(daily, "QUARK_DB", config.STATE_DB))
         old = self.pending(cat, "纯占位 (2020)")
-        old.write_text(strm_manager.PENDING_PREFIX + "?cat=movie&t=old\n")
+        old.write_text(strm_manager.PENDING_PREFIX + "?cat=电影&t=纯占位+(2020)\n")
         old.with_suffix(".NFO").write_text("<movie/>")
         old.with_suffix(".JPG").write_bytes(b"picture")
-        keep = []
+        conflict = self.pending(cat, "错配占位 (2020)")
+        conflict.write_text(strm_manager.PENDING_PREFIX + "?cat=movie&t=old\n")
+        keep = [conflict]
         for index, suffix in enumerate((".mkv", ".MP4", ".ass", ".srt", ".zip", ".unknown", "")):
             path = self.pending(cat, f"混放{index} (2020)")
             sidecar = path.parent / "Season 01" / ("local" + suffix)

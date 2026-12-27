@@ -121,7 +121,7 @@ def snapshot(connection, now):
             reasons.append(owner)
         if record["status"] != "done" or pending_save(record):
             reasons.append("unresolved")
-        if cleanup.protected_title(record["title"], pins):
+        if cleanup.protected_title(record["title"], pins, record["cat"]):
             reasons.append("pinned")
         if (record["accessed_at"] or 0) > now - db.ACCESS_GRACE_SECONDS:
             reasons.append("recent")

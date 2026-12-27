@@ -8,6 +8,7 @@ from time import monotonic
 from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, expect
+from verify_webui_refactor import SESSION_COOKIE
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / 'app/quark_vod/static'
@@ -51,8 +52,23 @@ with sync_playwright() as playwright:
                 return route.fulfill(body=body, content_type='text/css' if asset.suffix == '.css' else 'text/javascript')
             if suffix == '/health':
                 return route.fulfill(json={'version': 'synthetic-state-races'})
-            assert request.headers.get('authorization') == 'Bearer ' + TOKEN
             assert TOKEN not in request.url
+            headers = request.all_headers()
+            authenticated = SESSION_COOKIE in (part.strip() for part in headers.get('cookie', '').split(';'))
+            assert 'authorization' not in headers
+            if suffix == '/api/session/status':
+                return route.fulfill(json={'authenticated': authenticated, 'needs_setup': False})
+            if suffix == '/api/session/login':
+                assert request.method == 'POST' and request.post_data_json == {'token': TOKEN}
+                return route.fulfill(json={'ok': True}, headers={
+                    'Set-Cookie': SESSION_COOKIE + '; Path=/services/vod; HttpOnly; SameSite=Strict',
+                })
+            assert authenticated, suffix
+            if suffix == '/api/session/logout':
+                assert request.method == 'POST'
+                return route.fulfill(json={'ok': True}, headers={
+                    'Set-Cookie': SESSION_COOKIE.partition('=')[0] + '=; Max-Age=0; Path=/services/vod; HttpOnly; SameSite=Strict',
+                })
             if suffix == '/api/admin/overview':
                 if state['hold_overview']:
                     pending.append(route)

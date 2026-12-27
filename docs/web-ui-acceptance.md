@@ -1,5 +1,26 @@
 # Quark-VOD WebUI V4 实现与验收
 
+## 2026-12-27 持续审查版与本机上线
+
+2026-12-27 18:49（上海时间），本机 API 与唯一 worker 切至 `4.0.0-continuous-audit-20261227`，回滚目标为 `4.0.0-review-repair-20261226`。PanSou 按 10 个插件重建，8091 门户同步重启。
+
+- **离线门禁**　5 轮持续审查与对抗复核在约定范围内收敛至零客观缺陷。Node 22 下 TypeScript、`lint-format`、317 项 Vitest 与 `make web-check` 全部通过。后端 126 个 Python 回归文件的 2,058 项 unittest 与 39 项解析器断言全部通过。wheel、sdist 与受限容器各通过 19 项 `verify_installed.py` 检查。162 份应用文件在工作树、两种发行包、两套独立安装和镜像六方逐字节一致。
+- **运行治理**　停写期清理了 26,816 个过期锁文件。通过两阶段冻结摘要认领了 38/38 条历史夸克归属，严格复检通过 83/83 条（367.04 GiB）。搜索配置经 CAS 收敛为 4 个启用节点。
+- **双入口验收**　8099 直连与 8091 门户的 HTML、10 项静态资源、CSP 和 `Content-Length` 一致。两端片库均为 2,272 部，前两页与检索摘要一致。HTTP 与本机模拟 HTTPS 转发的会话检查通过 4/4 组，退出后重放初始和续期凭据，8/8 次均返回 401。
+- **后续观察**　20:00 首轮自然调度的 `airing_chase` 耗时 94 秒，`error: null`、`failed: 0`。分集补图有 3 项延后，整轮状态为 `partial`。
+
+[持续审查验收报告](../../../.agent-context/verification/quark-vod-workbench/continuous-audit-latest/REPORT.md) · [本机受控切换记录](../../hometheater/docs/quark-vod-4-deployment.md#2026-12-27-持续审查版受控切换)
+
+## 2026-12-27 联合离线回归
+
+本节记录了 18:49 上线切换前的联合离线回归基线。测试基于 `dev` 的 `971e9d4` 和当时的工作区改动，生产环境当时运行的是同日 00:12 上线的固定发行。测试使用了临时数据库、合成用户与媒体，未执行实际网盘转存、重绑、配额删除或设备播放。
+
+- 前端通过类型、格式、316 项单测和静态资源重建校验。移动端与桌面覆盖 536 个布局状态，另完成 457 项页面矩阵检查。WebKit 检查页面和控制台，截图使用 Chromium，保留原 CSP。
+- 两种入口在 390px 与 1440px 均通过选集、离页恢复、MP4 与 MKV 试播。手机宽度验证 MKV 默认路径，桌面宽度验证分块路径。每组均实际退出并刷新确认未登录。
+- 保护弹窗、转存恢复、分享画像、分季、导航与会话竞态分别通过 12、12、48、72、13、10 项检查。安装版 API 和 worker 两项维护操作通过，使用合成库和本地保护服务。
+
+[联合验收报告](../../../.agent-context/verification/quark-vod-workbench/integration-latest/REPORT.md) · [检查明细](../../../.agent-context/verification/quark-vod-workbench/integration-latest/checks.json) · [本机适配记录](../../hometheater/docs/agent-verification.md#2026-12-27-工作区联合验收)
+
 ## 2026-12-27 全量审查修复、交叉加固与本机上线
 
 2026-12-27 00:12（上海时间），本机点播 API、唯一 worker 与 8091 门户已切换至 [4.0.0-review-repair-20261226](/home/dong/releases/quark-vod/4.0.0-review-repair-20261226)（镜像 `sha256:56bd52c454a75bcc0bc9d2dc5a9964f5ceec19a3c7870402e3dced745492fed6`，指定回滚 `4.0.0-following-ui-20261226`）。本轮在完成下文 Batch 1A/1B、Batch 2A/2B/2C 的基础上，完成 14 项跨模块边界深度复核加固并上线双入口验收。

@@ -17,11 +17,12 @@ from quark_vod import (
     share_profile,
     strm_manager,
 )
+from quark_vod.drive_plugins import operation
 from quark_vod.integrations.hometheater import tmdb_populate
 from quark_vod.quality import TIERS, video_quality_hint
 
-from .catalog import CINEMA2, _aliases, _nfo_tmdb_ids, _options, _tmdb
-from .sources import _selected, _share_service, _source_context
+from .catalog import CINEMA2, _aliases, _options, _tmdb, has_work_nfo
+from .sources import _inspection_slot, _selected, _share_service, _source_context
 from .state import _details, _recall, _remember
 
 
@@ -162,17 +163,18 @@ def _sync_season_entries(
             profile = None
     if profile is None:
         transfer = _share_service(candidate.share_url)
-        if transfer.is_ready():
-            profile = share_profile.inspect_share_profile(
-                transfer,
-                candidate.share_url,
-                title=work["folder"],
-                aliases=_aliases(work),
-                season=season,
-                share_title=candidate.name,
-                timeout=10,
-                allow_truncated=True,
-            )
+        with _inspection_slot(), operation(transfer):
+            if transfer.is_ready():
+                profile = share_profile.inspect_share_profile(
+                    transfer,
+                    candidate.share_url,
+                    title=work["folder"],
+                    aliases=_aliases(work),
+                    season=season,
+                    share_title=candidate.name,
+                    timeout=10,
+                    allow_truncated=True,
+                )
     if not isinstance(profile, dict) or not isinstance(profile.get("files"), list):
         return {
             "populated_count": 0,
@@ -311,6 +313,7 @@ def _sync_season_entries(
         cursor = cursor / part
         if cursor.is_symlink():
             raise ValueError("片库目标目录不能是符号链接")
+    has_work_nfo(root, "tv", int(item["id"]))
     root.mkdir(parents=True, exist_ok=True)
     allowed_root = cinema_root.resolve(strict=True)
     resolved_root = root.resolve(strict=True)
@@ -320,6 +323,7 @@ def _sync_season_entries(
     audit_entries = []
     library_count = 0
     with _pending_entry_lock(item["cat"], work["folder"], season, variant=variant):
+        has_work_nfo(resolved_root, "tv", int(item["id"]))
         for ep_num, video in sorted(matches.items()):
             ep_work = dict(work, episode=ep_num, episode_data=aired_map[ep_num])
             path = _work_strm_path(root, ep_work)
@@ -531,27 +535,24 @@ def _jellyfin_id(cat, title, tmdb_id=None, *, series_only=False):
     return matches[0] if matches else None
 
 
+class LibraryMediaMissing(ValueError):
+    """Local entries must be published before this directory can be notified."""
+
+
 def notify_library(cat, title, tmdb_id, *, series_only=False):
     """Notify one verified work. A directory event indexes newly added episodes."""
     root, mounted = _work_directory(cat, title)
+    if series_only:
+        if type(tmdb_id) is not int or tmdb_id <= 0:
+            raise ValueError("series metadata unavailable or conflicting")
+        if not has_work_nfo(root, "tv", tmdb_id, max_bytes=2 * 1024 * 1024):
+            raise LibraryMediaMissing("series metadata unavailable")
     if not root.is_dir() or not any(
         entry.is_file() and not entry.is_symlink() and entry.resolve() == entry
         for pattern in ("*.strm", "Season */*.strm")
         for entry in root.glob(pattern)
     ):
-        raise ValueError("library media unavailable")
-    if series_only:
-        nfo = root / "tvshow.nfo"
-        if (
-            type(tmdb_id) is not int
-            or tmdb_id <= 0
-            or not nfo.is_file()
-            or nfo.is_symlink()
-            or nfo.stat().st_size > 2 * 1024 * 1024
-            or (root / "movie.nfo").exists()
-            or _nfo_tmdb_ids(root) != {str(tmdb_id)}
-        ):
-            raise ValueError("series metadata unavailable or conflicting")
+        raise LibraryMediaMissing("library media unavailable")
     ident = _jellyfin_id(cat, title, tmdb_id, series_only=series_only)
     # An item metadata refresh alone can leave a new episode without its
     # season and episode numbers. Notify the exact directory on series adds.

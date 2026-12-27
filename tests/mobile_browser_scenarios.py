@@ -220,7 +220,9 @@ def run_scenarios(playwright, url, fixture, catalogue, checks, out, capture):
                             failures.extend(dict(scenario=name, page=state, width=width, theme=theme, **issue) for issue in issues)
                             (out / 'font-scenarios-progress.json').write_text(json.dumps({
                                 'matrix': matrix, 'failures': failures, 'browser_errors': errors}, ensure_ascii=False, indent=2))
-                            if capture and name in ('chromium-text130', 'webkit-iphone') and state in (
+                            # WebKit's screenshot helper injects inline CSS blocked by our CSP.
+                            # Keep its real page and console checks without the screenshot hook.
+                            if capture and name == 'chromium-text130' and state in (
                                     '片库', '追更', '详情', '文字封面详情'):
                                 shots[(name, state, width, theme)] = page.screenshot(
                                     # Capture the existing reduced-motion state.
@@ -251,7 +253,7 @@ def run_scenarios(playwright, url, fixture, catalogue, checks, out, capture):
         fixture.Fixture.route = original
     if capture and shots:
         for name, _, _, _ in scenarios:
-            if name not in ('chromium-text130', 'webkit-iphone'):
+            if name != 'chromium-text130':
                 continue
             for state in ('片库', '追更', '详情', '文字封面详情'):
                 selected = [width for width in widths if (name, state, width, 'light') in shots]

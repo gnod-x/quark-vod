@@ -8,7 +8,7 @@ import { CalibratedGauge } from '../src/components/CalibratedGauge';
 import { ReportViewer } from '../src/components/ReportViewer';
 import { ResponsiveTable } from '../src/components/ResponsiveTable';
 import { notify, notices, clearNotifications } from '../src/state/feedback';
-import { authenticated, backgroundJob, connectSession, disconnect, theme } from '../src/state/session';
+import { authenticated, backgroundJob, connectSession, disconnect, logout, session, theme } from '../src/state/session';
 import { BusinessDialog } from '../src/components/BusinessDialog';
 import { dirtyRegistry } from '../src/state/dirty';
 import { cinemaSection, cinemaVisit, resetCinemaHistory } from '../src/state/cinemaHistory';
@@ -26,6 +26,7 @@ afterEach(() => {
   theme.value = 'dark';
   cancelDialogs();
   clearNotifications();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -43,6 +44,40 @@ async function mountShell(hash = '#cinema') {
 }
 
 describe('方案 A shell navigation', () => {
+  it.each([
+    ['confirmed', async () => Response.json({ ok: true }), '已退出管理。', 'info'],
+    ['storage', async () => Response.json({ code: 'session_store_unavailable' }, { status: 503 }), '未能保存退出记录', 'error'],
+    ['offline', async () => { throw new Error('offline'); }, '无法确认服务器已退出', 'error'],
+    ['invalid response', async () => new Response('<html>'), '无法确认服务器已退出', 'error'],
+  ] as const)('reports the actual logout result for %s', async (_, handler, message, tone) => {
+    const request = vi.fn(handler);
+    vi.stubGlobal('fetch', request);
+    const { container } = await mountShell('#admin');
+    fireEvent.click(container.querySelector('#disconnect')!);
+    await waitFor(() => expect(notices.value[0]?.message).toContain(message));
+    expect(notices.value[0]?.tone).toBe(tone);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(authenticated.value).toBe(false);
+    expect(container.querySelector('#connection')).not.toBeNull();
+  });
+
+  it('aborts page work immediately and ignores duplicate or late logout results', async () => {
+    let finish!: (response: Response) => void;
+    const request = vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    vi.stubGlobal('fetch', request);
+    connectSession('synthetic-old');
+    authenticated.value = true;
+    const before = session.snapshot();
+    const pending = logout();
+    expect(before.signal.aborted).toBe(true);
+    await expect(logout()).resolves.toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(1);
+    connectSession('synthetic-new');
+    finish(Response.json({ ok: true }));
+    await expect(pending).resolves.toBeUndefined();
+    expect(session.active).toBe(true);
+  });
+
   it('starts in the dark theme and toggles light and dark from the top bar', async () => {
     const { container } = await mountShell();
     const toggle = container.querySelector<HTMLButtonElement>('#themeToggle')!;

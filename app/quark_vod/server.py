@@ -8,13 +8,14 @@ A timeout never starts a second save while the original job is still running.
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 import os
 import threading
 import time
 import urllib.request
 
 from . import cleaner, cleanup, config, coordination, db, download_http, share_profile, strm_manager
-from .identity import Work, same_title, split_title
+from .identity import Work, media_kind, same_title, split_title
 from .openlist_client import OpenListClient
 from .playback_jobs import PlaybackJobRegistry
 from .playback_ready import PlaybackReadyCache
@@ -31,6 +32,7 @@ _job_registry = PlaybackJobRegistry(max_pending=MAX_PENDING_JOBS, max_workers=4)
 _inspection_executor=ThreadPoolExecutor(max_workers=3,thread_name_prefix='vod-preview')
 _inspection_slots=threading.BoundedSemaphore(6)
 READY_TTL = 300
+SUBSCRIPTION_CHANGED = "subscription_changed"
 _ready_cache = PlaybackReadyCache(capacity=64)
 DEAD_SHARE_MARKERS = ('41011', '41012', '41031', '41010', '分享链接内没有文件', '已取消了分享', '已失效', '已过期', '违规', '封禁')
 
@@ -237,24 +239,57 @@ def _saved_playback(work, *, repair=False):
     return None
 
 
-def _resolve_strm_row(cat, title, season=0, episode=0, *, variant="", season_explicit=False):
-    """Only fill omitted season/episode from an exact, unambiguous library work."""
-    special = season_explicit and season == 0 and episode > 0
-    if cat and (season or special) and episode:
-        return cat, season, episode, True
-    season_filter = "season=0" if special else "season>0"
-    rows = db._conn().execute(
-        f"SELECT cat,title,season,episode FROM strm_map WHERE {season_filter} AND variant=? "
-        "AND (?='' OR cat=?) AND (?=0 OR season=?) AND (?=0 OR episode=?) ORDER BY season,episode",
-        (variant, cat, cat, season, season, episode, episode)).fetchall()
-    matches = [r for r in rows if (not cat or r['cat'] == cat)
-               and split_title(r['title'])[0].casefold() == split_title(title)[0].casefold()
-               and same_title(title, db.library_title(r['cat'], r['title'], r['season'], r['episode'], variant=variant))
-               and (not season or r['season'] == season) and (not episode or r['episode'] == episode)]
-    if not matches or len({(r['cat'], split_title(r['title'])[0]) for r in matches}) != 1:
+def _resolve_strm_row(
+    cat, title, season=0, episode=0, *, variant="", season_explicit=False,
+    episode_explicit=False,
+):
+    """A supplied zero is a coordinate. Only omitted coordinates may be inferred."""
+    if episode_explicit and episode == 0 and season > 0:
         return cat, season, episode, False
-    first = matches[0]
-    return cat or first['cat'], season or first['season'], episode or first['episode'], True
+    if cat and episode > 0 and (season > 0 or season_explicit):
+        return cat, season, episode, True
+
+    core = split_title(title)[0].casefold()
+    filters = ["variant=?", "qv_title_core(title)=?"]
+    values = [variant, core]
+    if cat:
+        filters.append("cat=?")
+        values.append(cat)
+    movie = season == episode == 0 and (
+        episode_explicit
+        or season_explicit
+        or (cat and media_kind(cat, season) == "movie")
+    )
+    if movie:
+        filters.append("season=0 AND episode=0")
+    else:
+        if season > 0 or season_explicit:
+            filters.append("season=?")
+            values.append(season)
+        elif episode > 0:
+            filters.append("season>0")
+        if episode > 0:
+            filters.append("episode=?")
+            values.append(episode)
+
+    rows = db._conn().execute(
+        "SELECT cat,title,season,episode FROM strm_map WHERE " + " AND ".join(filters)
+        + " ORDER BY season,episode",
+        values,
+    )
+    works = {}
+    for row in rows:
+        mapped = db.library_title(row["cat"], row["title"], row["season"], row["episode"], variant=variant)
+        if not same_title(title, mapped):
+            continue
+        episodic = row["season"] > 0 or row["episode"] > 0
+        works.setdefault((row["cat"], core, episodic), row)
+        if len(works) > 1:
+            return cat, season, episode, False
+    if not works:
+        return cat, season, episode, False
+    first = next(iter(works.values()))
+    return first["cat"], first["season"], first["episode"], True
 
 
 def playback_driver(row, *, local_only=False):
@@ -356,7 +391,12 @@ def _finish_owned(work, tid, remote, row, transfer):
     return PlaybackResult(url, tid, remote, drive_id, fingerprint(drive_id), media_cache.version(row))
 
 
-def _resolve_once(work):
+def _check_authorization(authorize):
+    if authorize is not None and not authorize():
+        raise PlaybackUnavailable("追更订阅已变更，已取消自动预热", SUBSCRIPTION_CHANGED)
+
+
+def _resolve_once(work, *, authorize=None):
     from . import search
     from . import source_selection, playback_candidates
     from .panshare_matrix import canonical_share
@@ -368,6 +408,7 @@ def _resolve_once(work):
             return result
     lock_name = coordination.work_lock_name(work.cat, work.title, work.season, work.variant)
     with coordination.playback_lease(), coordination.file_lock(lock_name, timeout=config.TRANSFER_TIMEOUT):
+        _check_authorization(authorize)
         result = _saved_playback(work, repair=True)
         if result:
             return result
@@ -390,6 +431,7 @@ def _resolve_once(work):
             from contextlib import ExitStack
             from .drive_plugins import operation, DrivePluginError
             from .transfer_runtime import ConfirmedNonVideo, TransferNotReady, _request_context
+            _check_authorization(authorize)
             with ExitStack() as runtime:
                 ref = _supported_candidate(candidate, 'save')
                 if ref is None:
@@ -423,6 +465,9 @@ def _resolve_once(work):
                     non_viable_keys.add(candidate.share_url)
                     return None
                 tried.add(share_key)
+                # Drive admission may have blocked. Cancellation must also bypass
+                # the candidate failure handler and stop the entire search.
+                _check_authorization(authorize)
                 try:
                     # transfer validates the target file before saving it.
                     kwargs = dict(work.options)
@@ -597,9 +642,9 @@ def _resolve_once(work):
         raise PlaybackUnavailable('本轮未找到可尝试的匹配片源，可在门户重新查找', 'source_unavailable')
 
 
-def _run(work):
+def _run(work, *, authorize=None):
     try:
-        return _resolve_once(work)
+        return _resolve_once(work, authorize=authorize)
     except PlaybackUnavailable:
         raise
     except coordination.Busy as exc:
@@ -611,8 +656,10 @@ def _run(work):
         db.close()
 
 
-def _submit(work):
-    return _job_registry.submit(work.key, work, _run, PlaybackUnavailable)
+def _submit(work, *, authorize=None):
+    # Only a newly admitted job runs this caller's authorization predicate.
+    runner = _run if authorize is None else partial(_run, authorize=authorize)
+    return _job_registry.submit(work.key, work, runner, PlaybackUnavailable)
 
 
 def invalidate_transfer_cache(transfer_id):
@@ -637,7 +684,7 @@ def _current_result(work, result):
         raise PlaybackUnavailable("播放状态暂时无法核对", "saved_not_ready") from exc
 
 
-def resolve_playback(work):
+def resolve_playback(work, *, authorize=None):
     # Resolve undated aliases before admission so they share one work key.
     work = Work(work.cat, db.library_title(*work.args, **work.options), work.season,
                 work.episode, work.variant)
@@ -650,9 +697,18 @@ def resolve_playback(work):
             _ready_cache.discard_if_same(work.key, cached)
             raise
         _ready_cache.discard_if_same(work.key, cached)
-    future, _ = _submit(work)
+    if authorize is None:
+        future, _ = _submit(work)
+    else:
+        _check_authorization(authorize)
+        future, _ = _submit(work, authorize=authorize)
     try:
         result = future.result(timeout=config.TRANSFER_TIMEOUT)
+    except PlaybackUnavailable as exc:
+        # A manual waiter can have joined a cancelled automatic preheat.
+        if authorize is None and exc.code == SUBSCRIPTION_CHANGED:
+            raise PlaybackUnavailable("预热已取消，请重试播放") from exc
+        raise
     except FutureTimeout as exc:
         raise PlaybackUnavailable("转存仍在后台执行，请稍后重试", "in_progress") from exc
     if not _current_result(work, result):
@@ -661,11 +717,18 @@ def resolve_playback(work):
     return result
 
 
-def trigger_preheat_task(cat, title, season=0, episode=0, *, variant="", season_explicit=False):
-    cat, season, episode, _ = _resolve_strm_row(
-        cat, title, season, episode, variant=db.validate_variant(variant), season_explicit=season_explicit
+def trigger_preheat_task(
+    cat, title, season=0, episode=0, *, variant="", season_explicit=False,
+    episode_explicit=False,
+):
+    cat, season, episode, resolved = _resolve_strm_row(
+        cat, title, season, episode, variant=db.validate_variant(variant),
+        season_explicit=season_explicit, episode_explicit=episode_explicit,
     )
-    work = Work(cat, db.library_title(cat,title,season,episode, **({"variant":variant} if variant else {})), season, episode, variant)
+    if not resolved:
+        raise ValueError("未找到唯一匹配的片库作品，请核对分类、季集和版本")
+    title = db.library_title(cat, title, season, episode, variant=variant)
+    work = Work(cat, title, season, episode, variant)
     _, started = _submit(work)  # reservation precedes background execution
     if started:
         db.pin_item(work.cat, work.title, reason='preheated')

@@ -1,7 +1,6 @@
 """Authenticated cinema adapter for the optional packaged hometheater integration."""
 import importlib
 import json
-import re
 import urllib.parse
 
 from fastapi import APIRouter, Depends, Request
@@ -10,6 +9,11 @@ from starlette.concurrency import run_in_threadpool
 
 from . import config, db
 from .coordination import Busy
+from .integrations.hometheater.cinema.state import (
+    CinemaOperationError,
+    valid_handle,
+    valid_inspection_batch,
+)
 from .source_bindings import BindingConflict
 from .source_resolution import IdentityResolutionError
 
@@ -84,6 +88,12 @@ def _call(name, *args, public_prefix=''):
     try:
         result = getattr(_integration(name), name)(*args)
         return _link_result(result, public_prefix)
+    except CinemaOperationError as exc:
+        return JSONResponse(
+            {"error": exc.code, "code": exc.code},
+            status_code=exc.status,
+            headers=exc.headers,
+        )
     except (ImportError, ModuleNotFoundError):
         return JSONResponse({'error': 'cinema_integration_unavailable'}, status_code=503)
     except Busy:
@@ -104,14 +114,9 @@ def _valid_payload(operation, payload):
     if not isinstance(payload, dict) or set(payload) - _OPERATIONS[operation][1]:
         return False
     if operation == 'inspect-batch':
-        tokens = payload.get('tokens')
-        return (isinstance(tokens, list) and 1 <= len(tokens) <= 8
-                and all(isinstance(token, str) and re.fullmatch(r'[A-Za-z0-9_-]{16,128}', token)
-                        for token in tokens)
-                and ('force' not in payload or type(payload['force']) is bool))
+        return valid_inspection_batch(payload)
     if operation in ('files', 'raw-files', 'add', 'replace', 'populate-season') or operation.startswith('identity-'):
-        token = payload.get('token')
-        if not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,128}', token):
+        if not valid_handle(payload.get("token")):
             return False
         if operation == 'replace' and payload.get('reason', 'corrupted') not in ('dv_color_issue', 'wrong_audio', 'wrong_episode', 'hardcoded_ad', 'corrupted'):
             return False
@@ -215,7 +220,7 @@ def create_router(require_admin):
 
     @router.get('/job')
     def job(request: Request, id: str = ''):
-        if not re.fullmatch(r'[A-Za-z0-9_-]{16,128}', id):
+        if not valid_handle(id):
             return JSONResponse({'error': 'cinema_invalid_request'}, status_code=400)
         return _call('job_status', id, public_prefix=request.scope.get('root_path', '').rstrip('/'))
 

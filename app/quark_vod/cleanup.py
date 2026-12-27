@@ -15,11 +15,12 @@ from . import config
 from . import db
 from . import strm_manager
 from . import work_metadata
-from .identity import matches_protection, protection_key, same_title
+from .identity import same_title
 from .openlist_client import OpenListClient, OpenListError
 from .drives import driver_for_row, persisted_drive_id
 from .drive_plugins import operation
 from .drive_owners import deletion_fid, require as require_owner
+from .transfer_confirmation import _valid_id
 from .transfer_runtime import pending_save
 from .drive_common import MountedDrive, safe_name
 
@@ -55,66 +56,50 @@ def resolve_quotas(max_bytes=None, target_bytes=None):
             total, used)
 
 
+def jellyfin_viewing_items(database, *, series_only=False):
+    """Read favorite and unfinished items without adding pins or transfer history."""
+    uri = "file:" + quote(str(database), safe="/") + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=2)) as con:
+        return con.execute("""
+            SELECT b.Type, b.Name, b.SeriesName
+            FROM BaseItems b JOIN UserData u ON b.Id = u.ItemId
+            WHERE (u.IsFavorite = 1 OR (u.PlaybackPositionTicks > 0 AND COALESCE(u.Played, 0) = 0))
+              AND (NOT ? OR b.Type NOT LIKE '%Movie%')
+        """, (series_only,)).fetchall()
+
+
 def get_protected_titles(database=None):
-    """仅返回收藏和未看完的在看片目；已看历史与临时预热由 LRU 管理。"""
+    """Combine Jellyfin favorites and unfinished viewing with the DB protection snapshot."""
     database = database or JF_DB
     protected = set()
     if not os.path.isfile(database):
         raise RuntimeError('Jellyfin 保护数据库缺失或不可访问，停止清理')
 
-    # 1. 查询 jellyfin.db 中已收藏或在看条目（包含电影与剧集，免锁只读）
     try:
-        with closing(sqlite3.connect("file:" + quote(str(database), safe="/") + "?mode=ro", uri=True, timeout=2)) as con:
-            cur = con.cursor()
-            cur.execute("""
-                SELECT b.Type, b.Name, b.SeriesName FROM BaseItems b
-                JOIN UserData u ON b.Id = u.ItemId
-                WHERE u.IsFavorite = 1
-                   OR (u.PlaybackPositionTicks > 0 AND COALESCE(u.Played, 0) = 0)
-            """)
-            for row in cur.fetchall():
-                item_type, name, series_name = row
-                if not str(name or "").strip() and not str(series_name or "").strip():
-                    raise RuntimeError("无法识别受保护作品")
-                if str(item_type or '').endswith('.Episode'):
-                    if not series_name or not series_name.strip():
-                        raise RuntimeError('无法确认受保护剧集的所属作品')
+        for item_type, name, series_name in jellyfin_viewing_items(database):
+            if not str(name or "").strip() and not str(series_name or "").strip():
+                raise RuntimeError("无法识别受保护作品")
+            if str(item_type or '').endswith('.Episode'):
+                if not series_name or not series_name.strip():
+                    raise RuntimeError('无法确认受保护剧集的所属作品')
+                protected.add(series_name.strip())
+            else:
+                if name:
+                    protected.add(name.strip())
+                if series_name:
                     protected.add(series_name.strip())
-                else:
-                    if name:
-                        protected.add(name.strip())
-                    if series_name:
-                        protected.add(series_name.strip())
     except Exception as e:
         raise RuntimeError("无法读取 Jellyfin 保护状态，停止清理") from e
 
-    # 2. Only explicit pins/favorites are permanent. Legacy automatic preheat,
-    # portal add and playback markers must not turn retention into an infinite pin.
     try:
-        pinned = db.get_all_pinned_titles()
-        protected.update(pinned)
-    except Exception as e:
-        raise RuntimeError("无法读取点播置顶状态，停止清理") from e
-
-    return ProtectedTitles(protected)
+        pins = db.protection_snapshot(db.get_all_pinned_titles())
+    except Exception as exc:
+        raise RuntimeError("无法读取点播置顶状态，停止清理") from exc
+    return pins.including(protected)
 
 
-class ProtectedTitles(frozenset):
-    """Index one protection snapshot once for all files in a cleanup pass."""
-
-    def __init__(self, titles):
-        self.years = {}
-        for title in self:
-            core, year = protection_key(title)
-            self.years.setdefault(core, set()).add(year)
-
-
-def protected_title(title, protected):
-    if title in protected:
-        return True
-    if not isinstance(protected, ProtectedTitles):
-        protected = ProtectedTitles(protected)
-    return matches_protection(title, protected.years)
+def protected_title(title, protected, cat=""):
+    return db.protection_snapshot(protected).matches(title, cat)
 
 
 MAX_VOD_DISK_ENTRIES = 10000
@@ -146,17 +131,8 @@ def get_vod_disk_usage(ol, max_depth=4, max_entries=MAX_VOD_DISK_ENTRIES):
 
     def validated_entries(path):
         entries = ol.list(path)
-        if not isinstance(entries, list):
+        if not _valid_listing(entries):
             raise OpenListError("点播目录响应结构无效，停止配额统计")
-        names = set()
-        for entry in entries:
-            if not isinstance(entry, dict):
-                raise OpenListError("点播目录条目无效，停止配额统计")
-            name, is_dir, size = entry.get("name"), entry.get("is_dir"), entry.get("size")
-            if (not safe_name(name) or name in names
-                    or type(is_dir) is not bool or type(size) is not int or size < 0):
-                raise OpenListError("点播目录字段无效，停止配额统计")
-            names.add(name)
         return entries
 
     def _walk(path, depth, files):
@@ -343,26 +319,27 @@ def _valid_listing(entries):
         names.add(item["name"])
         if "fid" in item:
             fid = item["fid"]
-            if (type(fid) not in (str, int) or not str(fid).strip()
-                    or str(fid) == "0" or str(fid) in ids):
+            if not _valid_id(fid) or str(fid) in ids:
                 return False
             ids.add(str(fid))
     return True
 
 
+def exact_remote_file(entries, name, size):
+    """Return a unique regular file from a full, validated listing."""
+    if type(size) is not int or size <= 0 or not _valid_listing(entries):
+        return None
+    return next((entry for entry in entries
+                 if entry["name"] == name and not entry["is_dir"] and entry["size"] == size), None)
+
+
 def _exact_file(service, remote, size, *, listing=None, fid=None):
-    """Recheck one exact leaf's type/size immediately before destructive I/O."""
-    if type(size) is not int or size <= 0:
-        return False
-    parent, name = remote.rsplit('/',1)
+    """Recheck one exact leaf immediately before destructive I/O."""
+    parent, name = remote.rsplit("/", 1)
     try:
         entries = listing(parent) if listing else service.list_remote(parent)
-        if not _valid_listing(entries):
-            return False
-        matches = [entry for entry in entries if entry.get('name') == name]
-        return (len(matches) == 1 and matches[0].get('is_dir') is False
-                and type(matches[0].get('size')) is int and matches[0]['size'] == size
-                and (not fid or str(matches[0].get('fid', '')) == str(fid)))
+        entry = exact_remote_file(entries, name, size)
+        return entry is not None and (not fid or str(entry.get("fid", "")) == str(fid))
     except Exception:
         return False
 
@@ -553,7 +530,7 @@ def _registrations(service, request, protected):
         return "retired", []
     if any(db.recently_accessed(row["id"]) for row in rows):
         return "recent", []
-    if any(protected_title(row["title"], protected) for row in rows):
+    if any(protected_title(row["title"], protected, row["cat"]) for row in rows):
         return "protected", []
     if request.inventory_size is not None and any(
             row["file_size"] != request.inventory_size for row in rows):

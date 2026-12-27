@@ -2,17 +2,22 @@
 
 import inspect
 import re
+import sqlite3
 import time
+from contextlib import suppress
 from dataclasses import dataclass, replace
 
-from . import db, search, season_preferences, strm_manager
-from .drive_plugins import operation
+from . import db, search, season_preferences, share_profile, strm_manager
+from .drive_plugins import DrivePluginError, operation
+from .drive_settings import DriveSettingsError
 from .drives import DriveError, parse_share
 from .episode_rules import air_date_markers
 from .panshare_matrix import canonical_share
 from .quality import video_quality_hint
+from .runtime_settings import RuntimeSettingsError
 from .source_identity import WorkContext
-from .transfer_runtime import _request_context
+from .transfer import TransferService
+from .transfer_runtime import TransferFailed, _request_context
 
 
 def episode_table(episodes, season):
@@ -348,14 +353,50 @@ class ScanPosition:
         return ScanPosition(offset, (self.round + 1) % 2**31)
 
 
-def share_inventory(service, url, season):
-    """Scope traversal to the requested season, just like final file selection."""
-    token, pwd, roots = service.resolve_share(url)
+_CACHE_ERRORS = (OSError, ValueError, sqlite3.Error, DrivePluginError, DriveSettingsError, RuntimeSettingsError)
+
+
+def _strict_tree(service, url, season):
+    """Keep directory and archive evidence from the same strict traversal."""
+    share = service.resolve_share(url)
+    if season is None and isinstance(service, TransferService):
+        # Match share_files' stricter entry bound, including its failure on
+        # incomplete pages. Calling share_files here would discard the counts.
+        return service.walk_share_tree(*share, max_entries=3000, season=None, allow_truncated=False)
+
     reader = service.share_files
     options = {}
-    if season and "season" in inspect.signature(reader).parameters:
+    if season is not None and "season" in inspect.signature(reader).parameters:
         options["season"] = season
-    return reader(token, pwd, roots, **options)
+    files = reader(*share, **options)
+    return {
+        "files": files,
+        "status": getattr(files, "status", None),
+        "scan_season": getattr(files, "scan_season", season),
+        "truncated": getattr(files, "truncated", False),
+        "truncation_reason": getattr(files, "truncation_reason", ""),
+        "extras_skipped": getattr(files, "extras_skipped", False),
+    }
+
+
+def share_inventory(service, url, season):
+    """The strict reader is authoritative. Only a whole walk can refresh the UI."""
+    # A movie's season 0 uses the driver's unscoped default. Never promote a
+    # season request, even on an older adapter without the season keyword.
+    scan_season = season or None
+    try:
+        tree = _strict_tree(service, url, scan_season)
+    except Exception as exc:
+        if share_profile._confirmed_dead(exc):
+            with suppress(*_CACHE_ERRORS):
+                share_profile.record_dead_share(url)
+        raise
+    if not share_profile.inventory_complete(tree, season=scan_season):
+        raise TransferFailed("分享目录检查不完整")
+    if scan_season is None:
+        with suppress(*_CACHE_ERRORS):
+            share_profile.record_full_tree(url, tree)
+    return tree["files"]
 
 
 @dataclass(frozen=True)

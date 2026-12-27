@@ -15,7 +15,9 @@ import re
 import sqlite3
 import threading
 import time
+from contextlib import closing, contextmanager
 from itertools import groupby
+from pathlib import Path
 
 from . import config
 from .identity import matches_protection, media_kind, normalize, protection_key, same_title, split_title
@@ -45,6 +47,8 @@ def _raw_conn():
         con.row_factory = sqlite3.Row
         con.create_function("qv_title_core", 1, _title_core, deterministic=True)
         con.create_function("qv_pin_matches", 2, _pin_matches, deterministic=True)
+        con.create_function("qv_same_subscription", 4, _same_subscription, deterministic=True)
+        con.create_function("qv_release_date", 2, staging_release_date, deterministic=True)
         con.create_function("qv_mapped_folder", 4, _mapped_folder)
         _local.conn = con
         _local.initialized = False
@@ -523,8 +527,23 @@ def get_transfer(cat, title, season, episode, *, variant=""):
         (cat, title, season, episode, validate_variant(variant))).fetchone()
 
 
-def get_transfer_by_id(tid):
-    return _conn().execute("SELECT * FROM transfers WHERE id=?", (tid,)).fetchone()
+@contextmanager
+def inspect_state():
+    """Open an existing, compatible database without creating or upgrading it."""
+    uri = Path(config.STATE_DB).absolute().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=_BUSY_TIMEOUT)) as con:
+        con.row_factory = sqlite3.Row
+        with con:
+            con.execute("BEGIN")
+            if con.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+                raise DatabaseUpgradeError("inspection requires the current state schema")
+            state_schema._validate_schema(con)
+        yield con
+
+
+def get_transfer_by_id(tid, *, connection=None):
+    con = connection or _conn()
+    return con.execute("SELECT * FROM transfers WHERE id=?", (tid,)).fetchone()
 
 
 def _mapped_folder(cat, title, mapped, path):
@@ -733,57 +752,194 @@ def stats():
     return out
 
 
-# ── user_pinned ───────────────────────────────────────
+# ── User protection ───────────────────────────────────────────────────
+# An automatic marker is history, never a pin. A watching season protects
+# its own work independently, even if a previous marker won the unique key,
+# the user removes a manual pin, or a legacy calendar has no marker at all.
+# Only explicit rows have a lifecycle ID that the user can remove.
+_AUTOMATIC_REASONS = "('preheated','manual_add','played')"
+_EXPLICIT_PIN = f"reason NOT IN {_AUTOMATIC_REASONS}"
+_ACTIVE_SEASONS = """
+    SELECT * FROM airing_calendar
+    WHERE is_user_watching=1 AND next_air_date<>'9999-12-31'
+"""
+_PROTECTION_CTES = f"""
+    watching AS ({_ACTIVE_SEASONS}),
+    protected AS (
+        SELECT cat, title, NULL AS watching_id FROM user_pinned WHERE {_EXPLICIT_PIN}
+        UNION ALL
+        SELECT cat, title, tmdb_id FROM watching
+    )
+"""
+
+
+def _protected_sql(cat, title, watching_id):
+    """Use only SQL column names or placeholders here. User values are always bound."""
+    return f"""EXISTS (
+        SELECT 1 FROM protected p
+        WHERE p.watching_id={watching_id}
+           OR (({cat}='' OR p.cat IN ({cat},'')) AND qv_pin_matches(p.title,{title}))
+    )"""
+
+
 def _pin_title(title):
-    # Pins keep the original spelling shown to users, including non-year suffixes.
+    # Preserve the spelling displayed to users, including non-year suffixes.
     return re.sub(r"\s*[(（](?:19|20)\d{2}[)）]\s*$", "", title).strip()
 
 
 def pin_item(cat, title, reason="preheated"):
-    """Record an automatic marker without weakening an existing explicit pin."""
-    if not title:
+    """Record a marker without weakening existing explicit protection."""
+    raw = (title or "").strip()
+    if not _pin_title(raw):
         return
-    clean_title = _pin_title(title)
     try:
         with _conn() as con:
-            con.execute("""
+            con.execute(f"""
                 INSERT INTO user_pinned (cat,title,reason,pinned_at) VALUES (?,?,?,?)
                 ON CONFLICT(cat,title) DO UPDATE SET
                   reason=excluded.reason, pinned_at=excluded.pinned_at
-                WHERE user_pinned.reason IN ('preheated','manual_add','played')
-                   OR excluded.reason NOT IN ('preheated','manual_add','played')
-            """, (cat or "",clean_title,reason,now()))
-    except Exception as exc:
+                WHERE user_pinned.reason IN {_AUTOMATIC_REASONS}
+                   OR excluded.{_EXPLICIT_PIN}
+            """, (cat or "", raw, reason, now()))
+    except sqlite3.Error as exc:
         _log.error("state write failed: pin_item (%s)", type(exc).__name__)
         raise
 
 
-def is_pinned(title, cat=""):
-    """检查条目是否处于用户置顶/预热保护状态。"""
+def explicit_pins(con):
+    return [dict(row) for row in con.execute(f"""
+        SELECT id, cat, title, reason, pinned_at FROM user_pinned
+        WHERE {_EXPLICIT_PIN} ORDER BY pinned_at DESC LIMIT 500
+    """)]
+
+
+def _same_subscription(cat, title, other_cat, other_title):
+    """A legacy category or year may be missing. Different dated remakes never share ownership."""
+    core, year = protection_key(title)
+    other_core, other_year = protection_key(other_title)
+    return (not cat or not other_cat or cat == other_cat) and core == other_core and (
+        not year or not other_year or year == other_year
+    )
+
+
+def _has_subscription(con, cat, title):
+    return con.execute(f"""
+        SELECT 1 FROM ({_ACTIVE_SEASONS})
+        WHERE qv_same_subscription(cat, title, ?, ?) LIMIT 1
+    """, (cat, title)).fetchone() is not None
+
+
+class PinConflict(Exception):
+    """A stale, ambiguous or subscription-owned lifecycle selection."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def _select_pin(con, pin_id, cat, title):
+    query = f"SELECT id, cat, title, reason FROM user_pinned WHERE {_EXPLICIT_PIN}"
+    if pin_id:
+        row = con.execute(query + " AND id=?", (pin_id,)).fetchone()
+        if row and (not cat or row["cat"] == cat) and (
+            not title.strip()
+            or row["title"] == title
+            or _same_subscription(row["cat"], row["title"], cat, title)
+        ):
+            return row
+        raise PinConflict("lifecycle_changed")
+
+    # UNIQUE(cat,title) makes each exact lookup unambiguous. For an old
+    # client without an ID, only the same core and compatible year can match.
+    # The wider, directional protection rule must never authorize removal.
+    for spelling in dict.fromkeys((title, _pin_title(title))):
+        row = con.execute(query + " AND cat=? AND title=?", (cat, spelling)).fetchone()
+        if row:
+            return row
+    matches = con.execute(
+        query + " AND cat=:cat AND qv_same_subscription(cat, title, :cat, :title) LIMIT 2",
+        {"cat": cat, "title": title},
+    ).fetchall()
+    if not matches:
+        raise PinConflict("lifecycle_changed")
+    if len(matches) > 1:
+        raise PinConflict("ambiguous_pin_match")
+    return matches[0]
+
+
+def unpin_item(cat, title, *, pin_id=0):
+    """Resolve and remove exactly one explicit pin under the same write lock."""
+    with _conn() as con:
+        con.execute("BEGIN IMMEDIATE")
+        row = _select_pin(con, pin_id, cat, title)
+        if row["reason"] == "subscribed" and _has_subscription(con, row["cat"], row["title"]):
+            raise PinConflict("pin_protected_by_subscription")
+        con.execute("DELETE FROM user_pinned WHERE id=?", (row["id"],))
+
+
+def is_pinned(title, cat="", *, watching_tmdb_id=None):
+    """Live protection. Only TV staging also has a reliable calendar ID."""
     if not title:
         return False
-    try:
-        sql = "SELECT 1 FROM user_pinned WHERE "
-        if cat:
-            sql += "cat IN (?, '') AND "
-        sql += "qv_pin_matches(title, ?) LIMIT 1"
-        return _conn().execute(sql, (cat, title) if cat else (title,)).fetchone() is not None
-    except Exception as exc:
-        _log.error("protection query failed: is_pinned (%s)", type(exc).__name__)
-        raise
+    return bool(_conn().execute(f"""
+        WITH {_PROTECTION_CTES}
+        SELECT {_protected_sql(":cat", ":title", ":watching_id")}
+    """, {"cat": cat, "title": title, "watching_id": watching_tmdb_id}).fetchone()[0])
+
+
+def has_scoped_watch_interest(cat, title, tmdb_id):
+    """Require an exact active season or an explicit category-scoped pin."""
+    if not cat:
+        return False
+    result = _conn().execute(f"""
+        SELECT EXISTS (
+            SELECT 1 FROM ({_ACTIVE_SEASONS})
+            WHERE cat=:cat AND tmdb_id=:tmdb_id
+            UNION ALL
+            SELECT 1 FROM user_pinned
+            WHERE cat=:cat
+              AND reason NOT IN ('preheated', 'manual_add', 'played', 'subscribed')
+              AND qv_same_subscription(cat, title, :cat, :title)
+            LIMIT 1
+        )
+    """, {"cat": cat, "title": title, "tmdb_id": tmdb_id}).fetchone()[0]
+    return bool(result)
+
+
+class ProtectedTitles(frozenset):
+    """A set-compatible snapshot with indexed category and year matching.
+
+    Unscoped titles (Jellyfin, transfer history, or pins without a category)
+    apply to every category. Consumers with no category see all titles.
+    """
+
+    def __new__(cls, titles=(), *, works=()):
+        pairs = frozenset(works) | frozenset(("", title) for title in titles)
+        result = super().__new__(cls, (title for _, title in pairs))
+        result._works = pairs
+        result._years = {}
+        for cat, title in pairs:
+            core, year = protection_key(title)
+            for scope in (cat, None):
+                result._years.setdefault(scope, {}).setdefault(core, set()).add(year)
+        return result
+
+    def matches(self, title, cat=""):
+        scopes = (cat, "") if cat else (None,)
+        return any(matches_protection(title, self._years.get(scope, {})) for scope in scopes)
+
+    def including(self, titles):
+        return ProtectedTitles(titles, works=self._works)
+
+
+def protection_snapshot(titles):
+    return titles if isinstance(titles, ProtectedTitles) else ProtectedTitles(titles)
 
 
 def get_all_pinned_titles():
-    """Retain explicit pins, including subscriptions coexisting with an older automatic marker."""
-    rows = _conn().execute("""
-        SELECT p.title FROM user_pinned AS p
-        WHERE COALESCE(p.reason,'') NOT IN ('preheated','manual_add','played')
-           OR (p.cat,qv_title_core(p.title)) IN (
-               SELECT cat,qv_title_core(title) FROM airing_calendar
-               WHERE is_user_watching=1 AND next_air_date<>'9999-12-31'
-           )
-    """)
-    return {r['title'].strip() for r in rows if r['title']}
+    """Project the same policy as is_pinned() for a whole maintenance pass."""
+    rows = _conn().execute(f"WITH {_PROTECTION_CTES} SELECT cat, title FROM protected")
+    return ProtectedTitles(works=((cat, title.strip()) for cat, title in rows if title))
 
 
 def validate_variant(variant):
@@ -821,8 +977,12 @@ def upsert_staging_media(tmdb_id, cat, title, year, media_type, popularity=0, re
             INSERT INTO staging_media(tmdb_id,cat,title,year,media_type,popularity,release_date,
                 status,metadata_json,next_check_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(tmdb_id,media_type) DO UPDATE SET
-                cat=excluded.cat,title=excluded.title,year=excluded.year,
-                popularity=excluded.popularity,release_date=excluded.release_date,
+                cat=excluded.cat,title=excluded.title,
+                year=CASE WHEN ? AND excluded.year='' THEN staging_media.year ELSE excluded.year END,
+                popularity=CASE WHEN ? AND excluded.popularity<=0
+                    THEN staging_media.popularity ELSE excluded.popularity END,
+                release_date=CASE WHEN ? AND excluded.release_date=''
+                    THEN staging_media.release_date ELSE excluded.release_date END,
                 status=CASE WHEN ? THEN staging_media.status ELSE excluded.status END,
                 metadata_json=CASE WHEN ? AND json_valid(staging_media.metadata_json)
                     THEN json_patch(staging_media.metadata_json,excluded.metadata_json)
@@ -832,19 +992,27 @@ def upsert_staging_media(tmdb_id, cat, title, year, media_type, popularity=0, re
             """, (int(tmdb_id), cat, title, str(year), media_type, popularity, release_date, status,
                   json.dumps(metadata or {}, ensure_ascii=False),
                   now() if next_check_at is None else int(next_check_at), now(), now(),
+                  preserve_progress, preserve_progress, preserve_progress,
                   preserve_progress, preserve_progress, preserve_progress))
-    return _metadata_row(_conn().execute("SELECT * FROM staging_media WHERE tmdb_id=? AND media_type=?",(tmdb_id,media_type)).fetchone())
+        saved = con.execute(
+            "SELECT * FROM staging_media WHERE tmdb_id=? AND media_type=?", (tmdb_id, media_type)
+        ).fetchone()
+    return _metadata_row(saved)
 
 
 def list_staging_media(due_before=None, limit=100, status="pending"):
-    conditions=[]; args=[]
+    conditions = []
+    args = []
     if status is not None:
-        conditions.append("status=?"); args.append(status)
+        conditions.append("status=?")
+        args.append(status)
     if due_before is not None:
-        conditions.append("next_check_at<=?"); args.append(int(due_before))
-    args.append(min(1000,max(1,int(limit))))
-    query="SELECT * FROM staging_media"+(" WHERE "+" AND ".join(conditions) if conditions else "")+" ORDER BY next_check_at,popularity DESC LIMIT ?"
-    return [_metadata_row(row) for row in _conn().execute(query,args)]
+        conditions.append("next_check_at<=?")
+        args.append(int(due_before))
+    args.append(min(1000, max(1, int(limit))))
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
+    query = "SELECT * FROM staging_media" + where + " ORDER BY next_check_at,popularity DESC LIMIT ?"
+    return [_metadata_row(row) for row in _conn().execute(query, args)]
 
 
 def count_due_staging_media(due_before):
@@ -853,53 +1021,97 @@ def count_due_staging_media(due_before):
     """, (int(due_before),)).fetchone()[0]
 
 
+RELEASE_LEAD_DAYS = 7
+
+
+def staging_release_date(raw, year):
+    """Use a strict calendar date for both ordering and deferral, or the earliest day of a known year."""
+    if raw is None or raw == "":
+        raw = f"{year}-01-01"
+    try:
+        date = dt.date.fromisoformat(raw)
+    except (TypeError, ValueError):
+        return None
+    return raw if date.isoformat() == raw else None
+
+
 def list_due_staging_media(due_before, limit):
-    """Alternate user/new releases with oldest due rows, fetching only selected metadata."""
+    """Interleave priority and oldest due works, keeping distant releases last."""
     if limit <= 0:
         return []
     today = dt.date.fromtimestamp(due_before)
-    rows = _conn().execute("""
-        WITH candidates AS (
+    rows = _conn().execute(f"""
+        WITH {_PROTECTION_CTES},
+        candidates AS (
             SELECT s.rowid AS id, s.next_check_at, s.retry_count, s.popularity,
-                   CASE
-                       WHEN (s.media_type='tv' AND EXISTS (
-                           SELECT 1 FROM airing_calendar a WHERE a.tmdb_id=s.tmdb_id
-                           AND a.is_user_watching=1 AND a.next_air_date<>'9999-12-31'
-                       )) OR EXISTS (
-                           SELECT 1 FROM user_pinned p WHERE p.cat IN (s.cat,'')
-                           AND qv_pin_matches(p.title,s.title)
-                       ) THEN 0
-                       WHEN s.retry_count<=2 AND
-                           (s.release_date BETWEEN :recent AND :today OR s.popularity>=50)
-                       THEN 1 ELSE 2
-                   END AS priority
+                   s.release_date, qv_release_date(s.release_date, s.year) AS earliest_release,
+                   {_protected_sql("s.cat", "s.title", "CASE WHEN s.media_type='tv' THEN s.tmdb_id END")}
+                       AS user_protected
             FROM staging_media s WHERE s.status='pending' AND s.next_check_at<=:now
+        ), due AS (
+            SELECT *, COALESCE(earliest_release > :future_cutoff, 0) AS future
+            FROM candidates
         ), preferred AS (
             SELECT id, ROW_NUMBER() OVER (
-                ORDER BY priority, retry_count, popularity DESC, next_check_at, id
+                ORDER BY user_protected DESC, retry_count, popularity DESC, next_check_at, id
             ) AS pos
-            FROM candidates WHERE priority<2 ORDER BY pos LIMIT :reserved
+            FROM due
+            WHERE user_protected OR (NOT future AND retry_count<=2 AND
+                ((release_date<>'' AND earliest_release BETWEEN :recent AND :today) OR popularity>=50))
+            ORDER BY pos LIMIT :reserved
         ), oldest AS (
-            SELECT rowid AS id, next_check_at FROM staging_media
-            WHERE status='pending' AND next_check_at<=:now
-              AND rowid NOT IN (SELECT id FROM preferred)
-            ORDER BY next_check_at, rowid LIMIT :limit
+            SELECT id, ROW_NUMBER() OVER (
+                ORDER BY (future AND NOT user_protected), next_check_at, id
+            ) AS pos
+            FROM due WHERE id NOT IN (SELECT id FROM preferred)
+            ORDER BY pos LIMIT :limit
         ), queue AS (
             SELECT id, 2*pos-1 AS slot FROM preferred
             UNION ALL
-            SELECT id, 2*ROW_NUMBER() OVER (ORDER BY next_check_at, id) FROM oldest
+            SELECT id, 2*pos FROM oldest
             ORDER BY slot LIMIT :limit
         )
         SELECT s.* FROM queue q JOIN staging_media s ON s.rowid=q.id ORDER BY q.slot
-    """, {"now": int(due_before), "today": today.isoformat(),
-          "recent": (today - dt.timedelta(days=90)).isoformat(),
-          "limit": limit, "reserved": (limit + 1) // 2})
+    """, {
+        "now": int(due_before), "today": today.isoformat(),
+        "future_cutoff": (today + dt.timedelta(days=RELEASE_LEAD_DAYS)).isoformat(),
+        "recent": (today - dt.timedelta(days=90)).isoformat(),
+        "limit": limit, "reserved": (limit + 1) // 2,
+    })
     return [_metadata_row(row) for row in rows]
 
 
 def update_staging_media(tmdb_id, media_type, **fields):
-    return _update_metadata("staging_media", {"tmdb_id":tmdb_id,"media_type":media_type},fields,
-                            {"cat","title","year","popularity","release_date","retry_count","next_check_at","status","metadata"})
+    allowed = {
+        "cat", "title", "year", "popularity", "release_date",
+        "retry_count", "next_check_at", "status", "metadata",
+    }
+    if not fields or not fields.keys() <= allowed:
+        raise ValueError("invalid staging fields")
+    values = dict(fields, updated_at=now())
+    if "metadata" in values:
+        values["metadata_json"] = json.dumps(values.pop("metadata"), ensure_ascii=False)
+    assignments = ", ".join(f"{name}=?" for name in values)
+    with _conn() as con:
+        con.execute(
+            f"UPDATE staging_media SET {assignments} WHERE tmdb_id=? AND media_type=?",
+            [*values.values(), tmdb_id, media_type],
+        )
+        row = con.execute(
+            "SELECT * FROM staging_media WHERE tmdb_id=? AND media_type=?", (tmdb_id, media_type)
+        ).fetchone()
+    return _metadata_row(row) if row else None
+
+
+def defer_failed_staging(row, next_check_at):
+    """Apply fallback backoff only if publication has not saved a new schedule."""
+    with _conn() as con:
+        con.execute("""
+            UPDATE staging_media SET retry_count=retry_count+1, next_check_at=?, updated_at=?
+            WHERE tmdb_id=? AND media_type=? AND status=? AND retry_count=? AND next_check_at=?
+        """, (next_check_at, now(), row["tmdb_id"], row["media_type"], row["status"],
+              row["retry_count"], row["next_check_at"]))
+
 
 def _calendar_payload(metadata):
     if not isinstance(metadata, dict) or metadata.keys() & {
@@ -934,36 +1146,39 @@ def upsert_airing_calendar(tmdb_id, cat, title, season, next_air_date, typical_a
         """, (tmdb_id,cat,title,season,next_air_date,typical_air_hour,int(is_user_watching),
               _calendar_payload(metadata if metadata is not None else {}),now(),insert_only))
         if pin_subscription and is_user_watching and not insert_only:
-            # Keep the previous reason, including manual_add, through the whole subscription.
+            # Keep existing reasons, including automatic history. A new subscription
+            # retains the year so it cannot shield an unrelated remake.
             con.execute("""
-                INSERT INTO user_pinned(cat,title,reason,pinned_at) VALUES (?,?,'subscribed',?)
-                ON CONFLICT(cat,title) DO NOTHING
-            """, (cat, _pin_title(title), now()))
+                INSERT INTO user_pinned(cat,title,reason,pinned_at)
+                SELECT :cat, :title, 'subscribed', :now
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM user_pinned
+                    WHERE qv_same_subscription(cat, title, :cat, :title)
+                )
+            """, {"cat": cat, "title": title, "now": now()})
         return _metadata_row(con.execute(
             "SELECT * FROM airing_calendar WHERE tmdb_id=? AND season=?", (tmdb_id,season)
         ).fetchone())
 
 
 def watching_seasons():
-    rows = _conn().execute("""
-        SELECT tmdb_id,cat,title,season,next_air_date,metadata_json FROM airing_calendar
-        WHERE is_user_watching=1 AND next_air_date<>'9999-12-31'
+    rows = _conn().execute(f"""
+        SELECT tmdb_id,cat,title,season,next_air_date,metadata_json FROM ({_ACTIVE_SEASONS})
         ORDER BY next_air_date,tmdb_id,season
     """)
     return [_metadata_row(row) for row in rows]
 
 
 def season_subscription(tmdb_id, cat, title, season):
-    row = _conn().execute("""
-        SELECT title,metadata_json FROM airing_calendar
+    row = _conn().execute(f"""
+        SELECT title,metadata_json FROM ({_ACTIVE_SEASONS})
         WHERE tmdb_id=? AND season=? AND cat=?
-          AND is_user_watching=1 AND next_air_date<>'9999-12-31'
     """, (tmdb_id, season, cat)).fetchone()
     return _metadata_row(row) if row and same_title(row["title"], title) else None
 
 
 def unsubscribe_season(tmdb_id, cat, title, season):
-    """Invalidate outstanding chase revisions without deleting delivery or calendar history."""
+    """Cancel one season, releasing a subscription pin only after the last season."""
     with _conn() as con:
         con.execute("BEGIN IMMEDIATE")
         row = con.execute("""
@@ -975,19 +1190,15 @@ def unsubscribe_season(tmdb_id, cat, title, season):
             UPDATE airing_calendar SET is_user_watching=0,revision=revision+1,updated_at=?
             WHERE tmdb_id=? AND season=? AND is_user_watching=1
         """, (now(), tmdb_id, season))
-        if not changed.rowcount:
-            return
-        # The pin is shared by all seasons (and possibly remakes with the same title).
-        others = con.execute("""
-            SELECT title FROM airing_calendar
-            WHERE cat=? AND is_user_watching=1 AND next_air_date<>'9999-12-31'
-        """, (cat,))
-        if any(_title_core(other["title"]) == _title_core(title) for other in others):
-            return
-        con.execute("""
-            DELETE FROM user_pinned
-            WHERE cat=? AND reason='subscribed' AND qv_title_core(title)=?
-        """, (cat, _title_core(_pin_title(row["title"]))))
+        if changed.rowcount:
+            con.execute(f"""
+                DELETE FROM user_pinned
+                WHERE reason='subscribed' AND qv_same_subscription(cat, title, ?, ?)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM ({_ACTIVE_SEASONS}) a
+                      WHERE qv_same_subscription(user_pinned.cat, user_pinned.title, a.cat, a.title)
+                  )
+            """, (cat, row["title"]))
 
 
 def list_airing_calendar(due_before=None, limit=100, *, fair=False):
@@ -1013,7 +1224,7 @@ def partial_finished_series(due_before, limit):
         return []
     rows = _conn().execute("""
         WITH seasons AS (
-            SELECT s.tmdb_id, s.cat, s.title,
+            SELECT s.tmdb_id, s.cat, s.title, s.metadata_json,
                    json_extract(j.value,'$.season_number') AS season,
                    json_extract(j.value,'$.episode_count') AS total
             FROM staging_media s, json_each(
@@ -1026,7 +1237,10 @@ def partial_finished_series(due_before, limit):
                   json_type(j.value,'$.season_number')='integer' AND
                   json_type(j.value,'$.episode_count')='integer' END
         ), gaps AS (
-            SELECT x.tmdb_id, MIN(x.season) AS partial_season
+            SELECT x.tmdb_id, x.season,
+                   COALESCE(CAST(json_extract(
+                       x.metadata_json, '$.source_scans."' || x.season || '"[1]'
+                   ) AS INTEGER), 0) AS scan_round
             FROM seasons x
             WHERE x.season BETWEEN 1 AND 1000 AND x.total BETWEEN 2 AND 500
               AND NOT EXISTS (SELECT 1 FROM airing_calendar a
@@ -1035,10 +1249,16 @@ def partial_finished_series(due_before, limit):
               AND (SELECT COUNT(*) FROM strm_map m
                   WHERE m.cat=x.cat AND m.title=x.title AND m.season=x.season
                     AND m.variant='' AND m.episode BETWEEN 1 AND x.total) BETWEEN 1 AND x.total-1
-            GROUP BY x.tmdb_id
+        ), ranked AS (
+            SELECT tmdb_id, season AS partial_season,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY tmdb_id ORDER BY scan_round, season
+                   ) AS position
+            FROM gaps
         )
-        SELECT s.*, g.partial_season FROM gaps g JOIN staging_media s
+        SELECT s.*, g.partial_season FROM ranked g JOIN staging_media s
           ON s.tmdb_id=g.tmdb_id AND s.media_type='tv'
+        WHERE g.position=1
         ORDER BY s.next_check_at,s.tmdb_id LIMIT ?
         """, (int(due_before), min(200, int(limit))))
     return [_metadata_row(row) for row in rows]
@@ -1070,6 +1290,19 @@ def update_airing_calendar(tmdb_id, season, *, attempted_at, revision, next_air_
         return result.rowcount == 1
 
 
+class AiringAttemptChanged(ValueError):
+    """A newer attempt or subscription owns this season's pending delivery."""
+
+
+def mark_airing_refresh_pending(tmdb_id, season):
+    """Disk changes require notification even when the subscription has changed."""
+    with _conn() as con:
+        con.execute("""
+            UPDATE airing_calendar SET refresh_pending=1, updated_at=?
+            WHERE tmdb_id=? AND season=?
+        """, (now(), tmdb_id, season))
+
+
 def update_airing_delivery(tmdb_id, season, *, attempted_at, revision, **fields):
     if not fields or not fields.keys() <= {"refresh_pending", "preheat_episode"}:
         raise ValueError("invalid airing delivery state")
@@ -1089,7 +1322,7 @@ def update_airing_delivery(tmdb_id, season, *, attempted_at, revision, **fields)
             " WHERE tmdb_id=? AND season=? AND last_attempt_at IS ? AND revision=?",
             [*updates.values(), tmdb_id, season, attempted_at, revision])
         if result.rowcount != 1:
-            raise ValueError("airing calendar metadata unavailable")
+            raise AiringAttemptChanged("airing calendar metadata unavailable")
 
 
 def record_airing_attempt(row):
@@ -1097,43 +1330,42 @@ def record_airing_attempt(row):
     import math
     previous = row["last_attempt_at"]
     attempted_at = max(time.time(), math.nextafter(previous or 0, math.inf))
+    valid_metadata = "CASE WHEN json_valid(metadata_json) THEN json_type(metadata_json)='object' ELSE 0 END"
     with _conn() as con:
-        result = con.execute("""
+        result = con.execute(f"""
             UPDATE airing_calendar SET last_attempt_at=?,updated_at=?
             WHERE tmdb_id=? AND season=? AND last_attempt_at IS ?
               AND revision=? AND next_air_date=? AND metadata_json=? AND cat=? AND title=?
               AND is_user_watching=? AND retry_after=? AND source_failures=?
               AND refresh_pending=? AND preheat_episode IS ?
-              AND CASE WHEN json_valid(metadata_json) THEN json_type(metadata_json)='object' ELSE 0 END
+              AND {valid_metadata}
             """, (attempted_at, now(), row['tmdb_id'], row['season'], previous, row['revision'],
                   row['next_air_date'], row['metadata_json'], row['cat'], row['title'],
                   row['is_user_watching'], row['retry_after'], row['source_failures'],
                   row['refresh_pending'], row['preheat_episode']))
-    if result.rowcount != 1:
-        raise ValueError("airing calendar changed or metadata unavailable")
+        if result.rowcount != 1:
+            live = con.execute(f"""
+                SELECT {valid_metadata} AS valid FROM airing_calendar
+                WHERE tmdb_id=? AND season=?
+            """, (row["tmdb_id"], row["season"])).fetchone()
+            if live is None or live["valid"]:
+                raise AiringAttemptChanged("airing calendar changed")
+            raise ValueError("airing calendar metadata unavailable")
     return attempted_at
 
 
-def _update_metadata(table, keys, fields, allowed):
-    if not fields or not fields.keys()<=allowed:
-        raise ValueError("invalid metadata fields")
-    values={("metadata_json" if k=="metadata" else k):(json.dumps(v,ensure_ascii=False) if k=="metadata" else v) for k,v in fields.items()}
-    values["updated_at"]=now()
+def notification_claim(fingerprint, event, level, dedupe_seconds=21600):
     with _conn() as con:
-        con.execute("UPDATE "+table+" SET "+",".join(k+"=?" for k in values)+" WHERE "+" AND ".join(k+"=?" for k in keys),[*values.values(),*keys.values()])
-    row=_conn().execute("SELECT * FROM "+table+" WHERE "+" AND ".join(k+"=?" for k in keys),list(keys.values())).fetchone()
-    return _metadata_row(row) if row else None
-
-
-def notification_claim(fingerprint,event,level,dedupe_seconds=21600):
-    con=_conn()
-    con.execute("BEGIN IMMEDIATE")
-    try:
-        row=con.execute("SELECT created_at FROM notification_events WHERE fingerprint=?",(fingerprint,)).fetchone()
-        if row and row["created_at"]>now()-dedupe_seconds:
-            con.rollback(); return False
-        con.execute("INSERT OR REPLACE INTO notification_events(fingerprint,event,level,created_at) VALUES(?,?,?,?)",(fingerprint,event,level,now()))
-        con.execute("DELETE FROM notification_events WHERE created_at<?",(now()-30*86400,))
-        con.commit(); return True
-    except BaseException:
-        con.rollback(); raise
+        con.execute("BEGIN IMMEDIATE")
+        timestamp = now()
+        row = con.execute(
+            "SELECT created_at FROM notification_events WHERE fingerprint=?", (fingerprint,)
+        ).fetchone()
+        if row and row["created_at"] > timestamp - dedupe_seconds:
+            return False
+        con.execute("""
+            INSERT OR REPLACE INTO notification_events(fingerprint,event,level,created_at)
+            VALUES(?,?,?,?)
+        """, (fingerprint, event, level, timestamp))
+        con.execute("DELETE FROM notification_events WHERE created_at<?", (timestamp - 30 * 86400,))
+        return True

@@ -8,51 +8,62 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 from quark_vod import (
     db,
     search,
     search_ai,
+    selection_snapshot,
     share_profile,
     source_selection,
 )
-from quark_vod.panshare_matrix import PanshareMatrix
+from quark_vod.panshare_matrix import PanshareMatrix, canonical_share
 from quark_vod.quality import TIERS, quality_hint, video_quality_hint
 
 from .catalog import _aliases, _options, _work
 from .state import (
+    CandidatesExpired,
+    CinemaOperationError,
+    InspectionBusy,
+    SavedEntryNoFiles,
     _candidates,
     _details,
+    _file_candidates,
     _identity_options,
     _lock,
     _raw_candidates,
     _recall,
     _remember,
+    drive_current,
+    valid_handle,
+    valid_inspection_batch,
 )
 
+# Shared by all requests. The executor also serves identity suggestions, so
+# keep its existing two-worker budget independent of the inspection limits.
 _inspect_slots = threading.BoundedSemaphore(6)
+_background_slots = threading.BoundedSemaphore(3)
 _batch_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="portal-inspect")
 _batch_slots = threading.BoundedSemaphore(8)
 
 
 def _looks_plausible_ambiguous(candidate_name: str, title: str, aliases=()):
-    import re as _re
-
     cand = (candidate_name or "").strip()
     if not cand or search._NON_VIDEO_SPAM_RE.search(cand):
         return False
     if "短剧" in cand or "微短剧" in cand:
         return False
-    zh_target = "".join(_re.findall(r"[一-龥]", title or ""))
-    zh_cand = "".join(_re.findall(r"[一-龥]", cand))
+    zh_target = "".join(re.findall(r"[一-龥]", title or ""))
+    zh_cand = "".join(re.findall(r"[一-龥]", cand))
     if len(zh_target) >= 2 and zh_cand:
         shared = sum(1 for ch in set(zh_target) if ch in zh_cand)
         if shared >= 2:
             return True
     low_cand = cand.casefold()
     for term in (title, *aliases):
-        for tok in _re.findall(r"[A-Za-z0-9]{3,}", term or ""):
+        for tok in re.findall(r"[A-Za-z0-9]{3,}", term or ""):
             if tok.lower() in low_cand:
                 return True
     return False
@@ -61,7 +72,7 @@ def _looks_plausible_ambiguous(candidate_name: str, title: str, aliases=()):
 def _cached_evidence(candidate, work=None):
     try:
         profile = share_profile.get_cached_profile(candidate.share_url)
-    except (ValueError, OSError, sqlite3.DatabaseError):
+    except (ValueError, OSError, sqlite3.Error):
         return {}
     if profile is None:
         return {}
@@ -150,8 +161,7 @@ def _raw_profile_state(profile):
 
 
 def _saved_candidate(work):
-    token = secrets.token_urlsafe(18)
-    _remember(_candidates, token, {"work": work, "candidate": None}, ttl=1200, limit=320)
+    token = _candidates.issue({"work": work, "candidate": None})
     return {
         "token": token,
         "name": "播放已保存视频（不会重复转存）",
@@ -196,8 +206,6 @@ def source_search(payload):
     locked_url, locked_4k, locked_title = db.get_locked_4k_share(
         item["cat"], work["folder"], season, episode, **_options(work)
     )
-    from quark_vod.panshare_matrix import canonical_share
-
     season_key = item["cat"], work["folder"], season, work.get("variant", "")
     season_pref = source_selection.preference(*season_key)
     season_sources = {
@@ -222,6 +230,7 @@ def source_search(payload):
             "configured": None,
             "configuration_error": "source_search_failed",
         }
+
     def filter_candidates(report):
         passed = []
         ambiguous = []
@@ -265,7 +274,7 @@ def source_search(payload):
     ai_reranked = False
     if (passed or ambiguous) and search_ai.is_available():
         # Prioritize borderline/ambiguous items and non-100 matches in a single AI batch.
-        batch_pool = [row for row in ambiguous]
+        batch_pool = list(ambiguous)
         batch_pool.extend(row for row in passed if row[0] < 100.0)
         batch_pool.extend(row for row in passed if row[0] >= 100.0)
         batch_inputs = []
@@ -351,8 +360,6 @@ def source_search(payload):
         scored.append([100, locked, True, "", False, None])
 
     if season_sources:
-        from quark_vod.panshare_matrix import canonical_share
-
         present = {canonical_share(row[1].share_url) for row in scored}
         for share_url, label in season_sources.items():
             if not share_url or share_url in present or db.is_dead_source(share_url):
@@ -391,8 +398,6 @@ def source_search(payload):
         )
         return (0 if rejected else 1, 0)
 
-    from quark_vod.panshare_matrix import canonical_share
-
     if season_pref and season_pref.get("preferred_tier") not in ("", "unknown"):
         from quark_vod.season_preferences import tier_preference_key
 
@@ -419,11 +424,8 @@ def source_search(payload):
     )
     candidates = []
     for score, candidate, is_locked, ai_reason, ai_verified, j in scored[:80]:
-        token = secrets.token_urlsafe(18)
         cached = evidence[candidate.share_url]
-        _remember(
-            _candidates, token, {"work": work, "candidate": candidate, **cached}, ttl=1200, limit=320
-        )
+        token = _candidates.issue({"work": work, "candidate": candidate, **cached})
         quality = quality_hint(candidate.name)
         if is_locked and locked_4k and quality["level"] != "4k":
             quality = {
@@ -513,8 +515,7 @@ def raw_pan_search(keyword):
     out = []
     for row in items[:100]:
         candidate = SimpleNamespace(name=row.get("name", ""), share_url=row.get("share_url", ""))
-        token = secrets.token_urlsafe(18)
-        _remember(_raw_candidates, token, candidate, ttl=1200, limit=320)
+        token = _raw_candidates.issue({"candidate": candidate})
         out.append(
             {
                 "token": token,
@@ -539,11 +540,32 @@ def raw_pan_search(keyword):
     }
 
 
-def _selected(payload):
-    selected = _recall(_candidates, str(payload.get("token") or ""))
+def _resolve_choice_token(token, *, parent_only=False):
+    selected = _candidates.resolve(token, parent_only=parent_only)
     if selected is None:
-        raise ValueError("片源列表已过期，请重新查找片源")
+        raise CandidatesExpired()
     return selected
+
+
+def _selected(payload, *, parent_only=False):
+    return _resolve_choice_token(str(payload.get("token") or ""), parent_only=parent_only)
+
+
+@contextmanager
+def _inspection_slot(*, background=False, timeout=5):
+    """Reserve half the six slots for clicks even across simultaneous batches."""
+    if background and not _background_slots.acquire(blocking=False):
+        raise InspectionBusy()
+    try:
+        if not _inspect_slots.acquire(timeout=timeout):
+            raise InspectionBusy()
+        try:
+            yield
+        finally:
+            _inspect_slots.release()
+    finally:
+        if background:
+            _background_slots.release()
 
 
 def _pan_type(url):
@@ -565,102 +587,105 @@ def _share_service(url):
     return driver_for_share(url)
 
 
+@contextmanager
+def _inspection_service(selected, *, background=False, timeout=5):
+    """A queue wait may span a drive reload. Check under the admitted lease."""
+    from quark_vod.drive_plugins import operation
+
+    with _inspection_slot(background=background, timeout=timeout):
+        service = _share_service(selected["candidate"].share_url)
+        with operation(service):
+            if not drive_current(selected):
+                raise CandidatesExpired()
+            yield service
+
+
+def _inspection_record(video, candidate):
+    """Bind the normalized display name to the original provider file ID."""
+    raw = video.get("share") or {}
+    path = video.get("path") or raw.get("relative_path") or video["name"]
+    return {
+        "name": video["name"],
+        "size": video.get("size", 0),
+        "fid": str(raw.get("fid") or video.get("fid") or ""),
+        "quality": video_quality_hint(
+            raw or video["name"], relative_path=path, share_title=candidate.name,
+        ),
+        "status": "file_found",
+        "checked_at": int(time.time()),
+    }
+
+
+def _bind_inspection(choice, video, context, inspection):
+    raw = video.get("share") or {}
+    work = choice["work"]
+    changes = {"inspection": inspection}
+    if raw.get("fid") and work["item"].get("cat"):
+        changes["selection"] = selection_snapshot.capture(work, context, choice["candidate"], raw)
+    with _lock:
+        choice.update(changes)
+
+
 def _inspect(selected):
-    candidate = selected.get("candidate")
-    if candidate is not None:
-        from quark_vod.drive_plugins import require_active
-        from quark_vod.drives import parse_share
+    from quark_vod.drive_plugins import require_active
+    from quark_vod.transfer_runtime import _request_context
 
-        require_active(parse_share(candidate.share_url).drive_id)
+    candidate = selected["candidate"]
+    if candidate is None:
+        raise SavedEntryNoFiles()
+    require_active(_pan_type(candidate.share_url))
     checked = selected.get("inspection")
-    if checked and checked.get("checked_at", 0) > time.time() - 600:
+    if checked and checked.get("checked_at", 0) > time.time() - _file_candidates.ttl:
+        if not drive_current(selected):
+            raise CandidatesExpired()
         return checked
-    if selected.get("selection") and selected.get("selected_fid"):
-        from quark_vod.selection_snapshot import SelectionError
-        raise SelectionError("selection_stale")
-    if not _inspect_slots.acquire(timeout=1):
-        raise ValueError("正在检查其他片源，请稍后重试")
-    try:
-        work = selected["work"]
-        candidate = selected["candidate"]
-        if candidate is None:
-            raise ValueError("所选条目使用已保存视频，无需重新检查分享")
-        tr = _share_service(candidate.share_url)
-        aliases = _aliases(work)
-        context = _source_context(work)
-        episode_options = {"aired": context.aired, "episode_title": context.episode_title}
-        video = tr.inspect_share_video(
-            candidate.share_url,
-            work["folder"],
-            work["season"],
-            work["episode"],
-            aliases=aliases,
-            share_title=candidate.name,
-            work_context=context,
-            **_options(work),
-            **episode_options,
-        )
-        if selected.get("selected_fid"):
-            token, pwd_id, root_files = tr.resolve_share(candidate.share_url)
-            files = tr.share_files(token, pwd_id, root_files)
-            video = tr.select_share_video(
-                files,
-                work["folder"],
-                work["season"],
-                work["episode"],
-                aliases=aliases,
-                share_title=candidate.name,
-                selected_fid=selected["selected_fid"],
-                work_context=context,
-                share_url=candidate.share_url,
-                **_options(work),
-                **episode_options,
-            )
-        if not video:
-            from quark_vod.selection_snapshot import failed_selection
-            from quark_vod.transfer_runtime import _request_context
-            raise failed_selection(getattr(_request_context, "last_match_resolution", None))
-        result = {
-            "name": video["name"],
-            "size": video["size"],
-            "fid": str((video.get("share") or {}).get("fid") or video.get("fid") or ""),
-            "quality": video_quality_hint(
-                video.get("share") or video["name"],
-                relative_path=video.get("path", ""),
-                share_title=candidate.name,
-            ),
-            "status": "file_found",
-            "checked_at": int(time.time()),
-        }
-        from quark_vod import selection_snapshot
+    selected_fid = selected.get("selected_fid")
+    if selected.get("selection") and selected_fid:
+        raise selection_snapshot.SelectionError("selection_stale")
 
-        if (video.get("share") or {}).get("fid") and work["item"].get("cat"):
-            selected["selection"] = selection_snapshot.capture(work, context, candidate, video["share"])
-        selected["inspection"] = result
-        return result
-    finally:
-        _inspect_slots.release()
+    with _inspection_service(selected) as tr:
+        work = selected["work"]
+        context = _source_context(work)
+        target = work["folder"], work["season"], work["episode"]
+        options = {
+            "aliases": _aliases(work),
+            "share_title": candidate.name,
+            "work_context": context,
+            "aired": context.aired,
+            "episode_title": context.episode_title,
+            **_options(work),
+        }
+        if selected_fid:
+            options["selected_fid"] = selected_fid
+        video = tr.inspect_share_video(candidate.share_url, *target, **options)
+        if selected_fid and video and not (video.get("share") or {}).get("fid"):
+            # A display-only result cannot establish the provider file snapshot.
+            # Resolve the same exact choice against a strict, complete inventory.
+            files = tr.share_files(*tr.resolve_share(candidate.share_url))
+            video = tr.select_share_video(files, *target, share_url=candidate.share_url, **options)
+        if not video:
+            raise selection_snapshot.failed_selection(
+                getattr(_request_context, "last_match_resolution", None)
+            )
+        inspection = _inspection_record(video, candidate)
+        if selected_fid and inspection["fid"] != selected_fid:
+            raise selection_snapshot.SelectionError("selection_stale")
+        _bind_inspection(selected, video, context, inspection)
+        return inspection
 
 
 def inspect_source(payload):
-    try:
-        return {"code": 0, "file": _inspect(_selected(payload))}
-    except ValueError:
-        raise
-    except Exception:
-        raise ValueError("未能确认目标文件，分享可能失效或暂时不可读；可重试或换源") from None
+    return {"code": 0, "file": _inspect(_selected(payload))}
 
 
-def _inspect_profile(selected, *, timeout=12, force=False, include_tree=False):
+def _inspect_profile(selected, *, timeout=12, force=False, include_tree=False, background=False):
     started = time.monotonic()
     candidate = selected["candidate"]
-    if not candidate:
-        raise ValueError("已保存文件无需展开分享")
-    if not _inspect_slots.acquire(timeout=min(1, max(0, timeout))):
-        raise ValueError("正在检查其他片源，请稍后重试")
-    try:
+    if candidate is None:
+        raise SavedEntryNoFiles()
+    wait = min(1 if background else 5, max(0, timeout))
+    with _inspection_service(selected, background=background, timeout=wait) as transfer:
         work = selected["work"]
-        transfer = _share_service(candidate.share_url)
         profile = share_profile.inspect_share_profile(
             transfer,
             candidate.share_url,
@@ -697,63 +722,58 @@ def _inspect_profile(selected, *, timeout=12, force=False, include_tree=False):
                 quality=result["quality"],
             )
         return result
-    finally:
-        _inspect_slots.release()
+
+
+def _batch_error(error):
+    result = {
+        "state": "error",
+        "match_count": 0,
+        "quality": quality_hint(""),
+        "summary": {},
+        "error": str(error),
+    }
+    if isinstance(error, CinemaOperationError):
+        result["code"] = error.code
+    return result
 
 
 def inspect_batch(payload):
-    tokens = payload.get("tokens")
-    if (
-        not isinstance(tokens, list)
-        or not 1 <= len(tokens) <= 8
-        or any(not isinstance(t, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", t) for t in tokens)
-        or "force" in payload
-        and type(payload["force"]) is not bool
-        or set(payload) - {"tokens", "force"}
-    ):
+    if not valid_inspection_batch(payload):
         raise ValueError("无效的批量检查请求")
-    selected = [_selected({"token": token}) for token in tokens]
+    tokens = payload["tokens"]
+    selected = [_resolve_choice_token(token, parent_only=True) for token in tokens]
     deadline = time.monotonic() + 18
-    results, futures = {}, {}
+    results = [None] * len(tokens)
+    futures = {}
 
     def run(choice):
         try:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise ValueError("检查预算耗尽")
+                return _batch_error("检查超时，请稍后重试")
             result = _inspect_profile(
-                choice, timeout=min(8, remaining), force=payload.get("force", False)
+                choice, timeout=min(8, remaining), force=payload.get("force", False), background=True,
             )
             return dict(result, summary=share_profile.public_summary(result["summary"]))
+        except CinemaOperationError as exc:
+            return _batch_error(exc)
         except Exception:
-            return {
-                "state": "error",
-                "match_count": 0,
-                "quality": quality_hint(""),
-                "summary": {},
-                "error": "分享暂时不可读，请稍后重试",
-            }
+            return _batch_error("分享暂时不可读，请稍后重试")
         finally:
             db.close()
 
-    for index, choice in enumerate(selected):
-        if not _batch_slots.acquire(blocking=False):
-            results[index] = {
-                "state": "error",
-                "match_count": 0,
-                "quality": quality_hint(""),
-                "summary": {},
-                "error": "正在检查其他片源，请稍后重试",
-            }
-            continue
-        try:
-            future = _batch_pool.submit(run, choice)
+    try:
+        for index, choice in enumerate(selected):
+            if not _batch_slots.acquire(blocking=False):
+                results[index] = _batch_error(InspectionBusy())
+                continue
+            try:
+                future = _batch_pool.submit(run, choice)
+            except Exception:
+                _batch_slots.release()
+                raise
             future.add_done_callback(lambda _: _batch_slots.release())
             futures[future] = index
-        except Exception:
-            _batch_slots.release()
-            raise
-    try:
         for future in as_completed(futures, timeout=max(0, deadline - time.monotonic())):
             results[futures[future]] = future.result()
     except FutureTimeout:
@@ -764,39 +784,20 @@ def inspect_batch(payload):
     return {
         "code": 0,
         "results": [
-            dict(
-                results.get(
-                    index,
-                    {
-                        "state": "error",
-                        "match_count": 0,
-                        "quality": quality_hint(""),
-                        "summary": {},
-                        "error": "检查超时，请稍后重试",
-                    },
-                ),
-                token=token,
-            )
-            for index, token in enumerate(tokens)
+            dict(result or _batch_error("检查超时，请稍后重试"), token=token)
+            for token, result in zip(tokens, results)
         ],
     }
 
 
 def inspect_raw_share(payload):
-    token = payload.get("token")
-    if (
-        not isinstance(token, str)
-        or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", token)
-        or set(payload) != {"token"}
-    ):
+    if set(payload) != {"token"} or not valid_handle(payload["token"]):
         raise ValueError("无效的分享检查请求")
-    candidate = _recall(_raw_candidates, token)
-    if candidate is None:
-        raise ValueError("片源列表已过期，请重新搜索")
-    if not _inspect_slots.acquire(timeout=1):
-        raise ValueError("正在检查其他片源，请稍后重试")
-    try:
-        transfer = _share_service(candidate.share_url)
+    selected = _raw_candidates.resolve(payload["token"])
+    if selected is None:
+        raise CandidatesExpired()
+    candidate = selected["candidate"]
+    with _inspection_service(selected) as transfer:
         profile = share_profile.inspect_share_profile(
             transfer, candidate.share_url, share_title=candidate.name, allow_truncated=True
         )
@@ -810,54 +811,31 @@ def inspect_raw_share(payload):
             "summary": share_profile.public_summary(summary),
             "tree": summary["tree"],
         }
-    finally:
-        _inspect_slots.release()
 
 
 def list_source_files(payload):
-    selected = _selected(payload)
+    selected = _selected(payload, parent_only=True)
     candidate, work = selected["candidate"], selected["work"]
     result = _inspect_profile(selected, include_tree=True)
-    from quark_vod import selection_snapshot
-
     rows = []
     context = _source_context(work)
     for chosen in result["summary"]["matched_files"][:100]:
-        fid = str((chosen.get("share") or {}).get("fid") or chosen.get("fid") or "")
-        if not fid:
-            continue
-        ident = secrets.token_urlsafe(18)
         raw = chosen.get("share") or {}
-        path = chosen.get("path") or raw.get("relative_path") or chosen["name"]
-        quality = video_quality_hint(
-            raw or chosen["name"], relative_path=path, share_title=candidate.name
-        )
-        child = {
-            "work": work,
-            "candidate": candidate,
-            "selected_fid": fid,
-            "inspection": {
-                "name": chosen["name"],
-                "size": chosen.get("size", 0),
-                "fid": fid,
-                "quality": quality,
-                "status": "file_found",
-                "checked_at": int(time.time()),
-            },
-        }
-        if raw.get("fid") and work["item"].get("cat"):
-            child["selection"] = selection_snapshot.capture(work, context, candidate, raw)
-        _remember(_candidates, ident, child, ttl=600, limit=320)
-        rows.append(
-            {
-                "token": ident,
-                "name": chosen["name"],
-                "size": chosen.get("size", 0),
-                "path": path,
-                "duration": raw.get("duration") or raw.get("video_duration") or 0,
-                "quality": quality,
-            }
-        )
+        if not raw.get("fid"):
+            continue
+        inspection = _inspection_record(chosen, candidate)
+        child = {"work": work, "candidate": candidate, "selected_fid": inspection["fid"]}
+        if "_drive_epoch" in selected:
+            child["_drive_epoch"] = selected["_drive_epoch"]
+        _bind_inspection(child, chosen, context, inspection)
+        rows.append({
+            "token": _file_candidates.issue(child),
+            "name": inspection["name"],
+            "size": inspection["size"],
+            "path": chosen.get("path") or raw.get("relative_path") or inspection["name"],
+            "duration": raw.get("duration") or raw.get("video_duration") or 0,
+            "quality": inspection["quality"],
+        })
     return {
         "code": 0,
         "files": rows,
@@ -871,6 +849,7 @@ def list_source_files(payload):
 
 def _source_identity_options(selected, summary):
     from quark_vod import source_bindings
+    from quark_vod.source_identity import file_key
     from quark_vod.source_identity_ai import _display_relative
 
     resolution = summary.get("_resolution")
@@ -900,16 +879,12 @@ def _source_identity_options(selected, summary):
             continue
         bound = next((row for row in rows if row["directory"] == directory), None)
         pending = [
-            item
-            for item in files
-            if resolution.decisions.get(
-                (str(item.get("fid", "")), item.get("relative_path") or item["file_name"])
-            ).state
-            == "needs_resolution"
+            item for item in files
+            if (decision := resolution.decisions.get(file_key(item))) is not None
+            and decision.state == "needs_resolution"
         ]
         if not pending and not bound:
             continue
-        token = secrets.token_urlsafe(18)
         choice = {
             "selected": selected,
             "directory": directory,
@@ -921,10 +896,12 @@ def _source_identity_options(selected, summary):
             "binding_id": bound["id"] if bound else "",
             "single_key": None,
         }
-        _remember(_identity_options, token, choice, ttl=600, limit=320)
-        options.append(
-            {
-                "token": token,
+        # Multiple movie features require an explicit single-file preview.
+        if context.episode or len(files) == 1 or bound:
+            ident = secrets.token_urlsafe(18)
+            _remember(_identity_options, ident, choice, ttl=600, limit=320)
+            options.append({
+                "token": ident,
                 "directory": directory or "根目录",
                 "files": len(files),
                 "bound": bool(bound and bound["valid"]),
@@ -932,35 +909,18 @@ def _source_identity_options(selected, summary):
                 "ai_recommended": bool(ai_directory and (
                     directory == ai_directory or _display_relative(directory) == ai_directory
                 )),
-            }
-        )
-        if not context.episode and len(files) > 1 and not bound:
-            options.pop()  # Multiple features require an explicit single-file preview.
+            })
         for item in pending[:8]:
-            token = secrets.token_urlsafe(18)
-            _remember(
-                _identity_options,
-                token,
-                dict(
-                    choice,
-                    single_key=(
-                        str(item.get("fid", "")),
-                        item.get("relative_path") or item["file_name"],
-                    ),
-                    binding_id="",
-                ),
-                ttl=600,
-                limit=320,
-            )
-            options.append(
-                {
-                    "token": token,
-                    "directory": directory or "根目录",
-                    "files": 1,
-                    "name": item["file_name"],
-                    "bound": False,
-                    "stale": False,
-                    "ai_recommended": False,
-                }
-            )
+            ident = secrets.token_urlsafe(18)
+            single = dict(choice, single_key=file_key(item), binding_id="")
+            _remember(_identity_options, ident, single, ttl=600, limit=320)
+            options.append({
+                "token": ident,
+                "directory": directory or "根目录",
+                "files": 1,
+                "name": item["file_name"],
+                "bound": False,
+                "stale": False,
+                "ai_recommended": False,
+            })
     return options

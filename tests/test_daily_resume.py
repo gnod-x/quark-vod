@@ -40,6 +40,7 @@ class StagingTests(IsolatedData):
         self.addCleanup(db.close)
         self.now = db.now()
         self.today = dt.date.fromtimestamp(self.now)
+        self.real_publish = vod.publish_staged
         self.publish = self.mock(vod, 'publish_staged', {'published': 0, 'partial': False})
         self.enterContext(patch.object(vod._request_context, 'deadline', None, create=True))
 
@@ -47,6 +48,7 @@ class StagingTests(IsolatedData):
         release = self.today - dt.timedelta(days=age)
         db.upsert_staging_media(key, '作品', f'片名{key} (2026)', '2026', kind,
                                 release_date=release.isoformat(), popularity=popularity,
+                                metadata={'item': {'id': key}, 'detail': {'id': key}},
                                 next_check_at=self.now - 1 if due is None else due, status=status)
         if retries:
             db.update_staging_media(key, kind, retry_count=retries)
@@ -100,6 +102,8 @@ class StagingTests(IsolatedData):
         self.assertEqual([call.args[0]['tmdb_id'] for call in self.publish.call_args_list], [201, 1, 200, 2])
 
     def test_both_lanes_progress_under_continuous_new_arrivals(self):
+        self.mock(vod, 'gate_media', ({}, True))
+        self.publish.side_effect = self.real_publish
         for key in range(1, 11):
             self.add(key, due=key, retries=8)
         for round_number in range(3):
@@ -111,6 +115,7 @@ class StagingTests(IsolatedData):
         self.assertTrue(all(key >= 100 for key in selected[::2]))
 
     def test_budget_propagates_stops_without_delaying_unvisited_and_restores_context(self):
+        self.mock(vod, 'gate_media', ({}, True))
         for key in range(1, 5):
             self.add(key, due=key)
         monotonic = Mock(return_value=100)
@@ -119,8 +124,9 @@ class StagingTests(IsolatedData):
         def slow(row, **kwargs):
             self.assertEqual(vod._request_context.deadline, 105)
             self.assertEqual(vod._remaining_budget(22), 5)
+            result = self.real_publish(row, **kwargs)
             monotonic.return_value = 106
-            return {'published': 0, 'partial': False}
+            return result
 
         self.publish.side_effect = slow
         with patch.object(vod, 'time', Mock(monotonic=monotonic, time=lambda: self.now)):

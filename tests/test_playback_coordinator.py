@@ -247,7 +247,11 @@ class PlaybackTests(unittest.TestCase):
 
     def test_no_substring_preheat_correction(self):
         db.save_strm_map('国产剧集','样例续集 (2026)',1,1,str(self.path))
+        self.assertEqual(server._resolve_strm_row('电影','样例 (2026)',0,0),('电影',0,0,True))
+        with db._conn() as con:
+            con.execute("DELETE FROM strm_map WHERE season=0 AND episode=0")
         self.assertEqual(server._resolve_strm_row('电影','样例 (2026)',0,0),('电影',0,0,False))
+        self.assertEqual(server._resolve_strm_row('', '样例 (2026)'), ('', 0, 0, False))
 
     def test_activation_cannot_write_another_year_even_with_dirty_alias(self):
         wrong=self.path.parent.parent/'样例 (1995)'/'old.strm'

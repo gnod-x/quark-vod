@@ -626,7 +626,7 @@ describe('通知与设置版本保护',
               freshness: {
                 version: 1,
                 updated_at: '2026-11-29T01:00:00+08:00',
-                status: 'ok',
+                status: 'probed',
                 summary: {
                   probed_sites: 7,
                   alive_html_nodes: 6,
@@ -651,7 +651,8 @@ describe('通知与设置版本保护',
         await screen.findByText(/聚合引擎与插件活性/);
         expect(document.querySelector('#sidecarRows [role="meter"]')?.getAttribute('aria-valuenow')).toBe('14');
         expect(document.querySelector('#freshnessStatus')?.textContent).toContain('快映•4K');
-        expect(document.querySelector('#freshnessRows')?.textContent).toContain('跟跳固化');
+        expect(document.querySelector('#freshnessStatus')?.textContent).toContain('已巡检，未改配置');
+        expect(document.querySelector('#freshnessRows')?.textContent).toContain('跟随跳转');
       });
   });
 describe('影院隔离和任务恢复',
