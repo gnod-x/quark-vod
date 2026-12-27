@@ -81,11 +81,11 @@ owner 路径为 `drive-owners/<指纹>/<transfer-id>.json`，指纹由 `sha256(o
 
 ## WebUI V4 资源与设置迁移
 
-3.4.0a1 将前端权威实现改为 Vite 8 + Preact + TypeScript strict，生产仍由 Python API 提供同源静态资源。部署不需要 Node/npm；源码开发和 CI 先 `cd web && npm ci`，再运行 `make web-typecheck web-test web-build web-check` 和格式门禁。不能部署未经构建的 TSX，也不能只拷 HTML 丢失其 manifest 资源。
+3.4.0a1 将前端权威实现改为 Vite 8 + Preact + TypeScript strict，生产仍由 Python API 提供同源静态资源。部署不需要 Node/npm；源码开发和 CI 先 `npm ci`，再运行 `make web-typecheck web-test web-build web-check` 和格式门禁。不能部署未经构建的 TSX，也不能只拷 HTML 丢失其 manifest 资源。
 
 4.0.0 的工作台使用 10 个静态资源。升级主库时保留搜索节点和任务计划。API 镜像与唯一 worker 的独立 venv 必须协调切换；旧 venv 不升级、不复用，新 venv 用 `python3 -m venv --copies` 创建。当前 FastAPI 的原生遥测要求 `opentelemetry-api<1.46`，全新安装须通过实际 HTTP 门禁，不能只检查导入或版本号。
 
-最终资源名由 `web/scripts/build.mjs` 对最终字节 SHA-256 计算，不能采用 Vite 内部 hash 或手工重命名。当前 10 资源，构建限定 8–12，API 与 Hub 的 32 资源上限不变。相对 `admin-assets/` 保留 `/services/vod/` 前缀；反代必须转发合法 hash 文件、Bearer header、同源播放与安全响应头。先核对实际代理基线，再应用经过审阅的适配，不开放通用源码/文件代理。
+最终资源名由 `apps/admin/scripts/build.mjs` 对最终字节 SHA-256 计算，不能采用 Vite 内部 hash 或手工重命名。当前 10 资源，构建限定 8–12，API 与 Hub 的 32 资源上限不变。相对 `admin-assets/` 保留 `/services/vod/` 前缀；反代必须转发合法 hash 文件、Bearer header、同源播放与安全响应头。先核对实际代理基线，再应用经过审阅的适配，不开放通用源码/文件代理。
 
 V2 保留 5 组、11 路由、3 个兼容别名、`#tasks/<run-id>` 和稳定控件 ID。管理 token 仅留内存，刷新后重连；退出/重连中止旧请求，未保存设置离开会确认。影院未完成任务只在当前浏览器会话内恢复完整作品/job，上下文不是持久凭据或新业务数据库；网页试播仅使用同源 `/play`。
 

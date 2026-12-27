@@ -46,10 +46,10 @@
 
 ## 回归入口
 
-- `tests/test_search_recall_ticket_b.py`：双包 E01–E04 审计与点播、四个粘性包、高清主包偏好保留。
-- `tests/test_season_consistency_and_populate.py`：混包精确轨道、分享归一化、auto 高清保留、历史锁源、同源审计刷新/缺集解锁、真实集号枚举、占位与 schema 4。
-- `web/test/cinema-flow.test.tsx`：三态、季锁条、占位同步、换源勾选与 ready 静默刷新，兼容旧响应。
-- `tests/verify_season_consistency_ui.py`：生产静态资源与 CSP，1440/1024/820/768/390/320px × 浅深主题；截图和 JSON 写入 `VOD_UI_EVIDENCE`。
+- `apps/server/tests/test_search_recall_ticket_b.py`：双包 E01–E04 审计与点播、四个粘性包、高清主包偏好保留。
+- `apps/server/tests/test_season_consistency_and_populate.py`：混包精确轨道、分享归一化、auto 高清保留、历史锁源、同源审计刷新/缺集解锁、真实集号枚举、占位与 schema 4。
+- `apps/admin/test/cinema-flow.test.tsx`：三态、季锁条、占位同步、换源勾选与 ready 静默刷新，兼容旧响应。
+- `tests/e2e/verify_season_consistency_ui.py`：生产静态资源与 CSP，1440/1024/820/768/390/320px × 浅深主题；截图和 JSON 写入 `VOD_UI_EVIDENCE`。
 - 原有 `verify_share_profile_ui.py`、`verify_ui_phase2.py`、`verify_mobile_ui.py`：画像、全站布局、手机/字体缩放及原生弹窗焦点回归。
 
 前端使用隔离 Node 22 容器执行锁文件安装、类型/格式/构建/确定性检查及全量 Vitest，仓库不留依赖或中间构建目录。离线后端与合成浏览器通过仅证明本地回归，不代表真实账号云写或用户设备播放已经验证。

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "entry": "admin.html",
+  "assets": [
+    "admin-core-e238fb1bc2fe.js",
+    "admin-entry-c93095591c6a.js",
+    "admin-group-cinema-41a76786bbc9.js",
+    "admin-group-enhance-0e0b59866ed7.js",
+    "admin-group-settings-b1052a15d7bf.js",
+    "admin-group-storage-78e4a188f600.js",
+    "admin-group-tasks-94bdf030443a.js",
+    "admin-rolldown-runtime-2c55c133304e.js",
+    "admin-style-360842488f87.css",
+    "admin-vendor-73d4c4258f16.js"
+  ]
+}

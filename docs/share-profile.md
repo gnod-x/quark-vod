@@ -119,9 +119,9 @@ HTTP 的 `summary` 不包含 `matched_files`、原始 `share` 或重复的 `tree
 
 ## 离线验证
 
-回归入口为 `tests/test_share_profile_and_recursion.py` 与 `tests/test_variety_episode_identity.py`，使用合成目录、元数据、账号字符串、临时 SQLite 和内存 ASGI 客户端，不访问真实云账号、TMDB 或 AI 服务。综艺回归覆盖期数/分段映射、日期误拆、同日附加内容、精确目录/fid、预检与检查器一致性及缺失前季/冲突 NFO。全量按 `Makefile` 的逐文件方式运行 `tests/test_*.py`（排除两项旧宿主测试），另运行 `tests/verify_cinema_wiring.py`。源码测试设置 `PYTHONPATH` 指向本仓库 `app` 并使用 `-B`，不能用会忽略 `PYTHONPATH` 的 `-I`。
+回归入口为 `apps/server/tests/test_share_profile_and_recursion.py` 与 `apps/server/tests/test_variety_episode_identity.py`，使用合成目录、元数据、账号字符串、临时 SQLite 和内存 ASGI 客户端，不访问真实云账号、TMDB 或 AI 服务。综艺回归覆盖期数/分段映射、日期误拆、同日附加内容、精确目录/fid、预检与检查器一致性及缺失前季/冲突 NFO。全量按 `Makefile` 的逐文件方式运行 `tests/test_*.py`（排除两项旧宿主测试），另运行 `tests/e2e/verify_cinema_wiring.py`。源码测试设置 `PYTHONPATH` 指向本仓库 `app` 并使用 `-B`，不能用会忽略 `PYTHONPATH` 的 `-I`。
 
-前端使用隔离 `node:22-bookworm-slim` 执行 `npm ci`、typecheck、Vitest、lint-format、build/check，依赖和 npm 缓存留在任务临时目录，仓库不保留 `web/node_modules`。`tests/verify_share_profile_ui.py` 使用生产静态资源与 CSP、回环合成后端检查六宽度浅深主题的候选、匹配、目录树和直搜弹窗。实测结果见[阶段验收](share-profile-validation.md)。
+前端使用隔离 `node:22-bookworm-slim` 执行 `npm ci`、typecheck、Vitest、lint-format、build/check，依赖和 npm 缓存留在任务临时目录，仓库不保留 `node_modules`。`tests/e2e/verify_share_profile_ui.py` 使用生产静态资源与 CSP、回环合成后端检查六宽度浅深主题的候选、匹配、目录树和直搜弹窗。实测结果见[阶段验收](share-profile-validation.md)。
 
 画像和离线通过不证明真实云转存、解码、用户设备播放或生产已切换。
 

@@ -4,7 +4,7 @@
 
 ## 工程边界
 
-`web/src/main.tsx` 装配壳层、内存会话、路由和按需页面。`core/` 统一 HTTP、错误与格式，`state/` 管理路由和共享状态，`components/` 承担确认、反馈、报告与表单，`pages/` 按业务拆分。分层 CSS 遵循 [DESIGN.md](../DESIGN.md)。Vite 构建输出相对 hash 资源与 version 1 manifest，生产仅需 Python 提供静态文件。
+`apps/admin/src/main.tsx` 装配壳层、内存会话、路由和按需页面。`core/` 统一 HTTP、错误与格式，`state/` 管理路由和共享状态，`components/` 承担确认、反馈、报告与表单，`pages/` 按业务拆分。分层 CSS 遵循 [DESIGN.md](../DESIGN.md)。Vite 构建输出相对 hash 资源与 version 1 manifest，生产仅需 Python 提供静态文件。
 
 全站管理请求使用同一个 HTTP 客户端，包含通知配置。每次连接旋转 epoch/AbortController，断线中止网络与对话框。每页 enter/leave/reset 隔离请求序号与轮询；旧成功、旧错误及旧 401 都不能改变新会话。轮询返回不会持续抢键盘焦点。
 
@@ -36,4 +36,4 @@
 
 管理 HTML 下发同源 CSP 与 no-referrer，静态资源仍严格按 manifest/hash/MIME 提供。后端仅新增兼容的只读 domain 和任务范围摘要，没有 schema 变更、执行保护扩权或新调度。人工单次运行不开计划，暂停项及永久退役 auto_sync 保持。
 
-验证命令见 [前端指南](../web/README.md)，实际结果及生产边界见 [验收记录](web-ui-acceptance.md)。
+验证命令见 [前端指南](../apps/admin/README.md)，实际结果及生产边界见 [验收记录](web-ui-acceptance.md)。

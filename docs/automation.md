@@ -82,7 +82,7 @@ TMDB 子进程退出码 1 表示本阶段仍有未确认项。日更记录 `unco
 
 媒体库接受请求后最多等待约 5 秒核实该批分集的 Primary 图片。只统计已确认的新增图片。未确认或请求失败保留本地文件，下次只需重新验证已有图片。上游未提供剧照的季按 1、3、7、14、30 天复查，错误按 15 分钟、1 小时、6 小时、24 小时退避。时间表示最早可查时刻，实际执行随原调度轮转。超过预算的部分留待后续批次。状态存放在 `DATA_DIR/episode-artwork.json`，0600 原子写入，最多保留 512 季。状态文件丢失后按实时缺图清单重新判断，不影响媒体数据。
 
-追更事件和日更报告中的 `episode_artwork` 独立统计检查季数、已确认新增、错误、待确认和剩余季数。无图可用计入跳过。补图有错误或未完成时，追更汇总为 `partial`，独立进程返回非零。正常跳过不会导致失败。补图不计入新增集数、预热、转存或片源失败计数。专项回归见 `tests/test_episode_artwork.py` 和 `tests/test_continuous_round1_track_a.py`。
+追更事件和日更报告中的 `episode_artwork` 独立统计检查季数、已确认新增、错误、待确认和剩余季数。无图可用计入跳过。补图有错误或未完成时，追更汇总为 `partial`，独立进程返回非零。正常跳过不会导致失败。补图不计入新增集数、预热、转存或片源失败计数。专项回归见 `apps/server/tests/test_episode_artwork.py` 和 `apps/server/tests/test_continuous_round1_track_a.py`。
 
 ## 配置
 
@@ -240,7 +240,7 @@ quark-vod jobs --env /path/to/private.env worker --once
 
 常驻 `worker --execute` 启动时先执行 `recover()`。只有总调度与日更任务均启用，且最近一次真实定时日更因 `worker_stopped` 或 `execution_owner_lost` 进入 `interrupted`，才检查自动补排。原计划分钟与入队记录须属于配置时区的今天，计划仍有效，当前在 05:00 至 23:00 之间且距计划时间小于 `timeout_seconds`。默认 05:00 的计划可在 08:00 前补排。旧记录缺少计划分钟时，只有原入队分钟符合当前 cron 才能恢复。
 
-已有后续成功记录、`daily_update_status.json` 已记录同一 `run_id` 完整模式（非 `prune_only`）`complete`、同任务排队或运行、失主写进程尚未回收、队列满时均不补排。补排在原队列锁内完成，保留 `source=schedule`、原计划分钟和内部 `resume_of` 标记。补排本身再次中断不会继续自动入队。领取时重查开关、计划和时间窗口，过期即停止。演练、手动执行、`tick` 和 `worker --once` 不发起启动补排。阶段续跑和补排的离线回归见 [test_daily_resume.py](../tests/test_daily_resume.py)。
+已有后续成功记录、`daily_update_status.json` 已记录同一 `run_id` 完整模式（非 `prune_only`）`complete`、同任务排队或运行、失主写进程尚未回收、队列满时均不补排。补排在原队列锁内完成，保留 `source=schedule`、原计划分钟和内部 `resume_of` 标记。补排本身再次中断不会继续自动入队。领取时重查开关、计划和时间窗口，过期即停止。演练、手动执行、`tick` 和 `worker --once` 不发起启动补排。阶段续跑和补排的离线回归见 [test_daily_resume.py](../apps/server/tests/test_daily_resume.py)。
 
 ## 状态、恢复与限制
 

@@ -113,7 +113,7 @@ WebUI「配置与集成」中的「其他网盘」分别编辑四个新增网盘
 
 ## 验证与接入限制
 
-共享流程回归入口为 `tests/test_multi_drive_service.py`、`tests/test_multidrive_selfheal.py`、`tests/test_drive_settings.py`、`tests/test_drive_admin_api.py`；原生协议见 `tests/test_alipan_drive.py`、`tests/test_p115_drive.py`、`tests/test_cloud189_baidu_drives.py`，原生驱动与真实私密配置、临时 SQLite 的端到端离线生命周期见 `tests/test_native_drive_lifecycle.py`，覆盖保存、跨 worker 恢复、按盘播放、精确删除和 owner 变化/缺失拒绝；前端见 `web/test/drive-settings.test.tsx` 和真实 Chromium 的 `tests/verify_drive_settings_ui.py`。原夸克、恢复、换源、播放与保护回归继续执行。共享环境模块按独立进程运行，fixture 不访问真实账号。
+共享流程回归入口为 `apps/server/tests/test_multi_drive_service.py`、`apps/server/tests/test_multidrive_selfheal.py`、`apps/server/tests/test_drive_settings.py`、`apps/server/tests/test_drive_admin_api.py`；原生协议见 `apps/server/tests/test_alipan_drive.py`、`apps/server/tests/test_p115_drive.py`、`apps/server/tests/test_cloud189_baidu_drives.py`，原生驱动与真实私密配置、临时 SQLite 的端到端离线生命周期见 `apps/server/tests/test_native_drive_lifecycle.py`，覆盖保存、跨 worker 恢复、按盘播放、精确删除和 owner 变化/缺失拒绝；前端见 `apps/admin/test/drive-settings.test.tsx` 和真实 Chromium 的 `tests/e2e/verify_drive_settings_ui.py`。原夸克、恢复、换源、播放与保护回归继续执行。共享环境模块按独立进程运行，fixture 不访问真实账号。
 
 插件格式与接单协议见[网盘驱动插件](drive-plugins.md)，相应加载、排空、跨进程租约和外部 owner 摘要回归须对应当前源码执行，不能沿用历史通过数。
 

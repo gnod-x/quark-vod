@@ -2,17 +2,17 @@
 
 公开版 [4.0.0](docs/releases/4.0.0.md) 使用 SQLite schema 4、drive-runtime schema 2 和匹配器 4。公开发行与本机部署独立。前端沿用影院海报网格与无框管理列表，实测见[影院界面验收](docs/web-ui-acceptance.md#2026-12-25-登录与跨页点播)。
 
-全家桶的 API、Worker 与卷初始化共用版本固定的镜像。初始化仅可处理两个命名卷的空根目录，已有非空目录属主不符时停止。API 与 Worker 以 UID 10001 运行。外部链接按播放器地址生成，全家桶内部读取复用配置的 OpenList API 前缀。变更须验证 `tests/verify_all_in_one.py` 的新装与重启，以及 `tests/verify_first_run_ui.py` 的首次使用流程。发行时核对两种架构的镜像和 Release 资源，详见[部署说明](docs/quickstart.md)。
+全家桶的 API、Worker 与卷初始化共用版本固定的镜像。初始化仅可处理两个命名卷的空根目录，已有非空目录属主不符时停止。API 与 Worker 以 UID 10001 运行。外部链接按播放器地址生成，全家桶内部读取复用配置的 OpenList API 前缀。变更须验证 `tests/e2e/verify_all_in_one.py` 的新装与重启，以及 `tests/e2e/verify_first_run_ui.py` 的首次使用流程。发行时核对两种架构的镜像和 Release 资源，详见[部署说明](docs/quickstart.md)。
 
 现役版本包含[服务端退出](SECURITY.md)、[归属对账和锁维护](docs/transfer-recovery.md#夸克历史归属核查)、[播放分块开关](docs/architecture.md#播放模式)和[日更保护](docs/automation.md#本地淘汰和发现结果)。
 
 ## 4.0 开发入口
 
-详见 [4.0 架构与验收](docs/refactor-4.0.md)。`app/main.py` 只装配应用，路由按媒体、配置、运维、转存和影院分组。业务库 DDL、升级及校验由 `state_schema.py` 持有，事务由 `db.py` 管理。影院业务使用 `integrations/hometheater/cinema/` 包。禁止不支持 schema 4 的版本连接现役库，回退到 3.7.0 须执行[恢复步骤](docs/unified-migration.md)。
+详见 [4.0 架构与验收](docs/refactor-4.0.md)。`apps/server/src/quark_vod/main.py` 只装配应用，路由按媒体、配置、运维、转存和影院分组。业务库 DDL、升级及校验由 `state_schema.py` 持有，事务由 `db.py` 管理。影院业务使用 `integrations/hometheater/cinema/` 包。禁止不支持 schema 4 的版本连接现役库，回退到 3.7.0 须执行[恢复步骤](docs/unified-migration.md)。
 
 ## 综艺选期与追更
 
-[分集剧照补全](docs/automation.md#分集剧照补全)由追更和日更共用。只读 Jellyfin 索引验证缺图，核对本地和 TMDB 季集身份后以不覆盖的方式创建剧照并定向验证。不得将补图计入新增集数、预热或转存。回归入口为 `tests/test_episode_artwork.py`。
+[分集剧照补全](docs/automation.md#分集剧照补全)由追更和日更共用。只读 Jellyfin 索引验证缺图，核对本地和 TMDB 季集身份后以不覆盖的方式创建剧照并定向验证。不得将补图计入新增集数、预热或转存。回归入口为 `apps/server/tests/test_episode_artwork.py`。
 
 [综艺模式](docs/variety.md)按作品和季保留主键。搜索先核实季号，页面按期数和上下段组织内容，附加内容按订阅范围处理；网盘发现不会创建集号或触发转存。R6 支持可信片源提前补期：仅在看最新季、同季人工锁定且完整画像通过连续期数和日期节奏核验时，创建带 `qvprovisional` 的本地 pending STRM/NFO 与来源审计，零转存、零云写；正式分集出现后逐期复核身份、季集、版本和精确文件。TMDB 正式分集补录只回填缺失元数据，保留原 STRM、转存、远端路径和观看记录，冲突时停止。详见 [综艺选期与追更](docs/variety.md)。
 
@@ -30,18 +30,18 @@
 
 包统一拥有点播协调、影院管理、可选 hometheater jobs、工作台与源码版 Jellyfin wrappers。每项能力只保留一个实现，不导入相邻 hometheater checkout，不恢复旧 `app/jobs` 镜像。旧宿主目录是部署，不是源码依赖。
 
-修改相应契约前读取 `README.md`、`docs/architecture.md`、`docs/unified-cinema.md`、`docs/automation.md`、`docs/unified-migration.md`；前端另读 `web/README.md`、`PRODUCT.md` 与 `DESIGN.md`。源码与真实测试优先于历史验收描述。
+修改相应契约前读取 `README.md`、`docs/architecture.md`、`docs/unified-cinema.md`、`docs/automation.md`、`docs/unified-migration.md`；前端另读 `apps/admin/README.md`、`PRODUCT.md` 与 `DESIGN.md`。源码与真实测试优先于历史验收描述。
 
 ## 前端
 
-- `web/src/` 是唯一前端源码，所有业务页为声明式 Preact/TypeScript，strict 类型检查；使用现有 core/state/组件，不以旧 DOM 初始化器或 HTML 字符串包装迁移。
+- `apps/admin/src/` 是唯一前端源码，所有业务页为声明式 Preact/TypeScript，strict 类型检查；使用现有 core/state/组件，不以旧 DOM 初始化器或 HTML 字符串包装迁移。
 - Vite 8、Preact、Signals、TypeScript 与测试依赖仅用于构建/开发。API 直接提供已打包同源静态资源，不增加生产 Node 服务或 CDN。
 - 唯一 HTTP 入口为 `core/http.ts`；页面使用 `usePageScope`，同 key 请求序列和卸载 AbortController 隔离迟到响应。会话 epoch 改变后旧响应及旧 401 不能影响新会话。
 - 管理令牌仅在登录请求期间用于建立会话，也继续支持兼容的 Authorization 请求；不得将令牌写入浏览器存储、Cookie、URL、DOM 属性或日志，连接成功后立即从 JS 内存清除。管理页通过 HttpOnly、SameSite=Strict 会话 Cookie 保持登录，30 天无管理操作后过期，Cookie 认证的有副作用请求校验同源 Origin。通知 token 保持只写，配置 Cookie 提交立即清空，不能从服务端响应回填秘密。
 - 3 组 11 个管理路由，加 `#cinema` 点播主视图；兼容别名与 `#tasks/<run-id>` 深链保留。dirty 表单通过统一路由守卫；读取 revision、保存与冲突保留输入是同一状态机，不能静默重读覆盖。
 - 保留既有稳定控件 ID。表格、局部提示、确认框、报告、描述列表和标尺使用共享组件；危险确认写明对象、ID/范围、风险与具体动词。
-- 只能由 `web/scripts/build.mjs` 生成 `static/admin*`。最终文件字节 SHA-256 前 12 位参与文件名，当前 10 个资源，构建限定 8–12；后端/Hub 32 资源白名单不放宽。相对 `admin-assets/` 保留反代前缀；不得手改产物或引入 CSP 内联样式/脚本。
-- [影院片库与追更](docs/unified-cinema.md#影院片库与追更)按本地 STRM 映射与严格单类型 NFO 身份分页，发现页最近转存排除已被换源替代的旧记录。「在看作品」只展示已订阅且未完结的季；订阅与取消写库均持片库共享 `playback_lease()`（维护锁下返回 409 `cinema_busy`），支持未开播正季提前订阅并拒绝 `Season 00` 特典季，取消追更保留日历、文件和其他原因的置顶。前端以修订序号隔离静默片目刷新与订阅切换竞态，切季/切版本请求失败回滚原选择。智能点播首轮可请求 `prefer_saved`，仅远端确认成功时直接签发复用候选。变更后回归 `tests/test_cinema_collections.py`、`tests/test_search_recall_ticket_b.py` 和 `tests/verify_cinema_collections_ui.py`。
+- 只能由 `apps/admin/scripts/build.mjs` 生成 `static/admin*`。最终文件字节 SHA-256 前 12 位参与文件名，当前 10 个资源，构建限定 8–12；后端/Hub 32 资源白名单不放宽。相对 `admin-assets/` 保留反代前缀；不得手改产物或引入 CSP 内联样式/脚本。
+- [影院片库与追更](docs/unified-cinema.md#影院片库与追更)按本地 STRM 映射与严格单类型 NFO 身份分页，发现页最近转存排除已被换源替代的旧记录。「在看作品」只展示已订阅且未完结的季；订阅与取消写库均持片库共享 `playback_lease()`（维护锁下返回 409 `cinema_busy`），支持未开播正季提前订阅并拒绝 `Season 00` 特典季，取消追更保留日历、文件和其他原因的置顶。前端以修订序号隔离静默片目刷新与订阅切换竞态，切季/切版本请求失败回滚原选择。智能点播首轮可请求 `prefer_saved`，仅远端确认成功时直接签发复用候选。变更后回归 `apps/server/tests/test_cinema_collections.py`、`apps/server/tests/test_search_recall_ticket_b.py` 和 `tests/e2e/verify_cinema_collections_ui.py`。
 
 视觉契约是方案 A「客厅影院」与无框工作台：默认深海午夜蓝深色主题（`#101925` 画布、`#192639` 柔面、`#26364B` 轻面、`#FFE1A9` 暖金主动作），并提供配套浅色主题（`#F6F7FA` / `#FFFFFF` / `#8E5E19` 文字强调）。实心动作与选中态使用 `--accent-action` / `--accent-ink` 配对，浅色动作背景为 `#F0C97E`。主容器保留舒展留白、行高和发丝线分隔；管理 KPI 使用 30px tabular 数字，无外框或竖线。次按钮与输入用柔和底色，轻动作透明，危险动作淡红底。
 
@@ -49,11 +49,11 @@
 
 详情保留单张海报 Hero、季集与并排四步真实点播状态，960px 及以下单列；视觉上只保留一个 `#cinemaSeason` 选季控件，版本选择同行。保留智能择源同步操作门禁、generation 隔离、独立 pollError；`preserved` 不标记重新核验完成。管理页统一使用候选分享的业务弹窗交互：主面保留摘要，详情、编辑和结果按需打开；720px 及以下为底部抽屉。字段保持挂载、关闭保留草稿、隐藏校验主动定位、检查结果可重开，危险确认与 dirty/CAS 不变。实现与验收见 `docs/management-interactions.md`。精细指针桌面控件至少 36px、触屏/窄屏至少 44px，320–1440px 零横向溢出。完整视觉与可访问性以 `DESIGN.md` 和浏览器实测为准。
 
-[登录与跨页点播修复](docs/web-ui-acceptance.md#2026-12-25-登录与跨页点播)已在本机部署。普通登录直接进入目标页。影院浮条只操作当前播放器，管理页通过顶栏「点播任务」恢复原任务，重新查询播放入口，保留草稿离页确认。对应浏览器回归为 `tests/verify_task_shortcut_ui.py`。
+[登录与跨页点播修复](docs/web-ui-acceptance.md#2026-12-25-登录与跨页点播)已在本机部署。普通登录直接进入目标页。影院浮条只操作当前播放器，管理页通过顶栏「点播任务」恢复原任务，重新查询播放入口，保留草稿离页确认。对应浏览器回归为 `tests/e2e/verify_task_shortcut_ui.py`。
 
 ## 业务与数据保护
 
-[日更阶段续跑](docs/automation.md#同日续跑)仅复用同日未完成报告中的白名单成功阶段。本地淘汰与末尾清理均在独占维护锁及事务内实时重查非 STRM 真实媒体、`user_pinned`（含 NFKC 半全角标点、可选年份与历史 `(OVA)` 归一化）及活跃转存保护集，孤儿元数据清理须确认本轮 Jellyfin 扫描成功。[待上架批量与顺序](docs/automation.md#待上架批量与顺序)按到期积压在 20–60 项间动态扩容并受日更剩余时间限制，上架阶段在确认时间预算未耗尽后才推进 `next_check_at`。worker 启动补排沿用原任务队列、时间表、失主恢复核验，且在 `daily_update_status.json` 已记录同 `run_id` 完整完成时跳过重复入队。专项回归见 `tests/test_daily_resume.py`。
+[日更阶段续跑](docs/automation.md#同日续跑)仅复用同日未完成报告中的白名单成功阶段。本地淘汰与末尾清理均在独占维护锁及事务内实时重查非 STRM 真实媒体、`user_pinned`（含 NFKC 半全角标点、可选年份与历史 `(OVA)` 归一化）及活跃转存保护集，孤儿元数据清理须确认本轮 Jellyfin 扫描成功。[待上架批量与顺序](docs/automation.md#待上架批量与顺序)按到期积压在 20–60 项间动态扩容并受日更剩余时间限制，上架阶段在确认时间预算未耗尽后才推进 `next_check_at`。worker 启动补排沿用原任务队列、时间表、失主恢复核验，且在 `daily_update_status.json` 已记录同 `run_id` 完整完成时跳过重复入队。专项回归见 `apps/server/tests/test_daily_resume.py`。
 
 `drives.py` 按分享调用 `driver_for_share`，已有任务按持久 `pan_type` 调用 `driver_for_row`。内建五盘与插件均组合为 `TransferService(drive)`。作品身份、选集、季锁和保存意图留在公共层。`Drive` 描述协议，`DrivePaths` 解释读写路径，原生操作走 `service.drive`。`QuarkDrive` 负责夸克协议与 OpenList 挂载操作。`LeasedOperations` 在服务和适配器公开方法调用时校验同一驱动代次，已取出的绑定方法也受控。跨调用持锁用 `operation(service)`。
 
@@ -79,9 +79,9 @@
 
 资源身份以 `source_identity.py` 为唯一判断内核，查包、审计、保存、换源与恢复共用可信作品上下文。多语别名组合、准确状态、冻结确认/撤销及跨进程记忆见 `docs/source-identity.md`；未知尾注不作为技术规格忽略，明确改编冲突不能被确认或 AI 推翻。人工记忆位于独立 0600 文件，按账号/分享/目录/作品/元数据及精确文件隔离，与主库迁移独立。实现、安装验收、dev CI 与本机部署分别记录在 `docs/source-identity-validation.md`。
 
-综艺分类与期数映射见 `docs/unified-cinema.md`、`docs/share-profile.md`：TV Reality/Talk 新作品进入 `综艺`，已有作品通过精确 TMDB ID 复用原存储分类，不自动搬库。期数/上下段使用已核验 TMDB 分集名或精确本地 NFO，带日期文件必须一致，不能按上下期倍数猜集数；有限拆字/繁体转换仍须完整作品身份。回归为 `tests/test_variety_episode_identity.py`。
+综艺分类与期数映射见 `docs/unified-cinema.md`、`docs/share-profile.md`：TV Reality/Talk 新作品进入 `综艺`，已有作品通过精确 TMDB ID 复用原存储分类，不自动搬库。期数/上下段使用已核验 TMDB 分集名或精确本地 NFO，带日期文件必须一致，不能按上下期倍数猜集数；有限拆字/繁体转换仍须完整作品身份。回归为 `apps/server/tests/test_variety_episode_identity.py`。
 
-管理 API（含多网盘配置与检测）接受 Authorization Bearer [SECRET] 登录后使用独立签名会话 Cookie。支持未设环境变量令牌时通过 `/api/setup/admin-token` 在 WebUI 完成一次性初始化（16–256 个可见 ASCII 字符，写为 `0600` 文件 `DATA_DIR/admin-token` 后永久锁定 409）。OpenList、夸克挂载、Cookie、TMDB 与 Jellyfin 基础接入可通过 `/api/admin/runtime-settings` 写入 `0600` 文件 `DATA_DIR/runtime-settings.json` 并热生效，密钥保持只写不回显；`compose.all-in-one.yml` 通过 `VOD_DEFAULT_PANSOU_URL` 为空配置首次启动自动写入默认 PanSou 节点。所有自动任务、AI、Jellyfin 和破坏性维护仍默认为显式 opt-in；`auto_sync` 已退役，人工单次运行不改变计划。模型 endpoint、主备模型、推理设置和任务设置是 revisioned 数据，凭据继续来自显式环境/文件，改变仅作用于下次任务快照。
+管理 API（含多网盘配置与检测）接受 Authorization Bearer [SECRET] 登录后使用独立签名会话 Cookie。支持未设环境变量令牌时通过 `/api/setup/admin-token` 在 WebUI 完成一次性初始化（16–256 个可见 ASCII 字符，写为 `0600` 文件 `DATA_DIR/admin-token` 后永久锁定 409）。OpenList、夸克挂载、Cookie、TMDB 与 Jellyfin 基础接入可通过 `/api/admin/runtime-settings` 写入 `0600` 文件 `DATA_DIR/runtime-settings.json` 并热生效，密钥保持只写不回显；`deploy/compose/compose.all-in-one.yml` 通过 `VOD_DEFAULT_PANSOU_URL` 为空配置首次启动自动写入默认 PanSou 节点。所有自动任务、AI、Jellyfin 和破坏性维护仍默认为显式 opt-in；`auto_sync` 已退役，人工单次运行不改变计划。模型 endpoint、主备模型、推理设置和任务设置是 revisioned 数据，凭据继续来自显式环境/文件，改变仅作用于下次任务快照。
 
 工作台预检冻结服务端登记身份；浏览器不得提交任意路径、URL 或命令。作品/季集/参数变化立即作废旧预检；执行仍提交冻结 `preview_id`、revision、幂等 key，并由服务端再次核验。
 
@@ -99,17 +99,17 @@ Spider 配置只引用源码审核的 production 规则名称/版本及精确 HT
 
 ## 验证与交付
 
-历史归属、自动追更授权、缺失入口修复、日历与整剧进度隔离、预热坐标、保护标记和作品 NFO 的联合离线回归入口为 `tests/test_continuous_round2.py`。追更与清理使用不同授权范围，预热前须重读日历。详见[单季交付](docs/automation.md#追更轮换与逐条失败)和[影院片库](docs/unified-cinema.md#影院片库与追更)。
+历史归属、自动追更授权、缺失入口修复、日历与整剧进度隔离、预热坐标、保护标记和作品 NFO 的联合离线回归入口为 `apps/server/tests/test_continuous_round2.py`。追更与清理使用不同授权范围，预热前须重读日历。详见[单季交付](docs/automation.md#追更轮换与逐条失败)和[影院片库](docs/unified-cinema.md#影院片库与追更)。
 
-工作树的追更并发、分季补集、置顶年份、未播入口清理及缓存失效回归见 [tests/test_continuous_round4.py](tests/test_continuous_round4.py)。自动预热在每次转存前复核订阅，磁盘变更的刷新待办独立于订阅修订。相关约定见[追更轮换](docs/automation.md#追更轮换与逐条失败)、[待上架进度](docs/automation.md#待上架批量与顺序)、[播放分块](docs/architecture.md#播放模式)和[分享画像缓存](docs/share-profile.md#私密持久缓存)。
+工作树的追更并发、分季补集、置顶年份、未播入口清理及缓存失效回归见 [apps/server/tests/test_continuous_round4.py](apps/server/tests/test_continuous_round4.py)。自动预热在每次转存前复核订阅，磁盘变更的刷新待办独立于订阅修订。相关约定见[追更轮换](docs/automation.md#追更轮换与逐条失败)、[待上架进度](docs/automation.md#待上架批量与顺序)、[播放分块](docs/architecture.md#播放模式)和[分享画像缓存](docs/share-profile.md#私密持久缓存)。
 
-多网盘变更须覆盖共享状态机/owner、自愈、配置 CAS/只写、各原生协议与前端设置；入口为 `tests/test_multi_drive_service.py`、`test_multidrive_selfheal.py`、`test_drive_settings.py`、`test_alipan_drive.py`、`test_p115_drive.py`、`test_cloud189_baidu_drives.py` 和 `web/test/drive-settings.test.tsx`，原夸克/恢复/换源/播放保护回归继续执行。测试只用合成凭据，不为离线测试引入真实账号授权。
+多网盘变更须覆盖共享状态机/owner、自愈、配置 CAS/只写、各原生协议与前端设置；入口为 `apps/server/tests/test_multi_drive_service.py`、`test_multidrive_selfheal.py`、`test_drive_settings.py`、`test_alipan_drive.py`、`test_p115_drive.py`、`test_cloud189_baidu_drives.py` 和 `apps/admin/test/drive-settings.test.tsx`，原夸克/恢复/换源/播放保护回归继续执行。测试只用合成凭据，不为离线测试引入真实账号授权。
 
-驱动插件变更另覆盖 `tests/test_drive_plugin_bundle.py`、接单状态跨进程专项和 `web/test/drive-plugins.test.tsx`；验证只读发现、受信任加载、摘要CAS、排空/卸载、旧generation及外部owner拒绝、统一Bearer，以及前端取消、busy、冲突保留和迟到响应。只写了用例不得标记通过。
+驱动插件变更另覆盖 `apps/server/tests/test_drive_plugin_bundle.py`、接单状态跨进程专项和 `apps/admin/test/drive-plugins.test.tsx`；验证只读发现、受信任加载、摘要CAS、排空/卸载、旧generation及外部owner拒绝、统一Bearer，以及前端取消、busy、冲突保留和迟到响应。只写了用例不得标记通过。
 
-修改后运行相关单元/业务回归；前端至少运行 `make web-typecheck web-test web-build web-check` 与 `cd web && npm run lint-format`。浏览器与真实 API/worker 检查见 `CONTRIBUTING.md`。fixture 使用合成凭据、临时状态与合成媒体，不访问真实账号。
+修改后运行相关单元/业务回归；前端至少运行 `make web-typecheck web-test web-build web-check` 与 `npm run -w @quark-vod/admin lint-format`。浏览器与真实 API/worker 检查见 `CONTRIBUTING.md`。fixture 使用合成凭据、临时状态与合成媒体，不访问真实账号。
 
-同季一致性回归集中于 `tests/test_season_consistency_and_populate.py`、`web/test/cinema-flow.test.tsx` 与 `tests/verify_season_consistency_ui.py`；浏览器同时回归 `verify_share_profile_ui.py`、`verify_ui_phase2.py` 和 `verify_mobile_ui.py`。长列表筛选吸顶与 H5 布局契约及清单见 `docs/filter-mobile-layout.md`，验收结果与历史发行门禁分别记录在 `docs/web-ui-acceptance.md`。
+同季一致性回归集中于 `apps/server/tests/test_season_consistency_and_populate.py`、`apps/admin/test/cinema-flow.test.tsx` 与 `tests/e2e/verify_season_consistency_ui.py`；浏览器同时回归 `verify_share_profile_ui.py`、`verify_ui_phase2.py` 和 `verify_mobile_ui.py`。长列表筛选吸顶与 H5 布局契约及清单见 `docs/filter-mobile-layout.md`，验收结果与历史发行门禁分别记录在 `docs/web-ui-acceptance.md`。
 
 包变更需新建非 editable wheel/sdist 安装验证，以及非 root/只读根/资源受限容器检查。只带项目 wrappers，不捆绑第三方 FFmpeg/jq。未通过的门禁不得记为完成；健康、页面可见、fixture 成功不代表实际云写或播放器验收。
 

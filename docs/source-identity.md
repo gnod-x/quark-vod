@@ -98,7 +98,7 @@ revision 改变会使旧索引失效。季画像另按分享标题是否可信�
 
 文件名中的分集名按正式分集表或精确本地 NFO 核实。去除已核实的分集名后仅消费可识别的技术标记。只有正式集名匹配且末尾是已识别的视频编码时才接受附加的 `_clean`。包含“幕后”字样的正式剧情标题须有重复编号和匹配的集名，仍拒绝花絮目录、制作访谈、额外说明和不匹配的标题。综艺期数与分段保留单独的证据规则。
 
-回归见 `tests/test_source_engine.py`。合成样本同时检查来源轮换、跨数据库重开后续查、手动订阅覆盖旧进度，以及检查不足时不得新增无源判定。
+回归见 `apps/server/tests/test_source_engine.py`。合成样本同时检查来源轮换、跨数据库重开后续查、手动订阅覆盖旧进度，以及检查不足时不得新增无源判定。
 
 ## 确认 API 与界面
 
@@ -168,9 +168,9 @@ AI 不能绕过程序化硬护栏。剧场版、真人版、OVA、导演剪辑�
 
 ## 验证与交付
 
-[贯通回归](../tests/test_source_selection_consistency.py)覆盖全半角与特殊目录、真实用例的合成清单、组合声道、跨进程领取、撤销后的拒绝、选择过期、重复操作、模拟云写与入口激活。
+[贯通回归](../apps/server/tests/test_source_selection_consistency.py)覆盖全半角与特殊目录、真实用例的合成清单、组合声道、跨进程领取、撤销后的拒绝、选择过期、重复操作、模拟云写与入口激活。
 
-核心回归为 `tests/test_source_identity_resolution.py`、`tests/test_source_identity_api.py` 与 `tests/test_source_match_and_search_audit_fixes.py`，
+核心回归为 `apps/server/tests/test_source_identity_resolution.py`、`apps/server/tests/test_source_identity_api.py` 与 `apps/server/tests/test_source_match_and_search_audit_fixes.py`，
 覆盖原始 76 集命名、别名顺序、错年份/错季/改编反例、全半角分集标题与集数区间目录、缓存实际命中、根目录与逐文件确认、
 账号与分享隔离、元数据变化、CAS、撤销以及独立进程从本地 NFO 复用。
 换源和转存恢复的综艺上下文回归同时验证原保护和保存协议。
@@ -186,7 +186,7 @@ AI 不能绕过程序化硬护栏。剧场版、真人版、OVA、导演剪辑�
 `inspect_share_video` 接受同名可选参数；未提供时继续使用原有目录/文件证据。该透传不替代原父目录中
 精确文件复核、账号复核或持久保存意图。
 
-浏览器入口为 `tests/verify_source_identity_ui.py`，另回归分享画像、同季一致性、phase2
+浏览器入口为 `tests/e2e/verify_source_identity_ui.py`，另回归分享画像、同季一致性、phase2
 与 mobile。真实画像只读回放、独立 wheel/sdist 安装、安装态 API/worker 和受限容器的
 本轮结果记录在 [验收记录](source-identity-validation.md)。这些证据不替代真实云转存、
 媒体解码或用户设备播放。生产切换按部署环境的当次授权执行。

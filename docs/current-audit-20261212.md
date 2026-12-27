@@ -69,8 +69,8 @@ R10 是日更调用链仍缺少任务事件，不能推断新版独立追更包�
 
 ## R01：配额治理的删除范围大于已证明归属范围
 
-位置：[cleanup.py:385](../app/quark_vod/cleanup.py#L385)、
-[cleanup.py:475](../app/quark_vod/cleanup.py#L475)。
+位置：[cleanup.py:385](../apps/server/src/quark_vod/workers/cleanup/cleanup.py#L385)、
+[cleanup.py:475](../apps/server/src/quark_vod/workers/cleanup/cleanup.py#L475)。
 
 治理先完整统计顶层目录大小，再按目录前缀匹配 done 记录。
 目录里存在至少一条匹配记录，且已登记的对象通过保护及 STRM 恢复后，
@@ -90,8 +90,8 @@ R10 是日更调用链仍缺少任务事件，不能推断新版独立追更包�
 
 ## R02：安全上限变成整个工作台的停用开关
 
-位置：[workbench_library.py:19](../app/quark_vod/workbench_library.py#L19)、
-[workbench_library.py:129](../app/quark_vod/workbench_library.py#L129)。
+位置：[workbench_library.py:19](../apps/server/src/quark_vod/application/library/workbench_library.py#L19)、
+[workbench_library.py:129](../apps/server/src/quark_vod/application/library/workbench_library.py#L129)。
 
 `rows()` 总是先读取最多 20,001 条全库映射，超过 20,000 就抛 409；
 搜索过滤和 `limit=1` 都在这之后，不能降低读取范围。
@@ -113,9 +113,9 @@ R10 是日更调用链仍缺少任务事件，不能推断新版独立追更包�
 
 ## R03：锁名不一致允许 pending 覆盖刚激活的播放入口
 
-位置：[server.py:302](../app/quark_vod/server.py#L302)、
-[transfer.py:336](../app/quark_vod/transfer.py#L336)、
-[tmdb_populate.py:605](../app/quark_vod/integrations/hometheater/tmdb_populate.py#L605)。
+位置：[server.py:302](../apps/server/src/quark_vod/application/playback/server.py#L302)、
+[transfer.py:336](../apps/server/src/quark_vod/engine/transfer/transfer.py#L336)、
+[tmdb_populate.py:605](../apps/server/src/quark_vod/integrations/hometheater/tmdb_populate.py#L605)。
 
 三个入口的 `work:` 锁分别使用：
 
@@ -138,8 +138,8 @@ R10 是日更调用链仍缺少任务事件，不能推断新版独立追更包�
 
 ## R04：手动执行语义只传到父进程
 
-位置：[automation_runner.py:505](../app/quark_vod/automation_runner.py#L505)、
-[execute.py:55](../app/quark_vod/integrations/hometheater/execute.py#L55)。
+位置：[automation_runner.py:505](../apps/server/src/quark_vod/workers/scheduler/automation_runner.py#L505)、
+[execute.py:55](../apps/server/src/quark_vod/integrations/hometheater/execute.py#L55)。
 
 父进程接受 `manual_run=true`，允许暂停任务真实运行一次；
 子进程 `execute.main()` 重新读取 enabled，不检查这次合法手动执行的身份，
@@ -155,8 +155,8 @@ queued 被接受，最终 partial/exit_code=1，计划未改变，事件仍为 s
 
 ## R05：清理失败不能传到日更阶段状态
 
-位置：[daily_update_and_prune.py:805](../app/quark_vod/integrations/hometheater/daily_update_and_prune.py#L805)、
-[同文件:832](../app/quark_vod/integrations/hometheater/daily_update_and_prune.py#L832)。
+位置：[daily_update_and_prune.py:805](../apps/server/src/quark_vod/integrations/hometheater/daily_update_and_prune.py#L805)、
+[同文件:832](../apps/server/src/quark_vod/integrations/hometheater/daily_update_and_prune.py#L832)。
 
 `run_cleanup()` 返回 `(成功数,失败数,跳过数)`，没有异常也可能有失败。
 日更包装器不检查第二项，始终返回 `complete=true`；外层阶段又只看 `errors`，
@@ -171,8 +171,8 @@ queued 被接受，最终 partial/exit_code=1，计划未改变，事件仍为 s
 
 ## R06：正常占位文件永远过不了幽灵条目身份检查
 
-位置：[vod_automation.py:312](../app/quark_vod/integrations/hometheater/vod_automation.py#L312)、
-[tmdb_populate.py:592](../app/quark_vod/integrations/hometheater/tmdb_populate.py#L592)。
+位置：[vod_automation.py:312](../apps/server/src/quark_vod/integrations/hometheater/vod_automation.py#L312)、
+[tmdb_populate.py:592](../apps/server/src/quark_vod/integrations/hometheater/tmdb_populate.py#L592)。
 
 生成器及恢复入口使用 `cat/t/s/e`；幽灵治理却读取 `cat/title/season/episode`。
 由本程序生成的标准 pending 文件缺少 `title`，立即计为 protected，
@@ -186,8 +186,8 @@ queued 被接受，最终 partial/exit_code=1，计划未改变，事件仍为 s
 
 ## R07：新增数统计的是写入动作，且包括无变化重写
 
-位置：[tmdb_populate.py:581](../app/quark_vod/integrations/hometheater/tmdb_populate.py#L581)、
-[vod_automation.py:229](../app/quark_vod/integrations/hometheater/vod_automation.py#L229)。
+位置：[tmdb_populate.py:581](../apps/server/src/quark_vod/integrations/hometheater/tmdb_populate.py#L581)、
+[vod_automation.py:229](../apps/server/src/quark_vod/integrations/hometheater/vod_automation.py#L229)。
 
 已有 pending 只要符合入口格式，就再次原子写相同内容并返回 true；
 `publish_staged` 将 true 累加为 published。相同电影两次发布都返回 published=1，
@@ -202,8 +202,8 @@ queued 被接受，最终 partial/exit_code=1，计划未改变，事件仍为 s
 
 ## R08：OpenList 返回了多少条，不等于已经完整列出
 
-位置：[openlist_client.py:117](../app/quark_vod/openlist_client.py#L117)、
-[cleanup.py:144](../app/quark_vod/cleanup.py#L144)。
+位置：[openlist_client.py:117](../apps/server/src/quark_vod/integrations/openlist/openlist_client.py#L117)、
+[cleanup.py:144](../apps/server/src/quark_vod/workers/cleanup/cleanup.py#L144)。
 
 列表客户端直接执行 `(data or {}).get('content') or []`，不核对必需结构、
 total 或分页完整性。`data=null`、`total=3` 但缺 content 都返回空列表；
@@ -218,8 +218,8 @@ total=2 而 content 只有一条也返回正常列表。
 
 ## R09：媒体就绪和 canary 对错误响应的判断不一致
 
-位置：[server.py:137](../app/quark_vod/server.py#L137)、
-[daily_update_and_prune.py:765](../app/quark_vod/integrations/hometheater/daily_update_and_prune.py#L765)。
+位置：[server.py:137](../apps/server/src/quark_vod/application/playback/server.py#L137)、
+[daily_update_and_prune.py:765](../apps/server/src/quark_vod/integrations/hometheater/daily_update_and_prune.py#L765)。
 
 播放探针接受 200/206 加任意非空 body，仅排除两种 Content-Type，
 未核实 Range、长度、编码或内容是否像错误页；
@@ -235,8 +235,8 @@ canary 更宽，只要 200/206 且有字节就计 readable，连 text/html 也�
 
 ## R10：任务中心没有接收日更的阶段原因
 
-位置：[daily_update_and_prune.py:832](../app/quark_vod/integrations/hometheater/daily_update_and_prune.py#L832)、
-[automation_runner.py:534](../app/quark_vod/automation_runner.py#L534)。
+位置：[daily_update_and_prune.py:832](../apps/server/src/quark_vod/integrations/hometheater/daily_update_and_prune.py#L832)、
+[automation_runner.py:534](../apps/server/src/quark_vod/workers/scheduler/automation_runner.py#L534)。
 
 runner 已支持普通任务的 `QV_EVENT_1` 脱敏事件；独立 airing_chase 包装器也已发送。
 但日更直接调用业务函数，stage 只写局部报告/普通 stdout，不发送结构化事件。

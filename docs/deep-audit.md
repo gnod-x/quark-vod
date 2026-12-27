@@ -45,7 +45,7 @@
 
 ## F01：错误成功响应触发破坏性判断
 
-位置：[transfer.py:122](../app/quark_vod/transfer.py#L122)、[transfer.py:503](../app/quark_vod/transfer.py#L503)、[transfer.py:692](../app/quark_vod/transfer.py#L692)、[transfer.py:722](../app/quark_vod/transfer.py#L722)。
+位置：[transfer.py:122](../apps/server/src/quark_vod/engine/transfer/transfer.py#L122)、[transfer.py:503](../apps/server/src/quark_vod/engine/transfer/transfer.py#L503)、[transfer.py:692](../apps/server/src/quark_vod/engine/transfer/transfer.py#L692)、[transfer.py:722](../apps/server/src/quark_vod/engine/transfer/transfer.py#L722)。
 
 嗅探针对至少 50 MiB 的非标准视频后缀文件，候选筛选另有体积门槛。它读取前 64 字节，长度达到 16 且无法识别魔数时即抛 `ConfirmedNonVideo`；没有证明响应内容是精确原对象的文件头。HTTP 200 的 HTML/JSON 错误页也能到达该判断。
 
@@ -59,7 +59,7 @@
 
 ## F02：追更失败项占满固定批次
 
-位置：[db.py:1100](../app/quark_vod/db.py#L1100)、[vod_automation.py:373](../app/quark_vod/integrations/hometheater/vod_automation.py#L373)、同文件 407、414 行。
+位置：[db.py:1100](../apps/server/src/quark_vod/infrastructure/database/db.py#L1100)、[vod_automation.py:373](../apps/server/src/quark_vod/integrations/hometheater/vod_automation.py#L373)、同文件 407、414 行。
 
 每轮只处理按 `is_user_watching DESC,next_air_date` 排序的前 20 条到期记录。partial 和 exception 不推进单独重试时间、游标或公平顺序；`updated_at` 不参与选择。保留失败重试是必要保护，但当前实现会反复选择相同失败批次。
 
@@ -71,10 +71,10 @@
 
 ## F03、F04：年份身份判断同时存在误拒绝与漏拒绝
 
-F03 位置：[source_identity.py:534](../app/quark_vod/source_identity.py#L534) 与 105 行。
+F03 位置：[source_identity.py:534](../apps/server/src/quark_vod/engine/matching/source_identity.py#L534) 与 105 行。
 对完整文件名先抽取全部 `19xx/20xx`，未扣除可信片名本身，导致《1917 (2019)》《2012 (2009)》《2001: A Space Odyssey (1968)》《请回答1988 (2015)》《1923 (2022)》的正确合成命名全为 `conflict/year`。精确人工绑定同样失败；《1917》查包路由返回零文件、零确认选项，确认预览也报 hard conflict。修复需先消费完整标题/别名，再提取独立上映年，并保持翻拍作品真正年份冲突的拒绝。
 
-F04 位置：[source_identity.py:411](../app/quark_vod/source_identity.py#L411) 与 682 行。
+F04 位置：[source_identity.py:411](../apps/server/src/quark_vod/engine/matching/source_identity.py#L411) 与 682 行。
 父目录年份检查在 `if binding` 内。目标为 `目标电影 (2026)`，同名父目录标为 2025、basename 标为 2026时，无绑定自动结果 matched，相同清单增加人工绑定却 conflict/year；剧集也有同样不一致。只针对有作品身份语义的同名目录，不能将“2025年度合集”等容器年份全部当成冲突。
 
 查包和云写前都经过同一个 selector；后续 `prepare_save` 只核 fid/name/size/parent，不补作品年份语义。该漏检与 `docs/source-identity.md`、`docs/share-profile.md` 的明确年份冲突契约不一致。已证明矛盾清单会被选择，未执行真实转存或证明已发生错片。
@@ -95,7 +95,7 @@ F04 位置：[source_identity.py:411](../app/quark_vod/source_identity.py#L411) 
 
 ## F06：兼容查到旧片源，最终结果校验又拒绝
 
-位置：[db.py:805](../app/quark_vod/db.py#L805)、825 行，[server.py:230](../app/quark_vod/server.py#L230)、693 行。
+位置：[db.py:805](../apps/server/src/quark_vod/infrastructure/database/db.py#L805)、825 行，[server.py:230](../apps/server/src/quark_vod/application/playback/server.py#L230)、693 行。
 
 `library_title` 和 `find_done_transfer` 能从唯一 STRM 映射将无年份旧记录认成带年份作品；`resolve_playback` 也先恢复该身份。但 `_finish` 将请求与原始数据库 Work 严格比较，无年份与带年份 title 不等，故报 `transfer_result_changed`，正常播放返回不可用。
 
@@ -107,7 +107,7 @@ F04 位置：[source_identity.py:411](../app/quark_vod/source_identity.py#L411) 
 
 ## F07：OAuth 取消不约束在途提交
 
-位置：[quark_official_oauth.py:66](../app/quark_vod/quark_official_oauth.py#L66)、102 行，[runtime_settings.py:729](../app/quark_vod/runtime_settings.py#L729)。
+位置：[quark_official_oauth.py:66](../apps/server/src/quark_vod/engine/drives/providers/quark_official_oauth.py#L66)、102 行，[runtime_settings.py:729](../apps/server/src/quark_vod/infrastructure/config/runtime_settings.py#L729)。
 
 poll 取到 session 引用后释放锁进行网络调用；cancel 仅从字典移除。旧 poll 返回后不复核会话身份/取消/过期便持久保存凭据。保存虽然有文件锁和 revision，却没有预期会话或 token CAS。前端不同 sequenceKey 和迟到响应过滤只能抑制 UI 更新。
 
@@ -119,7 +119,7 @@ barrier 复现顺序为阻塞旧 poll、取消、完成新会话保存、释放�
 
 ## F08：连接检测将凭据带至重定向目的地
 
-位置：[runtime_settings.py:838](../app/quark_vod/runtime_settings.py#L838)、871 行。
+位置：[runtime_settings.py:838](../apps/server/src/quark_vod/infrastructure/config/runtime_settings.py#L838)、871 行。
 
 Jellyfin 和 AI 检测使用默认 `urllib.request.urlopen`，跨 scheme/host/port 的重定向没有限定 origin；Authorization 会随 302 带往其它 origin。本机两个端口的服务中，目标端确实收到两种合成授权头，任意 HTTP 200 的 `{}` 还被报为有效连接。
 
@@ -131,7 +131,7 @@ Jellyfin 和 AI 检测使用默认 `urllib.request.urlopen`，跨 scheme/host/po
 
 ## F09：首启字符集与 HTTP Header 不兼容
 
-位置：[runtime_settings.py:418](../app/quark_vod/runtime_settings.py#L418)、440 行，[ConnectScreen.tsx:54](../web/src/components/ConnectScreen.tsx#L54)、[http.ts:24](../web/src/core/http.ts#L24)。
+位置：[runtime_settings.py:418](../apps/server/src/quark_vod/infrastructure/config/runtime_settings.py#L418)、440 行，[ConnectScreen.tsx:54](../apps/admin/src/components/ConnectScreen.tsx#L54)、[http.ts:24](../apps/admin/src/core/http.ts#L24)。
 
 前后端只按各自字符长度及空白规则校验，至少 16 个中文字符的令牌可被接受并写入。之后初始化永久锁定为 409，但前端用 `Headers.set` 写 Authorization，浏览器的 ByteString 不能携带大于 255 的字符，无法完成连接，需要宿主修复令牌来源。
 
@@ -143,7 +143,7 @@ Jellyfin 和 AI 检测使用默认 `urllib.request.urlopen`，跨 scheme/host/po
 
 ## F10：普通自动任务没有可定位的安全失败结果
 
-位置：[vod_automation.py:414](../app/quark_vod/integrations/hometheater/vod_automation.py#L414)、[airing_chase.py:16](../app/quark_vod/integrations/hometheater/airing_chase.py#L16)、[automation_runner.py:548](../app/quark_vod/automation_runner.py#L548)。
+位置：[vod_automation.py:414](../apps/server/src/quark_vod/integrations/hometheater/vod_automation.py#L414)、[airing_chase.py:16](../apps/server/src/quark_vod/integrations/hometheater/airing_chase.py#L16)、[automation_runner.py:548](../apps/server/src/quark_vod/workers/scheduler/automation_runner.py#L548)。
 
 追更逐条 catch Exception 只累计 errors，不记录原因或安全作用域；最后 JSON 摘要写普通 stdout。runner 只接受 workbench_operation 的带前缀事件，其他 stdout/stderr 计数后丢弃。最终追更记录只是 partial、exit_code=1、error=null，事件只有 starting/finished，通知却提示去看调度日志。
 
@@ -155,7 +155,7 @@ Jellyfin 和 AI 检测使用默认 `urllib.request.urlopen`，跨 scheme/host/po
 
 ## F11：跨影片 Range 锁造成无关阻塞
 
-位置：[media_cache.py:70](../app/quark_vod/media_cache.py#L70)、73 行。
+位置：[media_cache.py:70](../apps/server/src/quark_vod/infrastructure/cache/media_cache.py#L70)、73 行。
 
 缓存键含 `(identity,skip,index)`，分段锁却只有 `index % 64`。两个影片都读第 0 块时，第二个必须等第一个读取完，即使 5 个上游槽仅用了一个。Event 控制的慢片/快片并发测试稳定复现，无网络或真实媒体。
 

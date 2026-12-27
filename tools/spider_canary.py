@@ -19,13 +19,13 @@ from urllib.parse import urlencode, urljoin, urlsplit
 import httpx
 
 
-APP_PATH = Path(__file__).resolve().parents[1] / "app"
+APP_PATH = Path(__file__).resolve().parents[1] / "apps/server/src"
 if str(APP_PATH) not in sys.path:
     sys.path.insert(0, str(APP_PATH))
 
-from quark_vod import search_plugins
-from quark_vod.panshare_matrix import ProviderRateLimited, _soft_block
-from quark_vod.search_spiders import (
+from quark_vod.engine.search import search_plugins
+from quark_vod.engine.search.panshare_matrix import ProviderRateLimited, _soft_block
+from quark_vod.engine.search.search_spiders import (
     CmsJsonSpider,
     CmsXmlSpider,
     DslHtmlSpider,
@@ -145,7 +145,7 @@ def _validate_catalog(catalog, site_ids):
                 or search_plugins._is_quark_share_host(parts.hostname)):
             raise CanaryInputError("selected site is not a disabled HTTPS candidate")
         if node.spider_rule:
-            from quark_vod.spider_registry import get_rule
+            from quark_vod.engine.search.spider_registry import get_rule
 
             try:
                 ref, _ = get_rule(node.spider_rule, node.spider_rule_version,
@@ -218,7 +218,7 @@ class _BoundedTransport:
         record = self.report[self.stage]
         if record["attempted"]:
             raise CanaryStop("budget_violation")
-        from quark_vod.spider_dsl import validate_headers
+        from quark_vod.engine.search.spider_dsl import validate_headers
 
         try:
             safe_headers = validate_headers({} if headers is None else headers)
@@ -230,7 +230,7 @@ class _BoundedTransport:
                 (method == "GET" and json_body is not None)):
             raise CanaryStop("unsafe_target")
         if method == "POST":
-            from quark_vod.spider_dsl import _validate_json_body
+            from quark_vod.engine.search.spider_dsl import _validate_json_body
 
             try:
                 _validate_json_body(json_body)

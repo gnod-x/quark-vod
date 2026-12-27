@@ -9,7 +9,7 @@
 - 后端统一 `public_summary` 白名单与干净的顶层文件树，保留内部精确文件身份；修复原始直搜截断缓存复用、无 S01 单季范围、合集祖先判断、季目录备注和发布组前缀。主库 `db.py` 未修改，schema 保持 3。
 - WebUI 按 token 保留画像，明确能力标记后后台预检前 5 条，支持继续 5 条、匹配筛选和画质排序。批次不占同步操作门禁，切范围中止，旧批次不覆盖较新的手动检查。
 - `#cinemaFiles` 增加全包/本季画质与季覆盖汇总、匹配列表路径/时长及只读全包树；网盘直搜通过 `#cinemaRawFiles` 检查并回填画像。保留稳定 ID、精确文案、CSP、键盘与焦点协议。
-- 实现与协议见[分享画像](share-profile.md)、[统一影院](unified-cinema.md)及[前端说明](../web/README.md)。
+- 实现与协议见[分享画像](share-profile.md)、[统一影院](unified-cinema.md)及[前端说明](../apps/admin/README.md)。
 
 ### 全部门禁实测
 
@@ -25,13 +25,13 @@
 | 重点后端门禁 | `test_web_build` 3、`test_admin_assets` 7、`test_webui_contract` 3、`test_webui_v2` 10、`test_cinema_api` 8、`test_share_profile_and_recursion` 50、`test_search_quality` 43，全部通过 |
 | 生产资源浏览器回归 | 48/48 状态通过：1440/1024/820/768/390/320px × 浅深主题 × 候选/匹配/文件树/直搜弹窗 |
 | 浏览器边界 | 页面和弹窗无横向溢出，桌面 36px/触屏 44px，零内联资源、持久凭据、控制台/页面/HTTP 错误；只读树、Escape 与焦点返回正常 |
-| 源码与文档核对 | Python AST、相对引用、`git diff --check`、类型与内联资源边界通过；schema 3，仓库无 `web/node_modules` |
+| 源码与文档核对 | Python AST、相对引用、`git diff --check`、类型与内联资源边界通过；schema 3，仓库无 `node_modules` |
 
 后端使用指定解释器 `/home/dong/releases/quark-vod/3.7.0-search-spider-opt-20261206/venv/bin/python -B`，`PYTHONPATH` 首项为本仓库 `app`，按逐文件隔离进程执行全部 `tests/test_*.py`（仅排除 `test_portal_vod.py`、`test_probe_wrapper.py`），并执行 `verify_cinema_wiring.py`。现役解释器缺少可选 cryptography 测试依赖，仅在任务目录只读链接本机既有包并追加至测试 `PYTHONPATH`；未安装或改写现役 venv。
 
 全量执行原始记录为 72 个脚本通过、`test_web_build.py` 因临时 Node 桥接环境失败。修复临时依赖目录名称和 Vite 临时目录写权限后，只定向复测该文件，3/3 通过且没有跳过。桥接实际在 Node 22 容器运行原有 `--check`，仓库只读、任务内依赖可写，断言生成资源前后字节不变。最终汇总按该复测替换失败脚本结果，不重复累计测试数；原始失败日志保留。
 
-前端门禁使用当前 UID/GID、1.5 GiB 内存与 2 CPU 的 Node 22 容器；`node_modules` 和 npm 缓存挂载自任务目录。浏览器回归脚本为 [verify_share_profile_ui.py](../tests/verify_share_profile_ui.py)，复用本机既有 Playwright/Chromium 和只读运行库，通过任务内字体配置加载既有中文字体，没有向宿主安装依赖。
+前端门禁使用当前 UID/GID、1.5 GiB 内存与 2 CPU 的 Node 22 容器；`node_modules` 和 npm 缓存挂载自任务目录。浏览器回归脚本为 [verify_share_profile_ui.py](../tests/e2e/verify_share_profile_ui.py)，复用本机既有 Playwright/Chromium 和只读运行库，通过任务内字体配置加载既有中文字体，没有向宿主安装依赖。
 
 ### 独立复核与收尾
 
@@ -40,7 +40,7 @@ AGY 已独立复核以下内容并确认通过：
 - 后端关键回归套件（`test_share_profile_and_recursion`、`test_search_quality`、`test_cinema_api`、`test_admin_assets`、`test_webui_contract`、`test_webui_v2`、`verify_cinema_wiring`）全部通过。
 - 对真实《单身即地狱》多条夸克分享执行只读复核（使用隔离临时 `VOD_DATA_DIR`，零云写、零主库改动）：验证 `S05（4点后上传）/01.mp4`、`1-2季/第一季/Singles.Inferno...`、`16539-单身即地狱/S01/【tvzongheba】E01.mkv` 准确命中并识别 `1080P (1920×1080)·夸克信息`，根目录跨季裸数字零误报，压缩包与失效链准确识别；公开 `public_summary` 与 `tree` 无内部 `matched_files`、`season_structure` 或 `parent_fid` 泄漏。
 - 人工审阅 1440px / 390px 浅深主题浏览器截图（`#cinemaFiles` 全部文件树与 `#cinemaRawFiles` 直搜查包内），确认中文排版、长路径换行、画质分布胶囊、圆角与留白正常，零横向溢出。
-- 隔离任务目录、临时前端依赖、缓存与诊断日志已全部回收；仓库保持在 `dev` 分支，无 `web/node_modules`，未执行 `git commit/push`。
+- 隔离任务目录、临时前端依赖、缓存与诊断日志已全部回收；仓库保持在 `dev` 分支，无 `node_modules`，未执行 `git commit/push`。
 
 ## Stage 1：历史后端离线验收
 
@@ -55,7 +55,7 @@ AGY 已独立复核以下内容并确认通过：
 
 ### 全量离线结果
 
-- 按 `Makefile` 逐文件运行全部 `tests/test_*.py`，排除既有的 `test_portal_vod.py`、`test_probe_wrapper.py`，并加跑 `tests/verify_cinema_wiring.py`：**73/73 个脚本返回 0**。
+- 按 `Makefile` 逐文件运行全部 `tests/test_*.py`，排除既有的 `test_portal_vod.py`、`test_probe_wrapper.py`，并加跑 `tests/e2e/verify_cinema_wiring.py`：**73/73 个脚本返回 0**。
 - 按顶层脚本输出统计，unittest 登记 1000 项：999 项通过、1 项条件跳过；宿主子套件由其包装测试另外覆盖。
 - `test_name_parser.py` 的独立脚本输出 39 项 PASS；影院 wiring 的 5 个业务检查通过。
 - 新增 `test_share_profile_and_recursion.py`：46/46 项通过。
@@ -82,7 +82,7 @@ for file in tests/test_*.py; do
   case "$file" in tests/test_portal_vod.py|tests/test_probe_wrapper.py) continue ;; esac
   "$PY" -B "$file" || exit 1
 done
-"$PY" -B tests/verify_cinema_wiring.py
+"$PY" -B tests/e2e/verify_cinema_wiring.py
 ```
 
 ### 逐文件结果
@@ -166,7 +166,7 @@ done
 ### 发行包与容器检查
 
 - 在隔离源码副本中，使用本机既有 wheelhouse、`--no-index` 和 `build --no-isolation` 构建 wheel/sdist；仓库未产生 build/dist/egg-info 中间目录。
-- wheel、sdist 分别安装到仓库外新建的 `venv --copies` 环境；没有 editable 安装。两个环境均运行 `tests/verify_installed.py`，各通过 14 项检查，包括安装来源、CLI、HTTP、鉴权、共享状态、worker 演练和包内 wrapper。安装态检查依照仓库契约使用 `-BI`，与源码测试的导入方式区分。
+- wheel、sdist 分别安装到仓库外新建的 `venv --copies` 环境；没有 editable 安装。两个环境均运行 `tests/integration/verify_installed.py`，各通过 14 项检查，包括安装来源、CLI、HTTP、鉴权、共享状态、worker 演练和包内 wrapper。安装态检查依照仓库契约使用 `-BI`，与源码测试的导入方式区分。
 - 受限容器以本地既有 3.7.0 镜像提供运行依赖，只读挂载本轮新 wheel 的独立安装目录并验证导入来源；`--pull never`、`--network none`、UID/GID 10001、只读根、256 MiB、128 PID、cap-drop ALL、no-new-privileges。12 项检查通过，包括新接口鉴权/边界、原生 4K、0600 缓存、无副作用读取及 schema 3。
 - 没有构建或替换生产镜像、重启现役服务或挂载现役数据。
 - `git diff --check` 通过；独立缓存、接口和回归代码均已归正式工作树。

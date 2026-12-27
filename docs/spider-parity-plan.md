@@ -40,7 +40,7 @@
 - 原生 PanWebShare 的挑战检查在解析和索引更新前执行；挑战与有效分类、卡片或分享链接混合时仍立即拒绝，不请求后续详情。
 - 为 JSON、XML、PanWebShare 增加错误、挑战页、429、重定向、坏 ID 和空结果 fixture。
 
-涉及文件：`app/quark_vod/search_plugins.py`、`app/quark_vod/search_spiders.py`、`app/quark_vod/panshare_matrix.py`、`tests/test_search_spiders.py`、`tests/test_fongmi_provider.py`。
+涉及文件：`apps/server/src/quark_vod/engine/search/search_plugins.py`、`apps/server/src/quark_vod/engine/search/search_spiders.py`、`apps/server/src/quark_vod/engine/search/panshare_matrix.py`、`tests/integration/test_search_spiders.py`、`apps/server/tests/test_fongmi_provider.py`。
 
 验收：专项测试全部通过；`git diff --check`、`py_compile`、既有搜索回归通过；真实验证只允许低频、串行、单关键词和有限页数。
 
@@ -64,7 +64,7 @@
 
 所有详情适配器共用 `_validate_detail_ids` 输入边界：仅接收 list/tuple，最多 30 个；拒绝 bool、空值、过长、重复和非法 ID。CMS/DSL 使用受限标识符格式，PanWebShare/HJ 使用仅含 ASCII 数字的已支持详情路径格式。校验发生在发请求前；空批次不请求，超限明确报错而不静默截断。每个单次详情响应还必须与请求 ID 严格对齐，错误或缺失 ID 不能借用搜索标题补成另一作品。
 
-涉及文件：`app/quark_vod/search_spiders.py`、`app/quark_vod/panshare_matrix.py`、`tests/test_search_spiders.py`、`docs/plugins.md`。
+涉及文件：`apps/server/src/quark_vod/engine/search/search_spiders.py`、`apps/server/src/quark_vod/engine/search/panshare_matrix.py`、`tests/integration/test_search_spiders.py`、`docs/plugins.md`。
 
 验收：未实现能力明确返回 `unsupported`，不能被误报为“空结果”；Spider/FongMi 专项测试和完整 Python 回归通过。
 
@@ -78,7 +78,7 @@
 - 禁止任意表达式、导入、函数调用、远程脚本、模板执行和动态代码。
 - 每个 DSL 适配器必须有合成 fixture、坏输入测试、超时测试和跨源测试。
 
-`app/quark_vod/spider_registry.py` 在源码加载时审核精确字段、adapter 专属 selector/path、版本、分级、允许 origin 和大小，以包含这些边界的规范 JSON 摘要保存规则；resolve 只返回独立副本。注册表没有外部文件、网络或 API 注入入口。配置只能以白名单 `spider_rule` 名称和精确 `spider_rule_version` 引用审核规则，不能覆盖 selector、origin、请求模板或规则正文。
+`apps/server/src/quark_vod/engine/search/spider_registry.py` 在源码加载时审核精确字段、adapter 专属 selector/path、版本、分级、允许 origin 和大小，以包含这些边界的规范 JSON 摘要保存规则；resolve 只返回独立副本。注册表没有外部文件、网络或 API 注入入口。配置只能以白名单 `spider_rule` 名称和精确 `spider_rule_version` 引用审核规则，不能覆盖 selector、origin、请求模板或规则正文。
 
 规则分为 `production` 和 `fixture_only`。原有 `fixture_cards@1`、`fixture_json_cards@1`、`fixture_json_post_cards@1`、`fixture_xml_cards@1` 继续只供合成回归；持久配置和管理 API 均拒绝这些规则，即使节点关闭或使用 `.invalid` 也不能持久化。离线测试可构造受限 `.invalid` 合成快照，管理 API/WebUI 只列出 `production` 的名称、版本和 adapter，不返回规则正文。
 
@@ -86,11 +86,11 @@ Phase C 唯一新增真实规则为 `huajuan_mx@1` / `dsl_html`，固定绑定 `
 
 花卷原生适配器以《爱你》单页获得 16 条搜索行、首条详情 1 个规范夸克候选；仅对该已通站补测一次《庆余年》，真实 DSL 获得 3 条搜索行、首条详情 ID 对齐率 1.0、2 个规范候选。该生产分级只表示源码审核、合成 fixture 和公开协议 canary 已通过，不代表生产启用、候选身份或文件可用。其余公开候选未达到新增真实 DSL 的门槛，未为满足数量注册未验证规则；2–3 条真实 DSL 的阶段目标尚未达到。
 
-`tests/test_search_spiders.py` 另以本地 mock 验证 DSL 适配器的过期 deadline、跨源 URL 在网络调用前被拒、结构化 POST body 与本地 HTTP mock 的请求编码；`tests/test_spider_dsl.py` 覆盖坏模板、坏 selector、注册项、POST body 和解析边界。该证据只验证安全边界，不替代真实站点规则。
+`tests/integration/test_search_spiders.py` 另以本地 mock 验证 DSL 适配器的过期 deadline、跨源 URL 在网络调用前被拒、结构化 POST body 与本地 HTTP mock 的请求编码；`apps/server/tests/test_spider_dsl.py` 覆盖坏模板、坏 selector、注册项、POST body 和解析边界。该证据只验证安全边界，不替代真实站点规则。
 
 真实规则使用独立脱敏合成 fixture，回归覆盖正常、空结果、坏输入、超时、跨源、详情错 ID、多分享上限和静态审计；HTTP MockTransport 另覆盖客户端预置 Cookie/Auth、上游 Set-Cookie、无重定向、错误响应关闭和原槽释放。benchmark 继续验证候选指纹、30 条 reviewed real 门槛与质量 gate，不能替代真实基准。最终完整离线回归组数、项数及门禁状态见 Phase C 报告，不沿用旧版本统计作为本轮结果。
 
-涉及文件：`app/quark_vod/spider_dsl.py`、`app/quark_vod/spider_registry.py`、`app/quark_vod/spider_rules.py` 及对应测试；受限 DSL runtime 与审核规则清单已接入，P2 的实际站点覆盖仍未完成。
+涉及文件：`apps/server/src/quark_vod/engine/search/spider_dsl.py`、`apps/server/src/quark_vod/engine/search/spider_registry.py`、`apps/server/src/quark_vod/engine/search/spider_rules.py` 及对应测试；受限 DSL runtime 与审核规则清单已接入，P2 的实际站点覆盖仍未完成。
 
 验收：静态审计确认无 `eval`、`exec`、远程代码加载；同一 fixture 在受限和错误输入下结果确定。
 
@@ -145,11 +145,11 @@ canary 只有在搜索和必要详情均完成、详情 ID 100% 对齐、存在�
 - 搜索报告增加“未实现能力”和“资源未找到”的明确区分。
 - 保持节点熔断、缓存、请求预算和失败源诊断；不因新增 Spider 绕过现有保护。
 
-管理状态保留逐适配器能力矩阵；WebUI 标出播放仅校验候选、分享/媒体解析未实现和 action 未实现。`result_state` 将完成无候选记为 `not_found`、请求未完成记为 `unavailable`，提前停止时在途及排队节点均明确记为 `skipped`。现有管理接口仅增加审核规则元数据，通过既有 schema 兼容前端；Phase C 未修改 `web/src/` 或 10 个内容寻址静态资源，历史前端门禁证据不等于本轮重新构建。
+管理状态保留逐适配器能力矩阵；WebUI 标出播放仅校验候选、分享/媒体解析未实现和 action 未实现。`result_state` 将完成无候选记为 `not_found`、请求未完成记为 `unavailable`，提前停止时在途及排队节点均明确记为 `skipped`。现有管理接口仅增加审核规则元数据，通过既有 schema 兼容前端；Phase C 未修改 `apps/admin/src/` 或 10 个内容寻址静态资源，历史前端门禁证据不等于本轮重新构建。
 
 Phase C 修复 `pansou_local` 单节点先返回大量未核验候选就触发 sufficient 的编排缺陷。至少 5 个标题得分 ≥85 的候选且含匹配标题 4K 提示仍是基础门槛；启用至少两个符合分类的独立节点且仍有在途或排队节点时，还须有至少两个节点贡献匹配候选。只有一个启用节点，或其余节点均已完成时，允许单源终止。按节点 ID 计数，重复查询、非匹配标题和 `daily_hot` 不增加多样性；合并后的 `source_names` 保留标题与来源对应，不能借用另一节点的高分标题或无关 4K 标签。矩阵内与外层查询聚合都执行门禁，deadline 到期保留已合并候选和未完成诊断，不再误标 sufficient。
 
-每组矩阵默认及硬上限均为 5 节点；按 `pansou`、`spider`、`html`、`tg_web`、`json`、`fongmi` 及扩展 provider 轮询，族内保留配置顺序，首个 Spider 即使在配置末尾也能进入首批。矩阵 2 组、HTTP 24 槽、daemon 任务 64 槽、熔断和缓存边界保持；默认整轮 7.5 秒绝对 deadline 仍包含排队，评分过程也检查截止。内部缓存格式 7 升至 8，避免旧单源早停缓存遮蔽修复。相关公平调度、来源多样性、错配证据和超时保留候选回归见 `tests/test_search_scheduling.py`。
+每组矩阵默认及硬上限均为 5 节点；按 `pansou`、`spider`、`html`、`tg_web`、`json`、`fongmi` 及扩展 provider 轮询，族内保留配置顺序，首个 Spider 即使在配置末尾也能进入首批。矩阵 2 组、HTTP 24 槽、daemon 任务 64 槽、熔断和缓存边界保持；默认整轮 7.5 秒绝对 deadline 仍包含排队，评分过程也检查截止。内部缓存格式 7 升至 8，避免旧单源早停缓存遮蔽修复。相关公平调度、来源多样性、错配证据和超时保留候选回归见 `apps/server/tests/test_search_scheduling.py`。
 
 验收：WebUI typecheck、test、lint-format、build、check；后端 API、配置 CAS、报告脱敏和旧客户端兼容测试通过。
 

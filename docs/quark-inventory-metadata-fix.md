@@ -22,7 +22,7 @@ N01 新增的严格目录校验只从 `response.data._total/total` 取分页总�
 
 ## 验证与当前状态
 
-- 新增 `tests/test_quark_inventory_metadata.py`：7 项通过，覆盖真实响应位置、
+- 新增 `apps/server/tests/test_quark_inventory_metadata.py`：7 项通过，覆盖真实响应位置、
   旧结构兼容、合法空目录、两类目录多页读取、总数冲突/变化、缺页与对象身份保护。
   同组用例对现役原安装包重现有效目录被拒绝。
 - 相关既有回归 175 项通过，覆盖 N01–N10、分享画像与递归、审计、转存恢复、

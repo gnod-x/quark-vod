@@ -59,16 +59,16 @@ docker compose -f compose.all-in-one.yml --profile automation --profile jellyfin
 
 ```sh
 export QUARK_VOD_IMAGE=quark-vod-local
-docker compose -f compose.all-in-one.yml build quark-vod
-docker compose -f compose.all-in-one.yml up -d --no-build --wait
+docker compose -f deploy/compose/compose.all-in-one.yml build quark-vod
+docker compose -f deploy/compose/compose.all-in-one.yml up -d --no-build --wait
 ```
 
 ## 部署前准备（仅核心服务模式）
 
 - Docker Engine 与 Docker Compose v2；或者 Linux、Python 3.11+，用于原生安装。
-- 从项目发布渠道取得源码包并进入包含 `docker-compose.yml`、`Dockerfile` 和 `pyproject.toml` 的根目录。
+- 从 Git 仓库检出源码并进入包含 `deploy/compose/docker-compose.yml`、`deploy/docker/Dockerfile` 和 `apps/server/pyproject.toml` 的根目录。
 - 搜索需至少一个已启用且网络可达的搜索节点；新转存还需所选网盘的有效原生授权、独立点播目录及对应 OpenList 挂载。播放还需状态库、该盘的可用配置与匹配 owner（新盘），以及服务进程和播放器均可访问的 OpenList。空配置可正常启动 `/health`，但不代表依赖已就绪。
-- `docker-compose.yml` 已默认将搜索配置路径 `VOD_SEARCH_CONFIG` 设为 `/data/data/search.json`（位于可写持久卷内），可在 WebUI `#sources` 中直接编辑保存。如需预置参考示例，也可参照 [search.example.json](../examples/search.example.json)（占位节点默认为禁用状态）。
+- `deploy/compose/docker-compose.yml` 已默认将搜索配置路径 `VOD_SEARCH_CONFIG` 设为 `/data/data/search.json`（位于可写持久卷内），可在 WebUI `#sources` 中直接编辑保存。如需预置参考示例，也可参照 [search.example.json](../examples/search.example.json)（占位节点默认为禁用状态）。
 
 ## Docker Compose 安装
 
@@ -120,9 +120,9 @@ PY
 检查 Compose 配置并启动：
 
 ```sh
-docker compose config -q
-docker compose up -d --build
-docker compose ps
+docker compose -f deploy/compose/docker-compose.yml config -q
+docker compose -f deploy/compose/docker-compose.yml up -d --build
+docker compose -f deploy/compose/docker-compose.yml ps
 curl --fail --show-error http://127.0.0.1:8099/health
 ```
 
@@ -151,7 +151,7 @@ PENDING_BASE_URL=http://192.168.1.10:8099
 OPENLIST_PUBLIC=http://192.168.1.10:5244
 ```
 
-请替换成自己的地址，并确认 OpenList 的端口同时对服务进程和播放设备可达。修改后执行 `docker compose up -d` 使端口和环境变量生效。若通过反向代理或 VPN 提供访问，应确保服务进程和播放器都能访问配置的两个公共地址，并由网络边界限制访问范围。
+请替换成自己的地址，并确认 OpenList 的端口同时对服务进程和播放设备可达。修改后执行 `docker compose -f deploy/compose/docker-compose.yml up -d` 使端口和环境变量生效。若通过反向代理或 VPN 提供访问，应确保服务进程和播放器都能访问配置的两个公共地址，并由网络边界限制访问范围。
 
 播放接口 `/play`、`/pending`、`/media/{id}` 和 `/clean` 不要求管理员 Bearer；管理令牌不是媒体用户认证系统。不要把服务端口直接暴露到公网。远程访问应放在适合播放器的 TLS、VPN 或访问控制网关之后。
 
@@ -161,7 +161,7 @@ Compose 的 `.env` 同时用于 Compose 插值和 `env_file` 注入容器；它�
 
 原生 Python 进程只有显式设置 `VOD_ENV_FILE=/绝对路径/文件` 才会读取环境文件。它不会自动搜索当前目录或 HOME 下的 `.env`。不要原样沿用 `.env.example` 的 Docker 地址：例如原生 Linux 通常不能解析 Compose 提供的 `host.docker.internal`，应改为 OpenList 的真实可达地址。进程环境中的普通配置值优先于指定环境文件中的值；显式设置为空字符串也会覆盖文件值。
 
-常用设置如下，完整默认值及可选集成开关以 [`app/quark_vod/config.py`](../app/quark_vod/config.py) 为准：
+常用设置如下，完整默认值及可选集成开关以 [`apps/server/src/quark_vod/infrastructure/config/config.py`](../apps/server/src/quark_vod/infrastructure/config/config.py) 为准：
 
 | 设置 | 用途 |
 |---|---|
@@ -216,7 +216,7 @@ services:
       - /home/USER/.config/quark-vod/admin-token:/run/secrets/vod_admin_token:ro
 ```
 
-删除 `.env` 中的 `VOD_ADMIN_TOKEN=` 行，再用 `-f docker-compose.yml -f compose.secrets.yml` 作为 Compose 文件参数运行后续的 `config`、`up`、`exec` 等命令。只设置容器路径但不挂载宿主机文件会导致管理认证不可用。
+删除 `.env` 中的 `VOD_ADMIN_TOKEN=` 行，再用 `-f deploy/compose/docker-compose.yml -f compose.secrets.yml` 作为 Compose 文件参数运行后续的 `config`、`up`、`exec` 等命令。只设置容器路径但不挂载宿主机文件会导致管理认证不可用。
 
 ## 多网盘接入（默认关闭）
 
@@ -317,7 +317,7 @@ trap - EXIT
 sed -i '/^VOD_ADMIN_TOKEN=/d; /^VOD_ADMIN_TOKEN_FILE=/d' .env.native
 printf 'VOD_ADMIN_TOKEN_FILE=%s\n' "$HOME/.config/quark-vod/admin-token" >> .env.native
 python3 -m venv .venv
-.venv/bin/python -m pip install .
+.venv/bin/python -m pip install ./apps/server
 )
 ```
 
@@ -363,7 +363,7 @@ VOD_SEARCH_CONFIG="$PWD/examples/search.json" \
 (
 set -euo pipefail
 umask 077
-compose=(docker compose -f docker-compose.yml)
+compose=(docker compose -f deploy/compose/docker-compose.yml)
 state_db=/data/data/quark_plays.db
 container=$("${compose[@]}" ps --all --quiet quark-vod)
 [[ -n "$container" && "$container" != *$'\n'* ]] || {
@@ -423,9 +423,9 @@ SQLite backup API 将已提交的 WAL 内容纳入快照。备份容器在临时
 换成新版源码和匹配配置后，沿用同一 Compose 项目名和原数据卷。使用同样的项目参数及需要的覆盖文件，依次执行：
 
 ```sh
-docker compose config -q
-docker compose build quark-vod
-docker compose up -d --no-build --pull never --force-recreate quark-vod
+docker compose -f deploy/compose/docker-compose.yml config -q
+docker compose -f deploy/compose/docker-compose.yml build quark-vod
+docker compose -f deploy/compose/docker-compose.yml up -d --no-build --pull never --force-recreate quark-vod
 ```
 
 核对 `/health` 返回的版本并完成下方验收，再恢复定时任务和入口。只有确认旧程序兼容当前状态库与配置时，才能只回滚镜像。停掉服务和共享写者后，切回旧版配置，确认项目名、卷和路径正确。在其他覆盖文件之后追加备份目录的 `rollback.yml`，独立选用旧镜像。默认 Compose 示例：
@@ -433,8 +433,8 @@ docker compose up -d --no-build --pull never --force-recreate quark-vod
 ```sh
 backup_dir=/absolute/path/to/quark-vod-backup.XXXXXXXX
 docker image load -i "$backup_dir/image.tar" &&
-  docker compose -f docker-compose.yml -f "$backup_dir/rollback.yml" config -q &&
-  docker compose -f docker-compose.yml -f "$backup_dir/rollback.yml" \
+  docker compose -f deploy/compose/docker-compose.yml -f "$backup_dir/rollback.yml" config -q &&
+  docker compose -f deploy/compose/docker-compose.yml -f "$backup_dir/rollback.yml" \
     up -d --no-build --pull never --force-recreate quark-vod
 ```
 
@@ -491,7 +491,7 @@ owner 存放于 `drive-owners/<状态库路径指纹>/<transfer-id>.json`，路�
 - TMDB API Key 与可选 Jellyfin 集成可直接在 WebUI「配置与集成（`#configuration`）」填写并保存，也可通过环境变量提供。
 - 定时计划、各项任务及 AI 解析默认全部关闭；模型 ID 与调度表由页面管理保存（修订版 CAS），API 密钥保留在环境或只读凭据文件中。
 - 原生安装可另行启动使用同一安装版本、数据目录与环境文件的独立进程：`quark-vod jobs --env /path/to/private.env worker --execute`。
-- Docker 用户可通过 `--profile automation` 启用 `quark-vod-worker` 服务（例如 `docker compose --profile automation up -d` 或 `docker compose -f compose.all-in-one.yml --profile automation up -d`）。切勿对同一媒体库同时保留旧 cron 重复调度。迁移现有宿主时请先阅读[自动化说明](automation.md)与[迁移指南](unified-migration.md)。
+- Docker 用户可通过 `--profile automation` 启用 `quark-vod-worker` 服务（例如 `docker compose -f deploy/compose/docker-compose.yml --profile automation up -d` 或 `docker compose -f deploy/compose/compose.all-in-one.yml --profile automation up -d`）。切勿对同一媒体库同时保留旧 cron 重复调度。迁移现有宿主时请先阅读[自动化说明](automation.md)与[迁移指南](unified-migration.md)。
 
 驱动运行状态的恢复还须保留 `DATA_DIR/.drive-runtime-initialized` 私密初始化标记。已初始化后若 `drive-runtime/plugins.json` 或运行目录缺失，服务停止接单；不要删除标记来恢复默认状态。参见 `docs/drive-plugins.md`。
 

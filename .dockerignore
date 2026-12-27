@@ -30,6 +30,6 @@ CLAUDE.md
 
 evidence/
 
-web/node_modules/
-web/.build-tmp/
-web/dist/
+**/node_modules/
+apps/admin/.build-tmp/
+core/target/

@@ -22,7 +22,7 @@ Quark-VOD 是可独立部署的多网盘点播与影视管理服务：多源搜�
 
 使用 Linux AMD64 或 ARM64、Docker Engine 和 Compose v2.24 以上。默认只在宿主机回环地址发布 8099 和 5244，首次设置时请保持本机访问。已有数据的用户请先读[升级与恢复](docs/unified-migration.md)，保留原项目名、卷、账号和路径。3.7.0 不能打开升级后的数据库。
 
-在一个没有 `quark-vod` 子目录的位置下载[安装脚本](tools/install-compose.sh)，审阅后执行。脚本会新建目录、核对编排文件、获取正式镜像并启动 Quark-VOD、OpenList 和 PanSou。无需先安装 Python、Node 或手写 `.env`。
+在一个没有 `quark-vod` 子目录的位置下载[安装脚本](deploy/scripts/install-compose.sh)，审阅后执行。脚本会新建目录、核对编排文件、获取正式镜像并启动 Quark-VOD、OpenList 和 PanSou。无需先安装 Python、Node 或手写 `.env`。
 
 ```sh
 curl -fL https://github.com/gnod-x/quark-vod/releases/download/v4.0.0/install-compose.sh -o install-compose.sh
@@ -56,15 +56,15 @@ cd quark-vod
 
 ## 轻量部署与原生安装
 
-- **仅部署 Quark-VOD 核心服务**（已有独立 OpenList / PanSou）：使用 [docker-compose.yml](docker-compose.yml)：
+- **仅部署 Quark-VOD 核心服务**（已有独立 OpenList / PanSou）：使用 [deploy/compose/docker-compose.yml](deploy/compose/docker-compose.yml)：
   ```sh
-  docker compose up -d --build
+  docker compose -f deploy/compose/docker-compose.yml up -d --build
   ```
   搜索配置文件持久保存在 `/data/data/search.json`，可直接在 WebUI `#sources` 编辑保存，不再受只读挂载限制。
 - **Linux 原生 Python 安装**（Python 3.11+）：
   ```sh
   python3 -m venv .venv
-  .venv/bin/python -m pip install .
+  .venv/bin/python -m pip install ./apps/server
   VOD_BASE_DIR="$PWD/var" VOD_SEARCH_CONFIG="$PWD/var/data/search.json" \
     .venv/bin/quark-vod --host 127.0.0.1 --port 8099
   # 如需独立后台任务 Worker（使用同一配置与数据目录）：
@@ -85,6 +85,8 @@ MKV 默认沿用原播放路径。确认挂载支持精确 Range 后，可在服
 
 ## 文档索引
 
+- [跨平台项目结构](CROSS_PLATFORM_PLAN.md#21-仓库布局与依赖)：[公共契约](contracts/README.md)、[客户端 SDK](packages/sdk/README.md)、[Rust 共享核心](core/README.md) 与各应用的开发边界。
+
 - [安装、配置与运维](docs/quickstart.md)：All-in-One、独立 Compose、原生安装与备份升级指南
 - [系统架构说明](docs/architecture.md)：搜索、转存、状态库、存储边界与同源工作台架构
 - [转存失败与人工恢复](docs/transfer-recovery.md)：明确拒绝重试、未知提交核验与保留旧任务的隔离恢复
@@ -94,16 +96,20 @@ MKV 默认沿用原播放路径。确认挂载支持精确 Range 后，可在服
 - [自动化与任务中心](docs/automation.md)：独立 Worker 调度、模型路由与任务队列
 - [安全边界](SECURITY.md)：认证范围、初始化锁定、`/clean` 代理边界与密钥保存规则
 - [通知设置](docs/notification-settings.md)：Telegram 私密设置与测试冷却机制
-- [前端开发说明](web/README.md) · [产品说明](PRODUCT.md) · [设计规范](DESIGN.md) · [协作与验证](CONTRIBUTING.md)
+- [前端开发说明](apps/admin/README.md) · [产品说明](PRODUCT.md) · [设计规范](DESIGN.md) · [协作与验证](CONTRIBUTING.md)
 
 ## 开发与验证
 
 ```sh
-python -m pip install -e '.[test]'
-cd web && npm ci && npm run lint-format && npm run typecheck && npm test && npm run build && npm run check
-cd ..
-make test
-python -m build --sdist --wheel
+python -m pip install -e 'apps/server[test]'
+npm ci
+npm run typecheck
+npm test
+npm run lint-format -w @quark-vod/admin
+make web-build web-check
+make architecture-test PYTHON=python
+make test PYTHON=python
+make package PYTHON=python
 ```
 
 运行态与浏览器回归要求详见 [协作与验证](CONTRIBUTING.md)。仓库只包含项目自研封装代码，不捆绑第三方 `ffmpeg` / `jq` 二进制。

@@ -23,7 +23,7 @@ quark-vod nfo backfill-aliases --root /path/to/cinema2 --category 国产剧集 -
 
 后台搜源仍在首轮没有评分至少 85 的候选，或严格文件核验未覆盖目标时再补搜。管理接口 `/api/admin/search-debug` 保留显式 `deep=true`。第二阶段跳过首轮已完整执行的 query，两轮 partial、deadline 与 degraded node 状态合并保留。候选 inventory 错误也参与完整性判定：深搜按 URL 去重遇到同一候选时，首轮枚举错误仍会阻止 complete 和 no_source。
 
-相关回归见 `tests/test_search_recall_ticket_b.py`、`tests/test_search_recall_phase1.py`、`tests/test_playback_coordinator.py` 与 `web/test/cinema-flow.test.tsx`。本机部署范围见[匹配器 4 验收](source-identity-validation.md#本机上线与验证)。
+相关回归见 `apps/server/tests/test_search_recall_ticket_b.py`、`tests/integration/test_search_recall_phase1.py`、`apps/server/tests/test_playback_coordinator.py` 与 `apps/admin/test/cinema-flow.test.tsx`。本机部署范围见[匹配器 4 验收](source-identity-validation.md#本机上线与验证)。
 
 ## Ticket B 离线验收（2026-12-22）
 
@@ -36,7 +36,7 @@ quark-vod nfo backfill-aliases --root /path/to/cinema2 --category 国产剧集 -
 
 审计器按 `(cat, title, season)` 聚合 `strm_map`，计算每个作品/季的全部目标集。`--db` 始终以 SQLite `mode=ro` 打开。它最多并发两个只读分享检查，不调用云写接口。持久 share cache 以 `(share_hash, season)` 隔离分享文件清单及死链状态，并以 `(unit_id, config_fingerprint, identity_hash, deep)` 隔离搜索结果，不存分享访问口令、Cookie、API key 或文件 token。schema 不兼容或 SQL 错误会显式失败，不当作无锁源继续评估。
 
-Phase 2 Ticket A 的源码将预算与 `auditor.py` 对齐：先检查已有锁源（工具最多两个；服务端审计在 Ticket B 扩展为最多四个），未全覆盖时再检查候选；fast/deep 共用最多六个 `matched` 包与十八个原始检查名额。`matched` 必须至少命中一个目标集，有视频但零命中记为 `unmatched`，错误、死链或空包只消耗原始检查名额，重复跳过不消耗名额。启用且允许既有深搜时，快搜最多先检查十二个，余下名额优先检查深搜新发现的分享；实时播放深搜行为见上节。报告的 `candidate_budget` 使用 `matched`、`raw`、`total` 与对应上限，另外保留有视频分享数、身份拒绝原因及精确选中文件名。回归见 `tests/test_library_source_audit_ticket_a.py` 与 `tests/test_search_recall_phase1.py`。本次 Ticket A 仅修改源码与离线测试，未执行部署或新的全库在线评测。
+Phase 2 Ticket A 的源码将预算与 `auditor.py` 对齐：先检查已有锁源（工具最多两个；服务端审计在 Ticket B 扩展为最多四个），未全覆盖时再检查候选；fast/deep 共用最多六个 `matched` 包与十八个原始检查名额。`matched` 必须至少命中一个目标集，有视频但零命中记为 `unmatched`，错误、死链或空包只消耗原始检查名额，重复跳过不消耗名额。启用且允许既有深搜时，快搜最多先检查十二个，余下名额优先检查深搜新发现的分享；实时播放深搜行为见上节。报告的 `candidate_budget` 使用 `matched`、`raw`、`total` 与对应上限，另外保留有视频分享数、身份拒绝原因及精确选中文件名。回归见 `tests/integration/test_library_source_audit_ticket_a.py` 与 `tests/integration/test_search_recall_phase1.py`。本次 Ticket A 仅修改源码与离线测试，未执行部署或新的全库在线评测。
 
 上线前需先构建两个隔离配置快照并保存基线结果。下面命令中的路径和 JSON 文件由运行者提供，工具不修改配置文件。
 

@@ -47,7 +47,7 @@ os.environ.update(
     SELFHEAL_ENABLED="0",
 )
 if args.source:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps/server/src"))
 
 
 def forbid_network(*args, **kwargs):
@@ -57,18 +57,27 @@ def forbid_network(*args, **kwargs):
 socket.create_connection = forbid_network
 socket.socket.connect = forbid_network
 socket.socket.connect_ex = forbid_network
-from quark_vod import api_http, cleanup, config, coordination, db, drive_owners
-from quark_vod import quark_accounts, quark_drive, search, server, source_identity, strm_manager
-from quark_vod.identity import Work
-from quark_vod.quark_official import OfficialQuarkApi
-from quark_vod.quark_drive import QuarkDrive
-from quark_vod.transfer import TransferService
-from quark_vod.transfer_runtime import SaveRejected, TransferNotReady
+from quark_vod.infrastructure.http import api_http
+from quark_vod.workers.cleanup import cleanup
+from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.database import coordination, db
+from quark_vod.engine.drives import drive_owners
+from quark_vod.application.devices import quark_accounts
+from quark_vod.engine.drives.providers import quark_drive
+from quark_vod.engine.search import search
+from quark_vod.application.playback import server
+from quark_vod.engine.matching import source_identity
+from quark_vod.integrations.strm import strm_manager
+from quark_vod.engine.matching.identity import Work
+from quark_vod.engine.drives.providers.quark_official import OfficialQuarkApi
+from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.engine.transfer.transfer_runtime import SaveRejected, TransferNotReady
 from quark_vod.integrations.hometheater import daily_update_and_prune as daily
 from quark_vod.integrations.hometheater import tmdb_populate as tm
 from quark_vod.integrations.hometheater import vod_automation as automation
-from quark_vod.integrations.hometheater.cinema import jobs as portal
-from quark_vod import transfer_admin_api
+from quark_vod.application.cinema import jobs as portal
+from quark_vod.api.admin import transfer_admin_api
 
 
 if not args.source and "site-packages" not in Path(config.__file__).resolve().parts:
@@ -239,8 +248,8 @@ def probe_positive_coverage():
     with patch.object(search, "search_report", return_value=report), \
             patch.object(search, "rank_candidates", return_value=report["results"]), \
             patch.object(automation, "OpenListClient", return_value=None), \
-            patch("quark_vod.drives.driver_for_share", return_value=service), \
-            patch("quark_vod.drive_plugins.operation", side_effect=lambda *args: nullcontext()), \
+            patch("quark_vod.engine.drives.drives.driver_for_share", return_value=service), \
+            patch("quark_vod.engine.drives.drive_plugins.operation", side_effect=lambda *args: nullcontext()), \
             patch.object(strm_manager, "library_work_context", return_value=source_identity.WorkContext("Fixture", 1, 1)):
         result = automation.source_evidence("tv", "Fixture", 1, [1])
     saved = db.get_source_audit("tv", "Fixture", 1, 1)
@@ -264,8 +273,8 @@ def probe_alias_context():
     with patch.object(search, "search_report", return_value=report), \
             patch.object(search, "rank_candidates", return_value=report["results"]), \
             patch.object(automation, "OpenListClient", return_value=None), \
-            patch("quark_vod.drives.driver_for_share", return_value=service), \
-            patch("quark_vod.drive_plugins.operation", side_effect=lambda *args: nullcontext()):
+            patch("quark_vod.engine.drives.drives.driver_for_share", return_value=service), \
+            patch("quark_vod.engine.drives.drive_plugins.operation", side_effect=lambda *args: nullcontext()):
         automated = automation.source_evidence("movie", context.title, 0, [0], **kwargs)
     return {"trusted_alias_matches_without_work_context": bool(without_context),
             "same_alias_matches_with_work_context": bool(with_context),
@@ -322,7 +331,7 @@ def probe_cinema_job_restart():
 
 
 def probe_daily_summary():
-    from quark_vod.automation_events import compact
+    from quark_vod.application.automation.automation_events import compact
     stage = daily._stage_summary({
         "name": "episodes", "status": "unconfirmed",
         "result": {"checked": 20, "errors": 20,

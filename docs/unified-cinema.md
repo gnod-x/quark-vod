@@ -6,10 +6,10 @@
 
 | 源码 | 职责 |
 | --- | --- |
-| `web/src/`、`web/vite.config.ts` | Vite 8 + Preact + TypeScript strict；5 组 11 页与共享状态/组件 |
-| `web/scripts/build.mjs` | 相对依赖拓扑重写、最终字节 SHA-256、确定性 manifest 与只读 check |
-| `app/quark_vod/static/admin*`、`admin_assets.py` | 已打包同源资源、白名单/hash/MIME/文件身份校验与安全响应头 |
-| `app/main.py` | 启动入口、生命周期、统一认证、异常处理和路由装配 |
+| `apps/admin/src/`、`apps/admin/vite.config.ts` | Vite 8 + Preact + TypeScript strict；5 组 11 页与共享状态/组件 |
+| `apps/admin/scripts/build.mjs` | 相对依赖拓扑重写、最终字节 SHA-256、确定性 manifest 与只读 check |
+| `apps/server/src/quark_vod/static/admin*`、`admin_assets.py` | 已打包同源资源、白名单/hash/MIME/文件身份校验与安全响应头 |
+| `apps/server/src/quark_vod/main.py` | 启动入口、生命周期、统一认证、异常处理和路由装配 |
 | `media_api.py`、`settings_api.py` | 媒体访问、预热、初始化与运行设置 |
 | `operations_api.py`、`transfer_admin_api.py` | 能力、追更、管理页面、转存恢复与生命周期 |
 | `cinema_api.py` | 固定请求白名单，按需加载影院业务模块 |

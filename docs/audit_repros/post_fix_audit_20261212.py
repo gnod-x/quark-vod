@@ -66,19 +66,29 @@ network_guard.enter_context(patch.object(socket.socket, "connect", forbid_networ
 network_guard.enter_context(patch.object(socket.socket, "connect_ex", forbid_network))
 
 if args.source:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps/server/src"))
 
-from quark_vod import cleanup, drive_owners, strm_manager, transfer_admin_api
-from quark_vod import cleaner, config, coordination, db, media_cache
-from quark_vod import quark_accounts, quark_drive, replacement, selfheal, server
-from quark_vod.identity import Work
+from quark_vod.workers.cleanup import cleanup
+from quark_vod.engine.drives import drive_owners
+from quark_vod.integrations.strm import strm_manager
+from quark_vod.api.admin import transfer_admin_api
+from quark_vod.workers.cleanup import cleaner
+from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.database import coordination, db
+from quark_vod.infrastructure.cache import media_cache
+from quark_vod.application.devices import quark_accounts
+from quark_vod.engine.drives.providers import quark_drive
+from quark_vod.engine.transfer import replacement
+from quark_vod.workers.maintenance import selfheal
+from quark_vod.application.playback import server
+from quark_vod.engine.matching.identity import Work
 from quark_vod.integrations.hometheater import tmdb_populate as tm
 from quark_vod.integrations.hometheater import vod_automation as va
-from quark_vod.openlist_client import OpenListClient
-from quark_vod.quark_drive import QuarkDrive
-from quark_vod.transfer_runtime import TransferFailed, _request_context
-from quark_vod.transfer import TransferService
-from quark_vod import workbench_calendar as calendar
+from quark_vod.integrations.openlist.openlist_client import OpenListClient
+from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
+from quark_vod.engine.transfer.transfer_runtime import TransferFailed, _request_context
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.application.library import workbench_calendar as calendar
 
 if not args.source and "site-packages" not in Path(config.__file__).resolve().parts:
     raise RuntimeError("run with the installed release Python, without repository PYTHONPATH")

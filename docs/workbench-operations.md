@@ -53,10 +53,10 @@
 在开发虚拟环境内：
 
 ```sh
-.venv/bin/python -BI tests/test_workbench.py
-.venv/bin/python -BI tests/test_workbench_media.py
-.venv/bin/python -BI tests/test_workbench_metadata.py
-.venv/bin/python -BI tests/test_workbench_calendar.py
+.venv/bin/python -BI apps/server/tests/test_workbench.py
+.venv/bin/python -BI apps/server/tests/test_workbench_media.py
+.venv/bin/python -BI apps/server/tests/test_workbench_metadata.py
+.venv/bin/python -BI apps/server/tests/test_workbench_calendar.py
 ```
 
 核心14个测试；media测试继承核心14个并新增12个，涵盖真实合成EBML/Cues文件生成中文字幕、插件API只读预览/真实结构写入与确认、AniSkip冻结片段、未知写结果持久化和无重写核实恢复；metadata新增8个真实SQLite/图片文件测试，涵盖100引用样本、People外部映射、Completed+Idle、引用/候选变化、取消和不扩围删除。未使用真实账号、真实媒体挂载、真实AI或真实Jellyfin写入。calendar另新增10个测试（继承14个核心合计脚本24项）：官方数据只读预检、SQLite真实新增、已有watching/metadata保留、并发CAS拒覆写、身份变化、未配置零请求、独立失败partial和canonical年份目录身份。所有新测试优先导入当前解压source/app，避免sdist误用editable安装。生产/真实设备验证状态仍为未执行，目录last_verified保持null。

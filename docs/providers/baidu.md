@@ -67,7 +67,7 @@ OpenList 原生挂载必须使用同一真实账号，`root_id`、`write_root` �
 
 请求字段和响应结构参考 [BaiduPCS-Py](https://github.com/PeterDing/BaiduPCS-Py/tree/e81e9b65c4b35fc8f7f2993a81e25e0bc24608db)，固定 commit `e81e9b65c4b35fc8f7f2993a81e25e0bc24608db`。仅核对线协议事实，本仓库独立编写，不引入该项目的运行代码或依赖，不把网页协议标为百度官方开放平台授权接口。
 
-`tests/test_cloud189_baidu_drives.py` 使用合成 transport，覆盖真实账号不符时零云写、JSON 数据解析、提取码 Cookie 隔离、完整分页、源文件变化/同名拒绝、原父目录复核、目标槽位路径穿越和错误映射拒绝、单 fs_id 提交、未知任务不重发、容量、重命名及删除回读。
+`apps/server/tests/test_cloud189_baidu_drives.py` 使用合成 transport，覆盖真实账号不符时零云写、JSON 数据解析、提取码 Cookie 隔离、完整分页、源文件变化/同名拒绝、原父目录复核、目标槽位路径穿越和错误映射拒绝、单 fs_id 提交、未知任务不重发、容量、重命名及删除回读。
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B -m unittest discover -s tests -p test_cloud189_baidu_drives.py

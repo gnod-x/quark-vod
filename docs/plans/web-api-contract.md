@@ -29,7 +29,7 @@ worker不保存未脱敏stdout；emit(event)发送有界结构化stage/message/c
 
 ## 前端构建/同源资源（web agent和主agent）
 
-web/独立源码与构建，生成app/quark_vod/static/admin.html、admin-*.js、admin-*.css、admin-manifest.json（内容hash前12位命名、manifest version 1）。API服务只发布manifest白名单资源到/admin-assets/{name}；支持反代/services/vod前缀，不能泄露源码、目录或token。先复用既有原生HTML/CSS/JS与现有业务控制器，按功能模块拆分，不新增生产Node进程。
+apps/admin/独立源码与构建，生成app/quark_vod/static/admin.html、admin-*.js、admin-*.css、admin-manifest.json（内容hash前12位命名、manifest version 1）。API服务只发布manifest白名单资源到/admin-assets/{name}；支持反代/services/vod前缀，不能泄露源码、目录或token。先复用既有原生HTML/CSS/JS与现有业务控制器，按功能模块拆分，不新增生产Node进程。
 
 ## 验收语义
 

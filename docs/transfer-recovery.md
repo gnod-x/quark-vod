@@ -86,7 +86,7 @@ quark-vod drives backfill-quark-owners --adopt-legacy --apply \
 
 `--adopt-legacy` 仍会用已清理记录的路径和 FID 拦截认领冲突。若云端文件只命中没有未决保存的 `cleaned` 记录，对账将其计入未登记文件（`untracked_orphan`）。仍有未决保存的记录继续计入 `unresolved_intent_match`。
 
-两种模式都在片库独占锁下逐项获取作品锁，重查父目录与目标 FID，并在短事务中复查原行、引用和归属。写入 `0600` 归属文件后复核 `deletion_fid` 和原行。失败时只撤回本次对该项的写入，保留原有部分绑定。SQLite 和多个归属文件之间没有整批原子提交。通过摘要检查后仍可能有个别对象变化而被拒绝。应用遇到拒绝会返回非零，核对 `applied` 和拒绝原因，中断后先重新预检。回归见 `tests/test_quark_maintenance.py` 和 `tests/test_continuous_round2.py`。
+两种模式都在片库独占锁下逐项获取作品锁，重查父目录与目标 FID，并在短事务中复查原行、引用和归属。写入 `0600` 归属文件后复核 `deletion_fid` 和原行。失败时只撤回本次对该项的写入，保留原有部分绑定。SQLite 和多个归属文件之间没有整批原子提交。通过摘要检查后仍可能有个别对象变化而被拒绝。应用遇到拒绝会返回非零，核对 `applied` 和拒绝原因，中断后先重新预检。回归见 `apps/server/tests/test_quark_maintenance.py` 和 `apps/server/tests/test_continuous_round2.py`。
 
 ### 片库锁维护
 
@@ -122,6 +122,6 @@ quark-vod drives backfill-quark-owners --adopt-legacy --apply \
 
 ## 验证边界
 
-`tests/test_transfer_recovery.py` 使用合成分享、真实临时SQLite/STRM和模拟云端，覆盖只读预检、拒绝、未知提交、重启后接续、精确目录、已知任务、旧记录与迟到文件保留、认证与维护保护。`test_quark_official.py` 验证HTTP错误分类及脱敏；已有换源回归继续验证发布、回滚与崩溃恢复。
+`apps/server/tests/test_transfer_recovery.py` 使用合成分享、真实临时SQLite/STRM和模拟云端，覆盖只读预检、拒绝、未知提交、重启后接续、精确目录、已知任务、旧记录与迟到文件保留、认证与维护保护。`test_quark_official.py` 验证HTTP错误分类及脱敏；已有换源回归继续验证发布、回滚与崩溃恢复。
 
-前端测试检查取消、冻结参数与过期阻断；`tests/verify_transfer_recovery_ui.py` 在6宽度×浅深主题检查确认框、Escape、一次提交、零横向溢出和无持久凭据。真实云保存、安装包、容器、生产切换、媒体短读与设备播放分别留证，不能由合成测试代替。
+前端测试检查取消、冻结参数与过期阻断；`tests/e2e/verify_transfer_recovery_ui.py` 在6宽度×浅深主题检查确认框、Escape、一次提交、零横向溢出和无持久凭据。真实云保存、安装包、容器、生产切换、媒体短读与设备播放分别留证，不能由合成测试代替。

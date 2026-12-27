@@ -31,7 +31,7 @@
 | 清理 | `cleanup.py`、`openlist_client.py` | 配额、到期、错配共用删除门禁，后端确认后退役登记和队列 |
 | 诊断与本地维护 | `storage_status.py`、`transfer_audit.py`、`metadata_cleanup.py` | 本地归属核查、脱敏阶段记录和独立的 Jellyfin 元数据清理 |
 | 追更 | `season_queue.py` 与影院自动化模块 | 在看、待交付、常规追更、暂存发现和退休日历分离调度 |
-| WebUI | `web/src/` 与打包静态资源 | 追更状态、清理登记与保护摘要、转存诊断、统一类型和受控交互 |
+| WebUI | `apps/admin/src/` 与打包静态资源 | 追更状态、清理登记与保护摘要、转存诊断、统一类型和受控交互 |
 
 ## R4 播放、转存、驱动与清理核心重构
 
@@ -126,7 +126,7 @@ Schema 4 将追更尝试时间、修订号、退避期限、失败次数、固�
 
 浏览器验收使用完全合成的 localhost fixture。截图单独运行时，Playwright 在 WebKit 中注入的动画同步样式会被严格 CSP 阻止。完整交互和布局矩阵以无截图模式复跑并通过，CSP 未放宽。
 
-安装包在独立 Python 3.12 环境下验证。`tests/verify_installed.py` 覆盖版本、同源资源、鉴权、数据库结构、管理视图、驱动状态、命令行与 worker。`tests/verify_workbench_live.py` 使用实际安装的 API 和独立 worker，通过本机回环接口对合成媒体执行字幕清理、NFO 校准及字幕转换。
+安装包在独立 Python 3.12 环境下验证。`tests/integration/verify_installed.py` 覆盖版本、同源资源、鉴权、数据库结构、管理视图、驱动状态、命令行与 worker。`tests/e2e/verify_workbench_live.py` 使用实际安装的 API 和独立 worker，通过本机回环接口对合成媒体执行字幕清理、NFO 校准及字幕转换。
 
 开发验收使用合成数据。容器内的脚本导出检查需要可执行的临时工作目录。验收单独提供临时挂载，服务的 `/tmp` 仍禁止执行。
 

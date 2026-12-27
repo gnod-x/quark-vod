@@ -69,7 +69,7 @@ drive-plugins/
 | `playback` | `check_write_ready`、`list_folder`，其余路径和播放桥接继承公共实现 |
 | `remove` | `check_write_ready`、`list_folder`、`remove_file` |
 
-精确签名与校验以 [drive_plugin_bundle.py](../app/quark_vod/drive_plugin_bundle.py)、[Drive 协议](../app/quark_vod/drive_protocol.py)和 [MountedDrive](../app/quark_vod/drive_common.py) 为准。文件枚举返回标准原生文件记录，必须证明完整枚举；未知提交只核验原任务或精确目标，不能在 adapter 内复制选集、业务锁、数据库意图或自动重试云写。
+精确签名与校验以 [drive_plugin_bundle.py](../apps/server/src/quark_vod/engine/drives/drive_plugin_bundle.py)、[Drive 协议](../apps/server/src/quark_vod/engine/drives/drive_protocol.py)和 [MountedDrive](../apps/server/src/quark_vod/engine/drives/drive_common.py) 为准。文件枚举返回标准原生文件记录，必须证明完整枚举；未知提交只核验原任务或精确目标，不能在 adapter 内复制选集、业务锁、数据库意图或自动重试云写。
 
 安装包摘要为规范化 manifest 与 `adapter.py` 原始字节的 SHA-256。加载时重新读取文件并比对发现时的摘要；文件变化后须重新发现并核对，不能仅凭版本号继续加载。加载执行 Python 并校验类，但不自动启用账号或提交媒体。已登记为 active 的插件在其他进程或重启后的首次使用时，会按同一登记摘要导入；它使用此前管理员明确加载的授权，不在扫描时执行。
 
@@ -158,4 +158,4 @@ quark-vod drives --data-dir /path/to/base rebind-locks \
 
 命令将 schema 1/2 转为当前 schema 2，重新绑定控制锁和各盘锁，提高 revision，并为所有已登记驱动和原隐式内建驱动发新 generation。active/draining/unloaded、manifest、实现摘要、账号设置与 owner 均保留；不会加载代码、转存、删除或将卸载驱动自动启用。完成后再启动同版本 API/Worker，重新读取状态和配置。修复中的源 CAS 冲突必须重新预检，不自动重提。
 
-加载器专项见 `tests/test_drive_plugin_bundle.py`；生命周期、跨进程排空、旧实例与账号绑定、管理 API 鉴权及 CAS 见 `tests/test_drive_hotplug.py`。播放发布、缓存和 Range 门禁见 `tests/test_drive_hotplug_playback.py`；本轮状态/入口/跨会话缓存回归见 `tests/test_drive_review_state.py`、`tests/test_drive_review_entries.py`、`tests/test_drive_review_cache.py`，离线恢复见 `tests/test_drive_runtime_maintenance.py`。后台查包与只读抽样见 `tests/test_drive_hotplug_automation.py`、`tests/test_drive_hotplug_canary.py`。前端与真实浏览器交互分别见 `web/test/drive-plugins.test.tsx`、`tests/verify_drive_plugins_ui.py`。测试使用临时目录、合成代码与凭据，整批验收需分别记录实际执行结果。真实账号的只读目录、单文件保存、未知结果恢复、精确删除、OpenList 字节读取和设备播放须逐驱动另行验收。
+加载器专项见 `apps/server/tests/test_drive_plugin_bundle.py`；生命周期、跨进程排空、旧实例与账号绑定、管理 API 鉴权及 CAS 见 `apps/server/tests/test_drive_hotplug.py`。播放发布、缓存和 Range 门禁见 `apps/server/tests/test_drive_hotplug_playback.py`；本轮状态/入口/跨会话缓存回归见 `apps/server/tests/test_drive_review_state.py`、`apps/server/tests/test_drive_review_entries.py`、`apps/server/tests/test_drive_review_cache.py`，离线恢复见 `apps/server/tests/test_drive_runtime_maintenance.py`。后台查包与只读抽样见 `apps/server/tests/test_drive_hotplug_automation.py`、`apps/server/tests/test_drive_hotplug_canary.py`。前端与真实浏览器交互分别见 `apps/admin/test/drive-plugins.test.tsx`、`tests/e2e/verify_drive_plugins_ui.py`。测试使用临时目录、合成代码与凭据，整批验收需分别记录实际执行结果。真实账号的只读目录、单文件保存、未知结果恢复、精确删除、OpenList 字节读取和设备播放须逐驱动另行验收。

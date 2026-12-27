@@ -15,8 +15,8 @@ instabox port-forward one 19199
 ## 运行结构与保护
 
 - `installed-wheel/` 为非 editable 应用安装，真实 Python API 与独立 worker 使用相同安装包。API 在 `127.0.0.1:19099`。
-- `fixture/` 由 `tests/verify_workbench_live.py` 创建，含 SYNTHETIC_FIXTURE 标记、合成 NFO/字幕、只读保护数据库、状态与进程身份；没有生产配置、片库、Cookie 或密钥。
-- `tests/serve_one_ui_preview.py` 在 19199 提供明确标注的影院演示响应，其余管理页代理到上述真实隔离 API。不是产品新增的生产服务，也不改变包的 API/worker 架构。
+- `fixture/` 由 `tests/e2e/verify_workbench_live.py` 创建，含 SYNTHETIC_FIXTURE 标记、合成 NFO/字幕、只读保护数据库、状态与进程身份；没有生产配置、片库、Cookie 或密钥。
+- `tests/e2e/serve_one_ui_preview.py` 在 19199 提供明确标注的影院演示响应，其余管理页代理到上述真实隔离 API。不是产品新增的生产服务，也不改变包的 API/worker 架构。
 - HTML 与 10 个 hash 静态资源来自应用安装；预览仅在 HTML body 加合成提示，不注入脚本或样式，保持应用 CSP、同源与内存令牌规则。
 - `test-runtime/` 为预览 supervisor、浏览器测试和合成响应依赖。现役 runtime、fixture 和正式源码保留；开发缓存与临时压缩包在收尾删除。
 
@@ -33,7 +33,7 @@ instabox exec one -- 'cat /data/workspace/quark-vod-ux-20261130/fixture/processe
 
 ```sh
 cd /data/workspace/quark-vod-ux-20261130
-PYTHONPATH=app test-runtime/bin/python tests/verify_workbench_live.py \
+PYTHONPATH=apps/server/src test-runtime/bin/python tests/e2e/verify_workbench_live.py \
   --runtime-python "$PWD/installed-wheel/bin/python" \
   --root "$PWD/fixture" --port 19099 --serve
 ```
@@ -42,7 +42,7 @@ PYTHONPATH=app test-runtime/bin/python tests/verify_workbench_live.py \
 
 ```sh
 cd /data/workspace/quark-vod-ux-20261130
-test-runtime/bin/python tests/serve_one_ui_preview.py --root "$PWD/fixture" --port 19199
+test-runtime/bin/python tests/e2e/serve_one_ui_preview.py --root "$PWD/fixture" --port 19199
 ```
 
 只使用源自正式仓库的脚本，不依赖将被清理的本地临时目录。重启不是生产恢复，不导入旧数据库。验收详情与范围见 [WebUI 验收](web-ui-acceptance.md)；当前预览身份及资源指纹在 one 的 `evidence/ui-rebuild/` 和本机固定开发验收目录保存。

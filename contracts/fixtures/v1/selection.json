@@ -1,0 +1,47 @@
+{
+  "capabilities": { "contract_version": 1, "browse_saved": false, "exact_choice": true },
+  "page": {
+    "contract_version": 1,
+    "source_ref": "example-source-1",
+    "inventory_complete": true,
+    "has_more": false,
+    "next_cursor": null,
+    "choices": [
+      {
+        "choice_ref": "example-choice-A",
+        "display_name": "示例剧.S01E03.2160p.HDR10+.mkv",
+        "size_bytes": 8804682957,
+        "spec": {
+          "resolution": { "value": "2160p", "evidence": "filename" },
+          "dynamic_range": { "value": "hdr10+", "evidence": "filename" },
+          "video_codec": null
+        },
+        "availability": "selectable"
+      },
+      {
+        "choice_ref": "example-choice-B",
+        "display_name": "示例剧.S01E03.2160p.SDR.mkv",
+        "size_bytes": 6979321856,
+        "spec": {
+          "resolution": { "value": "2160p", "evidence": "filename" },
+          "dynamic_range": { "value": "sdr", "evidence": "filename" },
+          "video_codec": null
+        },
+        "availability": "selectable"
+      }
+    ]
+  },
+  "intent": { "operation_id": "example-op-1", "choice_ref": "example-choice-B" },
+  "ready": {
+    "operation_id": "example-op-1",
+    "choice_ref": "example-choice-B",
+    "job_id": "example-job-1",
+    "state": "ready",
+    "media_revision": "example-revision-B"
+  },
+  "session": {
+    "job_id": "example-job-1",
+    "media_revision": "example-revision-B",
+    "session_ref": "example-session-1"
+  }
+}

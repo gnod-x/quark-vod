@@ -23,6 +23,7 @@ logs/
 cinema2/
 jellyfin2/
 openlist/
+!apps/server/src/quark_vod/integrations/openlist/
 examples/search.json
 .backups/
 
@@ -31,8 +32,8 @@ incoming/
 
 evidence/
 
-web/node_modules/
-web/.build-tmp/
-web/dist/
+node_modules/
+apps/admin/.build-tmp/
+core/target/
 
 /.impeccable/review/

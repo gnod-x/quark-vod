@@ -17,15 +17,24 @@ jobs:
         with:
           node-version: "22"
       - run: npm ci
-        working-directory: web
       - run: make web-typecheck web-test web-check
-      - run: npm run lint-format
-        working-directory: web
+      - run: npm run lint-format -w @quark-vod/admin
       - name: Rebuild the packaged frontend deterministically
         run: |
           make web-build
-          git diff --exit-code -- app/quark_vod/static
-          test -z "$(git ls-files --others --exclude-standard app/quark_vod/static)"
+          git diff --exit-code -- apps/server/src/quark_vod/static
+          test -z "$(git ls-files --others --exclude-standard apps/server/src/quark_vod/static)"
+
+  client:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: make client-typecheck client-test
+      - run: make core-test
 
   python:
     runs-on: ubuntu-latest
@@ -37,22 +46,32 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: python -m pip install -e '.[test]'
+      - uses: actions/setup-node@v4
+        if: matrix.python-version == '3.12'
+        with:
+          node-version: "22"
+      - run: python -m pip install -e 'apps/server[test]'
       - name: Validate Compose configuration
         run: |
           cp .env.example .env
-          docker compose config --quiet
-      - run: python -m build
+          docker compose -f deploy/compose/docker-compose.yml config --quiet
+          docker compose -f deploy/compose/compose.all-in-one.yml config --quiet
+          sh deploy/scripts/release-compose.sh | docker compose -f - --profile automation --profile jellyfin config --quiet
+      - run: make package PYTHON=python
       - name: Run the shipped regression suite from the source distribution
         env:
+          VOD_TEST_CLIENT_SDK: ${{ matrix.python-version == '3.12' && '1' || '0' }}
           REGRESSION_LOG: ${{ runner.temp }}/quark-vod-sdist-regression-${{ matrix.python-version }}.log
         run: |
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
           tar -xzf dist/*.tar.gz -C "$scratch"
-          cd "$scratch"/quark_vod-*
-          test ! -e Makefile.homelab
-          if make test > "$REGRESSION_LOG" 2>&1; then
+          set -- "$scratch"/quark_vod-*
+          test "$#" -eq 1
+          server="$1"
+          test -f "$server/pyproject.toml"
+          test ! -e "$server/Makefile.homelab"
+          if make test SERVER_DIR="$server" > "$REGRESSION_LOG" 2>&1; then
             grep -E '^(Ran [0-9]+ tests?|OK|FAILED \()' "$REGRESSION_LOG" || true
           else
             python - "$REGRESSION_LOG" <<'PY'
@@ -105,7 +124,7 @@ jobs:
       - name: Start both installed distributions outside the source tree
         run: |
           artifacts=("$PWD"/dist/*.whl "$PWD"/dist/*.tar.gz)
-          verifier="$PWD/tests/verify_installed.py"
+          verifier="$PWD/tests/integration/verify_installed.py"
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
           cd "$scratch"
@@ -128,9 +147,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build and inspect OCI metadata
         run: |
-          VERSION="$(PYTHONPATH=app python3 -c 'from quark_vod import __version__; print(__version__)')"
+          VERSION="$(PYTHONPATH=apps/server/src python3 -c 'from quark_vod import __version__; print(__version__)')"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          docker build --build-arg VOD_VERSION="$VERSION" --build-arg VCS_REF="$GITHUB_SHA" -t quark-vod:ci .
+          docker build -f deploy/docker/Dockerfile --build-arg VOD_VERSION="$VERSION" --build-arg VCS_REF="$GITHUB_SHA" -t quark-vod:ci .
           test "$(docker image inspect quark-vod:ci --format '{{ index .Config.Labels "org.opencontainers.image.version" }}')" = "$VERSION"
           test "$(docker image inspect quark-vod:ci --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$GITHUB_SHA"
           test "$(docker image inspect quark-vod:ci --format '{{ .Config.User }}')" = "10001:10001"
@@ -157,7 +176,7 @@ jobs:
         run: docker rm -f quark-vod-ci
       - name: All-in-One fresh install and volume reuse
         run: |
-          sh -n tools/install-compose.sh
-          docker compose -f compose.all-in-one.yml --profile automation --profile jellyfin config --quiet
-          docker compose -f compose.all-in-one.yml pull openlist pansou
-          python3 -B tests/verify_all_in_one.py --image quark-vod:ci
+          sh -n deploy/scripts/install-compose.sh
+          docker compose -f deploy/compose/compose.all-in-one.yml --profile automation --profile jellyfin config --quiet
+          docker compose -f deploy/compose/compose.all-in-one.yml pull openlist pansou
+          python3 -B tests/e2e/verify_all_in_one.py --image quark-vod:ci

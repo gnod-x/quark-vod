@@ -1,0 +1,5 @@
+include README.md LICENSE NOTICE pyproject.toml requirements.txt setup.cfg
+recursive-include src/quark_vod *.py *.html *.js *.css *.json
+recursive-include src/quark_vod/integrations/jellyfin/scripts *
+recursive-include tests *.py *.js *.sql *.json *.html *.xml
+global-exclude *.py[cod] *.db *.db-wal *.db-shm *.sqlite *.dump .env

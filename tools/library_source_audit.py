@@ -330,12 +330,12 @@ class CandidateBudget:
 def _audit_one(unit, *, root, cache, offline_only, deep_search, config_fingerprint,
                modules, state_db_uri):
     search, strm_manager, source_selection, parse_share, canonical_share, driver_for_share, operation = modules
-    from quark_vod import db
-    from quark_vod.auditor import _confirmed_dead
-    from quark_vod.identity import split_title
-    from quark_vod.source_identity import MatchDecision, resolve_inventory
-    from quark_vod.transfer import TransferService
-    from quark_vod.transfer_runtime import _request_context
+    from quark_vod.infrastructure.database import db
+    from quark_vod.workers.maintenance.auditor import _confirmed_dead
+    from quark_vod.engine.matching.identity import split_title
+    from quark_vod.engine.matching.source_identity import MatchDecision, resolve_inventory
+    from quark_vod.engine.transfer.transfer import TransferService
+    from quark_vod.engine.transfer.transfer_runtime import _request_context
 
     class Selector:
         extract_episode_num = staticmethod(TransferService.extract_episode_num)
@@ -409,7 +409,7 @@ def _audit_one(unit, *, root, cache, offline_only, deep_search, config_fingerpri
                 for episode in unit["episodes"]:
                     context = strm_manager.library_work_context(
                         unit["cat"], unit["title"], season, episode, variant="")
-                    from quark_vod.source_bindings import get_bindings
+                    from quark_vod.engine.matching.source_bindings import get_bindings
                     bindings = get_bindings(safe_url, context, files)
                     resolution = resolve_inventory(
                         Selector(), files, context, share_title=share_title,
@@ -634,10 +634,12 @@ def run_audit(args):
             os.environ["VOD_DATA_DIR"] = str(Path(runtime) / "data")
             os.environ["VOD_STARTUP_SCAN"] = "false"
             os.environ["VOD_STARTUP_WRITE_PROBE"] = "false"
-            from quark_vod import search, strm_manager, source_selection
-            from quark_vod.drives import driver_for_share, parse_share
-            from quark_vod.drive_plugins import operation
-            from quark_vod.panshare_matrix import canonical_share, source_snapshot
+            from quark_vod.engine.search import search
+            from quark_vod.integrations.strm import strm_manager
+            from quark_vod.engine.matching import source_selection
+            from quark_vod.engine.drives.drives import driver_for_share, parse_share
+            from quark_vod.engine.drives.drive_plugins import operation
+            from quark_vod.engine.search.panshare_matrix import canonical_share, source_snapshot
             snapshot, config_error = source_snapshot()
             fingerprint = snapshot.fingerprint if not config_error else "unconfigured"
             modules = (search, strm_manager, source_selection, parse_share, canonical_share,

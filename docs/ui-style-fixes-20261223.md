@@ -52,26 +52,26 @@
 
 ## 回归入口与边界
 
-`web/test/cinema-flow.test.tsx` 覆盖搜索三模式错误/重试、编辑和删空、重开、刷新、显式清除、请求取消与迟到成功/失败、成功结果保留和纠错元数据复位；`dialog-focus-ux.test.tsx` 覆盖真实 Hero 状态、管理名称及桌面面板背景隔离/双向 Tab/关闭回焦。浏览器专项 [verify_ui_style_fixes.py](../tests/verify_ui_style_fixes.py) 对十项问题逐项断言，并补入三模式错误恢复与 Hero/普通视图 hover。
+`apps/admin/test/cinema-flow.test.tsx` 覆盖搜索三模式错误/重试、编辑和删空、重开、刷新、显式清除、请求取消与迟到成功/失败、成功结果保留和纠错元数据复位；`dialog-focus-ux.test.tsx` 覆盖真实 Hero 状态、管理名称及桌面面板背景隔离/双向 Tab/关闭回焦。浏览器专项 [verify_ui_style_fixes.py](../tests/e2e/verify_ui_style_fixes.py) 对十项问题逐项断言，并补入三模式错误恢复与 Hero/普通视图 hover。
 
 旧浏览器脚本已适配当前 UI：`ui_navigation.py` 通过真实可见控件切页并断言实际主题；片库/发现/追更不再操作已移除的旧页签，搜索先打开当前弹窗，几何检查按真正的详情容器和搜索容器取值。全站与移动矩阵补入管理首页，覆盖当前全部 12 个路由。异步字段/列表使用等待断言，手机发现仍精确要求 12 条记录，不把片库 8 条误当作发现；CSP 下不使用字符串求值等待。
 
 字号模拟仍逐元素核对实际字号和行高。每次注入使用独立同源 CSS 响应，并等待所有元素达到目标值后测量布局，避免仅凭固定两帧判断样式生效。没有删除长列表、点击命中、分页、背景滚动、字体、CSP、令牌或零意外写入断言。
 
 ```sh
-cd web
+cd apps/admin
 npm run typecheck
 npm test
 npm run lint-format
 npm run build
 npm run check
 cd ..
-python3 -B tests/test_admin_assets.py
-python3 -B tests/test_web_build.py
-PYTHONPATH=app:tests VOD_UI_EVIDENCE=<任务目录>/style python3 -B tests/verify_ui_style_fixes.py
-PYTHONPATH=app:tests VOD_UI_EVIDENCE=<任务目录>/filter python3 -B tests/verify_filter_bars_ui.py
-PYTHONPATH=app:tests VOD_UI_EVIDENCE=<任务目录>/mobile python3 -B tests/verify_mobile_ui.py
-PYTHONPATH=app:tests VOD_UI_EVIDENCE=<任务目录>/phase2 python3 -B tests/verify_ui_phase2.py
+python3 -B apps/server/tests/test_admin_assets.py
+python3 -B tests/integration/test_web_build.py
+PYTHONPATH=app:tests VOD_UI_EVIDENCE=<任务目录>/style python3 -B tests/e2e/verify_ui_style_fixes.py
+PYTHONPATH=app:tests VOD_UI_EVIDENCE=<任务目录>/filter python3 -B tests/e2e/verify_filter_bars_ui.py
+PYTHONPATH=app:tests VOD_UI_EVIDENCE=<任务目录>/mobile python3 -B tests/e2e/verify_mobile_ui.py
+PYTHONPATH=app:tests VOD_UI_EVIDENCE=<任务目录>/phase2 python3 -B tests/e2e/verify_ui_phase2.py
 ```
 
 浏览器需要 Playwright 与配套 Chromium/WebKit；本轮使用本机已有镜像、非 root、只读根文件系统、断网容器和合成 HTTP fixture。真实海报域名由本地 SVG 拦截，不挂载生产数据、账号或业务数据库。构建使用 Node 22.23.5 与既有锁定依赖；资源由构建脚本生成，未手工改压缩产物。

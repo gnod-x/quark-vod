@@ -61,7 +61,7 @@ OpenList 必须挂载同一真实账号，`root_id` 与两个点播路径必须�
 
 协议字段和端点参考 [cloud189-auto-save](https://github.com/1307super/cloud189-auto-save/tree/b5f47ef7571c79c9cb98119f303719d69225aef2)，固定 commit `b5f47ef7571c79c9cb98119f303719d69225aef2`。仅核对线协议事实，本仓库独立实现，不引入其运行代码或依赖；未将这些网页端点标为稳定官方授权 SDK。
 
-`tests/test_cloud189_baidu_drives.py` 使用合成 transport，覆盖账号不符零云写、完整分页、原生分享身份、保存前源文件变化/同名拒绝、原父目录复核、单文件分享重查、未知提交不重发、缺任务计数保留、容量、重命名和删除回读。
+`apps/server/tests/test_cloud189_baidu_drives.py` 使用合成 transport，覆盖账号不符零云写、完整分页、原生分享身份、保存前源文件变化/同名拒绝、原父目录复核、单文件分享重查、未知提交不重发、缺任务计数保留、容量、重命名和删除回读。
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B -m unittest discover -s tests -p test_cloud189_baidu_drives.py

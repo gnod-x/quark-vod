@@ -42,4 +42,4 @@ TMDB 补录正式分集后，追更在作品、季和文件锁内执行回填：
 
 ## 验证
 
-后端回归见 [节目匹配](../tests/test_variety_episode_identity.py)和[工作流](../tests/test_vod_workflows.py)。前端回归见[影院交互](../web/test/cinema-flow.test.tsx)和[浏览器选期检查](../tests/verify_variety_ui.py)。浏览器测试使用回环服务和合成数据，需设置 `VOD_UI_EVIDENCE` 和 `VOD_BROWSER_EXECUTABLE`。
+后端回归见 [节目匹配](../apps/server/tests/test_variety_episode_identity.py)和[工作流](../apps/server/tests/test_vod_workflows.py)。前端回归见[影院交互](../apps/admin/test/cinema-flow.test.tsx)和[浏览器选期检查](../tests/e2e/verify_variety_ui.py)。浏览器测试使用回环服务和合成数据，需设置 `VOD_UI_EVIDENCE` 和 `VOD_BROWSER_EXECUTABLE`。

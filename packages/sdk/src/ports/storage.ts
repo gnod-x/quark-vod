@@ -1,0 +1,23 @@
+import type { PlaybackIntent } from '../engine/index.ts';
+
+/** Device storage, not the engine's authoritative record of a cloud write. */
+export interface IntentJournal {
+  /**
+   * 'created' grants the sole right to send, either on first confirmation
+   * or after reclaiming an explicitly unsent reservation for the same choice.
+   * 'existing' is query-only; 'conflict' means the ID names another choice.
+   * A storage failure rejects: it must not be treated as a new reservation.
+   */
+  reserve(scope: string, intent: PlaybackIntent): Promise<'created' | 'existing' | 'conflict'>;
+  /** Only the holder of 'created' may call this, strictly before invoking the engine. */
+  markUnsent(scope: string, intent: PlaybackIntent): Promise<void>;
+  read(scope: string, operationId: string): Promise<PlaybackIntent | null>;
+  /** Most recent local operation IDs, not a list of confirmed or pending cloud writes. */
+  recent(scope: string): Promise<readonly string[]>;
+}
+
+/** Each statement runs atomically; run resolves only after a durable commit. */
+export interface DeviceDatabase {
+  run(sql: string, params: readonly string[]): Promise<{ changes: number }>;
+  all(sql: string, params: readonly string[]): Promise<readonly Record<string, unknown>[]>;
+}

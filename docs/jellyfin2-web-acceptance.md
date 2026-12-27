@@ -5,7 +5,7 @@
 
 ## 开发和架构
 
-同一仓库，web/与Python API分目录、分构建和测试。构建后静态资源随Python包
+同一仓库，apps/admin/与Python API分目录、分构建和测试。构建后静态资源随Python包
 同源提供；运行只需API和既有独立worker，最多2执行槽、同一共享队列。
 Hub仍为统一入口，Jellyfin2负责正式播放/音轨字幕/观看状态。
 完整范围见[功能矩阵](workbench-coverage.md)、[详细计划](plans/jellyfin2-web-20261127.md)。
@@ -66,7 +66,7 @@ instabox exec one -- 'cat /data/workspace/jellyfin2-web-acceptance-20261127/fixt
 端口18199空闲后，在源码根用开发测试解释器运行：
 
 ```sh
-.venv/bin/python tests/verify_workbench_live.py \
+.venv/bin/python tests/e2e/verify_workbench_live.py \
   --runtime-python /data/workspace/jellyfin2-web-acceptance-20261127/runtime-venv/bin/python \
   --root /data/workspace/jellyfin2-web-acceptance-20261127 --serve
 ```

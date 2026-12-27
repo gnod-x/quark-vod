@@ -118,7 +118,7 @@ PanWebShare/PanWebShareHJ 目前实现首页分类、首页视频和分类分页
 当前清单包含 `huajuan_mx`、版本 `1`、适配器 `dsl_html`；`panwebshare_hj` 继续作为
 独立原生适配器显示。API 不接受新增规则、selector 或规则正文。
 
-`app/quark_vod/spider_dsl.py` 提供声明式解析原语：有限 CSS 子集、按容器分组提取 HTML 行标题与多个链接、JSON/XML 路径、固定 VOD 字段映射、同源相对 URL 模板和公开请求头白名单。规则可使用 GET，或发送
+`apps/server/src/quark_vod/engine/search/spider_dsl.py` 提供声明式解析原语：有限 CSS 子集、按容器分组提取 HTML 行标题与多个链接、JSON/XML 路径、固定 VOD 字段映射、同源相对 URL 模板和公开请求头白名单。规则可使用 GET，或发送
 受限 JSON POST：请求头只允许公开表示字段，body 是最多 32 个扁平标量字段、最多 16 KiB，
 模板变量仅有 `{keyword}`、`{page}`、`{id}`、`{tid}`，敏感凭据字段名会被拒绝；单次替换不会递归展开用户输入里的花括号。
 有限 `id_template` 只从审核过的固定同源详情路径提取标识符，不接受表达式或任意路径匹配。
@@ -127,7 +127,7 @@ HTML 的 `all=true` 仅用于分享字段，每行最多选中 30 个节点、�
 Spider 配置与底层共享 HTTP 入口都会拒绝源码注册的全部网盘分享域作为请求目标，搜索层不登录分享、取账号令牌或读取媒体。
 它不执行表达式或脚本，不支持 Cookie/Authorization；不会把 `xiaosa.json` 的专用
 `csp_*` 规则自动导入或映射为启用节点。
-`app/quark_vod/spider_registry.py` 只接受源码内的
+`apps/server/src/quark_vod/engine/search/spider_registry.py` 只接受源码内的
 `name/version/adapter/rule` 及分级、审核 origin 声明，在加载时校验 adapter 专属 selector/path、
 DSL schema、版本和规则大小，再保存包含分级与 origin 的规范化摘要；解析时按精确版本返回
 独立副本。HTML、JSON 与 XML
@@ -273,7 +273,7 @@ errors/pages/details/truncated/partial。node 包含配置及内部截止提示�
 
 OpenList 的可用挂载不能替代原生账号授权或分享保存协议。新盘设置使用 `DATA_DIR/drive-settings.json`，任务归属保存在 `DATA_DIR/drive-owners/` 整树；这两者与 SQLite 和实际状态库绝对路径共同构成恢复边界，详见[安装与备份](quickstart.md)和[迁移指南](unified-migration.md)。
 
-实现入口见 `app/quark_vod/drive_protocol.py`、`drives.py`、`transfer.py`、`drive_common.py` 与 `openlist_client.py`；各盘授权和限制见[阿里](providers/alipan.md)、[115](providers/p115.md)、[天翼](providers/cloud189.md)、[百度](providers/baidu.md)。
+实现入口见 `apps/server/src/quark_vod/engine/drives/drive_protocol.py`、`drives.py`、`transfer.py`、`drive_common.py` 与 `openlist_client.py`；各盘授权和限制见[阿里](providers/alipan.md)、[115](providers/p115.md)、[天翼](providers/cloud189.md)、[百度](providers/baidu.md)。
 
 ## 验证
 

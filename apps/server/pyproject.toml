@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quark-vod"
+dynamic = ["version"]
+description = "Portable Quark on-demand playback with reloadable search providers"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{name = "Quark-VOD contributors"}]
+keywords = ["quark", "vod", "openlist", "jellyfin", "streaming"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Operating System :: POSIX :: Linux",
+]
+dependencies = [
+  "fastapi>=0.115,<1",
+  # FastAPI's native telemetry still uses the pre-1.46 get_logger signature.
+  "opentelemetry-api>=1.44,<1.46",
+  "uvicorn>=0.30,<1",
+  "pydantic>=2.7,<3",
+  "requests>=2.32,<3",
+  "httpx>=0.27,<1",
+  "pypinyin>=0.53,<1",
+  "opencc-python-reimplemented>=0.1.7,<0.2",
+  "python-dotenv>=1.0,<2",
+  "tzdata>=2025.1",
+  "cryptography>=44,<50",
+]
+
+[project.optional-dependencies]
+test = ["build>=1.2,<2", "cryptography>=44,<50"]
+wishlist = ["cryptography>=44,<50"]
+
+[project.scripts]
+quark-vod = "quark_vod.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["quark_vod", "quark_vod.*"]
+
+[tool.setuptools.package-data]
+quark_vod = ["static/*.html", "static/*.js", "static/*.css", "static/*.json", "integrations/hometheater/*.json", "integrations/jellyfin/scripts/*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "quark_vod.__version__"}

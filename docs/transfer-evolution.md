@@ -49,7 +49,7 @@ parse_media_tags 输出分辨率、HDR/DV、音轨、字幕与风险提示；DV 
 
 发布成功后才退休旧 leaf。共享引用、入口变化、删除异常或 remove 返回 False 均保留旧文件并返回 cleanup_pending=true；新片源仍 ready。清理重试再次核对候选 done 和全部旧 snapshot 路径当前精确指向候选。后续换其他片源可保留 .cleanup-<id>.json 证据继续，不递归删旧槽位。journal 不能作为可随意删除的临时文件；人工恢复先停同作品 writer，核对 receipt、candidate save intent、精确云文件和入口。不要手工把未决任务重置后重提。
 
-tests/test_source_replacement.py 使用真实临时 SQLite 与 STRM、模拟远端 I/O，覆盖提交前后崩溃、同分享不同文件、独立事务回滚、清理失败和入口被改动后的保留。
+apps/server/tests/test_source_replacement.py 使用真实临时 SQLite 与 STRM、模拟远端 I/O，覆盖提交前后崩溃、同分享不同文件、独立事务回滚、清理失败和入口被改动后的保留。
 
 ## 运行通知
 
@@ -59,8 +59,8 @@ tests/test_source_replacement.py 使用真实临时 SQLite 与 STRM、模拟远�
 
 宿主自动洗版只对已完成且旧文件证据明确的HD执行升级：候选自身明确4K、同variant、综合分严格提升；默认/SDR拒绝单层DV无回退。评分沿用本模块V2，并对明确HDR10+加8分，国粤/特效按V2加分而非强制包含；该自动化适配属于发行包以外的独立宿主工程，不是本公共内核默认启用的服务。旧文件由同分享done transfer的remote_path与file_size提供证据，不用audit包标题代替精确文件。
 
-tests/test_prefetch_and_subtitle_safety.py 覆盖预取精确路径/选中源/版本、字幕去重与安全映射、历史默认映射、越界链接和空激活路径。宿主工程另有洗版 variant、季与 selected_fid 的适配回归，其源码和证据不随公共内核发行。
+apps/server/tests/test_prefetch_and_subtitle_safety.py 覆盖预取精确路径/选中源/版本、字幕去重与安全映射、历史默认映射、越界链接和空激活路径。宿主工程另有洗版 variant、季与 selected_fid 的适配回归，其源码和证据不随公共内核发行。
 
-专项 tests/test_transfer_evolution.py 覆盖视频候选、精确身份、S00、日期/绝对集数、画质、版本选择、分享剪枝/LRU、魔数三态、确认删除、fid 复用、单探针、账号轮换/主号重验、字幕匹配/未知提交恢复、多版本扫描激活清理和 Top3 并发排序。
+专项 apps/server/tests/test_transfer_evolution.py 覆盖视频候选、精确身份、S00、日期/绝对集数、画质、版本选择、分享剪枝/LRU、魔数三态、确认删除、fid 复用、单探针、账号轮换/主号重验、字幕匹配/未知提交恢复、多版本扫描激活清理和 Top3 并发排序。
 
 外部账号、真实分享可用性、OpenList/Jellyfin 真环境与真实媒体兼容性仍需部署后的受控集成验证。本次不改变回收站策略、不直接写 Jellyfin DB、不自动添加账号或启用凭据持久化。

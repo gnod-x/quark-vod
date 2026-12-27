@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PlaybackIntent",
+  "description": "Wire shape only. The execution engine still has to authorize the choice.",
+  "type": "object",
+  "properties": {
+    "operation_id": { "type": "string" },
+    "choice_ref": { "type": "string" }
+  },
+  "required": ["operation_id", "choice_ref"],
+  "additionalProperties": false
+}

@@ -157,7 +157,7 @@ OpenList 按名称删除，无法跨系统原子比较并删除。`OpenListClien
 
 搜索配置采用版本化 JSON：管理接口读取同时返回快照 fingerprint 作为 `revision`；WebUI 保存携带该 `revision`，在进程内 `RLock` 和配置旁 `search.json.lock` 的跨进程 `flock` 内重读、执行 CAS 与原子替换，冲突返回 `409`。旧客户端省略 `revision` 仍保持兼容，磁盘文档始终为 `{version,nodes}`。新部署可通过 `VOD_DEFAULT_PANSOU_URL` 在首次启动缺失配置文件时自动写入默认 PanSou 节点。每个搜索请求固定使用同一不可变快照；无效配置文件不会破坏当前内存中的上一有效快照。内置 Spider 以 `init/searchContent/detailContent` 为必需搜索生命周期，并提供可选首页、分类、播放候选、动作和本地搜索接口；仅选择仓库中白名单 Python 适配器，配置不携带代码，也不加载站点 Jar/脚本。独立 DSL 仅解析受限声明式规则，不执行站点代码。另允许管理员接入可信 Python 搜索插件（`quark_vod.search` + `VOD_SEARCH_PLUGINS` 白名单）。协议细节见[搜索插件与存储边界](plugins.md)。
 
-在 WebUI「配置与集成」与 `/api/setup/admin-token`、`/api/admin/runtime-settings` 中提供了**首次部署向导与运行时配置热更新**（`app/quark_vod/runtime_settings.py`）：
+在 WebUI「配置与集成」与 `/api/setup/admin-token`、`/api/admin/runtime-settings` 中提供了**首次部署向导与运行时配置热更新**（`apps/server/src/quark_vod/infrastructure/config/runtime_settings.py`）：
 - 未设管理员令牌时允许通过 `/api/setup/admin-token` 完成一次性初始化并写入 `0600` 文件 `DATA_DIR/admin-token`，之后永久锁定返回 `409`；首启只接受 16–256 个可见 ASCII 字符（0x21–0x7e），前后端一致，非法输入不会写文件或锁住向导。已有环境令牌保留原长度兼容；若已在环境中配置令牌则跳过该向导。
 - 核心连接（OpenList 地址/账号/密码、夸克读写挂载、对外播放基址）与可选影院设置（TMDB API Key、Jellyfin 启用/地址/API Key）均可在认证后通过 WebUI 原子保存至 `DATA_DIR/runtime-settings.json`（`0600`），并立即刷新内存配置、清理旧客户端缓存及更新 `strm_manager.PENDING_PREFIX`。TMDB 也支持宿主显式配置的 `TMDB_API_KEY[_FILE]` 或 `VOD_HOST_TMDB_XML`；WebUI 的配置状态复用 TMDB 请求的凭据解析器，只公开是否可用，不回显密钥。所有密码/Key 保持只写，公开视图绝不回显。
 
@@ -184,7 +184,7 @@ AI、Jellyfin 与带管理 Bearer 的内部 API 客户端统一通过 `api_http.
 
 ## 容器与元数据边界
 
-全家桶由 `compose.all-in-one.yml` 统一指定 API、Worker 和一次性 `init-volumes` 的镜像。初始化在无网络、只读根且仅保留 CHOWN 能力的短生命周期容器中进行。它只挂载 OpenList 和影院卷，先检查两个根目录，再把空的 root 所有目录分别交给 UID 1001 和 10001。已属于正确用户的目录保持原样。拒绝符号链接、非空且属主异常的卷以及权限不足的目录。OpenList 和 Jellyfin 等待初始化完成，API 等待 OpenList 健康，Worker 等待 API 健康。
+全家桶由 `deploy/compose/compose.all-in-one.yml` 统一指定 API、Worker 和一次性 `init-volumes` 的镜像。初始化在无网络、只读根且仅保留 CHOWN 能力的短生命周期容器中进行。它只挂载 OpenList 和影院卷，先检查两个根目录，再把空的 root 所有目录分别交给 UID 1001 和 10001。已属于正确用户的目录保持原样。拒绝符号链接、非空且属主异常的卷以及权限不足的目录。OpenList 和 Jellyfin 等待初始化完成，API 等待 OpenList 健康，Worker 等待 API 健康。
 
 `VOD_OPENLIST_INTERNAL_DOWNLOADS` 默认关闭，全家桶默认开启。公开播放链接仍按 `OPENLIST_PUBLIC` 生成。服务端读取时，`download_http` 校验公开下载前缀，仅对匹配的 `/d/` 读请求替换为同实例的 `OPENLIST_API` 前缀，再次校验目的地址，保留路径、查询和 Range 请求头。该开关参与媒体缓存版本。详见[网络配置](quickstart.md#局域网与容器内下载)。
 
@@ -194,11 +194,11 @@ CLI 默认启动单进程 Uvicorn。公开容器默认以非 root UID `10001`、
 
 ## 同源 WebUI V4（4.0.0）
 
-`web/src/` 为唯一前端源码。Vite 8 构建 Preact/TypeScript strict 组件；点播及 11 个管理路由通过五个业务分片懒加载，管理导航分为三组。共享 core 管理唯一 HTTP、会话 epoch、per-key 请求序列、AbortController 与格式化；Signals 管理内存会话、主题、路由、确认框、反馈和后台任务，页面使用统一 scope/dirty hooks。
+`apps/admin/src/` 为唯一前端源码。Vite 8 构建 Preact/TypeScript strict 组件；点播及 11 个管理路由通过五个业务分片懒加载，管理导航分为三组。共享 core 管理唯一 HTTP、会话 epoch、per-key 请求序列、AbortController 与格式化；Signals 管理内存会话、主题、路由、确认框、反馈和后台任务，页面使用统一 scope/dirty hooks。
 
 V4 使用全宽影院与管理工作台双模式壳层；桌面管理侧栏、吸顶顶栏、手机遮罩抽屉与浅深主题共用设计系统。桌面全部功能面板和移动抽屉共用焦点循环、背景 inert 与关闭回焦，关联实际面板 ID；抽屉内部纵向滚动。影院作品/选集与真实四步进度组成主从双栏，顶栏由页面发布的真实 Hero 可见性驱动。搜索、配置及维护以就近反馈和业务弹窗组织；断点和具体视觉以 `DESIGN.md` 为准，生产仍不运行 Node。
 
-`web/scripts/build.mjs` 对 Vite 中间产物拓扑排序，先重写依赖，再以最终文件字节 SHA-256 前 12 位命名。当前生成 10 个资源（9 JS、1 CSS），构建限定 8–12，API/Hub 白名单上限仍为 32。静态及反引号动态 import 都必须闭合到 manifest；`--check` 无写入逐字节核对，不接受未 hash 原资源名。HTML 只使用相对 `admin-assets/`，保留静态版本锚点，拒绝内联脚本和样式。Node 仅为构建/测试依赖，运行态仍是 Python 静态响应。
+`apps/admin/scripts/build.mjs` 对 Vite 中间产物拓扑排序，先重写依赖，再以最终文件字节 SHA-256 前 12 位命名。当前生成 10 个资源（9 JS、1 CSS），构建限定 8–12，API/Hub 白名单上限仍为 32。静态及反引号动态 import 都必须闭合到 manifest；`--check` 无写入逐字节核对，不接受未 hash 原资源名。HTML 只使用相对 `admin-assets/`，保留静态版本锚点，拒绝内联脚本和样式。Node 仅为构建/测试依赖，运行态仍是 Python 静态响应。
 
 管理 API 兼容 Bearer 请求。工作台通过登录换取 HttpOnly、SameSite=Strict 会话，管理操作续期，30 天无操作后过期。Cookie 写操作检查同源 Origin。服务端按登录标识吊销全部续期副本，页面区分已确认退出、吊销存储失败与无法确认。详见[会话与恢复约束](../SECURITY.md)。
 
@@ -210,7 +210,7 @@ V4 使用全宽影院与管理工作台双模式壳层；桌面管理侧栏、�
 
 集成、任务、通知和识别记忆保持独立 revision。Sources 的 revision 为 snapshot fingerprint：GET 返回、V2 PUT 提交，在注册表 RLock 与配置旁共享 flock 内重新读取、比较并原子替换；409 保留编辑输入。旧省略 revision 的调用仍兼容，磁盘配置仍 `{version,nodes}`。该 CAS 不改变媒体锁、队列或 SQLite schema。通知 token 只写，成功保存清空新输入；测试 429 保留 Retry-After，不自动重试。
 
-工作台设置与识别记忆文件独立于 SQLite schema 4；记忆编辑只影响未来识别。`auto_sync` 永久退役，人工单次运行不启用计划。实现细节见[前端开发](../web/README.md)、[统一职责](unified-cinema.md)、[能力覆盖](workbench-coverage.md)、[维护操作](workbench-operations.md)和[偏好](workbench-preferences.md)。隔离、发行包、容器、实际代理和设备播放各自验证，不能以 UI 或 fixture 成功推断部署完成。
+工作台设置与识别记忆文件独立于 SQLite schema 4；记忆编辑只影响未来识别。`auto_sync` 永久退役，人工单次运行不启用计划。实现细节见[前端开发](../apps/admin/README.md)、[统一职责](unified-cinema.md)、[能力覆盖](workbench-coverage.md)、[维护操作](workbench-operations.md)和[偏好](workbench-preferences.md)。隔离、发行包、容器、实际代理和设备播放各自验证，不能以 UI 或 fixture 成功推断部署完成。
 
 ## 现代影音列表与无框工作台
 

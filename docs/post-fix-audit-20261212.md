@@ -20,7 +20,7 @@
 ## 范围与证据
 
 权威源码为 `quark-vod-workbench`，旧 `quark-vod` 运维 checkout 不作为当前实现来源。
-本轮核对 `app/main.py` 与 `app/quark_vod/**/*.py` 共 115 个 Python 文件，
+本轮核对 `apps/server/src/quark_vod/main.py` 与 `apps/server/src/quark_vod/**/*.py` 共 115 个 Python 文件，
 与现役 worker 固定发行中的安装包全部逐字节一致；未重新核对全部静态资源及镜像载荷。
 
 现有 F01–F11 和 R01–R10 已部署，详见[上一轮修复记录](remaining-audit-fixes-20261212.md)。
@@ -66,11 +66,11 @@
 
 ## N01：异常目录响应被解释为权威缺失
 
-位置：[quark_drive.py:322](../app/quark_vod/quark_drive.py#L322)、
-[quark_drive.py:377](../app/quark_vod/quark_drive.py#L377)、
-[quark_drive.py:430](../app/quark_vod/quark_drive.py#L430)、
-[selfheal.py:49](../app/quark_vod/selfheal.py#L49)、
-[selfheal.py:167](../app/quark_vod/selfheal.py#L167)。
+位置：[quark_drive.py:322](../apps/server/src/quark_vod/engine/drives/providers/quark_drive.py#L322)、
+[quark_drive.py:377](../apps/server/src/quark_vod/engine/drives/providers/quark_drive.py#L377)、
+[quark_drive.py:430](../apps/server/src/quark_vod/engine/drives/providers/quark_drive.py#L430)、
+[selfheal.py:49](../apps/server/src/quark_vod/workers/maintenance/selfheal.py#L49)、
+[selfheal.py:167](../apps/server/src/quark_vod/workers/maintenance/selfheal.py#L167)。
 
 `_quark_list_fid()` 对 `data`、`list` 使用 `or {}` / `or []`，没有严格校验必需字段，
 并将 total 直接转整数。`code=0, data=null`、空 data、负 total 都可变成正常空目录。
@@ -84,7 +84,7 @@
 
 影响是故障响应能够触发持久状态变更，可能迫使下一次播放重新查源或恢复。
 没有实际删除云对象的收据，也不能断言一定会重复云保存。
-[播放解析路径](../app/quark_vod/server.py#L310)同样依赖权威存在性，具有相同入口风险。
+[播放解析路径](../apps/server/src/quark_vod/application/playback/server.py#L310)同样依赖权威存在性，具有相同入口风险。
 
 修复方向：严格验证响应结构、合法 total、分页总数一致性、对象字段及去重，
 只有完整快照才能证明缺失。损坏、截断、重复或身份不明一律保留为 unknown，
@@ -92,11 +92,11 @@
 
 ## N02：删除前没有证明仍是原对象
 
-位置：[main.py:936](../app/main.py#L936)、
-[replacement.py:123](../app/quark_vod/replacement.py#L123)、
-[transfer.py:73](../app/quark_vod/transfer.py#L73)、
-[quark_drive.py:542](../app/quark_vod/quark_drive.py#L542)、
-[openlist_client.py:233](../app/quark_vod/openlist_client.py#L233)。
+位置：[main.py:936](../apps/server/src/quark_vod/main.py#L936)、
+[replacement.py:123](../apps/server/src/quark_vod/engine/transfer/replacement.py#L123)、
+[transfer.py:73](../apps/server/src/quark_vod/engine/transfer/transfer.py#L73)、
+[quark_drive.py:542](../apps/server/src/quark_vod/engine/drives/providers/quark_drive.py#L542)、
+[openlist_client.py:233](../apps/server/src/quark_vod/integrations/openlist/openlist_client.py#L233)。
 
 强制重置检查路径位于 `vod_…/leaf`、未被其它记录引用、保存任务终态和入口恢复，
 随后直接按路径删除；没有枚举核实目标仍为原视频文件，更没有比较大小或目标稳定身份。
@@ -120,7 +120,7 @@ OpenList `/api/fs/remove` 的名字参数既可删除文件，也可删除目录
 
 ## N03：登录 Cookie 随不安全重定向外发
 
-位置：[quark_drive.py:83](../app/quark_vod/quark_drive.py#L83)。
+位置：[quark_drive.py:83](../apps/server/src/quark_vod/engine/drives/providers/quark_drive.py#L83)。
 
 `_request()` 手动添加 Cookie，然后直接调用默认 `urllib.request.urlopen()`。
 标准重定向处理器允许跨主机及 HTTPS→HTTP，并将此处手动添加的 Cookie 带到下一跳。
@@ -143,11 +143,11 @@ GET  http://synthetic-sink.invalid/redirected    Cookie still present
 
 ## N04：显式 Cookie 变更被滚动缓存覆盖
 
-位置：[quark_accounts.py:61](../app/quark_vod/quark_accounts.py#L61)、
-[quark_accounts.py:72](../app/quark_vod/quark_accounts.py#L72)、
-[quark_drive.py:38](../app/quark_vod/quark_drive.py#L38)、
-[config.py:321](../app/quark_vod/config.py#L321)、
-[main.py:801](../app/main.py#L801)。
+位置：[quark_accounts.py:61](../apps/server/src/quark_vod/application/devices/quark_accounts.py#L61)、
+[quark_accounts.py:72](../apps/server/src/quark_vod/application/devices/quark_accounts.py#L72)、
+[quark_drive.py:38](../apps/server/src/quark_vod/engine/drives/providers/quark_drive.py#L38)、
+[config.py:321](../apps/server/src/quark_vod/infrastructure/config/config.py#L321)、
+[main.py:801](../apps/server/src/quark_vod/main.py#L801)。
 
 一旦响应中的 Set-Cookie 更新过账号，`AccountPool.main(original)` 就无条件优先返回
 `cookies['main']`，不检查显式来源是否已经改变。Cookie API 只清 transfer 缓存，
@@ -163,7 +163,7 @@ API 与 worker 应同时识别新来源；迟到旧响应的滚动更新不得�
 
 ## N05：重置旧行会破坏新片源的共用入口
 
-位置：[main.py:875](../app/main.py#L875)、[main.py:955](../app/main.py#L955)。
+位置：[main.py:875](../apps/server/src/quark_vod/main.py#L875)、[main.py:955](../apps/server/src/quark_vod/main.py#L955)。
 
 重置按作品、季集和 variant 查 STRM，直接恢复 pending，随后按同一作品键清来源审计。
 它没有证明入口仍指向被重置的 transfer，也没有检查是否有后继 done 行。
@@ -179,9 +179,9 @@ API 与 worker 应同时识别新来源；迟到旧响应的滚动更新不得�
 
 ## N06：强制重置没有执行页面承诺的保护检查
 
-位置：[main.py:936](../app/main.py#L936)、
-[coordination.py:100](../app/quark_vod/coordination.py#L100)、
-[TransfersPage.tsx:138](../web/src/pages/tasks/TransfersPage.tsx#L138)。
+位置：[main.py:936](../apps/server/src/quark_vod/main.py#L936)、
+[coordination.py:100](../apps/server/src/quark_vod/infrastructure/database/coordination.py#L100)、
+[TransfersPage.tsx:138](../apps/admin/src/pages/tasks/TransfersPage.tsx#L138)。
 
 页面写明“服务端会核对播放与保护状态”，保护条目也显示“已受保护，服务端可能拒绝”。
 但强制重置没有查询置顶、近期访问或完整观看/收藏保护集。
@@ -197,7 +197,7 @@ pin=true、recent=true 的记录仍接受强制重置并调用删除一次。
 
 ## N07：追更在补齐前就把当前季退休
 
-位置：[vod_automation.py:388](../app/quark_vod/integrations/hometheater/vod_automation.py#L388)。
+位置：[vod_automation.py:388](../apps/server/src/quark_vod/integrations/hometheater/vod_automation.py#L388)。
 
 `airing_chase()` 在 `publish_staged()` 之前判断：TMDB 为 Ended/Canceled，
 或 seasons 最大季号不等于当前行季号，就把当前季 `next_air_date` 写为 `9999-12-31`。
@@ -213,7 +213,7 @@ pin=true、recent=true 的记录仍接受强制重置并调用删除一次。
 
 ## N08：500 季上限让回填长期检查不到后面的作品
 
-位置：[workbench_calendar.py:88](../app/quark_vod/workbench_calendar.py#L88)。
+位置：[workbench_calendar.py:88](../apps/server/src/quark_vod/application/library/workbench_calendar.py#L88)。
 
 每次从 `sorted(grouped)` 开始，检查计数先增加，再判断日历是否已有该季。
 已经存在、无需新增的前 500 季也会耗尽预算；没有 cursor、轮换或 offset，
@@ -229,8 +229,8 @@ pin=true、recent=true 的记录仍接受强制重置并调用删除一次。
 
 ## N09：13 秒就绪预算不约束慢刷新
 
-位置：[server.py:137](../app/quark_vod/server.py#L137)、
-[openlist_client.py:179](../app/quark_vod/openlist_client.py#L179)。
+位置：[server.py:137](../apps/server/src/quark_vod/application/playback/server.py#L137)、
+[openlist_client.py:179](../apps/server/src/quark_vod/integrations/openlist/openlist_client.py#L179)。
 
 `_wait_direct_url_ready()` 创建 deadline，但先同步调用 `refresh_playback()` / `refresh_path_tree()`，
 没有传递剩余预算。OpenList 逐级目录刷新可执行多个默认 60 秒请求及分页。
@@ -245,10 +245,10 @@ pin=true、recent=true 的记录仍接受强制重置并调用删除一次。
 
 ## N10：切换 OpenList 后端仍复用旧媒体字节
 
-位置：[media_cache.py:24](../app/quark_vod/media_cache.py#L24)、
-[media_cache.py:94](../app/quark_vod/media_cache.py#L94)、
-[server.py:102](../app/quark_vod/server.py#L102)、
-[runtime_settings.py:732](../app/quark_vod/runtime_settings.py#L732)。
+位置：[media_cache.py:24](../apps/server/src/quark_vod/infrastructure/cache/media_cache.py#L24)、
+[media_cache.py:94](../apps/server/src/quark_vod/infrastructure/cache/media_cache.py#L94)、
+[server.py:102](../apps/server/src/quark_vod/application/playback/server.py#L102)、
+[runtime_settings.py:732](../apps/server/src/quark_vod/infrastructure/config/runtime_settings.py#L732)。
 
 缓存版本包含 pan_type、transfer ID、remote_path、file_size 和 drive fingerprint，
 不含 OpenList 配置代次。运行设置保存调用 `reset_clients()`，只清客户端与就绪结果，
