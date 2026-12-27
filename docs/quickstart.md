@@ -1,29 +1,67 @@
 # 安装、配置与运维
 
-本文按 Quark-VOD **4.0.0** 的源码、编排文件与当前接口行为编写，SQLite schema 为 **4**。本机 API 和 worker 已运行 4.0.0，公开发行仍独立进行。默认 Compose 从本地源码构建镜像（`quark-vod:4.0.0`），不依赖预发布的远端镜像仓库。新增四盘适配默认关闭，当前尚未完成真实账号保存与播放验收。
+本页适用于 Quark-VOD **4.0.0**，SQLite schema 4。全家桶支持 Linux AMD64 和 ARM64，使用 Docker Engine 与 Compose v2.24 或更高版本。独立 Python 部署需要 3.11 或更高版本。已有部署先完成[备份与升级核对](unified-migration.md)。
 
 ## 全家桶一键启动 + WebUI 初始化（推荐）
 
-如尚无现成 OpenList 与 PanSou，可直接用仓库自带的 [compose.all-in-one.yml](../compose.all-in-one.yml)，无需手写 `.env` 或手动拷贝搜索配置：
+[首页](../README.md#全新安装)提供首次安装脚本。仅在新的目录中使用，脚本检测到同名项目或目录就会停止。以下为手动安装步骤，在新的 `quark-vod` 目录中执行。
 
 ```sh
-docker compose -f compose.all-in-one.yml up -d --build
-# 可选同时启用独立自动化 Worker 与 Jellyfin：
-docker compose -f compose.all-in-one.yml --profile automation --profile jellyfin up -d --build
+set -eu
+release=https://github.com/gnod-x/quark-vod/releases/download/v4.0.0
+curl -fLO "$release/compose.all-in-one.yml"
+curl -fLO "$release/SHA256SUMS"
+grep '  compose.all-in-one.yml$' SHA256SUMS | sha256sum -c -
+if ! docker pull ghcr.io/gnod-x/quark-vod:4.0.0; then
+  arch=$(docker version --format '{{.Server.Arch}}')
+  archive="quark-vod-4.0.0-linux-$arch.tar.gz"
+  curl -fLO "$release/$archive"
+  awk -v name="$archive" '$2 == name' SHA256SUMS | sha256sum -c -
+  docker load -i "$archive"
+fi
+docker compose -f compose.all-in-one.yml up -d --no-build --wait
+docker compose -f compose.all-in-one.yml ps -a
 ```
 
-启动完成后按以下步骤操作即可使用：
+首次启动时 `init-volumes` 退出码 0 属于正常结果。OpenList 健康后才启动点播 API。默认预置 `pansou_local` 并连接 `http://pansou:8888`。后台任务与 Jellyfin 可按需启动。
 
-1. 查看 OpenList 初始管理员密码并访问 `http://127.0.0.1:5244` 挂载所选网盘；夸克默认挂载路径为 `/夸克网盘`，其他盘见下方多网盘接入：
-   ```sh
-   docker compose -f compose.all-in-one.yml logs openlist | grep -i password
-   ```
-2. 浏览器打开 `http://127.0.0.1:8099/admin`：
-   - **未设置管理员令牌时**：页面自动进入「首次部署初始化」，可点击「生成 32 位随机强令牌」并复制保存，提交后写入持久卷并自动锁定初始化入口；
-   - **进入「配置与集成（`#configuration`）」**：填写 OpenList 管理员密码、`OPENLIST_PUBLIC`（播放器可达地址）、`PENDING_BASE_URL`（播放器访问本服务的地址），按需填写 TMDB API Key 与 Jellyfin 配置，最后点「保存基础配置」并点「测试连接」验证；使用夸克时填写 Cookie，使用其他盘时进入独立的网盘设置完成授权、目录映射与显式启用；
-   - **进入「搜索源（`#sources`）」**：All-in-One 首次启动已通过 `VOD_DEFAULT_PANSOU_URL` 自动生成 `/data/data/search.json` 并启用 `pansou_local`，可直接测速、查看插件活性或继续补充其他节点。
+```sh
+docker compose -f compose.all-in-one.yml --profile automation --profile jellyfin up -d --no-build --wait
+```
 
-> 注意：若后续需要直接用命令行从宿主机挂载的 `.env` 预设令牌，`VOD_ADMIN_TOKEN` 环境变量仍具有最高优先级。
+额外容器启动后仍需手动配置媒体库、API Key、Jellyfin 数据库挂载和任务计划。维护和自动清理默认关闭。全家桶的 API 和 Worker 共享相同状态卷、片库卷、OpenList 地址和挂载配置。
+
+### 初始化和排错
+
+- 浏览器在宿主机打开 `http://127.0.0.1:8099/admin`，创建并妥善保存管理员令牌。预设 `VOD_ADMIN_TOKEN` 优先于向导。远程管理可先通过受信任的本地端口转发访问，避免将未初始化入口暴露给他人。
+- 首次安装在服务器私下查看 `docker compose -f compose.all-in-one.yml logs openlist` 中的初始管理员密码，及时登录 `http://127.0.0.1:5244` 并修改。勿复制到工单、截图或公共日志。
+- 在 OpenList 挂载自己的夸克网盘，默认使用 `/夸克网盘` 和 `/夸克网盘/点播`。确认该目录可写。在工作台填写 OpenList 管理员账号、密码，保存并验证同一网盘账号的 Cookie。单挂载时可以在「夸克挂载与播放」把写入路径复制到播放路径，检查后手动保存。双挂载请分别填写，保留已有绑定。
+- 「配置与集成」中的 TMDB Key 用于影院片名搜索、作品身份和季集资料。缺少它时，原始分享搜索仍可使用，影院搜索可能返回 503。其他四盘的授权不复用夸克 Cookie，详见[多盘接入](multi-drive.md)。
+- 连接检测、搜索、转存和实际播放应分别验证。先检测 OpenList 与网盘，再在「搜索源」核对 PanSou 联网情况。选择有权使用的媒体，核对剧集和目标文件后试播。
+- 若初始化失败，运行 `docker compose -f compose.all-in-one.yml logs init-volumes`。仅空且 root 拥有的两个卷根会交接属主。已有数据、属主不符或目录缺少权限时，先停写、核实映射与备份。OpenList 数据目录要求 UID 1001，片库要求 UID 10001，属主需有读写和搜索权限。避免递归改权限或删除卷。
+
+### 局域网与容器内下载
+
+全家桶默认仅本机访问。完成两端初始化后，在编排文件同目录的 `.env` 设置 `VOD_PUBLISH_ADDRESS` 为宿主机的局域网 IPv4 地址。按需设置 `OPENLIST_PORT`、`VOD_PORT`。重新执行 `docker compose -f compose.all-in-one.yml up -d --no-build --wait`。在工作台核对播放器地址和点播对外地址，WebUI 已保存的值优先于环境默认值。通过反向代理访问时显式填写播放器可达的完整地址。不要把管理端口直接开放给公网。
+
+| 设置 | 全家桶新装行为 |
+| --- | --- |
+| `OPENLIST_API` | API 和 Worker 均通过 `http://openlist:5244` 访问同一服务 |
+| `OPENLIST_PUBLIC` | 提供给终端的 OpenList 地址，随发布 IP 与 5244 映射端口生成 |
+| `PENDING_BASE_URL` | 提供给播放器的点播基址，随发布 IP 与 8099 映射端口生成 |
+| `VOD_OPENLIST_INTERNAL_DOWNLOADS` | 全家桶默认开启，服务端探测与代理使用内部下载地址。独立模式默认关闭，此时播放器地址也须对服务端可达 |
+
+已有双挂载或自定义代理部署升级前请显式保留旧 `QUARK_PLAY_MOUNT`、`QUARK_PLAY_ROOT` 和公开地址。需要经原代理下载时设置 `VOD_OPENLIST_INTERNAL_DOWNLOADS=false`。同一服务的内部和外部路径前缀可以不同，均须指向相同的播放挂载。
+
+### 从源码构建全家桶
+
+从仓库根目录执行，使用独立本地镜像标签。新建部署和后续重启都沿用相同配置。切换到正式镜像前核对已保存数据与版本。
+
+```sh
+export QUARK_VOD_IMAGE=quark-vod-local
+docker compose -f compose.all-in-one.yml build quark-vod
+docker compose -f compose.all-in-one.yml up -d --no-build --wait
+```
 
 ## 部署前准备（仅核心服务模式）
 
@@ -75,8 +113,8 @@ PY
 
 三个地址的用途不同：
 
-- `OPENLIST_API` 是 Quark-VOD 服务进程访问 OpenList API 的地址。Compose 示例使用 `host.docker.internal`，只适用于 Docker 容器能够通过该名称访问宿主机服务的场景。
-- `OPENLIST_PUBLIC` 必须同时是服务进程用于探测直链、实际播放器能够打开的 OpenList 地址；不能只在 Docker 宿主机或容器内可达。
+- `OPENLIST_API` 是 Quark-VOD 服务进程访问 OpenList API 的地址。独立容器可使用 `host.docker.internal`，只适用于 Docker 容器能够通过该名称访问宿主机服务的场景。
+- `OPENLIST_PUBLIC` 在独立模式下须同时对点播进程和播放器可达。全家桶的内部读取开关见上文。
 - `PENDING_BASE_URL` 是播放器访问 Quark-VOD `/play` 等路径时使用的基础地址。远端电视或手机不能使用指向自身的 `localhost`。
 
 检查 Compose 配置并启动：

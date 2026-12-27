@@ -49,7 +49,11 @@ export function ConnectScreen() {
   const copyGenerated = async () => {
     if (!generated) return;
     try {
-      await navigator.clipboard?.writeText(generated);
+      if (!navigator.clipboard?.writeText) {
+        setCopyStatus('当前浏览器无法自动复制，请手动全选上方令牌并保存。');
+        return;
+      }
+      await navigator.clipboard.writeText(generated);
       setCopyStatus('已复制到剪贴板，请妥善保存。');
     } catch {
       setCopyStatus('请手动全选上方令牌复制保存。');
@@ -149,7 +153,7 @@ export function ConnectScreen() {
     <header className="connect-intro">
       <div className="connection-symbol"><Icon name="lock" /></div>
       <h1 id="connectionTitle">{setupMode ? '开启你的影视工作台' : '连接影视工作台'}</h1>
-      <p>{setupMode ? '首次部署需要创建管理员令牌。请先妥善保存，再完成基础连接配置。' : '从一部想看的作品开始。输入管理员令牌，继续管理你的影院。'}</p>
+      <p>{setupMode ? '先创建并保存管理员令牌。进入工作台后，连接 OpenList 和网盘，再配置影院搜片。' : '从一部想看的作品开始。输入管理员令牌，继续管理你的影院。'}</p>
     </header>
     {setupMode && <ol className="connect-steps" aria-label="首次部署步骤">
       <li aria-current="step">创建令牌</li><li>连接服务</li><li>配置影院</li>

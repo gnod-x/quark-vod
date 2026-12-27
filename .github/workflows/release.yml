@@ -13,10 +13,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  distributions:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,19 +60,102 @@ jobs:
             test "$("$venv/bin/quark-vod" --version)" = "Quark VOD $VERSION"
             "$venv/bin/python" -BI "$verifier"
           done
-      - name: Publish only the public distributions and checksums
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distributions
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
+  images:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test the exact release image on its native architecture
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          test -f "docs/releases/$version.md"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$version"
+          docker build --provenance=false --build-arg VOD_VERSION="$version" --build-arg VCS_REF="$GITHUB_SHA" -t "$image" .
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = "$ARCH"
+          docker compose -f compose.all-in-one.yml pull openlist pansou
+          python3 -B tests/verify_all_in_one.py --image "$image"
+          docker save "$image" | gzip -1 > "quark-vod-$version-linux-$ARCH.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.arch }}
+          path: quark-vod-*-linux-*.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs: [distributions, images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish tested native images and multi-platform manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          for arch in amd64 arm64; do
+            docker load -i "dist/quark-vod-$VERSION-linux-$arch.tar.gz"
+            test "$(docker image inspect --format '{{.Architecture}}' "$repo:$VERSION")" = "$arch"
+            docker tag "$repo:$VERSION" "$repo:$VERSION-$arch"
+            docker push "$repo:$VERSION-$arch"
+            docker image rm "$repo:$VERSION"
+          done
+          tags=(-t "$repo:$VERSION")
+          if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            tags+=(-t "$repo:latest")
+          fi
+          docker buildx imagetools create "${tags[@]}" "$repo:$VERSION-amd64" "$repo:$VERSION-arm64"
+          docker buildx imagetools inspect "$repo:$VERSION"
+      - name: Publish distributions, Compose file, Docker archives and checksums
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           cd dist
-          sha256sum "quark_vod-$VERSION-py3-none-any.whl" "quark_vod-$VERSION.tar.gz" > SHA256SUMS
+          cp ../compose.all-in-one.yml ../tools/install-compose.sh .
+          sha256sum "quark_vod-$VERSION-py3-none-any.whl" "quark_vod-$VERSION.tar.gz" \
+            "quark-vod-$VERSION-linux-amd64.tar.gz" "quark-vod-$VERSION-linux-arm64.tar.gz" \
+            compose.all-in-one.yml install-compose.sh > SHA256SUMS
           release_flags=()
           if [[ "$VERSION" =~ (a|b|rc)[0-9]+$ ]]; then
             release_flags+=(--prerelease)
           fi
           gh release create "$GITHUB_REF_NAME" \
-            "quark_vod-$VERSION-py3-none-any.whl" "quark_vod-$VERSION.tar.gz" SHA256SUMS \
+            "quark_vod-$VERSION-py3-none-any.whl" "quark_vod-$VERSION.tar.gz" SHA256SUMS compose.all-in-one.yml install-compose.sh \
+            "quark-vod-$VERSION-linux-amd64.tar.gz" "quark-vod-$VERSION-linux-arm64.tar.gz" \
             --verify-tag --title "Quark-VOD $VERSION" \
             "${release_flags[@]}" \
             --notes-file "../docs/releases/$VERSION.md"

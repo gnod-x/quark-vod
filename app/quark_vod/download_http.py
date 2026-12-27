@@ -111,9 +111,29 @@ class _RedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(request, fp, code, message, headers, newurl)
 
 
+def _server_request(request, url):
+    """Use the configured service network for reads, keeping player URLs public."""
+    public = config.OPENLIST_PUBLIC.rstrip("/")
+    internal = config.OPENLIST_API.rstrip("/")
+    if (not config.VOD_OPENLIST_INTERNAL_DOWNLOADS or public == internal
+            or not url.startswith(public + "/d/")):
+        return request
+    target = internal + url[len(public):]
+    if not allowed_openlist_url(target):
+        raise urllib.error.URLError("invalid OpenList download address")
+    if isinstance(request, str):
+        return target
+    if request.get_method() not in ("GET", "HEAD") or request.data is not None:
+        raise urllib.error.URLError("OpenList download requires a read request")
+    headers = {k: v for k, v in request.header_items() if k.lower() in {
+        "accept", "accept-encoding", "range", "if-range", "user-agent",
+    }}
+    return urllib.request.Request(target, headers=headers, method=request.get_method())
+
+
 def urlopen(request, timeout=20):
     url = request.full_url if isinstance(request, urllib.request.Request) else request
     if not allowed_openlist_url(url):
         raise urllib.error.URLError("download origin is not allowed")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _HTTPHandler(), _HTTPSHandler(), _RedirectHandler())
-    return opener.open(request, timeout=timeout)
+    return opener.open(_server_request(request, url), timeout=timeout)

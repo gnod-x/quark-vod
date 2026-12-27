@@ -2,59 +2,43 @@
 
 Quark-VOD 是可独立部署的多网盘点播与影视管理服务：多源搜索分享，精确核对电影或剧集身份，按所选网盘安全转存单集/单片，并通过稳定的 `/play` 入口、有界 HTTP Range 代理及同源 WebUI 管理片源。作品识别、选集、保存意图、恢复和换源共用一套 `TransferService`，各网盘只实现自己的底层协议。
 
-当前源码版本为 **4.0.0**，使用 SQLite schema **4**。本机部署已验证，尚未公开发布此版本。4.0 已将 HTTP 路由、影院集成、追更队列、资源选择、播放协调、状态 schema、清理及管理台拆成独立模块。所有网盘共用 `TransferService`，首次保存、接续、同盘换源和隔离恢复统一由 `SaveConfirmation` 核验。详见[模块边界和 R4 验收](docs/refactor-4.0.md)。
+**[4.0.0 发行说明](docs/releases/4.0.0.md)** · [安装与排错](docs/quickstart.md) · [3.7 升级与回滚](docs/unified-migration.md) · [架构与验证](docs/refactor-4.0.md)
 
-[4.0 架构与验收](docs/refactor-4.0.md)记录了升级条件、实测范围和仍需在线核实的项目。已有部署请先阅读[迁移与恢复](docs/unified-migration.md)。
+本版使用 SQLite schema 4。除夸克外，还提供阿里云盘、115、天翼云盘和百度网盘的适配器。四个新增网盘默认关闭，仅完成合成协议与流程测试，尚未验证真实账号保存、删除或设备播放。详见[多网盘公共流程](docs/multi-drive.md)。
 
-当前开发分支在原夸克能力之外，增加**阿里云盘、115、天翼云盘和百度网盘**四个原生协议适配器。新增网盘均默认关闭，每盘独立配置授权、真实账号及 OpenList 映射后显式启用；跨盘换源仍拒绝。本轮新增能力已进行合成 fixture 验证，尚无真实账号云写、删除或设备播放验收，这四个账号在本机仍未启用。接入与限制见[多网盘公共流程](docs/multi-drive.md)。
-
-开发分支同时支持[本机网盘驱动插件](docs/drive-plugins.md)：管理员放置已审阅的 `manifest.json` 与 `adapter.py`，WebUI 只读发现并显式加载；内建和外部驱动统一停止接单、等待在途操作后卸载。驱动接单状态与账号启用分别管理，插件仍复用公共转存层，无 Web 上传或远程安装入口。卸载不撤回已打开的主机字节流、旧/独立 clean 链接或外部 OpenList 直链，完整播放边界见插件文档。
+4.0 同时支持[本机网盘驱动插件](docs/drive-plugins.md)：管理员放置已审阅的 `manifest.json` 与 `adapter.py`，WebUI 只读发现并显式加载；内建和外部驱动统一停止接单、等待在途操作后卸载。驱动接单状态与账号启用分别管理，插件仍复用公共转存层，无 Web 上传或远程安装入口。卸载不撤回已打开的主机字节流、旧/独立 clean 链接或外部 OpenList 直链，完整播放边界见插件文档。
 
 综艺支持用片名加季号搜索，按期数选择正片、上中下段和附加内容。追更可选仅正片、正片和加更或全部内容。网盘先更新时，可点「检查新一期」查看待确认的节目。原有片库目录和 Jellyfin 季集号保持不变。详见[综艺选期与追更](docs/variety.md)。
 
 开启 Jellyfin 集成与维护后，追更会使用本轮分季资料为已收录的分集补图。每日维护优先检查在看的剧，再分批处理历史缺图。系统保留已有图片，等 TMDB 提供剧照后再下载，并通过 Jellyfin 确认。详见[分集剧照补全](docs/automation.md#分集剧照补全)。
 
-`dev` 同时提供[统一资源身份解析与目录确认](docs/source-identity.md)：多语别名组合共享判断，命名不清楚时预览并确认目录/精确文件，支持撤销与跨进程记忆。确认不转存或播放，明确的年份、季号和改编冲突仍拒绝。
+4.0 提供[统一资源身份解析与目录确认](docs/source-identity.md)：多语别名组合共享判断，命名不清楚时预览并确认目录/精确文件，支持撤销与跨进程记忆。确认不转存或播放，明确的年份、季号和改编冲突仍拒绝。
 
 工作台的「我的片库」可以搜索全部已映射且有有效 TMDB 身份的本地作品，支持按类型、年份、片名或转存状态筛选和排序。「今日」合并在看与最近保存。「我的追更」按季列出在看作品，详情可加入或取消追更。日历默认显示有效排期，也可展开全部日历查看完结季。操作说明见[影院片库与追更](docs/unified-cinema.md#影院片库与追更)。
 
 「一键智能点播」会优先核对当前季集和版本的已转存文件。远端确认可用时跳过外部搜源和 AI 重排。需要查看其他候选或换源时可用「手动查源」。界面契约见 `DESIGN.md`、`PRODUCT.md`，离线验收见 [WebUI 验收记录](docs/web-ui-acceptance.md)。
 
-## 快速开始（推荐：All-in-One 一键全家桶 + WebUI 全配置）
+## 全新安装
 
-仓库提供开箱即用的 [compose.all-in-one.yml](compose.all-in-one.yml)，内置编排 **Quark-VOD + 夸克调优版 PanSou（15 插件 + 10 TG 频道）+ OpenList**（可选开启自动化 Worker 与 Jellyfin），**无需预先手改 `.env` 或手动写搜索配置文件**：
+使用 Linux AMD64 或 ARM64、Docker Engine 和 Compose v2.24 以上。默认只在宿主机回环地址发布 8099 和 5244，首次设置时请保持本机访问。已有数据的用户请先读[升级与恢复](docs/unified-migration.md)，保留原项目名、卷、账号和路径。3.7.0 不能打开升级后的数据库。
 
-1. **启动服务**
+在一个没有 `quark-vod` 子目录的位置下载[安装脚本](tools/install-compose.sh)，审阅后执行。脚本会新建目录、核对编排文件、获取正式镜像并启动 Quark-VOD、OpenList 和 PanSou。无需先安装 Python、Node 或手写 `.env`。
 
-   ```sh
-   docker compose -f compose.all-in-one.yml up -d --build
-   ```
+```sh
+curl -fL https://github.com/gnod-x/quark-vod/releases/download/v4.0.0/install-compose.sh -o install-compose.sh
+sh install-compose.sh
+cd quark-vod
+```
 
-   如需同时启用后台自动化任务 Worker 或 Jellyfin 媒体库，可追加 profile：
+镜像为 `ghcr.io/gnod-x/quark-vod:4.0.0`。注册表无法拉取时，脚本自动获取同版本对应架构的 Docker 归档，校验 SHA-256 后导入。仍需能拉取 OpenList 和 PanSou。也可[手动下载、从源码构建或添加 Worker 和 Jellyfin](docs/quickstart.md)。
 
-   ```sh
-   docker compose -f compose.all-in-one.yml --profile automation --profile jellyfin up -d --build
-   ```
+### 第一次点播
 
-   > 如需从局域网电视/手机访问，可在启动前于 `.env` 中设置 `VOD_PUBLISH_ADDRESS=你的宿主机局域网IP`（默认仅监听 `127.0.0.1`）。
-
-2. **初始化管理员令牌**
-
-   首次打开 `http://127.0.0.1:8099/admin`（若已在 `.env` 配置 `VOD_ADMIN_TOKEN` 则跳过此步）：
-   - 页面自动进入「首次部署初始化」向导；
-   - 点击「生成 32 位随机强令牌」并复制保存（或自行输入 16 位以上令牌）；
-   - 点击「保存令牌并进入配置」，令牌将以 `0600` 权限写入服务端并立即锁定初始化入口，同时自动跳转至管理台配置页。
-
-3. **在 WebUI 一站式完成基础配置**
-
-   - **配置与集成（`#configuration`）**：填写 OpenList 管理员密码、播放器可访问的 `OPENLIST_PUBLIC` 与 `PENDING_BASE_URL`。使用夸克时配置其挂载和 Cookie；可选官方 OAuth 仍使用原授权入口。使用其他网盘时，进入「其他网盘」填写该账号授权、已有点播目录与 OpenList 读写路径，保存后显式启用，再做只读检测。TMDB 和 Jellyfin 按需配置。保存配置或只读检测不会转存媒体，也不能代替真实播放验收。
-   - **搜索源（`#sources`）**：All-in-One 首次启动已自动生成指向 `http://pansou:8888` 的 `/data/data/search.json`，可在页面查看 PanSou 插件/TG 频道实时活性、增删 HTML/JSON/TG/PanSou/Spider 节点并单节点测速，保存即时热生效。
-
-> OpenList 首次启动查看初始管理员密码：
-> ```sh
-> docker compose -f compose.all-in-one.yml logs openlist | grep -i password
-> ```
-> 登录 `http://127.0.0.1:5244` 挂载要使用的网盘，核对原生授权与 OpenList 是同一真实账号、点播根目录对应一致。夸克默认写挂载 `/夸克网盘`；其他网盘各自使用独立挂载，不共用点播根路径。
+1. 打开 [工作台](http://127.0.0.1:8099/admin)，创建并保存独立的管理员令牌。向导会进入「配置与集成」。
+2. 在 [OpenList](http://127.0.0.1:5244) 登录并修改初始密码。在服务器上私下查看 OpenList 首次启动日志取得初始密码，勿分享日志。挂载夸克到 `/夸克网盘`，确认同一账号下有可写的 `点播` 子目录。
+3. 在工作台「连接 OpenList」填写管理员凭据。新装可共用默认读写挂载，在「夸克账号 Cookie」保存并验证同一账号的授权。使用其他盘时请按下表单独配置。
+4. 在「TMDB / Jellyfin」填写自己的 TMDB API Key 以使用影院片名搜索、剧照和季集资料。原始分享搜索可不配 TMDB。搜索源已预置 PanSou，仍需网络可达。
+5. 保存并测试连接，选一部有权播放的作品试播。电视、手机或其他设备访问时需[设置局域网地址](docs/quickstart.md#局域网与容器内下载)。
 
 ## 支持的网盘与接入
 

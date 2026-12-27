@@ -19,6 +19,8 @@ jobs:
       - run: npm ci
         working-directory: web
       - run: make web-typecheck web-test web-check
+      - run: npm run lint-format
+        working-directory: web
       - name: Rebuild the packaged frontend deterministically
         run: |
           make web-build
@@ -153,3 +155,9 @@ jobs:
       - name: Cleanup
         if: always()
         run: docker rm -f quark-vod-ci
+      - name: All-in-One fresh install and volume reuse
+        run: |
+          sh -n tools/install-compose.sh
+          docker compose -f compose.all-in-one.yml --profile automation --profile jellyfin config --quiet
+          docker compose -f compose.all-in-one.yml pull openlist pansou
+          python3 -B tests/verify_all_in_one.py --image quark-vod:ci

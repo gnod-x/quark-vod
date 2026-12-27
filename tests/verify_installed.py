@@ -22,7 +22,7 @@ def main():
     expected = sys.argv[1] if len(sys.argv) > 1 else version("quark-vod")
     assert quark_vod.__version__ == version("quark-vod") == expected
     assert Path(quark_vod.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
-    for module in ("drive_protocol", "drive_common", "drives", "drive_plugins",
+    for module in ("init_volumes", "drive_protocol", "drive_common", "drives", "drive_plugins",
                    "quark_drive", "transfer", "transfer_confirmation", "transfer_runtime",
                    "drive_owners", "storage_status", "state_schema", "season_queue", "source_selection", "variety",
                    "playback_jobs", "playback_ready", "playback_candidates", "metadata_cleanup",

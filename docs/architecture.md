@@ -184,6 +184,10 @@ AI、Jellyfin 与带管理 Bearer 的内部 API 客户端统一通过 `api_http.
 
 ## 容器与元数据边界
 
+全家桶由 `compose.all-in-one.yml` 统一指定 API、Worker 和一次性 `init-volumes` 的镜像。初始化在无网络、只读根且仅保留 CHOWN 能力的短生命周期容器中进行。它只挂载 OpenList 和影院卷，先检查两个根目录，再把空的 root 所有目录分别交给 UID 1001 和 10001。已属于正确用户的目录保持原样。拒绝符号链接、非空且属主异常的卷以及权限不足的目录。OpenList 和 Jellyfin 等待初始化完成，API 等待 OpenList 健康，Worker 等待 API 健康。
+
+`VOD_OPENLIST_INTERNAL_DOWNLOADS` 默认关闭，全家桶默认开启。公开播放链接仍按 `OPENLIST_PUBLIC` 生成。服务端读取时，`download_http` 校验公开下载前缀，仅对匹配的 `/d/` 读请求替换为同实例的 `OPENLIST_API` 前缀，再次校验目的地址，保留路径、查询和 Range 请求头。该开关参与媒体缓存版本。详见[网络配置](quickstart.md#局域网与容器内下载)。
+
 CLI 默认启动单进程 Uvicorn。公开容器默认以非 root UID `10001`、只读根文件系统、独立 `/data` 持久卷、32 MiB `/tmp` tmpfs、丢弃全部 Linux capabilities、`no-new-privileges`、256 MiB 内存与 128 进程上限运行，详见[安装、配置与运维](quickstart.md)。
 
 孤立元数据与图片清理默认关闭：只有当 `JELLYFIN_METADATA_LIBRARY_DIR` 与 `JELLYFIN_METADATA_LIBRARY_PREFIX` 同时显式配置，且所有额外本地图片目录均在 `JELLYFIN_METADATA_EXTERNAL_ROOTS` 中声明为互不相交、真实解析不逃逸的普通文件路径后方可执行；遇到未知命名空间、权限错误或悬空逃逸符号链接一律 Fail-Closed 终止。

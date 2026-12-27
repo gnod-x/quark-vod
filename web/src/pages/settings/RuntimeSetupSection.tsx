@@ -97,6 +97,15 @@ const sectionFields: Record<'openlist' | 'mounts' | 'cinema' | 'ai', (keyof Runt
   ai: ['ai_enabled', 'ai_base_url', 'ai_model', 'ai_api_key', 'clear_ai_api_key'],
 };
 
+function loopback(value: string) {
+  try {
+    const host = new URL(value).hostname;
+    return host === 'localhost' || host === '[::1]' || host.startsWith('127.');
+  } catch {
+    return false;
+  }
+}
+
 const emptyDraft: RuntimeDraft = {
   openlist_api: '',
   openlist_public: '',
@@ -482,12 +491,17 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
 
   const r = data?.readiness;
   const s = data?.secrets;
+  const next = r && [
+    { ready: r.openlist_configured, id: 'openlist', label: '连接 OpenList' },
+    { ready: r.quark_cookie_configured, id: 'cookie', label: '配置夸克账号' },
+    { ready: r.tmdb_configured, id: 'cinema', label: '配置 TMDB 搜片' },
+  ].find(step => !step.ready);
 
   return <div id="runtimeSetupSection" class="stack runtime-setup">
     <header class="section-head">
       <div>
         <h2>基础连接</h2>
-        <p class="muted">填写 OpenList、夸克挂载、夸克 Cookie 与可选 Jellyfin/TMDB。保存后立即生效，已有凭据不会回显。</p>
+        <p class="muted">保存后立即生效。已有凭据不会回显，留空可保留原值。</p>
       </div>
       <div class="toolbar">
         <button id="runtimeReload" type="button" disabled={Boolean(busy)} onClick={() => void load(true)}>重新读取</button>
@@ -495,13 +509,21 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
       </div>
     </header>
 
+    {next && <div id="runtimeFirstSteps" class="section-head notice">
+      <div>
+        <strong>首次接入夸克</strong>
+        <p>在 OpenList 挂载夸克，核对读写路径并验证同一账号的 Cookie。按片名搜电影或剧集还需 TMDB Key。</p>
+      </div>
+      <button id="runtimeNextStep" type="button" class="button-primary" disabled={Boolean(busy)}
+        aria-haspopup="dialog" onClick={() => dialogState(next.id).onOpenChange(true)}>{next.label}</button>
+    </div>}
     {r && <div id="runtimeReadiness">
       <ObiStrip items={[
         { label: '夸克基础通道', value: r.core_ready ? '基础配置就绪' : '基础配置待完善', tone: r.core_ready ? 'good' : 'warn' },
         { label: 'OpenList', value: r.openlist_configured ? '已配置' : '待填写密码/地址', tone: r.openlist_configured ? 'good' : 'warn' },
         { label: '夸克 Cookie', value: r.quark_cookie_configured ? '已配置' : '待填写', tone: r.quark_cookie_configured ? 'good' : 'warn' },
         { label: '搜索源', value: r.search_sources_configured ? `已启用 ${r.search_enabled_count} 节点` : '待启用', tone: r.search_sources_configured ? 'good' : 'warn' },
-        { label: 'TMDB / Jellyfin', value: `${r.tmdb_configured ? 'TMDB ✓' : 'TMDB 选填'} · ${r.jellyfin_configured ? 'Jellyfin ✓' : '独立播放'}`, tone: 'normal' },
+        { label: 'TMDB / Jellyfin', value: `${r.tmdb_configured ? 'TMDB ✓' : '搜片待配置'} · ${r.jellyfin_configured ? 'Jellyfin ✓' : '独立播放'}`, tone: 'normal' },
         { label: 'AI 智能搜片', value: r.ai_configured ? '已启用' : '拼音与规则模式', tone: r.ai_configured ? 'good' : 'normal' },
       ]} />
       <p id="runtimeReadinessHelp" class="muted">这里显示当前生效的夸克基础配置，连接是否可用需另行检测；其他网盘在各自接入项配置并检测。
@@ -545,7 +567,10 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
           <label class="field">OpenList 播放器地址（OPENLIST_PUBLIC）
             <input id="rt-openlist_public" type="url" required placeholder="http://宿主机IP:5244"
               value={draft.openlist_public} onInput={(e) => update('openlist_public', e.currentTarget.value)} />
-            <small class="muted">电视/手机等播放终端可访问的地址，同时需服务端可达。</small>
+            <small class="muted">填播放器能访问的 OpenList 地址。全家桶默认通过上方服务地址在容器内读取文件。</small>
+            {loopback(draft.openlist_public) && <small id="runtimeAddressHint" class="notice warning">
+              此地址仅供本机播放。电视或手机访问时，先将 VOD_PUBLISH_ADDRESS 设为宿主机局域网 IP 并重建容器，再核对两个对外地址。
+            </small>}
           </label>
           <label class="field">OpenList 管理员用户名
             <input id="rt-openlist_admin_user" required value={draft.openlist_admin_user}
@@ -569,7 +594,13 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
         <DialogDisclosure id="runtimeMounts" className="section settings-section" title="网盘挂载与播放" disabled={Boolean(busy)}
           {...dialogState('mounts')}
           label={<span class="setting-entry"><strong>夸克挂载与播放</strong><small>{draft.quark_mount || '填写写入与播放路径'} · {sectionStatus('mounts')}</small></span>}>
-        <p class="muted">区分写入路径与播放路径，供不同终端访问。</p>
+        <p class="muted">全家桶新装可在 OpenList 挂载 /夸克网盘，读写共用同一目录。已有双挂载请保留原值，修改可能影响已保存文件的归属核验。</p>
+        <button id="runtimeSameMount" type="button" class="button-secondary"
+          disabled={!draft.quark_mount.trim() || Boolean(busy)
+            || (draft.quark_mount === draft.quark_play_mount && draft.quark_vod_root === draft.quark_play_root)}
+          onClick={() => setDraft(current => ({
+            ...current, quark_play_mount: current.quark_mount, quark_play_root: current.quark_vod_root,
+          }))}>将写入路径复制到播放路径</button>
         <div class="form-grid">
           <label class="field">夸克写入挂载路径（QUARK_MOUNT）
             <input id="rt-quark_mount" required value={draft.quark_mount}
@@ -601,12 +632,12 @@ export function RuntimeSetupSection({ onDirtyChange, activeDialog: controlledAct
           {...dialogState('cinema')} label={<span class="setting-entry"><strong>可选影院与刮削 · TMDB / Jellyfin</strong>
             <small>TMDB {s?.tmdb_key_configured ? '已配置' : '未配置'} · Jellyfin {draft.jellyfin_enabled ? '已启用' : '未启用'} · {sectionStatus('cinema')}</small>
           </span>}>
-        <p class="muted">配置元数据来源与媒体库接入，未启用时可保持留空。</p>
+        <p class="muted">影院片名搜索、海报和季集资料需要 TMDB API Key。仅使用原始分享搜索可留空。Jellyfin 按需接入。</p>
         <div class="form-grid">
           <div class="field">
             <label htmlFor="rt-tmdb_api_key">TMDB API Key（{s?.tmdb_key_configured ? '已配置' : '未配置'}）</label>
             <input id="rt-tmdb_api_key" type="password" autoComplete="new-password"
-              placeholder={s?.tmdb_key_configured ? '留空保留已有 Key；填写可替换' : '选填，用于门户搜片与刮削'}
+              placeholder={s?.tmdb_key_configured ? '留空保留已有 Key；填写可替换' : '影院按片名搜片时必填'}
               value={draft.tmdb_api_key} onInput={(e) => update('tmdb_api_key', e.currentTarget.value)} />
             <label class="check">
               <input id="rt-clear_tmdb_api_key" type="checkbox" checked={draft.clear_tmdb_api_key}

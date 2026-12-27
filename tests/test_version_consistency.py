@@ -113,6 +113,10 @@ class VersionConsistency(unittest.TestCase):
         self.assertIn(f"QUARK_VOD_IMAGE_VERSION:-{__version__}", compose)
         self.assertIn('VOD_VERSION: "${QUARK_VOD_IMAGE_VERSION:-' + __version__ + '}"', compose)
         self.assertIn("org.opencontainers.image.version=", dockerfile)
+        bundle = (ROOT / "compose.all-in-one.yml").read_text()
+        installer = (ROOT / "tools/install-compose.sh").read_text()
+        self.assertIn(f"QUARK_VOD_IMAGE_VERSION:-{__version__}", bundle)
+        self.assertIn(f"\nversion={__version__}\n", installer)
 
 
 if __name__ == "__main__":

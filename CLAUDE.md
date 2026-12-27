@@ -1,6 +1,8 @@
 # Quark-VOD 开发契约
 
-本机已部署 Quark-VOD 4.0.0 持续审查版，尚未公开发布 4.0.0。应用按业务职责分层，保留 SQLite schema 4、drive-runtime schema 2 和匹配器 4。前端沿用影院海报网格与无框管理列表，实测见[影院界面验收](docs/web-ui-acceptance.md#2026-12-25-登录与跨页点播)。
+公开版 [4.0.0](docs/releases/4.0.0.md) 使用 SQLite schema 4、drive-runtime schema 2 和匹配器 4。公开发行与本机部署独立。前端沿用影院海报网格与无框管理列表，实测见[影院界面验收](docs/web-ui-acceptance.md#2026-12-25-登录与跨页点播)。
+
+全家桶的 API、Worker 与卷初始化共用版本固定的镜像。初始化仅可处理两个命名卷的空根目录，已有非空目录属主不符时停止。API 与 Worker 以 UID 10001 运行。外部链接按播放器地址生成，全家桶内部读取复用配置的 OpenList API 前缀。变更须验证 `tests/verify_all_in_one.py` 的新装与重启，以及 `tests/verify_first_run_ui.py` 的首次使用流程。发行时核对两种架构的镜像和 Release 资源，详见[部署说明](docs/quickstart.md)。
 
 现役版本包含[服务端退出](SECURITY.md)、[归属对账和锁维护](docs/transfer-recovery.md#夸克历史归属核查)、[播放分块开关](docs/architecture.md#播放模式)和[日更保护](docs/automation.md#本地淘汰和发现结果)。
 

@@ -88,6 +88,38 @@ async function finishCheck() {
 }
 
 describe('基础连接草稿与检测结果', () => {
+  it('新装指导指向实际表单，单挂载只同步当前草稿，保存前不发请求', async () => {
+    server.openlist_public = 'http://127.0.0.1:5244';
+    server.pending_base_url = 'http://localhost:8099';
+    render(<RuntimeSetupSection />);
+    await loaded();
+    expect(element('runtimeFirstSteps').textContent).toContain('TMDB');
+    click('runtimeNextStep');
+    await waitFor(() => expect(element('runtimeOpenListDialog').hasAttribute('open')).toBe(true));
+    expect(element('runtimeAddressHint').textContent).toContain('本机');
+    click('runtimeOpenListClose');
+    click('runtimeMountsTrigger');
+    change('rt-quark_mount', '/我的挂载');
+    change('rt-quark_vod_root', '/我的挂载/电影');
+    click('runtimeSameMount');
+    expect(field('rt-quark_play_mount').value).toBe('/我的挂载');
+    expect(field('rt-quark_play_root').value).toBe('/我的挂载/电影');
+    expect(writes('/api/admin/runtime-settings')).toHaveLength(0);
+    expect(field('runtimeSave').disabled).toBe(false);
+  });
+
+  it('影院片名搜索提示在完成其他基础项后仍可直接进入 TMDB 配置', async () => {
+    Object.assign(server.readiness, {
+      openlist_configured: true, quark_cookie_configured: true, search_sources_configured: true, core_ready: true,
+    });
+    render(<RuntimeSetupSection />);
+    await loaded();
+    expect(element('runtimeNextStep').textContent).toContain('TMDB');
+    click('runtimeNextStep');
+    await waitFor(() => expect(element('runtimeCinemaDialog').hasAttribute('open')).toBe(true));
+    expect(element('runtimeAddressHint')).toBeNull();
+  });
+
   it('取消显式重读不发请求，保留关闭窗口中的字段和所有新秘密草稿', async () => {
     const dirty = vi.fn();
     render(<RuntimeSetupSection onDirtyChange={dirty} />);

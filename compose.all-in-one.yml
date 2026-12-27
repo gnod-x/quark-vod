@@ -1,32 +1,54 @@
 # 开箱即用全家桶编排：Quark-VOD + 多网盘 PanSou + OpenList（可选 Jellyfin 与独立 Worker）。
-# 新部署无需手改 .env，直接运行 `docker compose -f compose.all-in-one.yml up -d --build`，
-# 然后打开浏览器完成 WebUI 首次令牌初始化与一键连接配置。
+# 新装可直接使用发行镜像，源码构建请显式指定 --build 和本地镜像名。
+x-vod-image: &vod-image "${QUARK_VOD_IMAGE:-ghcr.io/gnod-x/quark-vod}:${QUARK_VOD_IMAGE_VERSION:-4.0.0}"
+x-vod-network: &vod-network
+  OPENLIST_API: "${OPENLIST_API:-http://openlist:5244}"
+  OPENLIST_PUBLIC: "${OPENLIST_PUBLIC:-http://${VOD_PUBLISH_ADDRESS:-127.0.0.1}:${OPENLIST_PORT:-5244}}"
+  PENDING_BASE_URL: "${PENDING_BASE_URL:-http://${VOD_PUBLISH_ADDRESS:-127.0.0.1}:${VOD_PORT:-8099}}"
+  VOD_OPENLIST_INTERNAL_DOWNLOADS: "${VOD_OPENLIST_INTERNAL_DOWNLOADS:-true}"
+  QUARK_PLAY_MOUNT: "${QUARK_PLAY_MOUNT:-${QUARK_MOUNT:-/夸克网盘}}"
+  VOD_SEARCH_CONFIG: /data/data/search.json
+  VOD_BASE_DIR: /data
+
 services:
+  init-volumes:
+    image: *vod-image
+    user: "0:0"
+    entrypoint: ["python", "-IB", "-m", "quark_vod.init_volumes"]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 48m
+    pids_limit: 8
+    volumes:
+      - quark_vod_cinema:/init/cinema
+      - openlist_data:/init/openlist
+
   quark-vod:
     build:
       context: .
       args:
         VOD_VERSION: "${QUARK_VOD_IMAGE_VERSION:-4.0.0}"
         VCS_REF: "${QUARK_VOD_IMAGE_REVISION:-unknown}"
-    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-4.0.0}
+    image: *vod-image
     restart: unless-stopped
     depends_on:
+      init-volumes:
+        condition: service_completed_successfully
       openlist:
-        condition: service_started
+        condition: service_healthy
       pansou:
         condition: service_started
     env_file:
       - path: .env
         required: false
     environment:
+      <<: *vod-network
       VOD_HOST: 0.0.0.0
       VOD_PORT: "8099"
-      VOD_BASE_DIR: /data
-      VOD_SEARCH_CONFIG: /data/data/search.json
       VOD_DEFAULT_PANSOU_URL: http://pansou:8888
-      OPENLIST_API: "${OPENLIST_API:-http://openlist:5244}"
-      OPENLIST_PUBLIC: "${OPENLIST_PUBLIC:-http://127.0.0.1:5244}"
-      PENDING_BASE_URL: "${PENDING_BASE_URL:-http://127.0.0.1:8099}"
     ports:
       - "${VOD_PUBLISH_ADDRESS:-127.0.0.1}:${VOD_PORT:-8099}:8099"
     extra_hosts:
@@ -56,7 +78,7 @@ services:
       retries: 3
 
   pansou:
-    image: ghcr.io/fish2018/pansou:latest
+    image: ghcr.io/fish2018/pansou@sha256:d371fe5caa87794414dd54cda063fcfc456d5013e18b65dbf1f6ca17f6299492
     restart: unless-stopped
     environment:
       PORT: "8888"
@@ -91,7 +113,16 @@ services:
           pids: 64
 
   openlist:
-    image: openlistteam/openlist:latest
+    image: openlistteam/openlist@sha256:a014c4d7c9ea4960a57eb22d0541c1753d141016846e8e0f67f3547d573d4547
+    depends_on:
+      init-volumes:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "4", "-O", "/dev/null", "http://127.0.0.1:5244/api/public/settings"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
     restart: unless-stopped
     environment:
       TZ: Asia/Shanghai
@@ -108,7 +139,7 @@ services:
   # 可选独立自动化 Worker：docker compose -f compose.all-in-one.yml --profile automation up -d
   quark-vod-worker:
     profiles: ["automation"]
-    image: quark-vod:${QUARK_VOD_IMAGE_VERSION:-4.0.0}
+    image: *vod-image
     command: ["jobs", "worker", "--execute"]
     restart: unless-stopped
     depends_on:
@@ -118,9 +149,8 @@ services:
       - path: .env
         required: false
     environment:
-      VOD_BASE_DIR: /data
+      <<: *vod-network
       VOD_API_BASE: http://quark-vod:8099
-      VOD_SEARCH_CONFIG: /data/data/search.json
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -144,6 +174,9 @@ services:
 
   # 可选 Jellyfin 媒体库：docker compose -f compose.all-in-one.yml --profile jellyfin up -d
   jellyfin:
+    depends_on:
+      init-volumes:
+        condition: service_completed_successfully
     profiles: ["jellyfin"]
     image: jellyfin/jellyfin:latest
     restart: unless-stopped

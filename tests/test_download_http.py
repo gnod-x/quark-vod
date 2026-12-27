@@ -58,6 +58,24 @@ class Downloads(unittest.TestCase):
                 self.assertEqual(response.read(), b"video")
         self.assertEqual([path for _, path in self.hits], ["/d/same", "/d/video"])
 
+    def test_compose_reads_use_service_and_keep_external_url(self):
+        public = "http://player.invalid:5244/prefix"
+        url = public + "/d/%E5%89%A7/video.mp4?sample=1"
+        req = urllib.request.Request(url, headers={"Range": "bytes=0-4"})
+        with patch.object(download_http.config, "OPENLIST_PUBLIC", public):
+            self.assertIs(download_http._server_request(req, url), req)
+            with patch.object(download_http.config, "VOD_OPENLIST_INTERNAL_DOWNLOADS", True):
+                mapped = download_http._server_request(req, url)
+                self.assertEqual(mapped.get_header("Range"), "bytes=0-4")
+                self.assertEqual(req.full_url, url)
+                with download_http.urlopen(req) as response:
+                    self.assertEqual(response.read(), b"video")
+                with download_http.urlopen(public + "/d/same") as response:
+                    self.assertEqual(response.read(), b"video")
+                with self.assertRaises(urllib.error.URLError):
+                    download_http.urlopen(public + "/api/public/settings")
+        self.assertEqual([p for _, p in self.hits], ["/d/%E5%89%A7/video.mp4?sample=1", "/d/same", "/d/video"])
+
     def test_redirects_cannot_reach_another_private_service_or_openlist_admin(self):
         for suffix in ("private", "admin", "file"):
             with self.subTest(suffix=suffix), self.assertRaises(urllib.error.URLError):

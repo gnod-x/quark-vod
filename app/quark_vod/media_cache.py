@@ -42,7 +42,7 @@ def version(row):
     if settings == 'unavailable':
         raise cleaner.CleanStreamError(503, "playback configuration unavailable")
     backend = (
-        config.OPENLIST_API, config.OPENLIST_PUBLIC,
+        config.OPENLIST_API, config.OPENLIST_PUBLIC, config.VOD_OPENLIST_INTERNAL_DOWNLOADS,
         config.OPENLIST_ADMIN_USER, config.OPENLIST_ADMIN_PASS,
         config.QUARK_MOUNT, config.QUARK_VOD_ROOT,
         config.QUARK_PLAY_MOUNT, config.QUARK_PLAY_ROOT,

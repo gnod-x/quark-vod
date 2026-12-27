@@ -1,6 +1,8 @@
 # Quark-VOD 4.0 全面重构
 
-## 上线状态
+## 早期本机部署记录
+
+公开版功能、安装路径和版本要求见 [4.0.0 发行说明](releases/4.0.0.md)。以下各记录仅描述当时本机的验收范围。
 
 本机 API 和唯一 worker 已部署 `4.0.0-cinema-history-20261224`，提交 `ef8e14533fadcd79219ade6764fa91003c5fdfb6` 的 CI 通过。指定应用回滚为 `4.0.0-identity-v4-20261223`；SQLite schema 4、drive-runtime schema 2 和任务配置保持不变。浏览器历史修改与本机验收见[WebUI验收记录](web-ui-acceptance.md#2026-12-24-本机部署)。
 

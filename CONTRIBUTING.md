@@ -25,6 +25,8 @@ make package
 
 ## 修改约束
 
+修改容器或初始化逻辑时，先用独立标签 `docker build -t quark-vod:ci .` 构建，再运行 `docker compose -f compose.all-in-one.yml pull openlist pansou` 和 `python3 -B tests/verify_all_in_one.py --image quark-vod:ci`。回归使用随机名称的全新卷、内部网络和合成账号，不映射端口。初始化后保留卷重建容器，验证登录、片库写入、OpenList 读取、搜索配置及 Worker 心跳，退出时回收测试项目。发行流程在 AMD64 和 ARM64 上分别运行该回归，并把同一份镜像归档和多平台索引对外提供。修改版本需同步 `tools/install-compose.sh`、两份 Compose、Dockerfile 和发行说明。
+
 - 保留身份匹配先于画质排名、精确文件选择、持久 save intent、未知结果恢复和失败感知生命周期；不能将错误枚举当成空目录。
 - 维护与云写需要各自 opt-in、Jellyfin 观看/收藏保护、library/work 锁和完整核验；未知保护、命名空间或远端结果保持 fail-closed。
 - API/worker 使用同一版本、配置与共享数据目录。工作台复用原共享队列和固定操作 ID，不增加调度器；`manual_run` 不启用计划，`auto_sync` 永久退役。
