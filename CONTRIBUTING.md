@@ -4,7 +4,7 @@ Quark-VOD 是可移植 Python 服务与同源静态管理工作台。测试使�
 
 ## 开发环境
 
-Python 3.11+；CI 运行 3.11、3.12、3.13。前端使用 Node 22 和 `package-lock.json`；生产无需 Node。先读 `CLAUDE.md` 与相关 `docs/` 契约。
+Python 3.11+；CI 运行 3.11、3.12、3.13。前端使用 Node 22 和 `package-lock.json`；生产无需 Node。按[文档导航](docs/README.md)选择要改的模块，只读对应的现行规范。
 
 ```sh
 python -m pip install -e 'apps/server[test]'
@@ -122,6 +122,24 @@ CI 分别运行前端锁定安装/类型/单测/确定性检查、三版 Python 
 4. Release workflow 再测试 sdist 回归和两种发行包的仓库外安装，才使用短期 GitHub token 创建 release；受限容器由前述 CI 与独立验收门禁验证。
 5. 核对 release 的源码 revision、wheel、sdist 与 `SHA256SUMS`；下载后复核校验和。
 
-不要自动 commit/push、公开发行、切换生产或更换 cron。公开 release 成功不代表宿主已升级。独有成果核对归仓后清理本任务临时副本和缓存；保留现役依赖、业务数据和固定份数回滚材料。部署与实际验证状态另见 `docs/web-ui-acceptance.md`。
+不要自动 commit/push、公开发行、切换生产或更换 cron。公开 release 成功不代表宿主已升级。独有成果核对归仓后清理本任务临时副本和缓存；保留现役依赖、业务数据和固定份数回滚材料。部署与实际验证状态另见 `docs/archive/verification/web-ui-acceptance.md`。
 
 多网盘修复回归包括 `test_drive_review_state.py`、`test_drive_review_entries.py`、`test_drive_review_cache.py`、`test_drive_runtime_maintenance.py`。运行这些模块时使用独立临时 BASE_DIR/DATA_DIR，避免导入阶段继承其他进程的旧运行状态；每模块仍单独串行执行。插件 fixture 目录及祖先须满足正式加载器权限约束。运行状态 schema 2 的复制恢复验收同时覆盖 dry-run 零写、显式应用、冻结摘要、旧 token 失效、busy 和损坏状态拒绝。
+
+## 文档维护
+
+先判断变更改变了什么，优先更新已有章节。入口只放简短说明和相对链接，不在多个文件复制同一套规则。
+
+| 信息 | 维护位置 |
+| --- | --- |
+| 用户操作、安装、升级 | [首页](README.md)、[安装与运维](docs/quickstart.md)及 [user/](docs/user/) |
+| 产品目标、视觉、页面行为 | [产品](PRODUCT.md)、[设计](DESIGN.md)、[Web 交互](docs/web/) |
+| 当前模块边界、业务规则、跨端数据 | [架构](docs/architecture.md)、[业务主题](docs/domains/)、[公共契约](contracts/README.md) |
+| 长期取舍、未交付目标 | [决策记录](docs/development/decisions.md)、[路线图](docs/roadmap/) |
+| AI 工作方式 | [公共指引](AGENTS.md)及对应模块的局部指引；其他工具入口引用它们 |
+| 特定版本的结果 | [发行记录](docs/releases/)或有复查价值的[历史证据](docs/archive/README.md) |
+
+- 修复优先增加能复现问题的测试。没有长期价值的过程总结留在提交或评审中，不按轮次新增现行文档。
+- 方案完成时，把仍有效的规则并入对应主题；未解决项注明状态和后续入口。需要保留的原始报告移入归档，标注时间或版本与适用环境。不要把一次离线通过写成线上承诺。
+- 新增现行主题要能从[文档导航](docs/README.md)找到。移动文件时检查入站链接、页内锚点、脚本和发行工作流引用。根目录的产品、设计文件保留工具可读取的格式。
+- 从仓库根目录执行 `node tools/check-doc-links.mjs`。它离线检查 Markdown 行内相对链接及常规标题锚点，不验证外部站点、业务结论或历史行号。

@@ -1,6 +1,6 @@
 # 安装、配置与运维
 
-本页适用于 Quark-VOD **4.0.0**，SQLite schema 4。全家桶支持 Linux AMD64 和 ARM64，使用 Docker Engine 与 Compose v2.24 或更高版本。独立 Python 部署需要 3.11 或更高版本。已有部署先完成[备份与升级核对](unified-migration.md)。
+本页适用于 Quark-VOD **4.0.0**，SQLite schema 4。全家桶支持 Linux AMD64 和 ARM64，使用 Docker Engine 与 Compose v2.24 或更高版本。独立 Python 部署需要 3.11 或更高版本。已有部署先完成[备份与升级核对](user/unified-migration.md)。
 
 ## 全家桶一键启动 + WebUI 初始化（推荐）
 
@@ -36,7 +36,7 @@ docker compose -f compose.all-in-one.yml --profile automation --profile jellyfin
 - 浏览器在宿主机打开 `http://127.0.0.1:8099/admin`，创建并妥善保存管理员令牌。预设 `VOD_ADMIN_TOKEN` 优先于向导。远程管理可先通过受信任的本地端口转发访问，避免将未初始化入口暴露给他人。
 - 首次安装在服务器私下查看 `docker compose -f compose.all-in-one.yml logs openlist` 中的初始管理员密码，及时登录 `http://127.0.0.1:5244` 并修改。勿复制到工单、截图或公共日志。
 - 在 OpenList 挂载自己的夸克网盘，默认使用 `/夸克网盘` 和 `/夸克网盘/点播`。确认该目录可写。在工作台填写 OpenList 管理员账号、密码，保存并验证同一网盘账号的 Cookie。单挂载时可以在「夸克挂载与播放」把写入路径复制到播放路径，检查后手动保存。双挂载请分别填写，保留已有绑定。
-- 「配置与集成」中的 TMDB Key 用于影院片名搜索、作品身份和季集资料。缺少它时，原始分享搜索仍可使用，影院搜索可能返回 503。其他四盘的授权不复用夸克 Cookie，详见[多盘接入](multi-drive.md)。
+- 「配置与集成」中的 TMDB Key 用于影院片名搜索、作品身份和季集资料。缺少它时，原始分享搜索仍可使用，影院搜索可能返回 503。其他四盘的授权不复用夸克 Cookie，详见[多盘接入](domains/multi-drive.md)。
 - 连接检测、搜索、转存和实际播放应分别验证。先检测 OpenList 与网盘，再在「搜索源」核对 PanSou 联网情况。选择有权使用的媒体，核对剧集和目标文件后试播。
 - 若初始化失败，运行 `docker compose -f compose.all-in-one.yml logs init-volumes`。仅空且 root 拥有的两个卷根会交接属主。已有数据、属主不符或目录缺少权限时，先停写、核实映射与备份。OpenList 数据目录要求 UID 1001，片库要求 UID 10001，属主需有读写和搜索权限。避免递归改权限或删除卷。
 
@@ -333,7 +333,7 @@ VOD_SEARCH_CONFIG="$PWD/examples/search.json" \
 
 ## 搜索源配置
 
-默认 Compose 将容器内搜索配置设为 `/data/data/search.json`（位于持久卷 `quark_vod_data` 内），通过 WebUI「搜索源（`#sources`）」即可直接保存并热加载；自定义 Compose 部署若需从宿主机挂载文件，建议挂载整个目录而不是单个文件，以免宿主原子替换文件（更换 inode）后容器内仍读到旧 inode。节点字段与错误语义见[搜索插件文档](plugins.md)。
+默认 Compose 将容器内搜索配置设为 `/data/data/search.json`（位于持久卷 `quark_vod_data` 内），通过 WebUI「搜索源（`#sources`）」即可直接保存并热加载；自定义 Compose 部署若需从宿主机挂载文件，建议挂载整个目录而不是单个文件，以免宿主原子替换文件（更换 inode）后容器内仍读到旧 inode。节点字段与错误语义见[搜索插件文档](domains/plugins.md)。
 
 ## Jellyfin 与独立播放模式
 
@@ -418,7 +418,7 @@ ln -- "$temporary" "$backup_dir/state.db"
 
 SQLite backup API 将已提交的 WAL 内容纳入快照。备份容器在临时目录生成快照；数据库若接近 Compose 的 `/tmp` 容量上限，须为备份命令提供容量足够的专用临时空间。成功后保留完整备份目录，其中有旧镜像、回滚覆盖文件和通过校验的状态库。
 
-4.0.0 使用 schema 4。`state_schema.py` 在同一写事务中将可识别的 schema 0、1、2、3 逐级升级到 4。先做 `quick_check`，再迁移并核对表、字段、约束、索引和触发器。失败回滚并停止启动。迁移 4 提取日历状态并约束活动清理队列，冲突路径须先人工核实。3.7.0 会拒绝 schema 4。回到旧版本需要经过校验的旧库快照和匹配的运行配置，具体步骤见[迁移与恢复](unified-migration.md)。
+4.0.0 使用 schema 4。`state_schema.py` 在同一写事务中将可识别的 schema 0、1、2、3 逐级升级到 4。先做 `quick_check`，再迁移并核对表、字段、约束、索引和触发器。失败回滚并停止启动。迁移 4 提取日历状态并约束活动清理队列，冲突路径须先人工核实。3.7.0 会拒绝 schema 4。回到旧版本需要经过校验的旧库快照和匹配的运行配置，具体步骤见[迁移与恢复](user/unified-migration.md)。
 
 换成新版源码和匹配配置后，沿用同一 Compose 项目名和原数据卷。使用同样的项目参数及需要的覆盖文件，依次执行：
 
@@ -442,10 +442,12 @@ docker image load -i "$backup_dir/image.tar" &&
 
 ### 多网盘完整恢复集
 
+保留 `DATA_DIR/.drive-runtime-initialized` 和完整运行目录。复制恢复或从驱动状态 schema 1 升级时，先停止所有写者，再按[离线重建锁绑定](drive-plugins.md#离线重建锁绑定)预检和重绑；不可删除标记解锁。
+
 上面的脚本仅保留镜像与 SQLite 快照，**不是完整的多网盘恢复备份**。在停止 API、独立 Worker 和其他共享写者后，还须同步保留：
 
 - 同一时点的管理初始化及撤销文件、运行设置、通知与限频、选片与目录身份、季偏好、任务队列、参数、预检、规则及写入意图。同步保留 `replacement_intents/`、`subtitle_intents/` 和相关收据。缺少其中的未决记录可能使恢复失去判断依据。
-- 共享卷须支持 POSIX 文件锁、同目录硬链接、原子替换和文件及目录同步。私密文件须由服务运行用户持有，单链接、`0600`，路径各级不得使用符号链接。恢复前先确认合法来源与归属，禁止对未知目录批量放宽权限或删除日志。详见[私密文件与故障恢复](architecture.md#私密文件与故障恢复)。
+- 共享卷须支持 POSIX 文件锁、同目录硬链接、原子替换和文件及目录同步。私密文件须由服务运行用户持有，单链接、`0600`，路径各级不得使用符号链接。恢复前先确认合法来源与归属，禁止对未知目录批量放宽权限或删除日志。详见[私密文件与故障恢复](architecture/storage.md#私密文件与故障恢复)。
 
 - `DATA_DIR/drive-settings.json`（`0600`）、已有私密运行配置与所有外部 `*_FILE` 来源。
 - `DATA_DIR/drive-owners/` **整个目录树**及原属主、权限；其中每个任务 owner 文件为 `0600`，属于恢复和删除的业务权威，不能按缓存清理。
@@ -455,13 +457,13 @@ docker image load -i "$backup_dir/image.tar" &&
 
 owner 存放于 `drive-owners/<状态库路径指纹>/<transfer-id>.json`，路径指纹为 `sha256(os.path.abspath(STATE_DB).encode()).hexdigest()[:24]`。它取决于进程所见的状态库绝对路径：即使 SQLite 字节未变，跨机器或容器后改了 `VOD_STATE_DB` 路径，也会切换 owner 命名空间。API 与 Worker 必须共享同一份配置、owner 树与相同的状态库绝对路径。
 
-跨路径恢复须停掉所有写者，先核对数据库任务 ID、真实账号、原生目录及 OpenList 映射，再显式迁移并核验 owner 路径对应关系；当前没有自动迁移命令。缺失或不匹配的 owner 会阻止已有新盘任务继续读取、恢复或清理，不能删除 owner 或重建空 owner 来“解锁”。详细流程见[迁移指南](unified-migration.md)。
+跨路径恢复须停掉所有写者，先核对数据库任务 ID、真实账号、原生目录及 OpenList 映射，再显式迁移并核验 owner 路径对应关系；当前没有自动迁移命令。缺失或不匹配的 owner 会阻止已有新盘任务继续读取、恢复或清理，不能删除 owner 或重建空 owner 来“解锁”。详细流程见[迁移指南](user/unified-migration.md)。
 
 回滚代码必须保留当前数据库、私密配置、owner 与 drive-runtime 整树及原插件安装包；必须确认目标程序理解当前 schema 和所有在用驱动。回滚版本应支持这些驱动，或能明确拒绝新盘记录，不能将其解释为夸克。
 
 ## 网页通知配置
 
-管理台的“通知”页可配置 Telegram，保存后立即生效，再显式发送测试消息。Bot token 不回显，留空保留已有密钥；用户无需修改环境文件。详见[通知设置](notification-settings.md)。通知配置与机器人接收心愿单独立。
+管理台的“通知”页可配置 Telegram，保存后立即生效，再显式发送测试消息。Bot token 不回显，留空保留已有密钥；用户无需修改环境文件。详见[通知设置](user/notification-settings.md)。通知配置与机器人接收心愿单独立。
 
 ## 验收顺序
 
@@ -473,7 +475,7 @@ owner 存放于 `drive-owners/<状态库路径指纹>/<transfer-id>.json`，路�
 4. 原有夸克 `POST /api/admin/capability/probe` 会联系夸克和 OpenList，并可能执行唯一测试写入/删除；它与新盘只读检测不同，仅在已理解副作用并准备好时触发。
 5. 每个准备启用的盘分别用允许的单个作品验证搜索、精确文件保存、OpenList 字节读取及播放器起播与 seek。保存完成、字节读取成功和终端播放是不同验收结果。本分支的合成 fixture 不代替这些真实账号验收。
 
-搜索节点配置和热重载语义见[搜索插件文档](plugins.md)。安全边界见[安全说明](../SECURITY.md)。
+搜索节点配置和热重载语义见[搜索插件文档](domains/plugins.md)。安全边界见[安全说明](../SECURITY.md)。
 
 
 ### 显式元数据图片目录映射
@@ -494,8 +496,4 @@ owner 存放于 `drive-owners/<状态库路径指纹>/<transfer-id>.json`，路�
 - TMDB API Key 与可选 Jellyfin 集成可直接在 WebUI「配置与集成（`#configuration`）」填写并保存，也可通过环境变量提供。
 - 定时计划、各项任务及 AI 解析默认全部关闭；模型 ID 与调度表由页面管理保存（修订版 CAS），API 密钥保留在环境或只读凭据文件中。
 - 原生安装可另行启动使用同一安装版本、数据目录与环境文件的独立进程：`quark-vod jobs --env /path/to/private.env worker --execute`。
-- Docker 用户可通过 `--profile automation` 启用 `quark-vod-worker` 服务（例如 `docker compose -f deploy/compose/docker-compose.yml --profile automation up -d` 或 `docker compose -f deploy/compose/compose.all-in-one.yml --profile automation up -d`）。切勿对同一媒体库同时保留旧 cron 重复调度。迁移现有宿主时请先阅读[自动化说明](automation.md)与[迁移指南](unified-migration.md)。
-
-驱动运行状态的恢复还须保留 `DATA_DIR/.drive-runtime-initialized` 私密初始化标记。已初始化后若 `drive-runtime/plugins.json` 或运行目录缺失，服务停止接单；不要删除标记来恢复默认状态。参见 `docs/drive-plugins.md`。
-
-运行锁身份保护使用独立的 drive-runtime schema 2（SQLite 主库为 schema 4）。普通复制恢复或旧 schema 1 状态须在全部 API/Worker/旧写者停止后，先用 `quark-vod drives rebind-locks` 只读预检，再以冻结摘要、`--apply --writers-stopped` 显式重绑锁并轮换全部运行代次；保留驱动状态、账号和 owner。不得删标记或在线重建锁。完整步骤见[驱动离线恢复](drive-plugins.md#离线重建锁绑定)。
+- Docker 用户可通过 `--profile automation` 启用 `quark-vod-worker` 服务（例如 `docker compose -f deploy/compose/docker-compose.yml --profile automation up -d` 或 `docker compose -f deploy/compose/compose.all-in-one.yml --profile automation up -d`）。切勿对同一媒体库同时保留旧 cron 重复调度。迁移现有宿主时请先阅读[自动化说明](domains/automation.md)与[迁移指南](user/unified-migration.md)。

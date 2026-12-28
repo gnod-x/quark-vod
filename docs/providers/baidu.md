@@ -19,7 +19,7 @@
 
 百度 `root_id` 使用**原生绝对路径**，不填写数字 fs_id，也不填写 OpenList 挂载名。使用专用点播目录，不把全盘根目录交给服务。目录路径不得包含 `..`、`.`、重复斜杠、反斜杠或 NUL。
 
-环境前缀为 `VOD_DRIVE_BAIDU_`，例如 `VOD_DRIVE_BAIDU_COOKIE_FILE`、`VOD_DRIVE_BAIDU_ROOT_ID=/点播`。除 `ENABLED` 外的字符串字段支持对应 `_FILE`。普通变量即使为空也优先于文件，私密已保存值覆盖环境回退。操作 `bdstoken` 由登录账号接口动态取得，无需手工配置；仅填写该 token 不能代替 Cookie。完整 CAS、清除凭据和备份规则见[多网盘公共流程](../multi-drive.md)。
+环境前缀为 `VOD_DRIVE_BAIDU_`，例如 `VOD_DRIVE_BAIDU_COOKIE_FILE`、`VOD_DRIVE_BAIDU_ROOT_ID=/点播`。除 `ENABLED` 外的字符串字段支持对应 `_FILE`。普通变量即使为空也优先于文件，私密已保存值覆盖环境回退。操作 `bdstoken` 由登录账号接口动态取得，无需手工配置；仅填写该 token 不能代替 Cookie。完整 CAS、清除凭据和备份规则见[多网盘公共流程](../domains/multi-drive.md)。
 
 OpenList 原生挂载必须使用同一真实账号，`root_id`、`write_root` 与 `play_root` 必须指向同一目录。只读检测核验登录账号与原生目录，不会证明 OpenList 映射或播放器已经可用。
 

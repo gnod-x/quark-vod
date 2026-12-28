@@ -17,7 +17,7 @@
 | `cookie` | 天翼网页已登录 Cookie |
 | `enabled` | 默认 false，显式启用 |
 
-环境前缀为 `VOD_DRIVE_CLOUD189_`，例如 `VOD_DRIVE_CLOUD189_COOKIE_FILE`、`VOD_DRIVE_CLOUD189_ACCOUNT_ID` 与 `VOD_DRIVE_CLOUD189_ROOT_ID`。普通环境变量优先于对应 `_FILE`，私密配置文件中的已保存值覆盖环境来源。完整字段、CAS 和备份规则见[多网盘公共流程](../multi-drive.md)。
+环境前缀为 `VOD_DRIVE_CLOUD189_`，例如 `VOD_DRIVE_CLOUD189_COOKIE_FILE`、`VOD_DRIVE_CLOUD189_ACCOUNT_ID` 与 `VOD_DRIVE_CLOUD189_ROOT_ID`。普通环境变量优先于对应 `_FILE`，私密配置文件中的已保存值覆盖环境来源。完整字段、CAS 和备份规则见[多网盘公共流程](../domains/multi-drive.md)。
 
 OpenList 必须挂载同一真实账号，`root_id` 与两个点播路径必须指向同一目录。适配器从配置根目录开始枚举，只对已核验的目录树发起文件操作；不会自动选择其他账号或全盘根目录。`/api/admin/drives/cloud189/test` 只核验账号与原生目录，不检查实际 OpenList 播放映射，也不写媒体。
 

@@ -33,7 +33,7 @@ Cookie 认证的有副作用请求要求 `Origin` 与当前请求同源。原管
 
 记录不可读、内容损坏或权限异常时拒绝 Cookie 登录。退出写入失败返回 503 `session_store_unavailable`，页面仍断开并提示核查。此时不能认定其余副本已失效。先检查数据目录和快照，必要时轮换管理员令牌。不要移除吊销文件来恢复访问。
 
-私密设置采用[目录描述符和稳定锁](docs/architecture.md#私密文件与故障恢复)。只有文件确实缺失才允许采用对应的初始值。访问被拒、链接、权限异常、重复字段、非有限数和超限记录均不能授权操作。运行设置异常会阻止启动或显式重载。若更新后收到存储错误，先核对现行修订与收据，避免重复提交远端写入。显式挂载的环境密钥来源与服务自行维护的状态文件适用不同权限约定。
+私密设置采用[目录描述符和稳定锁](docs/architecture/storage.md#私密文件与故障恢复)。只有文件确实缺失才允许采用对应的初始值。访问被拒、链接、权限异常、重复字段、非有限数和超限记录均不能授权操作。运行设置异常会阻止启动或显式重载。若更新后收到存储错误，先核对现行修订与收据，避免重复提交远端写入。显式挂载的环境密钥来源与服务自行维护的状态文件适用不同权限约定。
 
 接口文档与 schema 路由仅暴露接口定义，不会绕过管理鉴权。`/admin` 页面是静态外壳，管理动作使用管理员 Authorization Bearer [SECRET] 或会话 Cookie。`/play` 可能触发已配置网盘的搜源与转存流程；`/media/{transfer_id}` 中的 `v` 参数用于标识片源版本，不是访问凭据。请勿将监听端口直接暴露到公网，跨不可信网络访问时请配合防火墙、VPN、TLS 及反代访问控制。
 
@@ -95,22 +95,20 @@ AI、Jellyfin 和携带管理 Bearer 的内部 API 请求统一使用拒绝全�
 - 切勿将凭据文件纳入版本控制，并限制宿主访问权限；同一变量同时存在普通变量与 `*_FILE` 时普通变量优先，即使为空。四个新盘的字符串配置支持 `VOD_DRIVE_<盘ID>_<字段>_FILE`；`ENABLED` 不支持文件来源。
 - 应用保存的 `DATA_DIR/admin-token`、`quark_cookie.txt`、`runtime-settings.json`、`notification-settings.json` 和 `drive-settings.json` 均为私密文件。通过目录文件描述符防符号链接遍历（`O_NOFOLLOW`）、互斥文件锁、`0600` 权限与 `os.replace` + `fsync` 原子写入；只写接口不回显秘密，网盘公开配置只返回凭据是否存在。
 - `drive-settings.json` 中已保存字段覆盖环境默认值。保存使用 revision CAS，冲突不能覆盖用户新配置；秘密空值保留原值，显式清除才删除。阿里原生 refresh token 自动轮换仅在旧值仍匹配时原子替换，不增加公共 revision；环境与只读凭据来源不被自动改写。
-- `DATA_DIR/drive-owners/<状态库路径指纹>/<transfer-id>.json` 同样使用私密文件读写机制与 `0600` 权限，绑定驱动、账号摘要、原生目录与 OpenList 读写映射。已有保存意图或远端状态的任务缺失或不匹配 owner 时会停止自动恢复、读取和清理。历史夸克无绑定可兼容读取，但不会自动授予删除权限。缺少历史目标 FID 的已完成对象须先经管理员[冻结预检并明确认领](docs/transfer-recovery.md#夸克历史归属核查)，后续清理仍须重新核验保护和准确对象。
+- `DATA_DIR/drive-owners/<状态库路径指纹>/<transfer-id>.json` 同样使用私密文件读写机制与 `0600` 权限，绑定驱动、账号摘要、原生目录与 OpenList 读写映射。已有保存意图或远端状态的任务缺失或不匹配 owner 时会停止自动恢复、读取和清理。历史夸克无绑定可兼容读取，但不会自动授予删除权限。缺少历史目标 FID 的已完成对象须先经管理员[冻结预检并明确认领](docs/domains/transfer-recovery.md#夸克历史归属核查)，后续清理仍须重新核验保护和准确对象。
 
 `GET /api/admin/drives` 只读本地配置。`POST /api/admin/drives/{drive_id}/test` 只核验账号与已有目录，不保存或删除媒体，但鉴权可能续期、建立阿里设备会话或更新私密令牌。原有夸克 `POST /api/admin/capability/probe` 会执行唯一测试写入/删除；二者都不能替代端到端播放验收。
 
 ## 备份与跨路径恢复
 
+保留 `DATA_DIR/.drive-runtime-initialized` 和完整运行目录。复制恢复或从驱动状态 schema 1 升级时，先停止所有写者，再按[离线重建锁绑定](docs/drive-plugins.md#离线重建锁绑定)预检和重绑；不可删除标记解锁。
+
 完整恢复集包括 SQLite 一致快照、`drive-settings.json` 及其他私密配置、所有外部凭据来源、`drive-owners/` 与 `drive-runtime/` **完整目录树**、原插件安装包，以及 API/Worker 实际 `DATA_DIR`、`VOD_STATE_DB` 路径和原生目录/挂载映射清单。备份需保持权限并限制访问，不能只拷 SQLite 就宣称可恢复。
 
 owner 的状态库路径指纹为 `sha256(os.path.abspath(STATE_DB).encode()).hexdigest()[:24]`。API 与 Worker 必须共享同一数据目录、配置、owner 树和相同的状态库绝对路径。跨机器或容器改了进程所见的状态库路径，即使数据库未变也会使用不同 owner 子目录。
 
-跨路径迁移应停止全部写者，核对任务 ID、真实账号、原生根目录和读写映射，再显式迁移并核验 owner 对应关系；没有自动迁移命令，不能删除 owner、重建空记录或回退其他账号来解除保护。回滚代码继续保留当前数据库、owner、运行登记与原插件安装包；相同 schema 不代表旧程序支持新盘记录。恢复外部旧任务还须保持原实现摘要、账号与根目录，不能修改 owner 摘要或清空运行状态解除保护。具体操作见[安装与备份](docs/quickstart.md)和[迁移指南](docs/unified-migration.md)。
+跨路径迁移应停止全部写者，核对任务 ID、真实账号、原生根目录和读写映射，再显式迁移并核验 owner 对应关系；没有自动迁移命令，不能删除 owner、重建空记录或回退其他账号来解除保护。回滚代码继续保留当前数据库、owner、运行登记与原插件安装包；相同 schema 不代表旧程序支持新盘记录。恢复外部旧任务还须保持原实现摘要、账号与根目录，不能修改 owner 摘要或清空运行状态解除保护。具体操作见[安装与备份](docs/quickstart.md)和[迁移指南](docs/user/unified-migration.md)。
 
 ## 漏洞报告
 
 如发现疑似安全漏洞，请通过仓库维护者私密联系方式或 GitHub Private Vulnerability Reporting 渠道私下反馈。切勿在公开 Issue 中披露漏洞复现详情、Cookie、密码、私有分享链接、签名媒体地址或数据库副本。
-
-驱动运行状态的恢复还须保留 `DATA_DIR/.drive-runtime-initialized` 私密初始化标记。已初始化后若 `drive-runtime/plugins.json` 或运行目录缺失，服务停止接单；不要删除标记来恢复默认状态。参见 `docs/drive-plugins.md`。
-
-运行锁身份保护使用独立的 drive-runtime schema 2（SQLite 主库为 schema 4）。普通复制恢复或旧 schema 1 状态须在全部 API/Worker/旧写者停止后，先用 `quark-vod drives rebind-locks` 只读预检，再以冻结摘要、`--apply --writers-stopped` 显式重绑锁并轮换全部运行代次；保留驱动状态、账号和 owner。不得删标记或在线重建锁。完整步骤见[驱动离线恢复](docs/drive-plugins.md#离线重建锁绑定)。
