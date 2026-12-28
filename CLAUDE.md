@@ -8,7 +8,19 @@
 
 ## 4.0 开发入口
 
-详见 [4.0 架构与验收](docs/refactor-4.0.md)。`apps/server/src/quark_vod/main.py` 只装配应用，路由按媒体、配置、运维、转存和影院分组。业务库 DDL、升级及校验由 `state_schema.py` 持有，事务由 `db.py` 管理。影院业务使用 `integrations/hometheater/cinema/` 包。禁止不支持 schema 4 的版本连接现役库，回退到 3.7.0 须执行[恢复步骤](docs/unified-migration.md)。
+详见 [4.0 架构与验收](docs/refactor-4.0.md)。`apps/server/src/quark_vod/main.py` 只装配应用，路由按媒体、配置、运维、转存和影院分组。业务库 DDL、升级及校验由 `state_schema.py` 持有。`db.py` 管理连接、读取及其他业务事务。影院业务使用 `application/cinema/` 包。禁止不支持 schema 4 的版本连接现役库，回退到 3.7.0 须执行[恢复步骤](docs/unified-migration.md)。
+
+## 服务私密状态
+
+[私密文件与故障恢复](docs/architecture.md#私密文件与故障恢复)定义配置、身份绑定、撤销记录、任务文件和副作用日志的职责。文件操作统一走 `infrastructure/storage/private.py`，调用方负责稳定业务锁、格式上限、版本与状态转移。读取失败不得解释为初始状态。目录同步失败可能发生在发布之后，保留未决证据并在原锁内复核。配置和存储模块的所有项目导入限于这两个包，禁止反向调用业务模块或通过模块表改写其他模块。
+
+管理接口只调用公开投影。联网检测、通知投递和播放客户端重置由应用层协调。驱动目录和账号文档分别由 `engine/drives/drive_settings.py` 与 `infrastructure/config/drive_accounts.py` 管理。相关改动运行 `test_private_architecture.py`、`test_private_state.py` 和对应业务回归。见 [Round 2 离线复验](docs/architecture-round-2.md)。
+
+## 转存写入边界
+
+`domain/identity.py` 定义作品键。`domain/transfer_state.py` 定义持久盘类型、保存意图、回读证据及状态前置条件。领域模块只依赖标准库和领域内代码。运行时对 `transfers`、`cleanup_queue` 和 `replacement_commits` 的写入统一由 `db.transfers()` 返回的 `TransferLedger` 持有。不得从 API、引擎、集成或 worker 直接写这三张表，也不提供任意字段更新入口。保留 schema 4 的退役触发器与唯一活动队列约束。
+
+网盘能力、归属、代次、锁与入口回读由协调方验证。账本在 `BEGIN IMMEDIATE` 后核对完整快照，事务内不访问网盘。候选预留只允许写本地恢复日志。日志与 SQLite 提交之间中断时须核实候选和收据，缺失或矛盾时停止。见[转存账本](docs/architecture.md#转存账本)和[人工恢复](docs/transfer-recovery.md)。修改后运行 `test_transfer_architecture.py`、`test_transfer_ledger.py` 以及转存、换源、隔离恢复、重置和多盘清理回归。
 
 ## 综艺选期与追更
 
@@ -23,6 +35,8 @@
 8099 直连与 8091 门户核对了 2,272 部片库的总数、分页及检索摘要，退出后 8 次凭据重放均返回 401。归属复检 83/83，实时搜索部分成功。详见[受控切换与线上验收](../hometheater/docs/quark-vod-4-deployment.md#2026-12-27-持续审查版受控切换)、[发行与恢复材料](../hometheater/docs/artifact-recovery.md#当前部署与验收)和[固定验收报告](../../.agent-context/verification/quark-vod-workbench/continuous-audit-latest/REPORT.md)。
 
 ## 职责与事实来源
+
+Round 1 的范围、基线度量、跳过项和复验命令见[转存账本审计](docs/architecture-round-1.md)。
 
 历史验证见[分页修复](docs/quark-inventory-metadata-fix.md)、[深度审计](docs/audit-recheck-20261212.md)、
 [剩余问题修复](docs/remaining-audit-fixes-20261212.md)、[第二轮审计](docs/post-fix-audit-20261212.md)和[回归](docs/post-fix-audit-fixes-20261212.md)。
@@ -65,11 +79,13 @@
 
 `drive_plugins.py` 在共享 `DATA_DIR/drive-runtime/plugins.json`（schema 2、0600）保存 active/draining/unloaded、revision 与不可变 generation，通过同一控制锁和每盘 flock 实现停止新接单、等待在途、空闲卸载与 resume。内建五盘也受门禁，初始 active；四个新增账号 enabled 默认 false 是独立设置。busy 只表示在途网盘调用，不统计物理播放器。API/Worker 使用同一插件目录和共享运行状态，`VOD_DRIVE_PLUGIN_DIR[_FILE]` 默认回退 BASE_DIR/drive-plugins；GET发现不执行，PUT统一Bearer/CAS，旧实例不可接管新generation。
 
-点播与预热只共享同一作品、季集、版本尚未完成的任务；`POST /preheat` 校验 Cookie 会话同源 Origin（缺失或跨源返回 403 `csrf_rejected`），并区分显式 `Season 00` 特典集（`s=0, e>0`）与电影（`s=0, e=0`）。`server.py` 对等待结果和就绪缓存命中执行同一复核，在片库共享租约与驱动租约内确认当前发布记录、路径、owner、代次和媒体版本；网页试播（`web=1`）统一签发同源 `/media/{id}` 或 `/clean` 代理流并遵守 `media-src 'self'` CSP。`media_api.py` 对每次新 `/media` 请求和带 `transfer_id` 的 `/clean` 请求重新核验并持租约至首个上游响应打开，后者还须匹配播放挂载路径。独立 `/clean` 仍受来源白名单约束。卸载不能撤回已打开的主机流和外部直链。
+[播放生命周期](docs/architecture.md#播放生命周期)由 `quark_vod.main:create_app` 和 ASGI lifespan 装配。CLI 保持单 worker 和关闭访问日志。每轮追更单独持有 `Playback`。客户端、工作池、能力探测、预取、字幕恢复和媒体流资源不可放回模块全局。配置、Cookie、网盘设置与驱动变更在成功提交后使本实例旧结果失效。停止接单后等待已接收的保存任务和从属工作结束。运行 `test_playback_architecture.py` 和 `test_playback_lifecycle.py`，边界与复验见 [Round 3](docs/architecture-round-3.md)。
+
+点播与预热只共享同一作品、季集、版本和播放配置代次尚未完成的任务；`POST /preheat` 校验 Cookie 会话同源 Origin（缺失或跨源返回 403 `csrf_rejected`），并区分显式 `Season 00` 特典集（`s=0, e>0`）与电影（`s=0, e=0`）。`application/playback/coordinator.py` 对等待结果和就绪缓存命中执行同一复核，在片库共享租约与驱动租约内确认当前发布记录、路径、owner、代次和媒体版本；网页试播（`web=1`）统一签发同源 `/media/{id}` 或 `/clean` 代理流并遵守 `media-src 'self'` CSP。`media_api.py` 对每次新 `/media` 请求和带 `transfer_id` 的 `/clean` 请求重新核验并持租约至首个上游响应打开，后者还须匹配播放挂载路径。独立 `/clean` 仍受来源白名单约束。卸载不能撤回已打开的主机流和外部直链。
 
 原生公共 HTTP/路径实现位于 `drive_common.py`，内建盘只访问源码限定 HTTPS 主机，外部盘使用经审阅且与类声明一致的 manifest api_hosts；公共 HTTP 不随重定向、不自动重发云写，可信 Python 不具有沙箱隔离。保存前复核原父目录中的精确文件身份；未知提交只查原任务/目标。115 分享接收没有任务查询协议，不得虚构 ID 或在未知时重收。天翼完成状态缺少明确合法失败计数仍为 unknown。百度 `root_id` 是原生绝对目录路径，不能填数字 fs_id 或 OpenList 路径；保存仅允许经 `folder_id` 回映射确认的直接 `vod_…` 子槽位。OpenList 原生授权必须同账号、同根目录，启用的各盘读写根目录不得重叠；完整协议与限制见 `docs/multi-drive.md` 和 `docs/providers/`。
 
-`drive_settings.py` 管理 `DATA_DIR/drive-settings.json`（schema 1、0600、锁与原子 CAS），WebUI「其他网盘」和 `/api/admin/drives` 共用 revision；凭据只写、留空保留、清除需显式声明，冲突保留非秘密草稿。环境回退为 `VOD_DRIVE_<ID>_<FIELD>`，字符串字段支持 `_FILE`；已保存私密值覆盖环境。阿里原生 refresh token 仅在真实账号核验后对仍匹配旧值的私密配置 CAS 轮换，不覆盖更新凭据、不增加公开 revision；环境/外部 secret file 是只读来源，须运维更新，不能承诺重启后自动续期。
+`drive_accounts.py` 管理 `DATA_DIR/drive-settings.json`（schema 1、0600、锁与原子 CAS），WebUI「其他网盘」和 `/api/admin/drives` 共用 revision；凭据只写、留空保留、清除需显式声明，冲突保留非秘密草稿。环境回退为 `VOD_DRIVE_<ID>_<FIELD>`，字符串字段支持 `_FILE`；已保存私密值覆盖环境。阿里原生 refresh token 仅在真实账号核验后对仍匹配旧值的私密配置 CAS 轮换，不覆盖更新凭据、不增加公开 revision；环境/外部 secret file 是只读来源，须运维更新，不能承诺重启后自动续期。
 
 `drive_owners.py` 在 `DATA_DIR/drive-owners/<状态库绝对路径摘要>/<transfer-id>.json` 绑定网盘、稳定账号、根目录和读写映射。夸克另绑 OpenList 服务，外部驱动另绑实现摘要。新提交前将规范父路径和原生目录 ID 的摘要写入 `destination`，目标回读后在 `object` 保存目标 FID、大小和写路径摘要。旧 owner 按已有字段核验。历史夸克无 owner 可兼容读取，禁止自动认领或删除。缺少历史目标 FID 的已完成任务仅允许通过[显式预检和冻结摘要](docs/transfer-recovery.md#夸克历史归属核查)认领。其他盘已有远端状态或意图却缺少绑定时停止。恢复需保留原库路径、WAL 一致快照、完整 owner 与运行树、初始化标记、插件、私密配置和凭据来源。
 
@@ -81,7 +97,7 @@
 
 综艺分类与期数映射见 `docs/unified-cinema.md`、`docs/share-profile.md`：TV Reality/Talk 新作品进入 `综艺`，已有作品通过精确 TMDB ID 复用原存储分类，不自动搬库。期数/上下段使用已核验 TMDB 分集名或精确本地 NFO，带日期文件必须一致，不能按上下期倍数猜集数；有限拆字/繁体转换仍须完整作品身份。回归为 `apps/server/tests/test_variety_episode_identity.py`。
 
-管理 API（含多网盘配置与检测）接受 Authorization Bearer [SECRET] 登录后使用独立签名会话 Cookie。支持未设环境变量令牌时通过 `/api/setup/admin-token` 在 WebUI 完成一次性初始化（16–256 个可见 ASCII 字符，写为 `0600` 文件 `DATA_DIR/admin-token` 后永久锁定 409）。OpenList、夸克挂载、Cookie、TMDB 与 Jellyfin 基础接入可通过 `/api/admin/runtime-settings` 写入 `0600` 文件 `DATA_DIR/runtime-settings.json` 并热生效，密钥保持只写不回显；`deploy/compose/compose.all-in-one.yml` 通过 `VOD_DEFAULT_PANSOU_URL` 为空配置首次启动自动写入默认 PanSou 节点。所有自动任务、AI、Jellyfin 和破坏性维护仍默认为显式 opt-in；`auto_sync` 已退役，人工单次运行不改变计划。模型 endpoint、主备模型、推理设置和任务设置是 revisioned 数据，凭据继续来自显式环境/文件，改变仅作用于下次任务快照。
+管理 API（含多网盘配置与检测）接受 Authorization Bearer [SECRET] 登录后使用独立签名会话 Cookie。支持未设环境变量令牌时通过 `/api/setup/admin-token` 在 WebUI 完成一次性初始化（16–256 个可见 ASCII 字符，写为 `0600` 文件 `DATA_DIR/admin-token` 后永久锁定 409）。Cookie 覆盖由 `POST /api/admin/cookie` 单独管理。OpenList、夸克挂载、TMDB 与 Jellyfin 基础接入可通过 `/api/admin/runtime-settings` 写入 `0600` 文件 `DATA_DIR/runtime-settings.json` 并热生效，密钥保持只写不回显；`deploy/compose/compose.all-in-one.yml` 通过 `VOD_DEFAULT_PANSOU_URL` 为空配置首次启动自动写入默认 PanSou 节点。所有自动任务、AI、Jellyfin 和破坏性维护仍默认为显式 opt-in；`auto_sync` 已退役，人工单次运行不改变计划。模型 endpoint、主备模型、推理设置和任务设置是 revisioned 数据，凭据继续来自显式环境/文件，改变仅作用于下次任务快照。
 
 工作台预检冻结服务端登记身份；浏览器不得提交任意路径、URL 或命令。作品/季集/参数变化立即作废旧预检；执行仍提交冻结 `preview_id`、revision、幂等 key，并由服务端再次核验。
 

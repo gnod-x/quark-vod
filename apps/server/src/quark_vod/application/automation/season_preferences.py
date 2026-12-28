@@ -1,124 +1,36 @@
 """Private, schema-independent sticky source hints for TV seasons."""
-import fcntl
 import json
-import os
-from pathlib import Path
-import stat
-import tempfile
 import time
 
+from quark_vod.infrastructure.storage import private
+from quark_vod.domain.identity import split_title
 from quark_vod.infrastructure.config import config
-from quark_vod.engine.matching.identity import split_title
 from quark_vod.engine.quality.quality import TIERS
 
 MAX_PREFERENCES = 2000
-_LOCK_TIMEOUT = 2.0
+FILE = "season_preferences.json"
+LOCK = ".season_preferences.lock"
+MAX_BYTES = 16 * 1024 * 1024
 
 
-def _paths():
-    root = Path(config.DATA_DIR)
-    return root, root / 'season_preferences.json', root / '.season_preferences.lock'
-
-
-def _check_dir(root):
-    absolute = root.absolute()
-    current = Path(absolute.anchor)
-    for part in absolute.parts[1:]:
-        current = current / part
-        info = current.lstat()
-        if stat.S_ISLNK(info.st_mode):
-            raise OSError('unsafe season preference directory')
-    info = root.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
-        raise OSError('unsafe season preference directory')
-
-
-def _check_existing_parent_chain(root):
-    absolute = root.absolute()
-    current = Path(absolute.anchor)
-    for part in absolute.parts[1:]:
-        current = current / part
-        try:
-            info = current.lstat()
-        except FileNotFoundError:
-            continue
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-            raise OSError('unsafe season preference directory')
-
-
-def _check_regular(path, *, missing_ok=False):
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        if missing_ok:
-            return None
-        raise
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-            or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
-        raise OSError('unsafe season preference file')
-    return info
-
-
-def _read(path, *, missing_ok=False):
-    _check_regular(path, missing_ok=missing_ok)
-    if not path.exists():
+def _read(directory):
+    value = private.read_json(directory, FILE, MAX_BYTES)
+    if value is None:
         return {}
-    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0)
-    fd = os.open(path, flags)
-    try:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
-            raise OSError('unsafe season preference file')
-        with os.fdopen(fd, 'r', encoding='utf-8') as stream:
-            fd = -1
-            value = json.load(stream)
-    finally:
-        if fd >= 0:
-            os.close(fd)
-    if not isinstance(value, dict) or value.get('version') != 1 or not isinstance(value.get('items'), list):
-        raise ValueError('invalid season preference document')
+    if (type(value.get("version")) is not int or value["version"] != 1
+            or not isinstance(value.get("items"), list) or len(value["items"]) > MAX_PREFERENCES):
+        raise ValueError("invalid season preference document")
     items = {}
-    for row in value['items']:
-        if not isinstance(row, dict):
-            continue
+    for row in value["items"]:
         try:
-            key = json.dumps(_key(row['cat'], row['title'], row['season'], row.get('variant', '')),
-                             ensure_ascii=False, separators=(',', ':'))
-        except (KeyError, TypeError, ValueError):
-            continue
+            key = json.dumps(_key(row["cat"], row["title"], row["season"], row.get("variant", "")),
+                             ensure_ascii=False, separators=(",", ":"))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise ValueError("invalid season preference") from None
+        if key in items:
+            raise ValueError("duplicate season preference")
         items[key] = row
     return items
-
-
-def _lock(root, path):
-    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0)
-    created = False
-    try:
-        before = path.lstat()
-        if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
-                or before.st_nlink != 1 or stat.S_IMODE(before.st_mode) != 0o600):
-            raise OSError('unsafe season preference lock')
-    except FileNotFoundError:
-        created = True
-    if created:
-        fd = os.open(path, flags | os.O_EXCL, 0o600)
-    else:
-        fd = os.open(path, flags)
-    info = os.fstat(fd)
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1):
-        os.close(fd)
-        raise OSError('unsafe season preference lock')
-    deadline = time.monotonic() + _LOCK_TIMEOUT
-    while True:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return fd
-        except BlockingIOError:
-            if time.monotonic() >= deadline:
-                os.close(fd)
-                raise TimeoutError('season preference lock busy')
-            time.sleep(0.025)
 
 
 def _key(cat, title, season, variant):
@@ -170,7 +82,7 @@ def _sanitize(pref):
     if not cat or not title or season <= 0:
         raise ValueError('season preference requires a TV season')
     variant = validate_variant(pref.get('variant', ''))
-    from quark_vod.engine.search.panshare_matrix import canonical_share
+    from quark_vod.infrastructure.drives.catalogue import canonical_share
     share_url = canonical_share(str(pref.get('share_url') or ''))
     if not share_url:
         raise ValueError('invalid season share')
@@ -201,13 +113,11 @@ def _sanitize(pref):
 def get_season_preference(cat, title, season, *, variant=''):
     if int(season or 0) <= 0:
         return None
-    root, path, _ = _paths()
-    try:
-        _check_dir(root)
-        items = _read(path, missing_ok=True)
-        wanted = _key(cat, title, season, variant)
-    except FileNotFoundError:
-        return None
+    with private.directory(config.DATA_DIR, owned=True) as directory:
+        if directory is None:
+            return None
+        items = _read(directory)
+    wanted = _key(cat, title, season, variant)
     core, year = split_title(title)
     if year:
         hit = items.get(json.dumps(wanted, ensure_ascii=False, separators=(',', ':')))
@@ -229,19 +139,14 @@ def save_season_preference(*, cat, title, season, variant='', share_url, share_t
     if int(season or 0) <= 0:
         return None
     pref = _sanitize(locals())
-    root, path, lock_path = _paths()
-    _check_existing_parent_chain(root)
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _check_dir(root)
-    fd = _lock(root, lock_path)
-    try:
-        items = _read(path, missing_ok=True)
+    with private.locked(config.DATA_DIR, LOCK, owned=True) as directory:
+        items = _read(directory)
         key_tuple = _key(cat, title, season, variant)
         key = json.dumps(key_tuple, ensure_ascii=False, separators=(',', ':'))
         old = items.get(key)
         if source == 'auto' and old:
             from quark_vod.infrastructure.database import db
-            from quark_vod.engine.search.panshare_matrix import canonical_share
+            from quark_vod.infrastructure.drives.catalogue import canonical_share
             if not db.is_dead_source(old.get('share_url', '')):
                 if old.get('source') in ('manual', 'replace'):
                     return public_season_preference(old)
@@ -255,33 +160,8 @@ def save_season_preference(*, cat, title, season, variant='', share_url, share_t
         while len(items) > MAX_PREFERENCES:
             oldest = min(items, key=lambda k: int(items[k].get('updated_at') or 0))
             del items[oldest]
-        _write(path, items)
+        private.write_json(directory, FILE, {"version": 1, "items": list(items.values())}, MAX_BYTES)
         return public_season_preference(pref)
-    finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
-
-
-def _write(path, items):
-    fd, temporary = tempfile.mkstemp(prefix='.season-preferences-', dir=path.parent)
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-            json.dump({'version': 1, 'items': list(items.values())}, stream, ensure_ascii=False,
-                      separators=(',', ':'))
-            stream.write('\n')
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
-        _check_regular(path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
 
 
 def public_season_preference(pref):

@@ -6,18 +6,11 @@ import sqlite3
 import time
 import unicodedata
 
+from quark_vod.engine.matching import programme_labels
 from quark_vod.engine.matching.episode_rules import air_date_markers, variety_episode_label, replace_variety_label
 
 
 SCOPES = {"main": "仅正片", "bonus": "正片和加更", "all": "全部内容"}
-_KINDS = (
-    ("preview", r"先导|预告|抢先看|试看"),
-    ("special", r"直播|回看|回顾|会员专享|特别篇|特辑|纯享|彩蛋|陪看|衍生|番外"),
-    ("behind", r"花絮|幕后|日记|岛民可见|加载中|未播|采访"),
-    ("bonus", r"加更|加码|加长|会员版|PLUS版"),
-)
-_EXTRA_LABEL = re.compile(r"(?i)(?:" + "|".join(pattern for _, pattern in _KINDS) + r")")
-_MEDIA_TAGS = r"(?i)(?:[ ._\-（）()【】\[\]]|4k|1080p|2160p|HDR|SDR|HEVC|正片|完整版)*"
 _HINT = re.compile(
     r"^(.+?)(?:\s*第\s*([0-9一二两三四五六七八九十]{1,3})\s*季"
     r"|\s*[sS]([0-9]{1,2})|(?<![0-9])\s*([1-9][0-9]?))$"
@@ -46,36 +39,8 @@ def is_variety(detail, cat):
     return cat == "综艺" or (16 not in genres and bool({10764, 10767} & genres))
 
 
-def segment(name, season):
-    # Descriptive subtitles after the separator can mention other issues or
-    # behind-the-scenes events without changing the programme format.
-    label = re.split(r"[:：]", unicodedata.normalize("NFKC", name or ""), 1)[0]
-    issue = variety_episode_label(label)
-    kind = next((k for k, pattern in _KINDS if re.search(pattern, label, re.I)),
-                "main" if season else "special")
-    return {"issue": issue[0] if issue else None, "part": issue[1] if issue else "",
-            "kind": kind}
-
-
 def follows(kind, scope):
     return kind == "main" or scope == "all" or (scope == "bonus" and kind == "bonus")
-
-
-def named_extra(filename, episode_title, season, aired_date):
-    """Consume only the exact official programme label on a matching dated file."""
-    dates = air_date_markers(filename)
-    if not season or not aired_date or len(dates) != 1 or dates[0][1] != aired_date:
-        return ""
-    title = re.split(r"[:：]", episode_title or "", 1)[0].strip()
-    if not title or not _EXTRA_LABEL.search(title):
-        return ""
-    if not variety_episode_label(title):
-        return ""
-    match = dates[0][0]
-    stem = (filename[:match.start()] + filename[match.end():]).rsplit(".", 1)[0]
-    if stem.count(title) != 1 or not re.fullmatch(_MEDIA_TAGS, stem.replace(title, "")):
-        return ""
-    return title
 
 
 def programme_key(entry):
@@ -122,12 +87,12 @@ def _sighting(file, today):
     if day > today:
         return None
     raw = (name[:match.start()] + name[match.end():]).rsplit(".", 1)[0]
-    info = segment(raw, 1)
+    info = programme_labels.segment(raw, 1)
     if info["kind"] == "main":
         # Permit a technical suffix only. Never infer an episode from a date.
         tail = replace_variety_label(raw, "")
         if (not info["issue"] or file["size"] < 80 * 1024**2
-                or not re.fullmatch(_MEDIA_TAGS, tail)):
+                or not re.fullmatch(programme_labels.MEDIA_TAGS, tail)):
             return None
     elif re.search(r"(?i)(?:S\d+E?\d*|第.{1,3}季)", raw):
         return None
@@ -146,7 +111,7 @@ def discoveries(profile, context, label, today=None):
     known = set()
     anchors = []
     for number, name, date in context.episode_table:
-        info = segment(name, context.season)
+        info = programme_labels.segment(name, context.season)
         if info["kind"] != "main":
             info["label"] = _extra_title(re.split(r"[:：]", name, 1)[0])
         known.add(programme_key(dict(info, air_date=date)))
@@ -213,7 +178,7 @@ def scan(cat, title, season, variant, tmdb_id, table, aliases, *, refresh=False)
     """Inspect at most two same-season sources within one deadline, without saving."""
     from quark_vod.engine.matching import source_selection
     from quark_vod.engine.quality import share_profile
-    from quark_vod.engine.drives.drives import driver_for_share
+    from quark_vod.engine.transfer.transfer import TransferService
     from quark_vod.engine.matching.source_identity import WorkContext
 
     if not season:
@@ -232,7 +197,7 @@ def scan(cat, title, season, variant, tmdb_id, table, aliases, *, refresh=False)
                 if remaining <= 0:
                     break
                 profile = share_profile.inspect_share_profile(
-                    driver_for_share(hint.share_url), hint.share_url,
+                    TransferService.for_share(hint.share_url), hint.share_url,
                     title=title, aliases=aliases, season=season, share_title=hint.name,
                     timeout=remaining, force=True,
                 )

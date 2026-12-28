@@ -8,7 +8,8 @@ from unittest.mock import patch
 with tempfile.TemporaryDirectory(prefix='quark-cinema-wiring-') as directory:
     os.environ.update(VOD_BASE_DIR=directory,VOD_ADMIN_TOKEN='isolated-wiring-fixture',VOD_JELLYFIN_ENABLED='0',AI_PARSE_ENABLED='0',SELFHEAL_ENABLED='0',VOD_PREFETCH_ENABLED='0')
     from fastapi.testclient import TestClient
-    from quark_vod.main import app
+    from quark_vod.main import create_app
+    app = create_app()
     from quark_vod.application.cinema import catalog as cinema, sources
     detail={'id':42,'media_type':'tv','name':'Test Series','original_name':'Test Series','first_air_date':'2025-01-01','origin_country':['US'],'overview':'Fixture','genres':[{'id':18,'name':'Drama'}],'seasons':[{'season_number':2,'episode_count':3,'name':'Season 2'}],'episode_run_time':[50]}
     episodes={'episodes':[{'episode_number':2,'name':'Two','air_date':'2025-01-02'},{'episode_number':3,'name':'Three','air_date':'2025-01-03'}]}

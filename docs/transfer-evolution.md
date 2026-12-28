@@ -2,6 +2,8 @@
 
 更新：2026-11-25。实现源于 v3.0.1 / ade51a6 之后的开发，并随3.1.0发行。本文的one离线验收属于历史开发记录，不代表已用真实账号完成生产云转存或全部播放验收；正式范围见[3.1.0发行说明](releases/3.1.0.md)。
 
+当前工作树的写入职责和异常恢复以[转存账本](architecture.md#转存账本)和[恢复流程](transfer-recovery.md)为准。
+
 ## 身份与确定性选集
 
 作品身份为分类、完整标题（含已知年份）、季、集和可选 variant。默认版本仍兼容四元组接口，显式版本仅允许 hdr、sdr、dubbed、remux。数据库映射、播放任务锁、远端槽位、STRM 激活和清理按版本隔离；分类先于画质。
@@ -25,11 +27,15 @@ parse_media_tags 输出分辨率、HDR/DV、音轨、字幕与风险提示；DV 
 - QUARK_REQUEST_BURST：突发令牌数，默认 5。
 - QUARK_COOKIE_STATE_FILE：默认空，滚动 Cookie 仅更新内存。显式配置才启用 0600 原子状态文件；读取限 1MiB、普通非链接私有文件。此选项属于凭据落盘，实际启用前应单独取得操作授权。
 
+显式滚动状态使用同目录 `.quark-cookie-state.lock`。每次更新在锁内读取当前来源摘要与滚动值，仅允许与当前发送凭据匹配的回复更新对应项，写成功后再更新内存。迟到回复不能覆盖另一进程已提交的新值。管理员 Cookie 覆盖走独立的 `.quark-cookie.lock`。覆盖文件不可读或为空时拒绝回退，显式清除后才恢复下级来源。OpenList SQLite 继承仍须显式启用，每次只读查询可见已提交 WAL。
+
 分享 token 绑定其枚举账号。真正保存前重新以主号取得 token，并在所选精确父目录刷新 fid_token；不把 scout token 用于主号保存。429 有限指数退避。运行日志不输出 Cookie、token 或带凭据的直链。
 
 ## 字幕与多版本
 
 字幕仅匹配已枚举的同目录或 Subs/字幕子目录、同一集、15MiB 内 ass/ssa/srt。同一 language/扩展名侧车仅选一份，优先明确简中，其次其他中文或双语；明确 English-only 且无中文标记的文件排除。视频先完成，字幕独立排队，不阻塞播放。每个字幕先在 DATA_DIR/subtitle_intents 写入无 Cookie/token 的 0600 意图，单 worker 每轮最多 4 项、至少 5 分钟退避，由播放成功或启用 maintenance 的 selfheal 周期触发。
+
+`infrastructure/storage/subtitle_intents.py` 只在扫描时返回转存 ID 和字幕 FID。恢复取得共享片库租约及对应的字幕锁后才读取 32 KiB 以内的现行日志，核对文件名与记录身份、原行、作品、网盘归属和目标目录。仅 `queued` 允许向 `submitting` 推进，落盘后才发请求。只有明确的 `SaveRejected` 允许退回排队。响应中的任务号随 `accepted` 落盘，目标核验后记录 `saved` 和精确 FID。状态改变前比较现行记录，文件消失或内容变化均停止。
 
 未知保存回复只核对精确文件或既有 task，不盲目重发。完成后删除意图。旧转存不会补扫字幕；未知提交且始终没有文件/task 证据时保留意图，需人工核对。只有集成媒体库且已有安全 STRM 映射时才落本地字幕；映射须在 CINEMA2 内、非符号链接、通过同作品激活路径核对且文件名 variant 与任务一致，不满足时保留意图等待恢复。文件名跟随 STRM 的 zh-Hans/zh-Hant 侧车；原子替换保留 owner/group/mode/xattr 并检查并发修改。
 
@@ -45,7 +51,7 @@ parse_media_tags 输出分辨率、HDR/DV、音轨、字幕与风险提示；DV 
 
 `POST /api/admin/replace` 经维护租约和按分类、规范标题、季、版本取得的作品锁，保留旧 done 行与旧审计，创建独立候选 transfer。预检及实际保存均使用选中的 selected_fid。DATA_DIR/replacement_intents 下的 0600 原子 journal 记录 preparing/activating/committed、候选与旧行ID、原 STRM 内容及原因，不存 Cookie/token。未知保存结果只能恢复原候选，不因超时重新提交。
 
-候选经 `SaveConfirmation` 确认后先以 `found` 暂存。持有入口锁完成激活和回读，复核新路径与 owner 后，在同一 SQLite 写事务中比较新旧行，写入 `done`、`source_audits` 和 `replacement_commits`。仅当旧分享与新分享不同时，才将旧分享列入黑名单。只有独立 receipt 能证明本次发布成功，旧 URL 或同分享的 selected_file 均不能代替。激活或发布前失败恢复本次入口快照；提交后崩溃按 receipt 恢复，不重新保存。
+候选经 `SaveConfirmation` 确认后先以 `found` 暂存。持有入口锁完成激活和回读，复核新路径与 owner 后，在同一 SQLite 写事务中比较新旧行，写入 `done`、`source_audits` 和 `replacement_commits`。只有电影或整季换源，且原因不是画质升级、新旧分享确有变化时，才封禁旧分享。只有独立 receipt 能证明本次发布成功，旧 URL 或同分享的 selected_file 均不能代替。激活或发布前失败恢复本次入口快照；提交后崩溃按 receipt 恢复，不重新保存。
 
 发布成功后才退休旧 leaf。共享引用、入口变化、删除异常或 remove 返回 False 均保留旧文件并返回 cleanup_pending=true；新片源仍 ready。清理重试再次核对候选 done 和全部旧 snapshot 路径当前精确指向候选。后续换其他片源可保留 .cleanup-<id>.json 证据继续，不递归删旧槽位。journal 不能作为可随意删除的临时文件；人工恢复先停同作品 writer，核对 receipt、candidate save intent、精确云文件和入口。不要手工把未决任务重置后重提。
 

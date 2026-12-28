@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """Bounded daily discovery, episode updates, library refresh and protected cleanup. Writes a durable stage report; incomplete or deferred stages return nonzero."""
 
+from quark_vod.domain.identity import Work
 from quark_vod.integrations.hometheater import paths
 from quark_vod.infrastructure.http import api_http
 from quark_vod.infrastructure.config import config as host_config
@@ -25,12 +26,11 @@ import xml.etree.ElementTree as ET
 from zoneinfo import ZoneInfo
 
 from quark_vod.integrations.hometheater import tmdb_populate
-from quark_vod.infrastructure.config import automation_settings, runtime_settings
+from quark_vod.infrastructure.storage import job_store, private
 from quark_vod.workers.cleanup import cleanup
 from quark_vod.infrastructure.database import db as vod_db
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.infrastructure.database.coordination import maintenance, Busy
-from quark_vod.engine.matching.identity import Work
 
 CINEMA2 = paths.CINEMA2_DIR
 DATA_DIR = paths.DATA_DIR
@@ -42,7 +42,6 @@ JF_DB = paths.JELLYFIN2_DB
 MAX_PER_CATEGORY = host_config._number("VOD_HOST_MAX_PER_CATEGORY", 200, 1, 100000)
 TV_CATEGORIES = {name for name, cfg in tmdb_populate.CATEGORIES.items() if cfg['kind'] == 'series'}
 LIBRARY_REFRESH_MAX_WAIT = 2700
-REPORT_FILE = automation_settings.DAILY_REPORT_FILE
 RESUMABLE_STAGES = frozenset({
     'staging', 'tmdb', 'episodes', 'episode_artwork', 'ghosts', 'sources', 'canary',
 })
@@ -122,7 +121,7 @@ _SIDECARS = {".nfo", ".jpg", ".jpeg", ".png", ".webp", ".xml"}
 
 def _placeholder(value, path, cat, title):
     """Require one pending identity, consistent with the physical work and episode."""
-    if (not strm_manager.is_pending(value) or not value.startswith(strm_manager.PENDING_PREFIX + "?")
+    if (not strm_manager.is_pending(value) or not value.startswith(strm_manager.pending_prefix() + "?")
             or any(ord(c) < 32 for c in value) or "#" in value
             or re.search(r"%(?![0-9a-fA-F]{2})", value)):
         return None
@@ -517,9 +516,9 @@ def _tmdb_state(path, started, previous):
                     or info.st_mtime_ns // 1_000_000_000 < started
                     or _checkpoint_identity(info) == previous):
                 return {}
-            limit = automation_settings.MAX_REPORT_BYTES
-            state = runtime_settings.parse_json_bytes(stream.read(limit + 1), max_bytes=limit)
-    except (OSError, runtime_settings.RuntimeSettingsError):
+            limit = job_store.MAX_REPORT_BYTES
+            state = private.parse_json(stream.read(limit + 1), limit)
+    except OSError:
         return {}
     return state
 
@@ -689,8 +688,8 @@ def run_vod_canary_test(sample_count=10):
     import random
     from quark_vod.infrastructure.http import download_http
     from quark_vod.application.playback import media_probe
-    from quark_vod.engine.drives.drive_plugins import operation
-    from quark_vod.engine.drives.drives import driver_for_row
+    from quark_vod.infrastructure.drives.runtime import operation
+    from quark_vod.engine.drives.sessions import DriveSession
 
     rows = vod_db._conn().execute(
         "SELECT * FROM transfers WHERE status='done' AND remote_path IS NOT NULL"
@@ -700,7 +699,7 @@ def run_vod_canary_test(sample_count=10):
     readable = 0
     for row in selected:
         try:
-            service = driver_for_row(row, capability="playback")
+            service = DriveSession.for_row(row, capability="playback")
             with operation(service):
                 remote = row["remote_path"]
                 if service.remote_exists(remote) is not True:
@@ -717,22 +716,17 @@ def run_vod_canary_test(sample_count=10):
 
 
 def _save_run_report(report):
-    raw = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False).encode()
-    directory = os.open(DATA_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-    try:
-        runtime_settings._write_atomic(directory, REPORT_FILE, raw)
-    finally:
-        os.close(directory)
+    with private.directory(DATA_DIR, create=True) as directory:
+        private.write_daily_report(directory, report, job_store.MAX_REPORT_BYTES)
 
 
 def _resume_entries(started):
     """Only carry explicit successes from the last unfinished local day run."""
     try:
-        directory = os.open(DATA_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-        try:
-            previous = automation_settings.read_daily_report(directory)
-        finally:
-            os.close(directory)
+        with private.directory(DATA_DIR) as directory:
+            if directory is None:
+                return {}
+            previous = job_store.read_daily_report(directory)
         status = previous.get('status')
         if (previous.get('prune_only') or not isinstance(status, str) or not status
                 or status == 'complete' or not isinstance(previous.get('stages'), list)
@@ -754,7 +748,7 @@ def _resume_entries(started):
                 else:
                     completed.pop(name, None)
         return completed
-    except (runtime_settings.RuntimeSettingsError, OSError, KeyError, ValueError, TypeError,
+    except (OSError, KeyError, ValueError, TypeError,
             OverflowError, RecursionError):
         return {}
 

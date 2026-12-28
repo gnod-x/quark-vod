@@ -77,7 +77,7 @@ def services(case):
                     HOMETHEATER_SERVER_LOG_PATH=str(Path(media.TMP.name) / "portal.log")):
         case.load_hub()
     api = uvicorn.Server(uvicorn.Config(
-        media.main.app, host="127.0.0.1", port=8099, lifespan="off", access_log=False, log_level="error",
+        media.main.create_app(), host="127.0.0.1", port=8099, access_log=False, log_level="error",
     ))
     with ThreadingHTTPServer(("127.0.0.1", 8091), case.hub.Handler) as hub:
         threads = [Thread(target=fn, daemon=True) for fn in (api.run, hub.serve_forever)]
@@ -277,7 +277,7 @@ def main():
                     try:
                         with patch.object(media.config, "VOD_MKV_RANGE_CACHE", width == 1440), \
                                 patch.object(cinema_api, "_integration", return_value=cinema), \
-                                patch.object(media.server, "trigger_preheat_task", return_value=(True, "started")) as preheat:
+                                patch.object(media.self.runtime, "trigger_preheat_task", return_value=(True, "started")) as preheat:
                             check(page, case, cinema, preheat, base)
                         print(width, suffix, "HDR E7, delayed E5, resume, POST 202, MP4 + MKV, CSP OK", flush=True)
                     finally:

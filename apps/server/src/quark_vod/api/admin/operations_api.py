@@ -10,18 +10,18 @@ from pydantic import BaseModel, Field
 from quark_vod import __version__
 from quark_vod.api.admin import admin_assets
 from quark_vod.workers.cleanup import cleanup
-from quark_vod.infrastructure.config import config, runtime_settings
+from quark_vod.application import connections
+from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.search import search_plugins, search_status
 from quark_vod.workers.maintenance import selfheal
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.engine.search import search as search_mod
-from quark_vod.application.playback import server as playback
-from quark_vod.engine.drives.drive_plugins import DrivePluginError
-from quark_vod.engine.drives.drives import (
-    DriveError,
-    driver_for_row,
-)
+from quark_vod.api.dependencies import PlaybackDep
+from quark_vod.domain.playback import PlaybackUnavailable
+from quark_vod.infrastructure.drives.runtime import DrivePluginError
+from quark_vod.domain.shares import DriveError
+from quark_vod.engine.drives.sessions import DriveSession
 
 router = APIRouter()
 
@@ -50,11 +50,15 @@ def stats(request: Request):
 
 @router.get("/capability", tags=["Core VOD"])
 @router.head("/capability", tags=["Core VOD"])
-def capability(request: Request):
+def capability(request: Request, *, playback: PlaybackDep):
     if request.method == "HEAD":
         return Response(status_code=200, media_type="application/json")
+    return _capability_view(playback)
+
+
+def _capability_view(playback):
     registry = search_plugins.get_registry().status()
-    checked = getattr(request.app.state, "capability_probe", {})
+    checked = playback.latest_capability()
     return {
         "cookie_ready": bool(config.get_quark_cookie()),
         "cookie_hint": config.redact_cookie(config.get_quark_cookie()),
@@ -69,16 +73,16 @@ def capability(request: Request):
     }
 
 
-def probe_capability(app):
-    from quark_vod.engine.drives.drive_plugins import operation
+def probe_capability(backend):
+    from quark_vod.infrastructure.drives.runtime import operation
 
     write_ok, write_reason = False, "夸克驱动未接单"
     cookie_alive, cookie_status = False, "夸克驱动未接单"
     try:
-        transfer = driver_for_row({"pan_type": "quark"})
+        transfer = DriveSession.for_row({"pan_type": "quark"})
         with operation(transfer):
-            ol = playback.get_openlist()
-            write_reason = playback._ol_err or "未初始化"
+            ol = backend.get_openlist()
+            write_reason = backend.login_error or "未初始化"
             if ol:
                 try:
                     write_ok, write_reason = ol.check_write_capable()
@@ -100,14 +104,16 @@ def probe_capability(app):
         "ready": bool(cookie_alive and write_ok and registry.get("enabled_count")),
         "probe_time": int(time.time()),
     }
-    app.state.capability_probe = result
     return result
 
 
 @router.post("/api/admin/capability/probe", tags=["Administration"])
-def admin_probe_capability(request: Request):
+def admin_probe_capability(*, playback: PlaybackDep):
     """Explicit authenticated probe; may create and remove a unique drive probe."""
-    return probe_capability(request.app)
+    try:
+        return playback.probe_capability(probe_capability)
+    except PlaybackUnavailable as exc:
+        return JSONResponse(status_code=503, content={"error": str(exc), "code": exc.code})
 
 
 @router.get("/api/admin/plugins", tags=["Administration"])
@@ -160,9 +166,9 @@ def admin_asset(name: str):
 
 
 @router.get("/api/admin/overview", tags=["Whitebox Admin"])
-def admin_overview(request: Request):
+def admin_overview(*, playback: PlaybackDep):
     """获取管理台全景概览：能力状态 + 统计数据 + 最近转存 + 最近播放 + 锁源统计。"""
-    cap = capability(request)
+    cap = _capability_view(playback)
     st = db.stats()
     con = db._conn()
 
@@ -287,7 +293,7 @@ def admin_search_debug(
 
 
 @router.post("/api/admin/cookie", tags=["Whitebox Admin"])
-def admin_update_cookie(req: CookieUpdateReq):
+def admin_update_cookie(req: CookieUpdateReq, *, playback: PlaybackDep):
     """在线热更新 QUARK_COOKIE 并立即校验有效性。"""
     try:
         config.set_quark_cookie(req.cookie)
@@ -297,7 +303,7 @@ def admin_update_cookie(req: CookieUpdateReq):
         return JSONResponse(status_code=503, content={"error": "cookie_persistence_failed"})
     # 重置转存器缓存以应用新 Cookie
     playback.reset_clients()
-    alive, status_msg = runtime_settings.check_quark_cookie()
+    alive, status_msg = connections.check_quark_cookie()
     return {
         "ok": alive,
         "cookie_hint": config.redact_cookie(config.get_quark_cookie()),
@@ -317,9 +323,9 @@ def admin_trigger_selfheal():
 
 
 @router.get("/api/admin/quota", tags=["Whitebox Admin"])
-def admin_check_quota():
+def admin_check_quota(*, playback: PlaybackDep):
     """实时递归统计网盘 `/点播` 目录占用容量。"""
-    ol = playback.get_openlist()
+    ol = playback.backend.get_openlist()
     if not ol:
         return JSONResponse(
             status_code=503, content={"error": "OpenList 未就绪", "code": "openlist_not_ready"}

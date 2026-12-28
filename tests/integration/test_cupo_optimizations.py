@@ -27,6 +27,7 @@ os.environ.update(VOD_BASE_DIR=BOOT.name, VOD_DATA_DIR=BOOT.name + "/data",
                   AI_PARSE_ENABLED="0")
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "apps/server/src"))
+from quark_vod.infrastructure.drives.catalogue import canonical_share
 from quark_vod.engine.search import panshare_matrix as matrix, search_plugins as plugins
 from quark_vod.engine.search import search_providers as providers, search_spiders as spiders
 from quark_vod.application.cinema import catalog as portal
@@ -133,7 +134,7 @@ class QuarkParserTests(OfflineTests):
         )
         for value in invalid:
             with self.subTest(value=value):
-                self.assertEqual(matrix.canonical_share(value), "")
+                self.assertEqual(canonical_share(value), "")
                 self.assertEqual(matrix.extract_quark_links_and_pwd(value), [])
 
     def test_duplicate_links_prefer_password(self):

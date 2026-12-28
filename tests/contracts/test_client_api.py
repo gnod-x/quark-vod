@@ -40,8 +40,8 @@ class DeviceAPI(unittest.TestCase):
         self.con = db.init_db()
         self.addCleanup(db.close)
         # Deliberately don't enter the main lifespan or start any background workers.
-        self.client = TestClient(main.app)
-        self.addCleanup(self.client.close)
+        self.client = self.enterContext(TestClient(main.create_app()))
+        self.runtime = self.client.app.state.playback
 
     def insert(self, *, status="done", variant="", name="sample.mkv", size=0):
         with self.con:
@@ -100,7 +100,7 @@ class DeviceAPI(unittest.TestCase):
                              "VALUES(1000,?,1)", (old,))
         self.seed_versions()
         before = list(self.con.iterdump())
-        with patch.object(main.playback, "get_openlist", side_effect=AssertionError("drive call")), \
+        with patch.object(self.runtime.backend, "get_openlist", side_effect=AssertionError("drive call")), \
                 patch.object(db, "init_db", side_effect=AssertionError("writable DB")):
             caps = self.client.get(API + "capabilities", headers=AUTH).json()
             result = self.client.get(API + "library", headers=AUTH)

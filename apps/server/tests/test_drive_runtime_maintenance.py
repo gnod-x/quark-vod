@@ -14,8 +14,10 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 import test_drive_hotplug as fixture
+from quark_vod.infrastructure.storage import private
 from quark_vod.infrastructure.config import config
-from quark_vod.engine.drives import drive_plugins as runtime
+from quark_vod.engine.drives import drive_plugins
+from quark_vod.infrastructure.drives import runtime
 from quark_vod.workers.maintenance import drive_runtime_maintenance as maintenance
 from quark_vod.cli import main
 
@@ -91,19 +93,19 @@ class RuntimeMaintenanceTests(unittest.TestCase):
         }
         with patch.object(config, "DATA_DIR", str(restored)):
             with self.assertRaises(runtime.DrivePluginError):
-                runtime.public_view()
+                drive_plugins.public_view()
             preview = maintenance.rebind_locks()
             result = maintenance.rebind_locks(
                 apply=True, writers_stopped=True,
                 expected_sha256=preview["source_sha256"])
             self.assertEqual(result["revision"], original_doc["revision"] + 1)
-            repaired = runtime._read()
+            repaired = runtime.read()
             self.assertEqual(repaired["plugins"][fixture.IDENT]["state"], "unloaded")
             for key in ("manifest", "bundle", "digest"):
                 self.assertEqual(repaired["plugins"][fixture.IDENT][key],
                                  original_doc["plugins"][fixture.IDENT][key])
             self.assertEqual(set(repaired["plugins"]), set(runtime.BUILTINS) | {fixture.IDENT})
-            self.assertEqual(runtime.public_view()["revision"], repaired["revision"])
+            self.assertEqual(drive_plugins.public_view()["revision"], repaired["revision"])
             for ident, entry in repaired["plugins"].items():
                 self.assertNotEqual(entry["generation"], "0" * 32, ident)
             for name, body in before_other.items():
@@ -117,13 +119,13 @@ class RuntimeMaintenanceTests(unittest.TestCase):
         old.pop("gates")
         self.path.write_text(json.dumps(old))
         with self.assertRaises(runtime.DrivePluginError):
-            runtime.public_view()
+            drive_plugins.public_view()
         before = self.path.read_bytes()
         preview = maintenance.rebind_locks()
         self.assertEqual(preview["source_schema"], 1)
         self.assertEqual(self.path.read_bytes(), before)
         self.apply()
-        migrated = runtime._read()
+        migrated = runtime.read()
         self.assertEqual(migrated["schema"], 2)
         self.assertEqual(migrated["plugins"][fixture.IDENT]["manifest"],
                          old["plugins"][fixture.IDENT]["manifest"])
@@ -156,7 +158,7 @@ class RuntimeMaintenanceTests(unittest.TestCase):
 
     def test_existing_busy_lock_rejects_preview_and_apply(self):
         process = self.case.process("""import sys
-from quark_vod.engine.drives.drive_plugins import lease, token
+from quark_vod.infrastructure.drives.runtime import lease, token
 with lease(token(sys.argv[1])):
     print("held", flush=True)
     sys.stdin.readline()
@@ -178,7 +180,7 @@ with lease(token(sys.argv[1])):
                for ident in (*runtime.BUILTINS, fixture.IDENT)}
         generation = self.current()["plugins"][fixture.IDENT]["generation"]
         self.apply()
-        current = runtime._read()
+        current = runtime.read()
         self.assertEqual(current["plugins"][fixture.IDENT]["state"], "active")
         self.assertNotEqual(current["plugins"][fixture.IDENT]["generation"], generation)
         for ident, handle in old.items():
@@ -254,7 +256,7 @@ with lease(token(sys.argv[1])):
     def test_missing_control_and_drive_locks_are_created_only_on_apply(self):
         locks = [
             self.data / "drive-runtime" / (fixture.IDENT + ".lock"),
-            self.data / "drive-runtime" / runtime.private._LOCK_FILE,
+            self.data / "drive-runtime" / private.CONTROL_LOCK,
         ]
         for path in locks:
             path.unlink()
@@ -262,10 +264,10 @@ with lease(token(sys.argv[1])):
         self.assertEqual(maintenance.rebind_locks()["missing_locks"], 7)
         self.assertEqual(self.snapshot(), before)
         self.apply()
-        doc = runtime._read()
+        doc = runtime.read()
         for ident, identity in doc["gates"].items():
-            lock = self.data / "drive-runtime" / runtime._lock_name(ident)
-            self.assertEqual(runtime._lock_identity(lock.stat()), identity)
+            lock = self.data / "drive-runtime" / runtime.lock_name(ident)
+            self.assertEqual(runtime.lock_identity(lock.stat()), identity)
             self.assertEqual(lock.stat().st_mode & 0o777, 0o600)
 
     def test_digest_change_after_lock_acquisition_prevents_write_and_creation(self):
@@ -297,19 +299,19 @@ with lease(token(sys.argv[1])):
                          {name: data[2] for name, data in before.items()})
 
     def test_late_atomic_write_error_preserves_gates_for_unknown_commit_outcome(self):
-        original_write = runtime.private._write_atomic
-        def write_then_fail(directory, name, raw):
-            original_write(directory, name, raw)
+        original_write = private.write_bytes
+        def write_then_fail(directory, name, raw, limit):
+            original_write(directory, name, raw, limit)
             raise OSError("synthetic fsync outcome")
-        with patch.object(maintenance.private, "_write_atomic", side_effect=write_then_fail):
+        with patch.object(private, "write_bytes", side_effect=write_then_fail):
             self.assert_error(
                 "drive_runtime_invalid", maintenance.rebind_locks,
                 apply=True, writers_stopped=True, expected_sha256=self.frozen())
         # The new state may already be committed. Never delete its lock inodes.
-        doc = runtime._read()
+        doc = runtime.read()
         for ident, identity in doc["gates"].items():
-            path = self.data / "drive-runtime" / runtime._lock_name(ident)
-            self.assertEqual(runtime._lock_identity(path.stat()), identity)
+            path = self.data / "drive-runtime" / runtime.lock_name(ident)
+            self.assertEqual(runtime.lock_identity(path.stat()), identity)
 
     def test_implicit_builtin_expansion_over_capacity_is_rejected_before_changes(self):
         doc = self.current()
@@ -372,7 +374,7 @@ with lease(token(sys.argv[1])):
             env=env, capture_output=True, text=True, timeout=10)
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
         self.assertEqual(json.loads(applied.stdout)["result"], "rebound")
-        self.assertEqual(runtime._read()["revision"], result["next_revision"])
+        self.assertEqual(runtime.read()["revision"], result["next_revision"])
 
 
 if __name__ == "__main__":

@@ -39,7 +39,7 @@ class NotificationSettingsTests(unittest.TestCase):
         self.stack.enter_context(patch.object(config, '_ENV_FILE_VALUES', {}))
         self.stack.enter_context(patch.dict(os.environ, {k:v for k,v in os.environ.items() if not k.startswith('NOTIFY_')}, clear=True))
         self.stack.enter_context(patch.object(config, 'get_admin_token', return_value='fixture-admin'))
-        self.client = TestClient(main.app)
+        self.client = TestClient(main.create_app())
         self.stack.enter_context(patch.object(notifier, '_post', side_effect=AssertionError('network forbidden unless explicitly intercepted')))
 
     def tearDown(self):

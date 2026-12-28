@@ -86,8 +86,9 @@ def _bind_drive(value):
     url = getattr(value.get("candidate"), "share_url", "")
     if not url:
         return
-    from quark_vod.engine.drives.drive_plugins import fingerprint
-    from quark_vod.engine.drives.drives import DriveError, parse_share
+    from quark_vod.infrastructure.drives.runtime import fingerprint
+    from quark_vod.domain.shares import DriveError
+    from quark_vod.infrastructure.drives.catalogue import parse_share
 
     try:
         ident = parse_share(url).drive_id
@@ -115,7 +116,7 @@ def drive_current(value):
     epoch = value.get("_drive_epoch") if isinstance(value, dict) else None
     if not epoch:
         return True
-    from quark_vod.engine.drives.drive_plugins import fingerprint, require_active
+    from quark_vod.infrastructure.drives.runtime import fingerprint, require_active
 
     ident, generation = epoch
     if fingerprint(ident) != generation:

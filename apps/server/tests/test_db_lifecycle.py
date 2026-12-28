@@ -10,6 +10,8 @@ TMP = tempfile.TemporaryDirectory(prefix='vod-db-lifecycle-')
 os.environ.update(VOD_BASE_DIR=TMP.name,VOD_DATA_DIR=str(Path(TMP.name)/'data'),VOD_CINEMA2_DIR=str(Path(TMP.name)/'cinema'),AI_PARSE_ENABLED='0',SELFHEAL_ENABLED='0')
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
 
 class DatabaseLifecycleTests(unittest.TestCase):
@@ -20,7 +22,7 @@ class DatabaseLifecycleTests(unittest.TestCase):
         con.commit()
 
     def test_range_requests_refresh_protection_without_inflating_sessions(self):
-        tid=db.upsert_transfer('电影','Fixture (2026)',0,0,status='done',remote_path='/fixture')
+        tid=history.seed('电影','Fixture (2026)',0,0,status='done',remote_path='/fixture')
         with patch.object(db,'now',return_value=10000):
             db.record_access(tid)
             db.record_access(tid)
@@ -34,7 +36,7 @@ class DatabaseLifecycleTests(unittest.TestCase):
         self.assertEqual(db._conn().execute('SELECT MAX(finished) FROM plays').fetchone()[0],0)
 
     def test_clock_rollback_cannot_reduce_access_protection_timestamp(self):
-        tid=db.upsert_transfer('电影','Clock (2026)',0,0,status='done',remote_path='/fixture')
+        tid=history.seed('电影','Clock (2026)',0,0,status='done',remote_path='/fixture')
         with patch.object(db,'now',return_value=20000):db.record_access(tid)
         with patch.object(db,'now',return_value=10000):db.record_access(tid)
         self.assertEqual(db._conn().execute('SELECT accessed_at FROM playback_access').fetchone()[0],20000)
@@ -50,8 +52,8 @@ class DatabaseLifecycleTests(unittest.TestCase):
 
     def test_legacy_title_mapping_is_one_query_and_preserves_year_identity(self):
         for i in range(20):
-            db.upsert_transfer('电影','Other '+str(i),0,0,status='done',remote_path='/other')
-        tid=db.upsert_transfer('电影','Fixture',0,0,status='done',remote_path='/fixture')
+            history.seed('电影','Other '+str(i),0,0,status='done',remote_path='/other')
+        tid=history.seed('电影','Fixture',0,0,status='done',remote_path='/fixture')
         db.save_strm_map('电影','Fixture',0,0,str(Path(config.CINEMA2_DIR)/'电影'/'Fixture (2026)'/'main.strm'))
         statements=[]
         db._conn().set_trace_callback(statements.append)
@@ -84,7 +86,7 @@ class DatabaseLifecycleTests(unittest.TestCase):
                 db.save_source_audit("电影","Fixture",0,0,True,True)
         self.assertFalse(con.in_transaction)
         self.assertEqual(con.execute("SELECT COUNT(*) FROM source_audits").fetchone()[0],0)
-        db.upsert_transfer("电影","After rollback",0,0,status="done",remote_path="/fixture")
+        history.seed("电影","After rollback",0,0,status="done",remote_path="/fixture")
 
 def tearDownModule():
     if hasattr(db._local,'conn'):

@@ -1,6 +1,5 @@
 """Review regressions for per-record ownership and unwritten candidate fallback."""
 from contextlib import nullcontext
-import json
 import os
 import subprocess
 from pathlib import Path
@@ -13,12 +12,15 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 import test_native_drive_lifecycle as native
 import test_multi_drive_service as common
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.engine.drives import drive_owners
 from quark_vod.workers.maintenance import selfheal
 from quark_vod.workers.cleanup import cleanup
 from quark_vod.engine.drives.providers.baidu_drive import BaiduDrive
-from quark_vod.engine.transfer.transfer import TransferService, TransferFailed, TransferNotReady
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.domain.transfer_errors import TransferFailed, TransferNotReady
 
 
 class SelfhealOwnerTests(unittest.TestCase):
@@ -35,7 +37,7 @@ class SelfhealOwnerTests(unittest.TestCase):
         service, transport, url = self.configure("baidu")
         good_id, remote = service.transfer(*self.work.args, url)
         old_remote = remote if same_path else service.paths.root + "/vod_old/video.mkv"
-        old_id = db.upsert_transfer("电影", "Old account (2026)", 0, 0,
+        old_id = history.seed("电影", "Old account (2026)", 0, 0,
                                    status="done", remote_path=old_remote, pan_type="baidu")
         other = TransferService(BaiduDrive(
             settings=dict(service.drive.settings, account_id="old-owner")))
@@ -46,7 +48,7 @@ class SelfhealOwnerTests(unittest.TestCase):
         service, transport, good_id, old_id, remote = self.rows()
         old = dict(db.get_transfer_by_id(old_id))
         with self.assertRaises(TransferNotReady):
-            selfheal.driver_for_row(old, capability="playback")
+            selfheal.DriveSession.for_row(old, capability="playback")
         with patch.object(selfheal, "_iter_live_strms", return_value=[]):
             selfheal.scan_and_heal(verbose=False)
         self.assertEqual(dict(db.get_transfer_by_id(old_id)), old)
@@ -106,6 +108,39 @@ class RuntimeImportTests(unittest.TestCase):
     setUp = native.NativeDriveLifecycleTests.setUp
     clear_caches = staticmethod(native.NativeDriveLifecycleTests.clear_caches)
 
+    def test_invalid_cookie_state_is_rejected_on_first_use_without_blocking_import(self):
+        root = Path(self.temporary) / "import-cookie"
+        root.mkdir()
+        path = root / "cookies.json"
+        evidence = b'{"schema":2,"schema":1}'
+        path.write_bytes(evidence)
+        path.chmod(0o600)
+        script = """
+from unittest.mock import patch
+from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.storage import private
+with patch.object(private, "read_json", side_effect=AssertionError("premature account state read")):
+    from quark_vod.engine.drives.providers import quark_accounts
+    pool = quark_accounts.AccountPool()
+from quark_vod import main
+main.create_app()
+for instance in (pool, quark_accounts.pool):
+    for action in (instance.main, instance.scout, instance.generation):
+        try:
+            action("main=synthetic")
+        except ValueError as exc:
+            assert "QUARK_COOKIE_STATE_FILE" in str(exc)
+        else:
+            raise AssertionError("invalid state was accepted")
+        assert not instance.sources and not instance.cookies
+"""
+        env = dict(os.environ, VOD_BASE_DIR=str(root), VOD_DATA_DIR=str(root / "data"),
+                   QUARK_COOKIE_STATE_FILE=str(path), OPENLIST_DB_PATH="")
+        result = subprocess.run([sys.executable, "-B", "-c", script], cwd=ROOT / "src",
+                                env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(path.read_bytes(), evidence)
+
     def test_invalid_runtime_does_not_prevent_authenticated_status_diagnostics(self):
         root = Path(self.temporary) / "import-runtime"
         runtime = root / "data" / "drive-runtime"
@@ -119,7 +154,7 @@ with patch("httpx.Client.request", side_effect=AssertionError("external network 
     from quark_vod import main
 from quark_vod.infrastructure.config import config
 with patch.object(config, "get_admin_token", return_value="synthetic-review"):
-    client = TestClient(main.app)
+    client = TestClient(main.create_app())
     try:
         response = client.get("/api/admin/drive-plugins",
             headers={"Authorization":"Bearer synthetic-review"})
@@ -166,7 +201,7 @@ class CandidateFallbackTests(unittest.TestCase):
         self.assertEqual(db._conn().execute("SELECT COUNT(*) FROM transfers").fetchone()[0], 1)
 
     def test_explicit_candidate_id_cannot_change_drive_even_without_cloud_intent(self):
-        ident = db.create_transfer(*self.work.args, pan_type="fixture_a")
+        ident = history.insert(*self.work.args, pan_type="fixture_a")
         with self.assertRaises(TransferFailed):
             self.service_b.transfer(*self.work.args, self.url_b, transfer_id=ident)
         self.assertEqual(db.get_transfer_by_id(ident)["pan_type"], "fixture_a")

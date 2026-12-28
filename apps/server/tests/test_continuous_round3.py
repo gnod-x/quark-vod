@@ -27,12 +27,15 @@ os.environ.update(
 )
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from quark_vod.application.playback import coordinator
+from quark_vod.infrastructure.storage import private
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
 from quark_vod.api.media import media_api
 from quark_vod.infrastructure.cache import media_cache
 from quark_vod.workers.maintenance import quark_owner_backfill as owners# noqa: E402
-from quark_vod.application.playback import server
 from quark_vod.engine.quality import share_profile# noqa: E402
 from quark_vod.integrations.hometheater import daily_update_and_prune as daily  # noqa: E402
 from quark_vod.application.cinema import catalog, library  # noqa: E402
@@ -108,13 +111,13 @@ class DomainATests(Round3State):
         self.assertEqual(len(calls), 1)
 
     def test_a2_pending_done_claim_is_intent_and_folder_id_is_rechecked_uncached(self):
-        row_id = db.upsert_transfer(
+        row_id = history.seed(
             "剧集", "待保存", 1, 1, status="done", pan_type="quark",
             remote_path="/root/video.mkv", save_target="/root/video.mkv",
         )
         service = SimpleNamespace(paths=SimpleNamespace(write=lambda value: value))
         with patch.object(owners.drive_owners, "_location", return_value=(str(self.root / "owners"), "")), \
-                patch.object(owners.private, "_open_dir_readonly", return_value=None):
+                patch.object(private, "open_directory", return_value=None):
             claims = owners._Claims(self.con, service, None)
         self.assertIn("/root/video.mkv", claims.intent_paths)
         self.assertNotIn("/root/video.mkv", claims.done_paths)
@@ -136,7 +139,7 @@ class DomainATests(Round3State):
         }
         with patch.object(owners, "_remote", return_value="/root/video.mkv"), \
                 patch.object(owners, "pending_save", return_value=False), \
-                patch.object(owners, "_valid_id", return_value=True), \
+                patch.object(owners, "valid_remote_id", return_value=True), \
                 patch.object(owners.drive_owners, "folder_identity", return_value="folder"), \
                 patch.object(owners.drive_owners, "verify_destination"), \
                 patch.object(owners.cleanup, "exact_remote_file", return_value={"fid": "fid"}):
@@ -197,6 +200,10 @@ class DomainATests(Round3State):
 
 
 class DomainBTests(Round3State):
+    def setUp(self):
+        super().setUp()
+        self.runtime = self.enterContext(coordinator.Playback())
+
     def _season_work(self):
         return {
             "item": {"id": 42, "cat": "剧集", "title": "星河", "media_type": "tv"},
@@ -305,7 +312,7 @@ class DomainBTests(Round3State):
         folder.mkdir(parents=True)
         (folder / "entry.strm").write_text("pending")
         (folder / "tvshow.nfo").write_text("<tvshow><tmdbid>42</tmdbid></tvshow>")
-        db.upsert_transfer("剧集", folder.name, 1, 1, status="done", remote_path="/saved.mkv")
+        history.seed("剧集", folder.name, 1, 1, status="done", remote_path="/saved.mkv")
         with patch.object(catalog, "CINEMA2", str(self.library_root)), \
                 patch.object(catalog, "_tmdb", return_value={"results": []}):
             self.assertEqual(catalog.discovery()["saved"], [])
@@ -313,19 +320,20 @@ class DomainBTests(Round3State):
     def test_b5_explicit_episode_zero_rejects_tv_and_selects_only_explicit_movie(self):
         db.save_strm_map("剧集", "星河", 1, 1, str(self.root / "s1e1.strm"))
         self.assertFalse(
-            server._resolve_strm_row(
+            coordinator._resolve_strm_row(
                 "剧集", "星河", 1, 0, season_explicit=True, episode_explicit=True,
             )[3]
         )
         db.save_strm_map("电影", "电影名", 0, 0, str(self.root / "movie.strm"))
-        resolved = server._resolve_strm_row("电影", "电影名", 0, 0, episode_explicit=True)
+        resolved = coordinator._resolve_strm_row("电影", "电影名", 0, 0, episode_explicit=True)
         self.assertEqual(resolved, ("电影", 0, 0, True))
 
         trigger = Mock(return_value=(True, "started"))
-        with patch.object(media_api.playback, "trigger_preheat_task", trigger):
+        with patch.object(self.runtime, "trigger_preheat_task", trigger):
             media_api.preheat(
                 cat="", t="", s=None, e=None, variant="",
                 body={"title": "星河", "s": 1, "e": 0},
+                playback=self.runtime,
             )
         self.assertTrue(trigger.call_args.kwargs["episode_explicit"])
 

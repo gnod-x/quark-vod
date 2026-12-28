@@ -10,17 +10,18 @@ from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from quark_vod.domain.identity import aliases_from_detail
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.quality import share_profile
+from quark_vod.engine.matching import programme_labels
 from quark_vod.engine.matching import source_selection, variety
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.infrastructure.database.coordination import (
     file_lock, playback_lease, strm_write_lock, work_lock_name,
 )
 from quark_vod.engine.matching.episode_rules import variety_episode_label
-from quark_vod.engine.matching.identity import aliases_from_detail
-from quark_vod.engine.search.panshare_matrix import canonical_share
+from quark_vod.infrastructure.drives.catalogue import canonical_share
 from quark_vod.engine.search.search import _extract_season_coverage
 from quark_vod.engine.transfer.transfer import TransferService
 from . import tmdb_populate as tm
@@ -49,7 +50,7 @@ class Segment:
 def _segment(number, name, value):
     try:
         label = variety_episode_label(name)
-        kind = variety.segment(name, 1)["kind"]
+        kind = programme_labels.segment(name, 1)["kind"]
     except (TypeError, ValueError, AttributeError, IndexError):
         return None
     if not label or kind != "main":

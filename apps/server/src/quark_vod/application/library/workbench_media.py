@@ -11,6 +11,7 @@ import stat
 import tempfile
 import urllib.request
 from urllib.parse import quote, unquote, urlsplit
+from quark_vod.application.library import skip_journal
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database.coordination import maintenance_window, file_lock
 from quark_vod.application.library.workbench_library import WorkbenchError, checked, content, fingerprint, associated
@@ -43,28 +44,6 @@ def _source(row):
         if item.is_symlink():raise WorkbenchError('workbench_mkv_source_rejected',409)
     if root.resolve()!=root or path.suffix.lower()!='.mkv':raise WorkbenchError('workbench_mkv_source_rejected',409)
     return path
-
-def _rules_path():return Path(config.DATA_DIR)/'workbench-skip-rules.json'
-def rules():
-    path=_rules_path()
-    if not path.exists():return {'revision':0,'rules':[]}
-    if path.is_symlink() or path.stat().st_size>1024**2:raise WorkbenchError('workbench_skip_rules_unavailable',409)
-    try:
-        value=json.loads(path.read_text())
-        if type(value.get('revision')) is not int or type(value.get('rules')) is not list:raise ValueError()
-        return value
-    except (ValueError,OSError):raise WorkbenchError('workbench_skip_rules_unavailable',409) from None
-
-def _intent_path(key):return Path(config.DATA_DIR)/('workbench-skip-intent-'+key+'.json')
-def _write_json(path,value):
-    if path.is_symlink():raise WorkbenchError('workbench_symlink_rejected',409)
-    fd,temporary=tempfile.mkstemp(prefix='.workbench-',dir=path.parent)
-    try:
-        os.fchmod(fd,0o600)
-        with os.fdopen(fd,'w') as stream:json.dump(value,stream,ensure_ascii=False);stream.flush();os.fsync(stream.fileno())
-        os.replace(temporary,path)
-    finally:
-        if os.path.exists(temporary):os.unlink(temporary)
 
 def assert_jellyfin2_target():
     from quark_vod.integrations.hometheater import skip_manager as manager
@@ -124,10 +103,9 @@ def prepare(operation_id,scope,parameters,found):
             value=parameters[name]
             if type(value) not in (int,float) or not math.isfinite(value) or not 0<=value<=3600:raise WorkbenchError('workbench_invalid_parameters')
         if parameters['intro_end']<parameters['intro_start'] or any(row['episode']==0 for row in found):raise WorkbenchError('workbench_skip_episode_required')
-        current=rules();snapshot['revision']=current['revision']
+        current=skip_journal.rules();snapshot['revision']=current['revision']
         if current['revision']!=parameters['revision']:raise WorkbenchError('workbench_revision_conflict',409)
-        intent=_intent_path(scope['work_key'])
-        if intent.exists() or intent.is_symlink():raise WorkbenchError('workbench_skip_unresolved_intent',409)
+        if skip_journal.pending(scope['work_key']):raise WorkbenchError('workbench_skip_unresolved_intent',409)
         if not _enabled('INTRO_SKIPPER_WRITE_ENABLED'):
             warnings.append('INTRO_SKIPPER_WRITE_ENABLED未开启，未请求外部插件');enabled=False;snapshot['items']=[]
         else:
@@ -148,7 +126,7 @@ def validate(operation_id,scope,parameters,found,snapshot):
         if str(source)!=snapshot['source'] or _stat(source)!=snapshot['source_stat']:raise WorkbenchError('workbench_preview_changed',409)
     else:
         if not _enabled('INTRO_SKIPPER_WRITE_ENABLED'):raise WorkbenchError('workbench_skip_disabled',409)
-        if rules()['revision']!=snapshot['revision'] or _intent_path(scope['work_key']).exists():raise WorkbenchError('workbench_revision_conflict',409)
+        if skip_journal.rules()['revision']!=snapshot['revision'] or skip_journal.pending(scope['work_key']):raise WorkbenchError('workbench_revision_conflict',409)
         actual=_skip_items(found,_zero_rule(parameters['revision']) if operation_id=='skip_aniskip' else parameters)
         if operation_id=='skip_aniskip':
             if not _enabled('VOD_WORKBENCH_ANISKIP_ENABLED'):raise WorkbenchError('workbench_aniskip_disabled',409)
@@ -162,20 +140,27 @@ def execute(operation_id,scope,parameters,found,snapshot,*,emit,cancelled):
         if cancelled():return {'status':'cancelled','changed':0}
         if operation_id in ('skip_rule','skip_aniskip'):
             from quark_vod.integrations.hometheater import skip_manager as manager
-            intent=_intent_path(scope['work_key']);done=0
-            _write_json(intent,{'status':'submitting','work_key':scope['work_key'],'revision':snapshot['revision'],'scope':scope,'parameters':parameters,'items':snapshot['items']})
+            intent = skip_journal.start(scope, parameters, snapshot)
+            done = 0
             try:
-                for item in snapshot['items']:
-                    if cancelled():return {'status':'partial','changed':done,'reason':'取消请求到达；已有插件写入，请核对持久intent后处理'}
-                    manager.write_episode_timestamps(item['id'],item['intro'],item['outro'],provider='WorkbenchRules')
-                    done+=1;emit({'stage':'write','count':done,'total':len(snapshot['items']),'message':'已核验并保存一集跳过片段'})
-                current=rules();current['revision']+=1
-                current['rules']=[row for row in current['rules'] if row.get('scope')!=scope]+[{'scope':scope,'parameters':parameters}]
-                _write_json(_rules_path(),current);intent.unlink()
-                return {'status':'complete','changed':done,'revision':current['revision']}
+                for item in snapshot["items"]:
+                    if cancelled():
+                        return {"status": "partial", "changed": done,
+                                "reason": "已保留写入意图，请核对插件结果"}
+                    manager.write_episode_timestamps(item["id"], item["intro"], item["outro"],
+                                                     provider="WorkbenchRules")
+                    done += 1
+                    emit({"stage": "write", "count": done, "total": len(snapshot["items"]),
+                          "message": "已核验并保存一集跳过片段"})
+                revision = skip_journal.confirm(intent, snapshot["revision"])
+                return {"status": "complete", "changed": done, "revision": revision}
             except Exception:
-                _write_json(intent,{'status':'unknown','work_key':scope['work_key'],'revision':snapshot['revision'],'completed':done,'scope':scope,'parameters':parameters,'items':snapshot['items']})
-                return {'status':'unknown','changed':done,'reason':'插件写入结果未完全核验；持久intent阻止盲目重试'}
+                try:
+                    skip_journal.uncertain(intent, done)
+                except WorkbenchError:
+                    # A failed acknowledgement must never recreate a retired intent.
+                    pass
+                return {"status": "unknown", "changed": done, "reason": "插件写入结果未完全核验，请先核对规则"}
         from quark_vod.integrations.hometheater import mkv_sub_extractor as engine
         from quark_vod.integrations.hometheater.host_atomic import atomic_write_text
         source=Path(snapshot['source']);source_stat=snapshot['source_stat'];target=Path(snapshot['target'])
@@ -207,39 +192,22 @@ def execute(operation_id,scope,parameters,found,snapshot,*,emit,cancelled):
             return {'status':'complete','changed':1,'count':count}
 
 
-def intent_status():
-    result=[]
-    for path in sorted(Path(config.DATA_DIR).glob('workbench-skip-intent-*.json')):
-        if len(result)>=256:break
-        if path.is_symlink() or path.stat().st_size>1024**2:continue
-        try:
-            value=json.loads(path.read_text())
-            result.append({key:value[key] for key in ('status','work_key','revision','completed') if key in value})
-        except (ValueError,OSError):continue
-    return result
-
 def reconcile_intent(work_key,revision):
     assert_jellyfin2_target()
     from quark_vod.application.library.workbench_library import resolve
     from quark_vod.integrations.hometheater import skip_manager as manager
     resolve(work_key)
     if type(revision) is not int or revision<0:raise WorkbenchError('workbench_invalid_parameters')
-    with file_lock('workbench-skip-rules'),file_lock('workbench:'+work_key):
-        current=rules()
-        if current['revision']!=revision:raise WorkbenchError('workbench_revision_conflict',409)
-        path=_intent_path(work_key)
-        if path.is_symlink() or not path.is_file() or path.stat().st_size>1024**2:raise WorkbenchError('workbench_skip_intent_unavailable',409)
-        value=json.loads(path.read_text())
+    with file_lock("workbench:" + work_key), file_lock("workbench-skip-rules"):
+        value = skip_journal.read(work_key, revision)
         for item in value['items']:
             segments=manager._segments(item['id'])
             for kind,interval in (('Intro',item['intro']),('Outro',item['outro'])):
                 if interval and not any(row.get('Type')==kind and [row.get('StartTicks'),row.get('EndTicks')]==[round(t*10000000) for t in interval] for row in segments):raise WorkbenchError('workbench_skip_still_unconfirmed',409)
         # Only a fully projected previous write can be acknowledged; never send
         # a second plugin write or erase an ambiguous/partially applied intent.
-        current['revision']+=1
-        current['rules']=[row for row in current['rules'] if row.get('scope')!=value['scope']]+[{'scope':value['scope'],'parameters':value['parameters']}]
-        _write_json(_rules_path(),current);path.unlink()
-        return {'status':'complete','revision':current['revision'],'work_key':work_key}
+        committed = skip_journal.confirm(value, revision)
+        return {"status": "complete", "revision": committed, "work_key": work_key}
 
 
 def _zero_rule(revision):return {'revision':revision,'intro_start':0,'intro_end':0,'outro_duration':0}

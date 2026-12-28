@@ -15,12 +15,17 @@ from unittest.mock import Mock, patch
 INSTALLED = os.environ.get('QV_TEST_INSTALLED') == '1'
 if not INSTALLED:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from quark_vod.application.playback import coordinator
+from quark_vod.application.playback import resolution as playback_resolution
 from quark_vod.workers.scheduler import automation_child, automation_runner as runner
 from quark_vod.infrastructure.config import automation_settings as settings, config
+from quark_vod.infrastructure.storage import job_store
 from quark_vod.workers.cleanup import cleanup
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.infrastructure.http import download_http
-from quark_vod.application.playback import media_probe, server
+from quark_vod.application.playback import media_probe
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.application.library import workbench_library as library
 from quark_vod.integrations.hometheater import (daily_update_and_prune as daily,
@@ -48,6 +53,7 @@ class AuditFixTests(unittest.TestCase):
         drive_owners.remember_file(tid, service, path, {"fid": "fixture-id", "size": size})
 
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         self.temp = tempfile.TemporaryDirectory(prefix='vod-remaining-audit-')
         self.root = Path(self.temp.name)
         self.stack = ExitStack()
@@ -88,11 +94,11 @@ class AuditFixTests(unittest.TestCase):
         self.stack.enter_context(patch.object(daily, "CINEMA2", config.CINEMA2_DIR))
         self.stack.enter_context(patch.object(daily, "QUARK_DB", config.STATE_DB))
         old = self.pending(cat, "纯占位 (2020)")
-        old.write_text(strm_manager.PENDING_PREFIX + "?cat=电影&t=纯占位+(2020)\n")
+        old.write_text(strm_manager.pending_prefix() + "?cat=电影&t=纯占位+(2020)\n")
         old.with_suffix(".NFO").write_text("<movie/>")
         old.with_suffix(".JPG").write_bytes(b"picture")
         conflict = self.pending(cat, "错配占位 (2020)")
-        conflict.write_text(strm_manager.PENDING_PREFIX + "?cat=movie&t=old\n")
+        conflict.write_text(strm_manager.pending_prefix() + "?cat=movie&t=old\n")
         keep = [conflict]
         for index, suffix in enumerate((".mkv", ".MP4", ".ass", ".srt", ".zip", ".unknown", "")):
             path = self.pending(cat, f"混放{index} (2020)")
@@ -111,7 +117,7 @@ class AuditFixTests(unittest.TestCase):
         for index, query in enumerate(("?x=1", "?cat=a&t=b&s=1&s=2", "?cat=a&t=b\nhttp://invalid",
                                       "?cat=a&t=b&variant=unknown", "more?cat=a&t=b")):
             malformed = self.pending(cat, f"异常{index} (2020)")
-            malformed.write_text(strm_manager.PENDING_PREFIX + query)
+            malformed.write_text(strm_manager.pending_prefix() + query)
             keep.append(malformed)
         linked = self.pending(cat, "硬链接 (2020)")
         os.link(linked, linked.with_suffix(".jpg"))
@@ -148,8 +154,8 @@ class AuditFixTests(unittest.TestCase):
         active = self.pending(cat, "Test？：！ (2020)")
         remake = self.pending(cat, "Test？：！ (2010)")
         legacy = self.pending(cat, "未标年？ (2021)")
-        db.upsert_transfer(cat, "TEST?:! (2020)", 0, 0, status="searching")
-        db.upsert_transfer(cat, "未标年?", 0, 0, status="done", remote_path="/fixture")
+        history.seed(cat, "TEST?:! (2020)", 0, 0, status="searching")
+        history.seed(cat, "未标年?", 0, 0, status="done", remote_path="/fixture")
         self.assertEqual(daily.prune_category(cat, daily.get_protected_titles(), current_year=2026), 1)
         self.assertFalse(remake.exists())
         with patch.object(tm, "read_tmdb_key", return_value=None), \
@@ -191,7 +197,7 @@ class AuditFixTests(unittest.TestCase):
         gib = 1024**3
         slot = config.QUARK_VOD_ROOT+'/vod_fixture'
         path = self.pending(title='Quota (2026)')
-        tid = db.upsert_transfer('movie','Quota (2026)',0,0,status='done',
+        tid = history.seed('movie','Quota (2026)',0,0,status='done',
                                  remote_path=slot+'/known.mkv',file_size=0 if unknown_size else 80*gib)
         strm_manager.write_live(str(path),config.PENDING_BASE_URL+'/play?'+urlencode(
             {'cat':'movie','t':'Quota (2026)','s':0,'e':0,'r':slot+'/known.mkv'}),force=True)
@@ -207,10 +213,10 @@ class AuditFixTests(unittest.TestCase):
             return [dict(e,size=81*gib) if e['name']=='known.mkv' else e for e in values] if kwargs and size_change else values
         client.list.side_effect = listing
         client.remove.return_value = True
-        from quark_vod.engine.transfer.transfer import TransferService
+        from quark_vod.engine.drives.sessions import DriveSession
         if not unknown_size:
             self.owned_file(tid, slot+'/known.mkv', 80*gib)
-        self.stack.enter_context(patch.object(TransferService, "list_remote", return_value=[
+        self.stack.enter_context(patch.object(DriveSession, "list_remote", return_value=[
             {"name": "known.mkv", "size": 80*gib, "is_dir": False, "fid": "fixture-id"}]))
         with patch.object(cleanup,'resolve_quotas',return_value=(1700*gib,1400*gib,2000*gib,1900*gib)), \
                 patch.object(cleanup,'get_protected_titles',return_value=set()), redirect_stdout(io.StringIO()):
@@ -241,7 +247,7 @@ class AuditFixTests(unittest.TestCase):
 
         remote = config.QUARK_VOD_ROOT + "/vod_slot"
         leaf = remote + "/known.mkv"
-        tid = db.complete_transfer("movie", "Full directory", 0, 0, leaf, 100, 1)
+        tid = history.saved("movie", "Full directory", 0, 0, leaf, 100, 1)
         self.owned_file(tid, leaf, 100)
         service = TransferService(QuarkDrive())
         service.list_remote = Mock()
@@ -259,14 +265,14 @@ class AuditFixTests(unittest.TestCase):
     def test_r01_mismatch_cleanup_removes_only_registered_file(self):
         slot=config.QUARK_VOD_ROOT+'/短剧包'
         path=self.pending(title='Quota (2026)')
-        tid=db.upsert_transfer('movie','Quota (2026)',0,0,status='done',remote_path=slot+'/known.mkv')
+        tid=history.seed('movie','Quota (2026)',0,0,status='done',remote_path=slot+'/known.mkv')
         strm_manager.write_live(str(path),config.PENDING_BASE_URL+'/play?'+urlencode(
             {'cat':'movie','t':'Quota (2026)','s':0,'e':0,'r':slot+'/known.mkv'}),force=True)
         db._conn().execute('UPDATE transfers SET file_size=100 WHERE id=?',(tid,));db._conn().commit()
         client=Mock();client.remove.return_value=True
         self.owned_file(tid, slot+'/known.mkv', 100)
-        from quark_vod.engine.transfer.transfer import TransferService
-        with patch.object(TransferService,'list_remote',return_value=[{'name':'known.mkv','size':100,'is_dir':False,'fid':'fixture-id'}]), \
+        from quark_vod.engine.drives.sessions import DriveSession
+        with patch.object(DriveSession,'list_remote',return_value=[{'name':'known.mkv','size':100,'is_dir':False,'fid':'fixture-id'}]), \
                 patch.object(cleanup,'OpenListClient',return_value=client), \
                 patch.object(cleanup,'get_protected_titles',return_value=set()),redirect_stdout(io.StringIO()):
             self.assertEqual(cleanup.clean_mismatched_short_dramas(),1)
@@ -317,14 +323,14 @@ class AuditFixTests(unittest.TestCase):
         self.assertIn('/play?',path.read_text())
 
     def test_r03_saved_playback_bypasses_another_episode_season_lock(self):
-        from quark_vod.engine.matching.identity import Work
+        from quark_vod.domain.identity import Work
         work=Work('series','Fixture (2026)',1,1)
-        db.upsert_transfer(*work.args,status='done',remote_path=config.QUARK_VOD_ROOT+'/saved.mkv',file_size=1024)
+        history.seed(*work.args,status='done',remote_path=config.QUARK_VOD_ROOT+'/saved.mkv',file_size=1024)
         result=[];completed=threading.Event()
         def resolve_saved():
-            result.append(server._resolve_once(work));completed.set()
-        with patch.object(server,'_remote_still_exists',return_value=True), \
-                patch.object(server,'_finish',return_value={'state':'ready'}), \
+            result.append(playback_resolution.resolve_once(self.runtime._plan(), work));completed.set()
+        with patch.object(self.runtime.backend,'remote_still_exists',return_value=True), \
+                patch.object(self.runtime,'finish',return_value={'state':'ready'}), \
                 coordination.playback_lease(), \
                 coordination.file_lock(coordination.work_lock_name(work.cat,work.title,work.season)):
             thread=threading.Thread(target=resolve_saved);thread.start()
@@ -418,12 +424,12 @@ class AuditFixTests(unittest.TestCase):
              'owner_pid':os.getpid(),'owner_identity':identity,'child_pid':os.getpid(),
              'child_identity':identity,**runner.execution_context()}
         state={'version':1,'runs':[row],'slots':{},'worker':{}}
-        with settings.locked() as directory: runner._save(directory,state)
+        with job_store.locked() as directory: runner._save(directory,state)
         with patch.dict(os.environ,{'VOD_AUTOMATION_RUN_ID':row['id']}):
             self.assertIsNotNone(automation_child.registered_run('digest'))
             self.assertIsNone(automation_child.registered_run('airing_chase'))
             row['child_identity']='wrong-identity'
-            with settings.locked() as directory: runner._save(directory,state)
+            with job_store.locked() as directory: runner._save(directory,state)
             self.assertIsNone(automation_child.registered_run('digest'))
 
     def test_r05_expiry_failures_and_deferrals_propagate(self):
@@ -450,14 +456,14 @@ class AuditFixTests(unittest.TestCase):
             with self.subTest(headers=response.headers): self.assertIsNone(media_probe.read_response(response,1024))
 
     def test_r09_readiness_and_canary_use_same_evidence(self):
-        db.upsert_transfer('movie','Fixture (2026)',0,0,status='done',remote_path=config.QUARK_VOD_ROOT+'/video.mkv',file_size=1024)
+        history.seed('movie','Fixture (2026)',0,0,status='done',remote_path=config.QUARK_VOD_ROOT+'/video.mkv',file_size=1024)
         service=Mock();service.remote_exists.return_value=True;service.playback_url.return_value='https://fixture.invalid/video'
         for good in (False,True):
             def response(*args,**kwargs):
                 return Response() if good else Response(b'<html>unavailable</html>',200,**{'Content-Type':'text/plain'})
             with patch.object(download_http,'urlopen',side_effect=response), \
-                    patch('quark_vod.engine.drives.drives.driver_for_row',return_value=service), redirect_stdout(io.StringIO()):
-                self.assertEqual(server._wait_direct_url_ready('https://fixture.invalid/video',max_wait=.01,expected_size=1024),good)
+                    patch('quark_vod.engine.drives.sessions.DriveSession.for_row',return_value=service), redirect_stdout(io.StringIO()):
+                self.assertEqual(self.runtime.backend.wait_direct_url_ready('https://fixture.invalid/video',max_wait=.01,expected_size=1024),good)
                 result=daily.run_vod_canary_test(1)
                 self.assertEqual(result['readable'],int(good));self.assertEqual(result['unknown'],int(not good))
 

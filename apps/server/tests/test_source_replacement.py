@@ -1,4 +1,5 @@
 """Replacement saga regressions: real SQLite/STRM, mocked cloud and probes only."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -14,19 +15,25 @@ os.environ.update(VOD_BASE_DIR=BOOT.name,VOD_DATA_DIR=BOOT.name+'/data',
                   VOD_CINEMA2_DIR=BOOT.name+'/cinema2',VOD_JELLYFIN_ENABLED='1',
                   VOD_MAINTENANCE_ENABLED='1',AI_PARSE_ENABLED='0',SELFHEAL_ENABLED='0')
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
+from quark_vod.application.playback import coordinator
+from quark_vod.domain import playback as playback_outcome
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import coordination, db
-from quark_vod.engine.transfer import replacement
-from quark_vod.application.playback import server
+from quark_vod.engine.transfer import replacement, replacement_journal
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.engine.matching.identity import Work
+from quark_vod.domain.identity import Work
+from quark_vod.domain.transfer_state import TargetReadback
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
-from quark_vod.engine.transfer.transfer import TransferService,TransferFailed,TransferNotReady
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.domain.transfer_errors import TransferFailed, TransferNotReady
 from quark_vod.engine.drives.providers.quark_drive import QUARK_SHARE_SAVE
 from quark_vod.engine.drives import drive_owners
 
 class SourceReplacementTests(unittest.TestCase):
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         db.close()
         temporary=tempfile.TemporaryDirectory(prefix='vod-source-replacement-')
         self.addCleanup(temporary.cleanup)
@@ -42,11 +49,11 @@ class SourceReplacementTests(unittest.TestCase):
         self.old_share='https://pan.quark.cn/s/old123'
         self.new_share='https://pan.quark.cn/s/new123'
         self.old_remote=config.QUARK_VOD_ROOT+'/vod_old/video.mkv'
-        self.old_id=db.complete_transfer(*self.work.args,self.old_remote,1024,db.now()+86400)
-        db.upsert_transfer(*self.work.args,share_url=self.old_share)
+        self.old_id=history.saved(*self.work.args,self.old_remote,1024,db.now()+86400)
+        history.seed(*self.work.args,share_url=self.old_share)
         self.path=Path(strm_manager.strm_path_for(*self.work.args))
         self.path.parent.mkdir(parents=True)
-        self.path.write_text(strm_manager.PENDING_PREFIX+'?cat=欧美剧集&t=换源剧+(2026)&s=1&e=1')
+        self.path.write_text(strm_manager.pending_prefix()+'?cat=欧美剧集&t=换源剧+(2026)&s=1&e=1')
         db.save_strm_map(*self.work.args,str(self.path))
         self.refresh=patch.object(strm_manager,'trigger_jellyfin_refresh_item')
         self.refresh.start();self.addCleanup(self.refresh.stop)
@@ -82,11 +89,11 @@ class SourceReplacementTests(unittest.TestCase):
         self.invalidate=Mock()
         self.req=SimpleNamespace(cat=self.work.cat,title=self.work.title,season=1,episode=1,
                                  variant='',share_url=self.new_share,selected_fid='selected',reason='wrong_audio')
-        for target in ('quark_vod.application.playback.subtitles.queue_companions','quark_vod.application.playback.subtitles.schedule_pending'):
+        for target in ('quark_vod.engine.transfer.companions.queue_companions','quark_vod.application.playback.subtitles.SubtitleRecovery.schedule'):
             patched=patch(target);patched.start();self.addCleanup(patched.stop)
-        ready=patch.object(server,'_wait_direct_url_ready',return_value=True)
+        ready=patch.object(self.runtime.backend,'wait_direct_url_ready',return_value=True)
         self.ready=ready.start();self.addCleanup(ready.stop)
-        clean=patch.object(server.cleaner,'clean_url_if_obfuscated',side_effect=lambda url:url)
+        clean=patch.object(self.runtime.backend.probes,'clean_url_if_obfuscated',side_effect=lambda url:url)
         clean.start();self.addCleanup(clean.stop)
 
     @staticmethod
@@ -114,7 +121,7 @@ class SourceReplacementTests(unittest.TestCase):
 
     def run_replace(self,finish=None):
         with coordination.playback_lease():
-            return replacement.replace(self.req,self.tr,finish or server._finish,self.invalidate)
+            return replacement.replace(self.req,self.tr,finish or self.runtime.finish,self.invalidate)
 
     def candidate(self):
         rows=db._conn().execute('SELECT * FROM transfers WHERE id<>? ORDER BY id',(self.old_id,)).fetchall()
@@ -141,7 +148,7 @@ class SourceReplacementTests(unittest.TestCase):
         self.mode = "reject"
         with self.assertRaises(TransferFailed):
             self.run_replace()
-        journal = replacement.read_journal(self.work)
+        journal = replacement_journal.read(self.work)
         self.assertEqual(journal["resolved_fid"], self.files[0]["fid"])
         self.assertFalse(self.candidate()["save_started_at"])
         self.mode = "success"
@@ -154,16 +161,148 @@ class SourceReplacementTests(unittest.TestCase):
                 self.assertEqual(self.submit_count, 1)
                 self.assert_old_preserved()
 
+    def test_untrusted_or_ambiguous_journal_stops_before_any_submission(self):
+        path = replacement_journal.path_for(self.work)
+        path.parent.mkdir(mode=0o700)
+        existing = {"candidate_id": 2, "old_id": self.old_id, "phase": "preparing",
+                    "selected_fid": "", "strm": [], "reason": "test"}
+        raw = json.dumps(existing).encode()
+        for data, mode in ((raw, 0o644), (b'{"phase":"committed",' + raw[1:], 0o600),
+                           (json.dumps(dict(existing, preserve_old=True)).encode(), 0o600)):
+            path.write_bytes(data)
+            path.chmod(mode)
+            with self.assertRaises(replacement_journal.ReplacementUnavailable):
+                self.run_replace()
+            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(self.submit_count, 0)
+            self.assert_old_preserved()
+
+    def test_write_and_finish_reject_unsafe_or_corrupt_records_without_mutation(self):
+        path = replacement_journal.path_for(self.work)
+        path.parent.mkdir(mode=0o700)
+        state = {"candidate_id": self.old_id + 1, "old_id": self.old_id, "phase": "preparing",
+                 "selected_fid": "selected", "strm": [], "reason": "test"}
+        for raw, mode in ((json.dumps(state).encode(), 0o644), (b'{"phase":', 0o600)):
+            path.write_bytes(raw)
+            path.chmod(mode)
+            for operation in (replacement_journal.write, replacement_journal.finish):
+                with self.subTest(operation=operation.__name__, mode=mode):
+                    with self.assertRaises(replacement_journal.ReplacementUnavailable) as caught:
+                        operation(self.work, state)
+                    self.assertEqual((caught.exception.status, caught.exception.code),
+                                     (409, "replacement_unavailable"))
+                    self.assertTrue(caught.exception.__suppress_context__)
+                    self.assertNotIn(str(path.parent), str(caught.exception))
+                    self.assertEqual(path.read_bytes(), raw)
+        self.assert_old_preserved()
+
+    def test_finish_unlink_error_returns_conflict_and_retry_keeps_publication(self):
+        from quark_vod.api.admin import transfer_admin_api
+
+        path = replacement_journal.path_for(self.work)
+        unlink = os.unlink
+
+        def fail_journal_only(name, **options):
+            if name == path.name:
+                raise OSError(f"synthetic unlink failure at {path}")
+            return unlink(name, **options)
+
+        with (
+            patch.object(coordination, "ensure_idle"),
+            patch.object(self.runtime.backend, "get_transfer", return_value=self.tr),
+            patch.object(os, "unlink", side_effect=fail_journal_only),
+        ):
+            response = transfer_admin_api.admin_replace(self.req, playback=self.runtime)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(json.loads(response.body)["code"], "replacement_unavailable")
+        self.assertNotIn(str(path.parent).encode(), response.body)
+        state = replacement_journal.read(self.work)
+        self.assertEqual(state["phase"], "committed")
+        self.assertIsNotNone(replacement_journal.publication_receipt(state))
+        self.assertEqual(self.run_replace()["transfer_id"], state["candidate_id"])
+        self.assertFalse(path.exists())
+        self.assertEqual(self.submit_count, 1)
+        self.delete_remote.assert_called_once_with(self.old_remote)
+
+    def test_overlarge_reservation_never_leaves_an_unreadable_intent(self):
+        with patch.object(replacement, "_snapshot", return_value=[
+                {"path": str(self.path), "content": "x" * (256 * 1024)}]):
+            with self.assertRaises(replacement_journal.ReplacementUnavailable) as caught:
+                self.run_replace()
+        self.assertEqual(caught.exception.status, 409)
+        self.assertFalse(db._conn().in_transaction)
+        self.assertEqual(self.submit_count, 0)
+        self.assertIsNone(replacement_journal.read(self.work))
+        self.assertEqual(db._conn().execute("SELECT COUNT(*) FROM transfers").fetchone()[0], 1)
+        self.assert_old_preserved()
+
+    def test_journal_surviving_candidate_rollback_cannot_rebind_an_id_or_submit(self):
+        write = replacement_journal.write
+
+        def fail_after_rename(work, state, **options):
+            write(work, state, **options)
+            raise OSError("directory fsync failed")
+
+        with patch.object(replacement_journal, "write", side_effect=fail_after_rename):
+            with self.assertRaises(OSError):
+                self.run_replace()
+        state = replacement_journal.read(self.work)
+        self.assertIsNone(db.get_transfer_by_id(state["candidate_id"]))
+        with self.assertRaises(replacement_journal.ReplacementUnavailable):
+            self.run_replace()
+        with self.assertRaisesRegex(TransferNotReady, "换源日志"):
+            self.tr.transfer(*self.work.args, self.new_share)
+        self.assertEqual(self.submit_count, 0)
+        self.assertEqual(db._conn().execute("SELECT COUNT(*) FROM transfers").fetchone()[0], 1)
+        self.assert_old_preserved()
+
+    def test_explicit_candidate_id_does_not_authorize_switching_the_file(self):
+        self.mode = "reject"
+        with self.assertRaises(TransferFailed):
+            self.run_replace()
+        candidate = self.candidate()
+        with self.assertRaisesRegex(TransferNotReady, "原文件"):
+            self.tr.transfer(
+                *self.work.args, self.new_share, transfer_id=candidate["id"], selected_fid="other"
+            )
+        self.assertEqual(self.candidate(), candidate)
+        self.assertEqual(self.submit_count, 1)
+        self.assert_old_preserved()
+
+    def test_missing_receipt_cannot_archive_a_committed_journal_or_report_ready(self):
+        self.delete_remote.return_value = False
+        self.assertTrue(self.run_replace()["cleanup_pending"])
+        journal = replacement_journal.read(self.work)
+        self.assertEqual(journal["phase"], "committed")
+        self.delete_remote.reset_mock()
+        with db._conn() as con:
+            con.execute("DELETE FROM replacement_commits WHERE candidate_id=?", (journal["candidate_id"],))
+        for fid in (self.req.selected_fid, "another"):
+            self.req.selected_fid = fid
+            with self.assertRaisesRegex(replacement_journal.ReplacementUnavailable, "收据"):
+                self.run_replace()
+            self.assertEqual(replacement_journal.read(self.work), journal)
+        self.assertEqual(self.submit_count, 1)
+        self.delete_remote.assert_not_called()
+
+    def test_explicit_file_never_falls_back_to_ranked_first_or_duplicate(self):
+        a = {"share": {"fid": "hdr"}}
+        b = {"share": {"fid": "sdr"}}
+        for matches, expected in (([a, b], b), ([a], None), ([a, b, b], None)):
+            with patch.object(self.tr, "match_share_videos", return_value=matches):
+                choice = self.tr.select_share_video([], self.work.title, 1, 1, selected_fid="sdr")
+                self.assertIs(choice, expected)
+
     def test_empty_activation_paths_rejects_before_cloud_save(self):
         with patch.object(strm_manager,'activation_paths',return_value=[]):
-            with self.assertRaises(replacement.ReplacementUnavailable):self.run_replace()
+            with self.assertRaises(replacement_journal.ReplacementUnavailable):self.run_replace()
         self.assert_old_preserved()
         self.assertEqual(self.submit_count,0)
         self.assertEqual(db._conn().execute('SELECT COUNT(*) FROM transfers').fetchone()[0],1)
 
     def test_selected_fid_rejection_changes_no_old_state_or_candidate(self):
         self.req.selected_fid='not-in-enumeration'
-        with self.assertRaises(replacement.ReplacementUnavailable) as caught:self.run_replace()
+        with self.assertRaises(replacement_journal.ReplacementUnavailable) as caught:self.run_replace()
         self.assertEqual(caught.exception.status,422)
         self.assert_old_preserved()
         self.assertEqual(db._conn().execute('SELECT COUNT(*) FROM transfers').fetchone()[0],1)
@@ -222,7 +361,7 @@ class SourceReplacementTests(unittest.TestCase):
 
     def test_readiness_failure_retains_old_and_retry_reuses_saved_candidate(self):
         self.ready.return_value=False
-        with self.assertRaises(server.PlaybackUnavailable):self.run_replace()
+        with self.assertRaises(playback_outcome.PlaybackUnavailable):self.run_replace()
         self.assert_old_preserved()
         candidate=self.candidate()
         self.assertTrue(candidate['remote_path'])
@@ -237,7 +376,7 @@ class SourceReplacementTests(unittest.TestCase):
         newer = self.url(config.QUARK_VOD_ROOT + "/vod_newer/other.mkv")
         self.tr.drive.wait_task.side_effect = lambda _: self.path.write_text(newer)
         finish = Mock()
-        with self.assertRaises(replacement.ReplacementUnavailable):
+        with self.assertRaises(replacement_journal.ReplacementUnavailable):
             self.run_replace(finish)
         finish.assert_not_called()
         self.assertEqual(self.path.read_text(), newer)
@@ -248,10 +387,10 @@ class SourceReplacementTests(unittest.TestCase):
 
     def test_original_changed_during_activation_rolls_back_without_retirement(self):
         def changed(work, tid, remote):
-            server._finish(work, tid, remote)
-            db.upsert_transfer(*work.args, _transfer_id=self.old_id, error="concurrent change")
+            self.runtime.finish(work, tid, remote)
+            history.seed(*work.args, row_id=self.old_id, error="concurrent change")
 
-        with self.assertRaises(replacement.ReplacementUnavailable):
+        with self.assertRaises(replacement_journal.ReplacementUnavailable):
             self.run_replace(changed)
         self.assertEqual(db.get_transfer_by_id(self.old_id)["error"], "concurrent change")
         self.assertEqual(self.path.read_text(), self.old_text)
@@ -264,7 +403,7 @@ class SourceReplacementTests(unittest.TestCase):
             activate(*args,**kwargs)
             raise OSError('fixture post-write activation failure')
         with patch.object(strm_manager,'activate',side_effect=partial):
-            with self.assertRaises(server.PlaybackUnavailable):self.run_replace()
+            with self.assertRaises(playback_outcome.PlaybackUnavailable):self.run_replace()
         self.assert_old_preserved()
         self.assertEqual(self.candidate()['status'],'failed')
         self.assertEqual(self.submit_count,1)
@@ -294,7 +433,7 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertEqual(db.get_transfer_by_id(self.old_id)['status'],'cleaned')
         self.assertIsNone(db.get_transfer_by_id(self.old_id)['remote_path'])
         self.assertEqual(db._conn().execute('SELECT COUNT(*) FROM dead_sources').fetchone()[0],0)
-        self.assertFalse(replacement._journal_path(self.work).exists())
+        self.assertFalse(replacement_journal.path_for(self.work).exists())
 
     def test_delete_failure_keeps_new_live_and_retry_only_retires_old(self):
         self.delete_remote.side_effect=OSError('fixture delete unavailable')
@@ -305,7 +444,7 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertEqual(candidate['status'],'done')
         self.assertEqual(strm_manager.parse_live_remote_path(self.path.read_text().strip()),candidate['remote_path'])
         self.assertEqual(db.get_transfer_by_id(self.old_id)['remote_path'],self.old_remote)
-        self.assertTrue(replacement._journal_path(self.work).exists())
+        self.assertTrue(replacement_journal.path_for(self.work).exists())
         self.delete_remote.side_effect=None
         finish=Mock(side_effect=AssertionError('committed replacement must not reactivate'))
         result=self.run_replace(finish=finish)
@@ -347,7 +486,7 @@ class SourceReplacementTests(unittest.TestCase):
         old_remote = f'{config.QUARK_VOD_ROOT}/old/movie.mkv'
         movie_strm.write_text(self.url(old_remote))
         db.save_strm_map(*movie_work.args, str(movie_strm))
-        old_id = db.upsert_transfer(
+        old_id = history.seed(
             *movie_work.args, status='done', remote_path=old_remote,
             file_size=2 * 1024**3, share_url=self.old_share,
         )
@@ -372,7 +511,7 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertTrue(first['cleanup_pending'])
         # A later repair/manual edit removed the new live route. Do not destroy
         # the remaining old recovery object based only on an earlier commit.
-        pending=strm_manager.PENDING_PREFIX+'?cat=欧美剧集&t=换源剧+(2026)&s=1&e=1'
+        pending=strm_manager.pending_prefix()+'?cat=欧美剧集&t=换源剧+(2026)&s=1&e=1'
         self.path.write_text(pending)
         self.delete_remote.reset_mock(side_effect=True)
         result=self.run_replace()
@@ -388,7 +527,7 @@ class SourceReplacementTests(unittest.TestCase):
             self.assertEqual(db.get_transfer_by_id(tid)['status'],'found')
             self.assertEqual(db.find_done_transfer(*work.args,**work.options)['id'],self.old_id)
             self.assertEqual(self.path.read_text(),self.old_text)
-            return server._finish(work,tid,remote)
+            return self.runtime.finish(work,tid,remote)
         self.assertTrue(self.run_replace(finish=verify_then_finish)['ok'])
 
     def test_unconfirmed_false_delete_keeps_cleanup_pending(self):
@@ -397,7 +536,7 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertTrue(result['cleanup_pending'])
         self.assertEqual(db.get_transfer_by_id(self.old_id)['remote_path'],self.old_remote)
         self.assertEqual(self.candidate()['status'],'done')
-        self.assertTrue(replacement._journal_path(self.work).exists())
+        self.assertTrue(replacement_journal.path_for(self.work).exists())
 
     def test_same_share_different_file_switches_without_banning_entire_share(self):
         self.req.share_url=self.old_share
@@ -414,7 +553,7 @@ class SourceReplacementTests(unittest.TestCase):
         result = self.run_replace()
         self.assertTrue(result['ok'])
         self.assertFalse(db.is_dead_source(self.old_share))
-        with self.assertRaises(replacement.ReplacementUnavailable):
+        with self.assertRaises(replacement_journal.ReplacementUnavailable):
             self.run_replace()
         self.assertEqual(self.submit_count,1)
 
@@ -437,7 +576,7 @@ class SourceReplacementTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):self.run_replace()
         candidate=self.candidate()
         self.req.share_url='https://pan.quark.cn/s/third123'
-        with self.assertRaises(replacement.ReplacementUnavailable) as caught:self.run_replace()
+        with self.assertRaises(replacement_journal.ReplacementUnavailable) as caught:self.run_replace()
         self.assertEqual(caught.exception.code,'replacement_in_progress')
         self.assertEqual(self.candidate()['id'],candidate['id'])
         self.assertEqual(self.submit_count,1)
@@ -445,7 +584,7 @@ class SourceReplacementTests(unittest.TestCase):
 
     def test_process_exit_after_activation_retries_existing_candidate_without_resave(self):
         def interrupted(work,tid,remote):
-            server._finish(work,tid,remote)
+            self.runtime.finish(work,tid,remote)
             raise SystemExit('fixture process exit before source commit')
         with self.assertRaises(SystemExit):self.run_replace(finish=interrupted)
         candidate=self.candidate()
@@ -453,7 +592,7 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertFalse(db.is_dead_source(self.old_share))
         self.assertEqual(db.get_transfer_by_id(self.old_id)['remote_path'],self.old_remote)
         self.delete_remote.assert_not_called()
-        state=json.loads(replacement._journal_path(self.work).read_text())
+        state=json.loads(replacement_journal.path_for(self.work).read_text())
         self.assertEqual(state['phase'],'activating')
         self.assertIsNone(db._conn().execute('SELECT 1 FROM replacement_commits WHERE candidate_id=?',
                                             (candidate['id'],)).fetchone())
@@ -465,7 +604,7 @@ class SourceReplacementTests(unittest.TestCase):
     def test_same_share_exit_before_commit_does_not_treat_old_audit_as_commit_proof(self):
         self.req.share_url=self.old_share
         def interrupted(work,tid,remote):
-            server._finish(work,tid,remote)
+            self.runtime.finish(work,tid,remote)
             raise SystemExit('fixture same-share exit before source commit')
         with self.assertRaises(SystemExit):self.run_replace(finish=interrupted)
         candidate=self.candidate()
@@ -480,10 +619,10 @@ class SourceReplacementTests(unittest.TestCase):
         self.req.share_url=self.old_share
         db.save_source_audit(*self.work.args,True,False,self.old_share,'旧手选文件','selected_file')
         def interrupted(work,tid,remote):
-            server._finish(work,tid,remote)
+            self.runtime.finish(work,tid,remote)
             raise SystemExit('fixture second same-share selection exits before commit')
         with self.assertRaises(SystemExit):self.run_replace(finish=interrupted)
-        finish=Mock(wraps=server._finish)
+        finish=Mock(wraps=self.runtime.finish)
         result=self.run_replace(finish=finish)
         self.assertTrue(result['ok'])
         finish.assert_called_once()
@@ -510,16 +649,73 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertEqual(receipt['old_transfer_id'],self.old_id)
         self.assertFalse(db.is_dead_source(self.old_share))
 
+    def test_entry_lock_exit_failure_after_publish_keeps_new_entry(self):
+        entry_locks = replacement._entry_locks
+        phases = []
+
+        @contextmanager
+        def fail_on_exit(state):
+            with entry_locks(state):
+                yield
+                phases.append(state["phase"])
+            raise OSError("entry lock release failed")
+
+        with (
+            patch.object(replacement, "_entry_locks", fail_on_exit),
+            patch.object(replacement, "_restore", wraps=replacement._restore) as restore,
+            patch.object(db.TransferLedger, "record_failure", autospec=True) as fail,
+            self.assertRaisesRegex(OSError, "entry lock release failed"),
+        ):
+            self.run_replace()
+        self.assertEqual(phases, ["committed"])
+        restore.assert_not_called()
+        fail.assert_not_called()
+        self.assertEqual(replacement_journal.read(self.work)["phase"], "committed")
+        self.assert_published_retry()
+
+    def test_receipt_prevents_rollback_when_publish_raises_after_commit_and_journal_fails(self):
+        publish, write = replacement._publish, replacement_journal.write
+        phases = []
+
+        def lose_reply(*args):
+            publish(*args)
+            raise RuntimeError("publish reply lost")
+
+        def fail_committed_write(work, state, **options):
+            phases.append(state["phase"])
+            if state["phase"] == "committed":
+                raise OSError("journal unavailable")
+            write(work, state, **options)
+
+        with (
+            patch.object(replacement, "_publish", side_effect=lose_reply),
+            patch.object(replacement_journal, "write", side_effect=fail_committed_write),
+            patch.object(replacement, "_restore", wraps=replacement._restore) as restore,
+            patch.object(db.TransferLedger, "record_failure", autospec=True) as fail,
+            self.assertRaisesRegex(RuntimeError, "publish reply lost"),
+        ):
+            self.run_replace()
+        restore.assert_not_called()
+        fail.assert_not_called()
+        self.assertEqual(phases, ["preparing", "activating", "committed"])
+        self.assertEqual(replacement_journal.read(self.work)["phase"], "activating")
+        self.assert_published_retry()
+
     def test_process_exit_after_sqlite_commit_recognizes_committed_candidate(self):
-        write=replacement._write
-        def interrupted(path,state):
+        write=replacement_journal.write
+        def interrupted(work, state, **options):
             if state['phase']=='committed':
                 raise OSError('fixture journal fsync failed after sqlite commit')
-            return write(path,state)
-        with patch.object(replacement,'_write',side_effect=interrupted):
+            return write(work, state, **options)
+        with patch.object(replacement_journal,'write',side_effect=interrupted):
             with self.assertRaises(OSError):self.run_replace()
+        self.assert_published_retry()
+
+    def assert_published_retry(self):
         candidate=self.candidate()
         self.assertEqual(candidate['status'],'done')
+        self.assertEqual(strm_manager.parse_live_remote_path(self.path.read_text().strip()),
+                         candidate["remote_path"])
         self.assertIsNotNone(db._conn().execute('SELECT 1 FROM replacement_commits WHERE candidate_id=?',
                                                (candidate['id'],)).fetchone())
         self.assertEqual(db.get_source_audit(*self.work.args)['best_share_url'],self.new_share)
@@ -537,10 +733,10 @@ class SourceReplacementTests(unittest.TestCase):
         for variant in ('hdr','dubbed'):
             strm_manager.ensure_variant(*self.work.args,variant)
             remote=config.QUARK_VOD_ROOT+'/vod_old_'+variant+'/video.mkv'
-            tid=db.complete_transfer(*self.work.args,remote,1024,db.now()+86400,variant=variant)
+            tid=history.saved(*self.work.args,remote,1024,db.now()+86400,variant=variant)
             drive_owners.bind(tid, self.tr)
             drive_owners.remember_file(tid, self.tr, remote, {"fid": f"old-{tid}", "size": 1024})
-            db.upsert_transfer(*self.work.args,variant=variant,share_url=self.old_share)
+            history.seed(*self.work.args,variant=variant,share_url=self.old_share)
             strm_manager.activate(*self.work.args,self.url(remote),variant=variant)
             db.save_source_audit(*self.work.args,True,False,self.old_share,'旧片源','valid_hd',variant=variant)
         dubbed=dict(db.get_transfer(*self.work.args,variant='dubbed'))
@@ -559,14 +755,16 @@ class SourceReplacementTests(unittest.TestCase):
         self.assertEqual(db.get_source_audit(*self.work.args,variant='hdr')['best_share_url'],self.new_share)
 
     def test_fixed_row_updates_reject_another_work_or_variant_and_preserve_old(self):
-        candidate=db.create_transfer(*self.work.args,share_url=self.new_share)
+        candidate=history.insert(*self.work.args,share_url=self.new_share)
         other=Work(self.work.cat,'另一部剧 (2026)',1,1)
         before=dict(db.get_transfer_by_id(candidate))
         with self.assertRaises(ValueError):
-            db.upsert_transfer(*other.args,_transfer_id=candidate,status='saving')
+            db.transfers().start_save(
+                other, before, "/wrong", 1024, play_path="/wrong", preserved_id=None
+            )
         with self.assertRaises(ValueError):
-            db.complete_transfer(*self.work.args,'/wrong',1024,99,variant='hdr',
-                                 _transfer_id=candidate,_staged=True)
+            hdr = Work(*self.work.args, variant="hdr")
+            db.transfers().confirm(hdr, before, TargetReadback("/wrong", 1024, "fixture"), 99, staged=True)
         with self.assertRaises(ValueError):
             self.tr.transfer(*other.args,self.new_share,transfer_id=candidate)
         self.assertEqual(dict(db.get_transfer_by_id(candidate)),before)

@@ -65,7 +65,7 @@ class CandidateOrderingTests(unittest.TestCase):
                 patch.object(source_selection, 'preference', return_value=None), \
                 patch.object(source_selection, 'season_candidates', return_value=[]), \
                 patch.object(source_selection.db, 'is_dead_source', side_effect=lambda url: '/dead' in url), \
-                patch('quark_vod.engine.drives.drives.driver_for_share', return_value=service), \
+                patch('quark_vod.engine.transfer.transfer.TransferService.for_share', return_value=service), \
                 patch.object(source_selection, 'operation', side_effect=lambda service: nullcontext()), \
                 patch.object(source_selection, 'share_inventory', return_value=[]) as inventory, \
                 patch.object(source_selection.strm_manager, 'library_work_context', return_value=None), \

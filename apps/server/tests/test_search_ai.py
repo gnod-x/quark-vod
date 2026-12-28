@@ -1,12 +1,11 @@
 """Tests for wide recall, search title rules, AI query/rerank helpers, and cinema fallback."""
-import importlib.util
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.testclient import TestClient
@@ -16,7 +15,8 @@ os.environ.update(VOD_BASE_DIR=TMP.name, VOD_DATA_DIR=TMP.name + "/data", AI_PAR
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from quark_vod.api.admin import cinema_api
-from quark_vod.infrastructure.config import config, runtime_settings
+from quark_vod.application import connections
+from quark_vod.infrastructure.config import config
 from quark_vod.engine.search import panshare_matrix as matrix, search, search_ai
 from quark_vod.application.cinema import catalog as portal
 
@@ -206,9 +206,9 @@ class SearchAndAiTests(unittest.TestCase):
             with patch.object(config, "DATA_DIR", td), \
                  patch.object(config, "_ENV_RUNTIME_DEFAULTS", env_defaults):
                 config.apply_runtime_settings()
-                view = runtime_settings.public_view()
+                view = connections.public_view()
                 self.assertFalse(view["ai_enabled"])
-                updated = runtime_settings.update_settings({
+                updated = connections.update_settings({
                     "revision": 0,
                     "openlist_api": "http://127.0.0.1:5244",
                     "openlist_public": "http://127.0.0.1:5244",
@@ -221,7 +221,7 @@ class SearchAndAiTests(unittest.TestCase):
                     "ai_base_url": "http://127.0.0.1:8317/v1",
                     "ai_model": "cn/deepseek-v4.1-flash",
                     "ai_api_key": "synthetic-secret-ai-key",
-                })
+                }, reset_clients=Mock())
                 self.assertTrue(updated["ai_enabled"])
                 self.assertEqual(updated["ai_base_url"], "http://127.0.0.1:8317/v1")
                 self.assertTrue(updated["secrets"]["ai_key_configured"])
@@ -338,12 +338,12 @@ class SearchAndAiTests(unittest.TestCase):
                  patch.object(config, "DATA_DIR", td), \
                  patch.object(search_plugins, "_DEFAULT_REGISTRY", None):
                 self.assertTrue(search_plugins.seed_default_pansou_if_missing())
-                view = runtime_settings.public_view()
+                view = connections.public_view()
                 self.assertTrue(view["readiness"]["search_sources_configured"])
                 self.assertGreaterEqual(view["readiness"]["search_enabled_count"], 1)
 
                 search_plugins._DEFAULT_REGISTRY = None
-                conn = runtime_settings.test_connections()
+                conn = connections.test_connections()
                 self.assertTrue(conn["search"]["ok"])
                 self.assertGreaterEqual(conn["search"]["enabled_count"], 1)
 

@@ -12,50 +12,32 @@ import threading
 import time
 from types import SimpleNamespace
 
+from quark_vod.domain.identity import Work
+from quark_vod.domain.transfer_state import TransferConflict, incomplete_save, persisted_drive_id
 from quark_vod.infrastructure.database import coordination, db
-from quark_vod.engine.drives import drive_owners
+from quark_vod.engine.drives import drive_protocol, drive_owners
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.engine.transfer.transfer_confirmation import verified_target
-from quark_vod.engine.transfer.transfer_runtime import TransferFailed, TransferNotReady, incomplete_save
-from quark_vod.engine.drives.drive_plugins import protect_row
-from quark_vod.engine.drives.drives import DriveError, driver_for_row, parse_share, persisted_drive_id, require_drive_id
-from quark_vod.engine.matching.identity import Work
-from quark_vod.engine.transfer import replacement
+from quark_vod.domain.transfer_errors import TransferFailed, TransferNotReady
+from quark_vod.infrastructure.drives.runtime import protect_row
+from quark_vod.domain.shares import DriveError
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.infrastructure.drives.catalogue import parse_share
+from quark_vod.engine.drives.admission import require_drive_id
+from quark_vod.engine.transfer import replacement, replacement_journal
+from quark_vod.engine.transfer.replacement_journal import RecoveryUnavailable
 
 _previews = OrderedDict()
 _preview_lock = threading.Lock()
 PREVIEW_TTL = 600
 
 
-class RecoveryUnavailable(replacement.ReplacementUnavailable):
-    def __init__(self, message, code='recovery_unavailable', status=409):
-        super().__init__(message, code, status)
-
-
-def isolated_identity(work, transfer_id, identity):
-    """Use a distinct stable directory only for an explicitly recovered save."""
-    state = replacement.read_journal(work)
-    if state and state.get('preserve_old') and state.get('candidate_id') == transfer_id:
-        return identity + repr(('manual_recovery', transfer_id)).encode()
-    return identity
-
-
-def recovery_selection(work, transfer_id, selected_fid):
-    state = replacement.read_journal(work)
-    if state and state.get('preserve_old') and state.get('candidate_id') == transfer_id:
-        expected = state['selected_fid']
-        if selected_fid and selected_fid != expected:
-            raise RecoveryUnavailable('所选文件与恢复任务不同', 'recovery_conflict')
-        return expected
-    return selected_fid
-
-
 def recovery_origin(row):
     try:
-        state = replacement.read_journal(_work(row))
+        state = replacement_journal.read(_work(row))
         if state and state.get('preserve_old') and state.get('candidate_id') == row['id']:
             return state['old_id']
-    except replacement.ReplacementUnavailable:
+    except replacement_journal.ReplacementUnavailable:
         pass
     return None
 
@@ -80,14 +62,14 @@ def _inspect(row, transfer):
     try:
         drive_id = persisted_drive_id(row)
         require_drive_id(drive_id, "inspect")
-        row_transfer = driver_for_row(
+        row_transfer = TransferService.for_row(
             row, getattr(transfer, "ol", None), "inspect", preferred=transfer)
         if parse_share(row["share_url"]).drive_id != drive_id:
             raise DriveError("分享所属网盘与持久任务不一致")
     except DriveError as exc:
         raise RecoveryUnavailable(str(exc), "unsupported_drive", 422) from None
     work = _work(row)
-    state = replacement.read_journal(work)
+    state = replacement_journal.read(work)
     source_signature = ""
     latest = db.get_transfer(*work.args, **work.options)
     candidate = None
@@ -115,7 +97,7 @@ def _inspect(row, transfer):
             raise RecoveryUnavailable("无法核对原保存父目录")
         try:
             identity = drive_owners.folder_identity(row_transfer.drive, folder)
-            drive_owners.verify_destination(drive_owners.require(row, row_transfer), parent, identity)
+            drive_protocol.verify_destination(drive_owners.require(row, row_transfer), parent, identity)
             entries = row_transfer.drive.list_folder(folder)
             match = verified_target(entries, parts[1], row["file_size"], row["save_file_fid"])
         except (TransferNotReady, TransferFailed) as exc:
@@ -184,11 +166,11 @@ def execute(transfer_id, request, transfer, finish, invalidate):
         raise RecoveryUnavailable('核验已失效，请重新核验', 'recovery_preview_expired')
     row = _row(transfer_id)
     try:
-        row_transfer = driver_for_row(
+        row_transfer = TransferService.for_row(
             row, getattr(transfer, "ol", None), "resume", preferred=transfer)
     except DriveError as exc:
         raise RecoveryUnavailable(str(exc), "unsupported_drive", 422) from None
-    from quark_vod.engine.drives.drive_plugins import operation
+    from quark_vod.infrastructure.drives.runtime import operation
     with operation(row_transfer):
         return _execute_with_service(transfer_id, request, transfer, finish, invalidate,
                                      row, row_transfer)
@@ -216,25 +198,22 @@ def _execute_with_service(transfer_id, request, transfer, finish, invalidate, ro
                 return {'ok': True, 'transfer_id': tid, 'state': 'ready', 'cleanup_pending': False}
             # Reserve the journal and candidate together before any cloud write.
             snapshots = checked['strm']
-            con = db._conn()
-            con.execute('BEGIN IMMEDIATE')
             try:
-                if (_row(transfer_id) != row or db.get_transfer(*work.args, **work.options)["id"] != transfer_id
-                        or replacement.read_journal(work) is not None):
-                    raise RecoveryUnavailable("原任务或恢复状态已变化，请重新核验", "recovery_conflict")
-                timestamp = db.now()
-                cursor = con.execute('INSERT INTO transfers(cat,title,season,episode,variant,share_url,share_pwd,pan_type,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                                     (*work.args, work.variant, row['share_url'], row['share_pwd'], persisted_drive_id(row), 'pending', timestamp, timestamp))
-                state = {'candidate_id': cursor.lastrowid, 'old_id': transfer_id, 'phase': 'preparing',
-                         'selected_fid': checked['selected_fid'], 'reason': '管理员确认保留旧提交并隔离恢复',
-                         'strm': snapshots, 'preserve_old': True, 'duplicate_risk_accepted': True,
-                         'source_signature': checked['source_signature'],
-                         'recovery_key': request.idempotency_key}
-                replacement._write(replacement._journal_path(work), state)
-                con.commit()
-            except BaseException:
-                con.rollback()
-                raise
+                with db.transfers().reserve_candidate(
+                    work, row, drive_id=persisted_drive_id(row), share_url=row["share_url"], isolated=True
+                ) as tid:
+                    if replacement_journal.read(work) is not None:
+                        raise RecoveryUnavailable("恢复状态已变化，请重新核验", "recovery_conflict")
+                    state = {
+                        "candidate_id": tid, "old_id": transfer_id, "phase": "preparing",
+                        "selected_fid": checked["selected_fid"], "reason": "管理员确认保留旧提交并隔离恢复",
+                        "strm": snapshots, "preserve_old": True, "duplicate_risk_accepted": True,
+                        "source_signature": checked["source_signature"],
+                        "recovery_key": request.idempotency_key,
+                    }
+                    replacement_journal.write(work, state, initial=True)
+            except TransferConflict as exc:
+                raise RecoveryUnavailable(str(exc), "recovery_conflict") from exc
         if not db.get_transfer_by_id(state['candidate_id']):
             raise RecoveryUnavailable('恢复记录尚未完整提交，请人工核验')
         req = SimpleNamespace(cat=work.cat, title=work.title, season=work.season, episode=work.episode,

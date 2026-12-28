@@ -63,9 +63,9 @@ class Downloads(unittest.TestCase):
         url = public + "/d/%E5%89%A7/video.mp4?sample=1"
         req = urllib.request.Request(url, headers={"Range": "bytes=0-4"})
         with patch.object(download_http.config, "OPENLIST_PUBLIC", public):
-            self.assertIs(download_http._server_request(req, url), req)
+            self.assertIs(download_http._server_request(req, url, download_http.DownloadRoutes.current()), req)
             with patch.object(download_http.config, "VOD_OPENLIST_INTERNAL_DOWNLOADS", True):
-                mapped = download_http._server_request(req, url)
+                mapped = download_http._server_request(req, url, download_http.DownloadRoutes.current())
                 self.assertEqual(mapped.get_header("Range"), "bytes=0-4")
                 self.assertEqual(req.full_url, url)
                 with download_http.urlopen(req) as response:
@@ -92,7 +92,7 @@ class Downloads(unittest.TestCase):
             records = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 80)) for address in addresses]
             with self.subTest(addresses=addresses), patch.object(socket, "getaddrinfo", return_value=records), \
                  patch.object(socket, "create_connection") as connected:
-                connection = download_http._HTTPConnection("cdn.example.invalid")
+                connection = download_http._HTTPConnection("cdn.example.invalid", routes=download_http.DownloadRoutes.current())
                 with self.assertRaises(OSError):
                     connection.connect()
                 connected.assert_not_called()
@@ -101,7 +101,7 @@ class Downloads(unittest.TestCase):
         records = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", 443))]
         with patch.object(socket, "getaddrinfo", return_value=records), \
              patch.object(socket, "create_connection") as connected:
-            connection = download_http._HTTPSConnection("cdn.example.invalid")
+            connection = download_http._HTTPSConnection("cdn.example.invalid", routes=download_http.DownloadRoutes.current())
             context = connection._context
             with patch.object(context, "wrap_socket") as wrap:
                 connection.connect()

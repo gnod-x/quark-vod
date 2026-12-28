@@ -19,15 +19,20 @@
 | 区域 | 4.0 模块 | 职责 |
 | --- | --- | --- |
 | HTTP 应用 | `main.py`、`settings_api.py`、`media_api.py`、`operations_api.py`、`transfer_admin_api.py` | 生命周期、认证、异常处理、路由组装及媒体、设置、运维和转存 API |
-| 影院 | `integrations/hometheater/cinema/` | 目录、源检查、身份确认、片库写入、有限任务收据和宿主网关，作为唯一包内业务实现 |
-| 状态库 | `db.py`、`state_schema.py` | 连接与业务事务分开，schema 版本迁移、完整性和约束校验集中管理 |
+| 影院 | `application/cinema/` | 目录、源检查、身份确认、片库写入、有限任务收据和宿主网关，作为唯一包内业务实现 |
+| 领域 | `domain/identity.py`、`domain/transfer_state.py` | 作品键、未决保存判定与目标回读证据 |
+| 状态库 | `db.py`、`state_schema.py`、`transfer_ledger.py` | 连接和查询、schema 迁移与校验、[转存账本](architecture.md#转存账本)写入分工明确 |
 | 择源 | `source_identity.py`、`source_selection.py` | 共用作品/分集上下文、精确身份核验、跨播放、审计和影院的候选排序 |
-| 播放协调 | `server.py`、`playback_jobs.py`、`playback_ready.py`、`playback_candidates.py` | 合并在途请求、只读候选预览、缓存成功结果，对等待者和缓存命中统一复核 |
-| 媒体入口 | `media_api.py`、`media_cache.py`、`cleaner.py` | 校验入口与媒体版本，在租约内打开响应，处理 Range、分块缓存与前缀剥离 |
+| 播放协调 | `application/playback/coordinator.py`、`backend.py`、`resolution.py`、`domain/playback.py` | [按生命周期持有资源](architecture.md#播放生命周期)，对等待者和缓存命中统一复核 |
+| 播放任务 | `playback_jobs.py`、`playback_ready.py`、`playback_candidates.py` | 合并同代次请求、预览候选、缓存成功结果 |
+| 字幕 | `engine/transfer/companions.py`、`application/playback/subtitles.py` | 引擎只持久化关联文件意图，播放实例调度恢复 |
+| 媒体入口 | `media_api.py`、`application/playback/media.py`、`infrastructure/cache/media_cache.py`、`infrastructure/http/cleaner.py` | 校验入口与媒体版本，在租约内打开响应，处理 Range、分块缓存与前缀剥离 |
 | 驱动 | `drives.py`、`drive_protocol.py`、`drive_plugins.py`、`quark_drive.py`、`drive_common.py` | 选择网盘、核验接单代次，区分夸克挂载协议与其他原生适配器 |
-| 归属 | `drive_owners.py`、`drive_settings.py` | 校验持久账号、读写路径、父目录及目标对象证据，独立管理私密账号配置 |
-| 转存 | `transfer.py`、`transfer_confirmation.py`、`transfer_runtime.py` | 公共选片、保存意图、单文件提交、原任务接续、目标确认和事务写回 |
-| 换源与恢复 | `replacement.py`、`transfer_recovery.py` | 冻结预检、隔离候选、入口激活、发布收据和失败恢复 |
+| 私密文件 | `infrastructure/storage/private.py`、`job_store.py` | [私密文件与故障恢复](architecture.md#私密文件与故障恢复)规定文件权限、锁、发布与故障语义 |
+| 连接设置 | `runtime_document.py`、`runtime_settings.py`、`application/connections.py` | 持久格式、修订提交、对外投影和显式探测 |
+| 归属 | `drive_owners.py`、`engine/drives/drive_settings.py`、`drive_accounts.py` | 校验持久账号、读写路径、父目录及目标对象证据，独立管理私密账号配置 |
+| 转存 | `transfer.py`、`transfer_confirmation.py`、`transfer_runtime.py` | 公共选片、保存意图、单文件提交、原任务接续和目标回读，向账本提交验证结果 |
+| 换源与恢复 | `replacement.py`、`replacement_journal.py`、`transfer_recovery.py` | 冻结预检、隔离候选、入口激活、发布收据和失败恢复 |
 | 清理 | `cleanup.py`、`openlist_client.py` | 配额、到期、错配共用删除门禁，后端确认后退役登记和队列 |
 | 诊断与本地维护 | `storage_status.py`、`transfer_audit.py`、`metadata_cleanup.py` | 本地归属核查、脱敏阶段记录和独立的 Jellyfin 元数据清理 |
 | 追更 | `season_queue.py` 与影院自动化模块 | 在看、待交付、常规追更、暂存发现和退休日历分离调度 |

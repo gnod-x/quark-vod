@@ -1,7 +1,9 @@
 """Concurrent playback and maintenance contracts, isolated from real services."""
 import concurrent.futures
+from contextlib import closing
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -12,16 +14,23 @@ TMP = tempfile.TemporaryDirectory(prefix='vod-playback-')
 os.environ.update(VOD_BASE_DIR=TMP.name, VOD_DATA_DIR=TMP.name+'/data',
                   VOD_CINEMA2_DIR=TMP.name+'/cinema2', AI_PARSE_ENABLED='0', VOD_JELLYFIN_ENABLED='1', VOD_MAINTENANCE_ENABLED='1')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'))
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.application.playback import coordinator
+from quark_vod.domain import playback as playback_outcome
+from quark_vod.application.playback import backend as playback_backend
+from quark_vod.application.playback import resolution as playback_resolution
+from quark_vod.application.playback import media as media_links
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db, coordination
-from quark_vod.application.playback import server
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.workers.cleanup import cleaner
 from quark_vod.engine.search import search
-from quark_vod.engine.drives import drive_plugins
-from quark_vod.infrastructure.cache import media_cache
-from quark_vod.engine.matching.identity import Work
-from quark_vod.engine.transfer.transfer import TransferFailed
+from quark_vod.infrastructure.drives import runtime as drive_runtime
+from quark_vod.domain.identity import Work
+from quark_vod.domain.transfer_state import TransferConflict
+from quark_vod.domain.transfer_errors import TransferFailed
+from quark_vod.domain.transfer_errors import TransferNotReady
 
 config.ensure_dirs()
 db.init_db()
@@ -29,13 +38,12 @@ db.init_db()
 
 class PlaybackTests(unittest.TestCase):
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         # Season preferences are durable and must be isolated from prior cases.
         (Path(config.DATA_DIR) / 'season_preferences.json').unlink(missing_ok=True)
         for table in ('transfers','strm_map','plays','cleanup_queue','source_audits','dead_sources','user_pinned','playback_access'):
             db._conn().execute('DELETE FROM '+table)
         db._conn().commit()
-        server._job_registry.in_flight.clear()
-        server._ready_cache.values.clear()
         self.work = Work('电影', '样例 (2026)')
         self.remote = '/夸克网盘/点播/样例/video.mkv'
         self.path = Path(config.CINEMA2_DIR)/'电影'/'样例 (2026)'/'样例.strm'
@@ -44,9 +52,9 @@ class PlaybackTests(unittest.TestCase):
         db.save_strm_map(*self.work.args,str(self.path))
         self.stack=[]
         for obj, name, kwargs in [
-            (server,'_wait_direct_url_ready',{'return_value':True}),
-            (server,'_remote_still_exists',{'return_value':True}),
-            (cleaner,'clean_url_if_obfuscated',{'side_effect':lambda u:u}),
+            (self.runtime.backend,'wait_direct_url_ready',{'return_value':True}),
+            (self.runtime.backend,'remote_still_exists',{'return_value':True}),
+            (self.runtime.backend.probes,'clean_url_if_obfuscated',{'side_effect':lambda u:u}),
             (strm_manager,'trigger_jellyfin_refresh_item',{}),
         ]:
             p=patch.object(obj,name,**kwargs);p.start();self.stack.append(p)
@@ -63,17 +71,17 @@ class PlaybackTests(unittest.TestCase):
         return {'results': list(results), 'partial': partial, 'nodes': [], 'queries': [], 'cached': False}
 
     def save(self,*args, **kwargs):
-        tid=db.upsert_transfer(*args[:4],status='done',remote_path=self.remote)
+        tid=history.seed(*args[:4],status='done',remote_path=self.remote)
         return tid,self.remote
 
     def test_empty_partial_search_is_distinguished_from_no_qualified_candidates(self):
-        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True))
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark", is_ready=Mock(return_value=True))
         cases = ((True, 'search_incomplete'), (False, 'source_unavailable'))
         for partial, expected in cases:
-            with self.subTest(partial=partial), patch.object(server, 'get_transfer', return_value=tr), \
+            with self.subTest(partial=partial), patch.object(self.runtime.backend, 'get_transfer', return_value=tr), \
                  patch.object(search, 'search_report', return_value=self.source_report(partial=partial)):
-                with self.assertRaises(server.PlaybackUnavailable) as failed:
-                    server._resolve_once(self.work)
+                with self.assertRaises(playback_outcome.PlaybackUnavailable) as failed:
+                    playback_resolution.resolve_once(self.runtime._plan(), self.work)
                 self.assertEqual(failed.exception.code, expected)
         tr.transfer.assert_not_called()
 
@@ -81,13 +89,13 @@ class PlaybackTests(unittest.TestCase):
         entered,release=threading.Event(),threading.Event()
         def save(*args, **kwargs):
             entered.set();self.assertTrue(release.wait(3));return self.save(*args)
-        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=save
-        with patch.object(server,'get_transfer',return_value=tr), patch.object(search,'search_report',return_value=self.source_report(self.candidate())) as lookup:
-            self.assertEqual(server.trigger_preheat_task(*self.work.args),(True,'started'))
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=save
+        with patch.object(self.runtime.backend,'get_transfer',return_value=tr), patch.object(search,'search_report',return_value=self.source_report(self.candidate())) as lookup:
+            self.assertEqual(self.runtime.trigger_preheat_task(*self.work.args),(True,'started'))
             self.assertTrue(entered.wait(3))
             with concurrent.futures.ThreadPoolExecutor(2) as pool:
-                futures=[pool.submit(server.resolve_playback,self.work) for _ in range(2)]
-                self.assertEqual(server.trigger_preheat_task(*self.work.args),(True,'in_progress'))
+                futures=[pool.submit(self.runtime.resolve_playback,self.work) for _ in range(2)]
+                self.assertEqual(self.runtime.trigger_preheat_task(*self.work.args),(True,'in_progress'))
                 release.set();results=[f.result(5) for f in futures]
         self.assertTrue(all(r.url for r in results))
         self.assertEqual(tr.transfer.call_count,1)
@@ -99,9 +107,9 @@ class PlaybackTests(unittest.TestCase):
     def test_locked_source_works_without_search(self):
         cand=self.candidate()
         db.save_source_audit(*self.work.args,True,True,cand.share_url,cand.name,'valid_4k')
-        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=self.save
-        with patch.object(server,'get_transfer',return_value=tr),patch.object(search,'search_report',side_effect=OSError('offline')) as lookup:
-            result=server.resolve_playback(self.work)
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=self.save
+        with patch.object(self.runtime.backend,'get_transfer',return_value=tr),patch.object(search,'search_report',side_effect=OSError('offline')) as lookup:
+            result=self.runtime.resolve_playback(self.work)
         self.assertTrue(result.url);lookup.assert_not_called()
 
     def test_exact_episode_locked_source_bypasses_display_title_score_and_falls_back(self):
@@ -116,11 +124,11 @@ class PlaybackTests(unittest.TestCase):
             if args[-1] == locked.share_url:
                 raise TransferFailed('upstream HTTP 404')
             return self.save(*args)
-        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=transfer
-        with patch.object(server,'get_transfer',return_value=tr), \
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=transfer
+        with patch.object(self.runtime.backend,'get_transfer',return_value=tr), \
              patch.object(search,'search_report',return_value=self.source_report(fallback, partial=True)), \
              patch.object(strm_manager,'activate'):
-            result=server.resolve_playback(work)
+            result=self.runtime.resolve_playback(work)
         self.assertTrue(result.url)
         self.assertEqual([call.args[-1] for call in tr.transfer.call_args_list],
                          [locked.share_url,fallback.share_url])
@@ -140,15 +148,15 @@ class PlaybackTests(unittest.TestCase):
 
         def transfer(*args, **kwargs):
             if args[-1]==locked:
-                db.upsert_transfer(*work.args,status='failed',share_url=locked,
+                history.seed(*work.args,status='failed',share_url=locked,
                     error='TransferFailed: upstream HTTP 404')
                 raise TransferFailed('upstream HTTP 404')
             return self.save(*args)
 
-        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=transfer
-        with patch.object(server,'get_transfer',return_value=tr), \
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=transfer
+        with patch.object(self.runtime.backend,'get_transfer',return_value=tr), \
              patch.object(search,'search_report',return_value=self.source_report(fallback)) as lookup:
-            result=server.resolve_playback(work)
+            result=self.runtime.resolve_playback(work)
         self.assertTrue(result.url)
         self.assertEqual([call.args[-1] for call in tr.transfer.call_args_list],[locked,fallback.share_url])
         self.assertEqual(lookup.call_args.args[0],work.title)
@@ -172,63 +180,63 @@ class PlaybackTests(unittest.TestCase):
         db.save_strm_map(*work.args,str(path))
         candidate=self.candidate();candidate.name='원제 작품 S01E01 1080p'
         candidate.names=[candidate.name]
-        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=self.save
-        with patch.object(server,'get_transfer',return_value=tr), \
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=self.save
+        with patch.object(self.runtime.backend,'get_transfer',return_value=tr), \
              patch.object(search,'search_report',return_value=self.source_report(candidate)) as lookup, \
              patch.object(strm_manager,'activate'):
-            server.resolve_playback(work)
+            self.runtime.resolve_playback(work)
         self.assertEqual(lookup.call_args.args[0],'显示标题 (2026)')
         self.assertEqual(lookup.call_args.kwargs['aliases'],('원제 작품',))
         self.assertEqual(tr.transfer.call_args.args[:4],work.args)
 
     def test_readiness_failure_keeps_saved_file_and_allows_retry(self):
-        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=self.save
-        with patch.object(server,'get_transfer',return_value=tr),patch.object(search,'search_report',return_value=self.source_report(self.candidate())),patch.object(server,'_wait_direct_url_ready',return_value=False),patch.object(strm_manager,'activate') as activate:
-            with self.assertRaises(server.PlaybackUnavailable):server.resolve_playback(self.work)
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=self.save
+        with patch.object(self.runtime.backend,'get_transfer',return_value=tr),patch.object(search,'search_report',return_value=self.source_report(self.candidate())),patch.object(self.runtime.backend,'wait_direct_url_ready',return_value=False),patch.object(strm_manager,'activate') as activate:
+            with self.assertRaises(playback_outcome.PlaybackUnavailable):self.runtime.resolve_playback(self.work)
             activate.assert_not_called()
         self.assertEqual(db.find_done_transfer(*self.work.args)['remote_path'],self.remote)
-        with patch.object(server,'get_transfer') as transfer:
-            self.assertTrue(server.resolve_playback(self.work).url)
+        with patch.object(self.runtime.backend,'get_transfer') as transfer:
+            self.assertTrue(self.runtime.resolve_playback(self.work).url)
             transfer.assert_not_called()
 
     def test_range_reopens_share_readiness_but_source_reset_invalidates(self):
-        tid=db.upsert_transfer(*self.work.args,status='done',remote_path=self.remote)
-        with patch.object(server,'_wait_direct_url_ready',return_value=True) as ready:
-            first=server.resolve_playback(self.work)
+        tid=history.seed(*self.work.args,status='done',remote_path=self.remote)
+        with patch.object(self.runtime.backend,'wait_direct_url_ready',return_value=True) as ready:
+            first=self.runtime.resolve_playback(self.work)
             self.assertEqual(first.transfer_id, tid)
-            self.assertEqual(server.resolve_playback(self.work),first)
+            self.assertEqual(self.runtime.resolve_playback(self.work),first)
             self.assertEqual(ready.call_count,1)
-            db.upsert_transfer(*self.work.args,status='cleaned',remote_path=None)
-            with patch.object(server,'get_transfer',return_value=None):
-                with self.assertRaises(server.PlaybackUnavailable):server.resolve_playback(self.work)
+            history.seed(*self.work.args,status='cleaned',remote_path=None)
+            with patch.object(self.runtime.backend,'get_transfer',return_value=None):
+                with self.assertRaises(playback_outcome.PlaybackUnavailable):self.runtime.resolve_playback(self.work)
 
     def test_retry_after_transient_failure_is_not_negative_cached(self):
-        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True))
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark", is_ready=Mock(return_value=True))
         attempt={'n':0}
         def transfer(*args, **kwargs):
             attempt['n']+=1
             if attempt['n']==1:raise TransferFailed('temporary network error')
             return self.save(*args)
         tr.transfer.side_effect=transfer
-        with patch.object(server,'get_transfer',return_value=tr),patch.object(search,'search_report',return_value=self.source_report(self.candidate(), partial=True)):
-            with self.assertRaises(server.PlaybackUnavailable) as failed:
-                server.resolve_playback(self.work)
+        with patch.object(self.runtime.backend,'get_transfer',return_value=tr),patch.object(search,'search_report',return_value=self.source_report(self.candidate(), partial=True)):
+            with self.assertRaises(playback_outcome.PlaybackUnavailable) as failed:
+                self.runtime.resolve_playback(self.work)
             self.assertEqual(failed.exception.code, 'transfer_failed')
             self.assertIn('本轮搜索未完成', str(failed.exception))
-            self.assertTrue(server.resolve_playback(self.work).url)
+            self.assertTrue(self.runtime.resolve_playback(self.work).url)
         self.assertEqual(tr.transfer.call_count,2)
 
     def test_year_and_type_are_never_reused(self):
-        db.upsert_transfer('电影','样例 (1995)',0,0,status='done',remote_path=self.remote)
+        history.seed('电影','样例 (1995)',0,0,status='done',remote_path=self.remote)
         self.assertIsNone(db.find_done_transfer(*self.work.args))
-        db.upsert_transfer('国产动漫','同名 (2026)',1,1,status='done',remote_path=self.remote)
+        history.seed('国产动漫','同名 (2026)',1,1,status='done',remote_path=self.remote)
         self.assertIsNone(db.find_done_transfer('国产剧集','同名 (2026)',1,1))
 
     def test_legacy_missing_year_uses_library_mapping(self):
         # setUp already registers the dated folder, which now proves the year.
         with db._conn() as connection:
             connection.execute("DELETE FROM strm_map WHERE cat=? AND title=?", self.work.args[:2])
-        db.upsert_transfer('电影','样例',0,0,status='done',remote_path=self.remote)
+        history.seed('电影','样例',0,0,status='done',remote_path=self.remote)
         self.assertIsNone(db.find_done_transfer(*self.work.args))
         db.save_strm_map(*self.work.args, str(self.path))
         self.assertIsNotNone(db.find_done_transfer(*self.work.args))
@@ -238,27 +246,54 @@ class PlaybackTests(unittest.TestCase):
 
     def test_legacy_missing_year_transfer_completes_normal_playback(self):
         legacy = Work('电影', '样例')
-        transfer_id = db.upsert_transfer(
+        transfer_id = history.seed(
             *legacy.args, status='done', remote_path=self.remote
         )
         db.save_strm_map(*legacy.args, str(self.path))
-        expected = server.PlaybackResult(
+        expected = playback_outcome.PlaybackResult(
             'https://media.example.test/video.mkv', transfer_id, self.remote,
-            'quark', drive_plugins.fingerprint('quark'), media_cache.version(db.get_transfer_by_id(transfer_id)),
+            'quark', drive_runtime.fingerprint('quark'), media_links.version(db.get_transfer_by_id(transfer_id)),
         )
-        with patch.object(server, 'playback_driver', return_value=object()), \
-             patch.object(server, '_finish_owned', return_value=expected):
-            result = server.resolve_playback(legacy)
+        with patch.object(self.runtime.backend, 'playback_driver', return_value=object()), \
+             patch.object(self.runtime, '_finish_owned', return_value=expected):
+            result = self.runtime.resolve_playback(legacy)
         self.assertEqual(result, expected)
         self.assertEqual(db.get_transfer_by_id(transfer_id)['status'], 'done')
 
     def test_no_substring_preheat_correction(self):
         db.save_strm_map('国产剧集','样例续集 (2026)',1,1,str(self.path))
-        self.assertEqual(server._resolve_strm_row('电影','样例 (2026)',0,0),('电影',0,0,True))
+        self.assertEqual(coordinator._resolve_strm_row('电影','样例 (2026)',0,0),('电影',0,0,True))
         with db._conn() as con:
             con.execute("DELETE FROM strm_map WHERE season=0 AND episode=0")
-        self.assertEqual(server._resolve_strm_row('电影','样例 (2026)',0,0),('电影',0,0,False))
-        self.assertEqual(server._resolve_strm_row('', '样例 (2026)'), ('', 0, 0, False))
+        self.assertEqual(coordinator._resolve_strm_row('电影','样例 (2026)',0,0),('电影',0,0,False))
+        self.assertEqual(coordinator._resolve_strm_row('', '样例 (2026)'), ('', 0, 0, False))
+
+    def test_activation_repair_concurrent_change_is_retryable_and_preserves_newer_row(self):
+        tid = history.seed(*self.work.args, status="failed", remote_path=self.remote)
+        repair = db.TransferLedger.repair_activation
+
+        def race(ledger, work, expected):
+            # Change the row through a second connection after the owner/path checks.
+            with closing(sqlite3.connect(config.STATE_DB)) as peer, peer:
+                peer.execute("UPDATE transfers SET error='peer update' WHERE id=?", (tid,))
+            return repair(ledger, work, expected)
+
+        with (
+            patch.object(db.TransferLedger, "repair_activation", autospec=True, side_effect=race) as attempt,
+            patch.object(db, "record_access") as access,
+            self.assertRaises(playback_outcome.PlaybackUnavailable) as caught,
+        ):
+            self.runtime.finish(self.work, tid, self.remote)
+        attempt.assert_called_once()
+        access.assert_not_called()
+        self.assertIsInstance(caught.exception.__cause__, TransferNotReady)
+        self.assertIsInstance(caught.exception.__cause__.__cause__, TransferConflict)
+        self.assertEqual(caught.exception.code, "saved_not_ready")
+        current = db.get_transfer_by_id(tid)
+        self.assertEqual((current["status"], current["error"], current["remote_path"]),
+                         ("failed", "peer update", self.remote))
+        self.assertEqual(self.runtime.finish(self.work, tid, self.remote).transfer_id, tid)
+        self.assertEqual(db.get_transfer_by_id(tid)["status"], "done")
 
     def test_activation_cannot_write_another_year_even_with_dirty_alias(self):
         wrong=self.path.parent.parent/'样例 (1995)'/'old.strm'
@@ -275,10 +310,11 @@ class PlaybackTests(unittest.TestCase):
         self.assertLess(search.score_search_result(candidate,'样例 (2026)'),0)
 
     def test_missing_leaf_does_not_stay_live_after_retransfer_failure(self):
-        db.upsert_transfer(*self.work.args,status='done',remote_path=self.remote)
-        strm_manager._atomic_write(str(self.path),server.saved_url(db.get_transfer(*self.work.args)))
-        with patch.object(server,'_remote_still_exists',return_value=False),patch.object(server,'get_transfer',return_value=None):
-            with self.assertRaises(server.PlaybackUnavailable):server.resolve_playback(self.work)
+        history.seed(*self.work.args,status='done',remote_path=self.remote)
+        with self.runtime.backend.admitted_url(db.get_transfer(*self.work.args)) as saved:
+            strm_manager._atomic_write(str(self.path), saved)
+        with patch.object(self.runtime.backend,'remote_still_exists',return_value=False),patch.object(self.runtime.backend,'get_transfer',return_value=None):
+            with self.assertRaises(playback_outcome.PlaybackUnavailable):self.runtime.resolve_playback(self.work)
         self.assertTrue(strm_manager.is_pending(self.path.read_text().strip()))
         self.assertIsNone(db.find_done_transfer(*self.work.args))
 
@@ -294,9 +330,9 @@ class PlaybackTests(unittest.TestCase):
                 count['active']+=1;count['peak']=max(count['peak'],count['active'])
             entered.set();release.wait(3)
             with guard:count['active']-=1
-            return db.complete_transfer(*args[:4], self.remote, 1024, db.now()+86400), self.remote
+            return history.saved(*args[:4], self.remote, 1024, db.now()+86400), self.remote
         candidate=self.candidate();candidate.name='串行剧 (2026) S01 4K'
-        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=save
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=save
         original_lock=coordination.file_lock
         def observed_lock(name,*args,**kwargs):
             if str(name).startswith('work:'):
@@ -304,11 +340,11 @@ class PlaybackTests(unittest.TestCase):
                     lock_requests['work']+=1
                     if lock_requests['work']>=2:second_lock_requested.set()
             return original_lock(name,*args,**kwargs)
-        with patch.object(coordination,'file_lock',side_effect=observed_lock),patch.object(server,'get_transfer',return_value=tr),patch.object(search,'search_report',return_value=self.source_report(candidate)),patch.object(search,'score_search_result',return_value=90),patch.object(strm_manager,'activate'):
+        with patch.object(coordination,'file_lock',side_effect=observed_lock),patch.object(self.runtime.backend,'get_transfer',return_value=tr),patch.object(search,'search_report',return_value=self.source_report(candidate)),patch.object(search,'score_search_result',return_value=90),patch.object(strm_manager,'activate'):
             with concurrent.futures.ThreadPoolExecutor(2) as pool:
-                a=pool.submit(server.resolve_playback,first)
+                a=pool.submit(self.runtime.resolve_playback,first)
                 self.assertTrue(entered.wait(2))
-                b=pool.submit(server.resolve_playback,second)
+                b=pool.submit(self.runtime.resolve_playback,second)
                 self.assertTrue(second_lock_requested.wait(2))
                 with guard:self.assertEqual(count['active'],1)
                 release.set();a.result(4);b.result(4)
@@ -328,8 +364,8 @@ class PlaybackTests(unittest.TestCase):
             response.status = 206
             response.headers = {"Content-Type": "video/mp4", "Content-Range":"bytes 0-63/1024", "Content-Length":"64"}
             url = config.OPENLIST_PUBLIC + "/d/fixture.mkv"
-            with patch.object(server.download_http, "urlopen", return_value=response) as opened:
-                self.assertTrue(server._wait_direct_url_ready(url, max_wait=0.1))
+            with patch.object(playback_backend.download_http, "urlopen", return_value=response) as opened:
+                self.assertTrue(self.runtime.backend.wait_direct_url_ready(url, max_wait=0.1))
             opened.assert_called_once()
         finally:
             self.stack[0].start()
@@ -358,8 +394,8 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual(self.path.stat().st_mode & 0o777,0o644)
 
     def test_stable_play_route_retains_remote_and_identity(self):
-        db.upsert_transfer(*self.work.args,status='done',remote_path=self.remote)
-        result=server.resolve_playback(self.work)
+        history.seed(*self.work.args,status='done',remote_path=self.remote)
+        result=self.runtime.resolve_playback(self.work)
         content=self.path.read_text().strip()
         self.assertIn('/play?',content)
         self.assertEqual(strm_manager.parse_live_remote_path(content),self.remote)
@@ -368,19 +404,19 @@ class PlaybackTests(unittest.TestCase):
     def test_fastapi_get_and_head_use_same_saved_work(self):
         from quark_vod import main
         from starlette.requests import Request
-        db.upsert_transfer(*self.work.args,status='done',remote_path=self.remote)
+        history.seed(*self.work.args,status='done',remote_path=self.remote)
         def req(method):
             return Request({'type':'http','method':method,'scheme':'http','path':'/play',
                             'query_string':b'','headers':[],'client':('127.0.0.1',1234),'server':('test',80)})
-        response=main.media_api.pending(req('GET'),*self.work.args)
+        response=main.media_api.pending(req('GET'),*self.work.args, playback=self.runtime)
         self.assertEqual(response.status_code,302)
         self.assertIn('/d/',response.headers['location'])
-        with patch.object(server,'resolve_playback',side_effect=AssertionError('HEAD must not transfer')):
-            head=main.media_api.pending(req('HEAD'),*self.work.args)
+        with patch.object(self.runtime,'resolve_playback',side_effect=AssertionError('HEAD must not transfer')):
+            head=main.media_api.pending(req('HEAD'),*self.work.args, playback=self.runtime)
             self.assertEqual(head.status_code,302)
-        bad=main.media_api.pending(req('GET'),self.work.cat,self.work.title,1,0)
+        bad=main.media_api.pending(req('GET'),self.work.cat,self.work.title,1,0, playback=self.runtime)
         self.assertEqual(bad.status_code,400)
-        bad_head=main.media_api.pending(req('HEAD'),self.work.cat,self.work.title,1,0)
+        bad_head=main.media_api.pending(req('HEAD'),self.work.cat,self.work.title,1,0, playback=self.runtime)
         self.assertEqual(bad_head.status_code,400)
 
     def test_casefold_get_and_head_activate_canonical_title_without_duplicate_strm_map(self):
@@ -393,15 +429,15 @@ class PlaybackTests(unittest.TestCase):
         strm_path.write_text(f'{config.PENDING_BASE_URL}/pending?cat={cat}&t={title}&s=0&e=0')
         db.save_strm_map(cat, title, 0, 0, str(strm_path))
         remote = f'{config.QUARK_VOD_ROOT}/Summer.mkv'
-        db.upsert_transfer(cat, title, 0, 0, status='done', remote_path=remote)
+        history.seed(cat, title, 0, 0, status='done', remote_path=remote)
         def req(method):
             return Request({'type':'http','method':method,'scheme':'http','path':'/play',
                             'query_string':b'','headers':[],'client':('127.0.0.1',1234),'server':('test',80)})
         upper_title = title.upper()
-        get_resp = main.media_api.pending(req('GET'), cat, upper_title, 0, 0)
+        get_resp = main.media_api.pending(req('GET'), cat, upper_title, 0, 0, playback=self.runtime)
         self.assertEqual(get_resp.status_code, 302)
-        with patch.object(server, 'resolve_playback', side_effect=AssertionError('HEAD must not transfer')):
-            head_resp = main.media_api.pending(req('HEAD'), cat, upper_title, 0, 0)
+        with patch.object(self.runtime, 'resolve_playback', side_effect=AssertionError('HEAD must not transfer')):
+            head_resp = main.media_api.pending(req('HEAD'), cat, upper_title, 0, 0, playback=self.runtime)
             self.assertEqual(head_resp.status_code, 302)
         rows = db._conn().execute(
             "SELECT title, strm_path FROM strm_map WHERE cat=? AND season=0 AND episode=0 AND strm_path=?",
@@ -410,9 +446,24 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual([(r['title'], r['strm_path']) for r in rows], [(title, str(strm_path))])
 
     def test_concurrent_state_inserts_keep_one_row(self):
+        work = Work("电影", "并发样例 (2026)")
+
+        def reserve(_):
+            try:
+                return db.transfers().begin_search(
+                    work, None, drive_id="quark", share_url="https://pan.quark.cn/s/demo"
+                )["id"]
+            except TransferConflict:
+                return db.get_transfer(*work.args)["id"]
+            finally:
+                db.close()
+
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
-            ids=list(pool.map(lambda _:db.upsert_transfer('电影','并发样例 (2026)',0,0,status='saving'),range(24)))
-        self.assertEqual(len(set(ids)),1)
+            ids = list(pool.map(reserve, range(24)))
+        self.assertEqual(len(set(ids)), 1)
+        self.assertEqual(db._conn().execute(
+            "SELECT COUNT(*) FROM transfers WHERE title=?", (work.title,)
+        ).fetchone()[0], 1)
 
     def test_exclusive_maintenance_cannot_overlap_playback(self):
         @coordination.maintenance

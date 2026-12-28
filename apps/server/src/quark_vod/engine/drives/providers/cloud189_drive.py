@@ -14,10 +14,8 @@ from urllib.parse import urlencode
 
 from quark_vod.infrastructure.config import config
 from quark_vod.engine.drives.drive_common import MountedDrive, safe_name
-from quark_vod.engine.drives.drives import parse_share
-from quark_vod.engine.transfer.transfer_runtime import (
-    TransferFailed, TransferNotReady, TransferTaskFailed,
-)
+from quark_vod.infrastructure.drives.catalogue import parse_share
+from quark_vod.domain.transfer_errors import TransferFailed, TransferNotReady, TransferTaskFailed
 
 
 class Cloud189Drive(MountedDrive):

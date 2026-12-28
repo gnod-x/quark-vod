@@ -9,11 +9,13 @@ from unittest.mock import Mock, patch
 TMP=tempfile.TemporaryDirectory(prefix='vod-search-test-')
 os.environ.update(VOD_BASE_DIR=TMP.name,VOD_DATA_DIR=TMP.name+'/data',AI_PARSE_ENABLED='0')
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
+from quark_vod.infrastructure.drives.catalogue import canonical_share
 from quark_vod.engine.search import panshare_matrix as matrix, search
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.quality.quality import quality_hint
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
-from quark_vod.engine.transfer.transfer import TransferService, TransferFailed
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.domain.transfer_errors import TransferFailed
 from quark_vod.workers.maintenance.auditor import VodAuditor
 
 
@@ -69,7 +71,7 @@ class SearchTests(unittest.TestCase):
         )
         for value in invalid:
             with self.subTest(value='invalid share URL'):
-                self.assertEqual(matrix.canonical_share(value), '')
+                self.assertEqual(canonical_share(value), '')
                 self.assertEqual(matrix.extract_quark_links_and_pwd(value), [])
 
         self.assertEqual(
@@ -273,7 +275,7 @@ class SearchTests(unittest.TestCase):
 
     def test_audit_uses_recursive_exact_target_not_first_package(self):
         from unittest.mock import Mock
-        tr = Mock(drive_id="quark")
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark")
         tr.resolve_share.return_value=('token','id',[{}])
         tr.share_files.return_value=[{'file_name':'x'}]
         tr.select_share_video.return_value={'name':'样例.S02E03.1080p.mkv','size':5*1024**3}
@@ -289,7 +291,7 @@ class SearchTests(unittest.TestCase):
         for ep in (2,4):db.save_source_audit('剧集','样例',1,ep,1,1,url,'样例 4K','valid_4k')
         for failure in (TransferFailed('TimeoutError'), TransferFailed('upstream HTTP 403'),
                         TransferFailed('解析分享失败: 登录状态已过期'), TransferFailed('stoken 已失效'), OSError('offline')):
-            tr = Mock(drive_id="quark");tr.resolve_share.side_effect=failure
+            tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark");tr.resolve_share.side_effect=failure
             with patch('quark_vod.workers.maintenance.auditor.time.sleep'),patch.object(search,'search') as search_call:
                 stats=VodAuditor(tr).check_and_heal_locked_shares()
             self.assertFalse(db.is_dead_source(url))
@@ -300,7 +302,7 @@ class SearchTests(unittest.TestCase):
     def test_confirmed_dead_share_heals_original_episodes_not_episode_one(self):
         url='https://pan.quark.cn/s/cancelled'
         for ep in (3,7):db.save_source_audit('剧集','样例',2,ep,1,1,url,'样例 第二季 4K','valid_4k')
-        tr = Mock(drive_id="quark");tr.resolve_share.side_effect=TransferFailed('分享已取消了分享')
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark");tr.resolve_share.side_effect=TransferFailed('分享已取消了分享')
         auditor=VodAuditor(tr)
         with patch('quark_vod.workers.maintenance.auditor.time.sleep'),patch.object(auditor,'audit_tv_season',return_value=(False,False,'','unconfirmed')) as heal:
             auditor.check_and_heal_locked_shares()
@@ -312,7 +314,7 @@ class SearchTests(unittest.TestCase):
         default_url = 'https://pan.quark.cn/s/default-scope'
         db.save_source_audit('剧集', '样例', 1, 1, 1, 1, url, 'HDR', 'valid_4k', variant='hdr')
         db.save_source_audit('剧集', '样例', 1, 1, 1, 0, default_url, 'Default', 'selected_file', variant='')
-        tr = Mock(drive_id='quark')
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark")
         def resolve(share_url, **kwargs):
             if share_url == url:
                 raise TransferFailed('分享已取消')
@@ -327,7 +329,7 @@ class SearchTests(unittest.TestCase):
 
     def test_audit_limit_never_claims_unchecked_episodes_complete(self):
         from contextlib import nullcontext
-        tr = Mock(drive_id='quark')
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark")
         tr.resolve_share.return_value = ('token', 'id', [{}])
         tr.share_files.return_value = [{'file_name': '样例.S01E01.2160p.mkv'}]
         tr.select_share_video.return_value = {
@@ -335,8 +337,8 @@ class SearchTests(unittest.TestCase):
         }
         with patch.object(search, 'search_report', return_value={
                 'results': [candidate('样例 4K')], 'configured': True, 'partial': False}), \
-                patch('quark_vod.engine.drives.drives.driver_for_share', return_value=tr), \
-                patch('quark_vod.engine.drives.drive_plugins.operation', side_effect=lambda *_: nullcontext()), \
+                patch('quark_vod.engine.transfer.transfer.TransferService.for_share', return_value=tr), \
+                patch('quark_vod.infrastructure.drives.runtime.operation', side_effect=lambda *_: nullcontext()), \
                 patch.object(db, 'save_source_audit') as save:
             result = VodAuditor(tr).audit_tv_season(
                 '剧集', '样例', 1, list(range(1, 502)), force=True)
@@ -348,7 +350,7 @@ class SearchTests(unittest.TestCase):
     def test_auditor_skips_deep_search_when_matched_candidate_budget_exhausted(self):
         from contextlib import nullcontext
         cands = [candidate('样例 S01 4K', url=f'https://pan.quark.cn/s/budget{i:02d}') for i in range(8)]
-        tr = Mock(drive_id='quark')
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark")
         tr.resolve_share.return_value = ('token', 'id', [{}])
         tr.share_files.return_value = [{'file_name': '样例.S01E01.1080p.mkv', 'size': 2 * 1024**3}]
         tr.select_share_video.side_effect = lambda files, title, season, ep, **kwargs: (
@@ -361,8 +363,8 @@ class SearchTests(unittest.TestCase):
         with patch.object(search, 'search_report', return_value=first_report), \
                 patch.object(search, 'deep_search_allowed', return_value=True), \
                 patch.object(search, 'search_report_with_deep') as deep_search, \
-                patch('quark_vod.engine.drives.drives.driver_for_share', return_value=tr), \
-                patch('quark_vod.engine.drives.drive_plugins.operation', side_effect=lambda *_: nullcontext()), \
+                patch('quark_vod.engine.transfer.transfer.TransferService.for_share', return_value=tr), \
+                patch('quark_vod.infrastructure.drives.runtime.operation', side_effect=lambda *_: nullcontext()), \
                 patch.object(db, 'save_source_audit') as save:
             result = VodAuditor(tr).audit_tv_season('剧集', '样例', 1, [1, 2], force=True)
         self.assertFalse(result[0])
@@ -372,7 +374,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(save.call_args.args[3], 1)
 
     def test_partial_episode_coverage_never_claims_whole_season_4k(self):
-        tr = Mock(drive_id="quark");tr.resolve_share.return_value=('token','id',[{}]);tr.share_files.return_value=[]
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark");tr.resolve_share.return_value=('token','id',[{}]);tr.share_files.return_value=[]
         tr.select_share_video.side_effect=lambda files,title,season,ep,**kwargs:{'name':'样例.S01E01.2160p.mkv','size':1024**3} if ep==1 else None
         with patch.object(search,'search_report',return_value={'results':[candidate('样例 4K')], 'configured':True, 'partial':False}):
             result=VodAuditor(tr).audit_tv_season('剧集','样例',1,[1,2],force=True)
@@ -382,7 +384,7 @@ class SearchTests(unittest.TestCase):
         self.assertIn('1/2',result[3])
 
     def test_deadline_truncated_search_never_persists_no_source(self):
-        tr = Mock(drive_id="quark")
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark")
         report = {"results": [], "configured": True, "partial": True,
                   "deadline_exhausted": True, "unexecuted_queries": ["alias"],
                   "configuration_error": None}
@@ -401,7 +403,7 @@ class SearchTests(unittest.TestCase):
 
     def test_timeout_after_playback_yield_stops_before_share_request(self):
         db.save_source_audit('剧集','样例',1,1,1,1,'https://pan.quark.cn/s/fixture','','valid_4k')
-        tr = Mock(drive_id="quark")
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark")
         stats=VodAuditor(tr).check_and_heal_locked_shares(yield_fn=Mock(),timeout_fn=Mock(side_effect=[False,True]))
         tr.resolve_share.assert_not_called()
         self.assertEqual(stats['checked'],0)
@@ -410,7 +412,7 @@ class SearchTests(unittest.TestCase):
         url='https://pan.quark.cn/s/fixture'
         db.save_source_audit('剧集','样例',1,1,1,1,url,'','valid_4k')
         with db._conn() as con:con.execute('UPDATE source_audits SET checked_at=1')
-        tr = Mock(drive_id="quark");tr.resolve_share.return_value=('token','id',[{'file_name':'readme.txt'}])
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark");tr.resolve_share.return_value=('token','id',[{'file_name':'readme.txt'}])
         with patch('quark_vod.workers.maintenance.auditor.time.sleep'):
             stats=VodAuditor(tr).check_and_heal_locked_shares()
         self.assertEqual(stats['healthy'],1)
@@ -419,7 +421,7 @@ class SearchTests(unittest.TestCase):
     def test_missing_locked_episode_is_invalidated_without_marking_share_dead(self):
         url='https://pan.quark.cn/s/fixture'
         for ep in (1,2):db.save_source_audit('剧集','样例',1,ep,1,0,url,'样例','valid_hd')
-        tr = Mock(drive_id="quark");tr.resolve_share.return_value=('token','id',[{}]);tr.share_files.return_value=[]
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark");tr.resolve_share.return_value=('token','id',[{}]);tr.share_files.return_value=[]
         tr.select_share_video.return_value=None
         with patch.object(search,'search',return_value=[]):
             result=VodAuditor(tr).audit_tv_season('剧集','样例',1,[1],force=True)
@@ -433,7 +435,7 @@ class SearchTests(unittest.TestCase):
         url='https://pan.quark.cn/s/fixture'
         db.save_source_audit('剧集','样例',1,1,1,0,url,'样例','valid_hd')
         before=dict(db.get_source_audit('剧集','样例',1,1))
-        tr = Mock(drive_id="quark");tr.resolve_share.side_effect=TransferFailed('upstream HTTP 404')
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark");tr.resolve_share.side_effect=TransferFailed('upstream HTTP 404')
         with patch.object(search,'search',return_value=[]):
             VodAuditor(tr).audit_tv_season('剧集','样例',1,[1],force=True)
         self.assertEqual(dict(db.get_source_audit('剧集','样例',1,1)),before)
@@ -441,7 +443,7 @@ class SearchTests(unittest.TestCase):
     def test_existing_locked_files_are_rechecked_even_without_search_candidates(self):
         url='https://pan.quark.cn/s/fixture'
         db.save_source_audit('剧集','样例',1,1,1,0,url,'样例','valid_hd')
-        tr = Mock(drive_id="quark");tr.resolve_share.return_value=('token','id',[{}]);tr.share_files.return_value=[]
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark");tr.resolve_share.return_value=('token','id',[{}]);tr.share_files.return_value=[]
         tr.select_share_video.return_value={'name':'样例.S01E01.1080p.mp4','size':1024**3}
         with patch.object(search,'search',return_value=[]):
             result=VodAuditor(tr).audit_tv_season('剧集','样例',1,[1],force=True)
@@ -490,7 +492,7 @@ class SearchTests(unittest.TestCase):
         urls = {name: 'https://pan.quark.cn/s/fixture'+name for name in ('A','B','C')}
         for name,url in urls.items():
             db.save_source_audit('movie',name,0,0,1,0,url,name,'valid_hd')
-        tr = Mock(drive_id="quark")
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark")
         def resolve(url):
             if url==urls['A']:raise TransferFailed('upstream HTTP 404')
             return 'token','id',[{}]
@@ -514,7 +516,7 @@ class SearchTests(unittest.TestCase):
         from quark_vod.infrastructure.config import config
         for name in ('A','B'):
             db.save_source_audit('movie',name,0,0,1,0,'https://pan.quark.cn/s/fixture'+name,name,'valid_hd')
-        tr = Mock(drive_id="quark");tr.resolve_share.return_value=('token','id',[{}])
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark");tr.resolve_share.return_value=('token','id',[{}])
         with tempfile.TemporaryDirectory(dir=TMP.name) as root,patch.object(config,'DATA_DIR',root),patch('quark_vod.workers.maintenance.auditor.time.sleep'):
             auditor=VodAuditor(tr)
             stats=auditor.check_and_heal_locked_shares(limit=1,yield_fn=Mock(),timeout_fn=Mock(side_effect=[False,True]))
@@ -527,7 +529,7 @@ class SearchTests(unittest.TestCase):
         from quark_vod.infrastructure.config import config
         for name in ('A','B'):
             db.save_source_audit('剧集',name,1,1,1,0,'https://pan.quark.cn/s/fixture'+name,name,'valid_hd')
-        tr = Mock(drive_id="quark");tr.resolve_share.side_effect=[TransferFailed('分享已取消'),('token','id',[{}])]
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark");tr.resolve_share.side_effect=[TransferFailed('分享已取消'),('token','id',[{}])]
         auditor=VodAuditor(tr)
         with tempfile.TemporaryDirectory(dir=TMP.name) as root,patch.object(config,'DATA_DIR',root),patch('quark_vod.workers.maintenance.auditor.time.sleep'), \
                 patch.object(auditor,'audit_tv_season',side_effect=OSError('fixture')):
@@ -539,7 +541,7 @@ class SearchTests(unittest.TestCase):
         db.save_source_audit('movie','A',0,0,1,0,'https://pan.quark.cn/s/fixture','A','valid_hd')
         with tempfile.TemporaryDirectory(dir=TMP.name) as root:
             (Path(root)/'cinema/movie/A').mkdir(parents=True)
-            tr = Mock(drive_id="quark");auditor=VodAuditor(tr)
+            tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark");auditor=VodAuditor(tr)
             with patch.object(config,'DATA_DIR',str(Path(root)/'data')),patch.object(config,'CINEMA2_DIR',str(Path(root)/'cinema')), \
                     patch.object(auditor,'audit_single_item') as audit,patch('quark_vod.workers.maintenance.auditor.time.sleep'):
                 self.assertEqual(auditor.check_and_heal_locked_shares(limit=0)['checked'],0)

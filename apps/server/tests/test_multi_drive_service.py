@@ -5,6 +5,7 @@ share IDs, source file IDs and mount paths deliberately so namespace mistakes
 cannot hide behind different fixture values.
 """
 from copy import deepcopy
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -14,27 +15,30 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from quark_vod.application.playback import coordinator
+from quark_vod.domain import playback as playback_outcome
+from quark_vod.application.playback import resolution as playback_resolution
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
-from quark_vod.engine.drives import drives
+from quark_vod.infrastructure.drives import runtime
+from quark_vod.infrastructure.storage import private
+from quark_vod.engine.drives import drive_settings
 from quark_vod.engine.drives.drive_protocol import DrivePaths
-from quark_vod.engine.drives.drives import (
-    DriveCapabilities, DriveDescriptor, DriveRegistry, UnsupportedDriveError,
-    driver_for_row, driver_for_share, parse_share,
-)
-from quark_vod.engine.matching.identity import Work
-from quark_vod.engine.transfer.transfer import (
-    TransferFailed, TransferNeedsReview, TransferNotReady, TransferService,
-    _SHARE_TREE_CACHE, _SHARE_TREE_CACHE_LOCK,
-)
+from quark_vod.domain.shares import DriveDescriptor, UnsupportedDriveError
+from quark_vod.engine.drives.sessions import DriveSession
+from quark_vod.infrastructure.drives.catalogue import parse_share
+from quark_vod.domain.identity import Work
+from quark_vod.domain.transfer_errors import TransferFailed, TransferNeedsReview, TransferNotReady
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.engine.transfer.transfer_runtime import _SHARE_TREE_CACHE, _SHARE_TREE_CACHE_LOCK
 
 TITLE = "合成影片 (2026)"
 NAME = "合成影片.1080p.mkv"
 SHARE_ID = "shared-share"
 SOURCE_ID = "shared-source"
-CAPABILITIES = DriveCapabilities(
-    inspect=True, save=True, resume=True, playback=True, remove=True,
-)
+CAPABILITIES = frozenset({"inspect", "save", "resume", "playback", "remove"})
 
 
 class SyntheticDrive:
@@ -169,6 +173,7 @@ class SyntheticDrive:
 
 class MultiDriveServiceTests(unittest.TestCase):
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         db.close()
         temporary = tempfile.TemporaryDirectory(prefix="vod-multi-drive-service-")
         self.addCleanup(temporary.cleanup)
@@ -185,17 +190,37 @@ class MultiDriveServiceTests(unittest.TestCase):
         config.ensure_dirs()
         db.init_db()
         self.work = Work("电影", TITLE, 0, 0)
-        self.registry = DriveRegistry([
+        descriptors = (
             DriveDescriptor("fixture_a", "Fixture A", ("drive-a.invalid",), CAPABILITIES),
             DriveDescriptor("fixture_b", "Fixture B", ("drive-b.invalid",), CAPABILITIES),
             DriveDescriptor(
                 "fixture_read", "Read only", ("drive-read.invalid",),
-                DriveCapabilities(inspect=True),
+                frozenset({"inspect"}),
             ),
-        ])
-        registration = patch.object(drives, "DRIVES", self.registry)
-        registration.start()
-        self.addCleanup(registration.stop)
+        )
+        self.factories = {}
+        # Synthetic adapters still cross the production runtime and per-drive lease.
+        with private.locked(runtime.path()) as directory:
+            doc = runtime._empty()
+            for descriptor in descriptors:
+                ident = descriptor.drive_id
+                manifest = {
+                    "schema": 1, "api_version": 1, "version": "1.0.0",
+                    "id": ident, "name": descriptor.name, "fields": {},
+                    "share_hosts": list(descriptor.hosts), "share_prefix": "/s/",
+                    "api_hosts": ["api.fixture.invalid"], "entry": "adapter:SyntheticDrive",
+                    "capabilities": sorted(descriptor.capabilities),
+                }
+                doc["plugins"][ident] = {
+                    "manifest": manifest, "bundle": ident, "digest": "a" * 64,
+                    "generation": "b" * 32, "state": "active",
+                }
+                os.close(runtime._ensure_gate(directory, ident, doc))
+            runtime._initialize(directory, doc)
+        self.enterContext(patch.object(drive_settings, "effective", return_value={"enabled": True}))
+        self.enterContext(patch.object(
+            DriveSession, "_create", side_effect=lambda entry, client: self.factories[entry.descriptor.drive_id](client),
+        ))
         self.drive_a = SyntheticDrive("fixture_a")
         self.drive_b = SyntheticDrive("fixture_b", size=900 * 1024**2)
         self.service_a = TransferService(self.drive_a)
@@ -203,9 +228,9 @@ class MultiDriveServiceTests(unittest.TestCase):
         self.factory_a = Mock(return_value=self.service_a)
         self.factory_b = Mock(return_value=self.service_b)
         self.factory_read = Mock(return_value=TransferService(SyntheticDrive("fixture_read")))
-        self.registry.bind_driver("fixture_a", self.factory_a)
-        self.registry.bind_driver("fixture_b", self.factory_b)
-        self.registry.bind_driver("fixture_read", self.factory_read)
+        self.factories["fixture_a"] = self.factory_a
+        self.factories["fixture_b"] = self.factory_b
+        self.factories["fixture_read"] = self.factory_read
         self.url_a = "https://drive-a.invalid/s/" + SHARE_ID
         self.url_b = "https://drive-b.invalid/s/" + SHARE_ID
         cookie = patch.object(config, "get_quark_cookie", return_value="")
@@ -265,8 +290,8 @@ class MultiDriveServiceTests(unittest.TestCase):
                          [(transfer_id, remote)])
 
     def test_two_staged_rows_do_not_reuse_other_drive_saved_object(self):
-        id_a = db.create_transfer(*self.work.args, share_url=self.url_a, pan_type="fixture_a")
-        id_b = db.create_transfer(*self.work.args, share_url=self.url_b, pan_type="fixture_b")
+        id_a = history.insert(*self.work.args, share_url=self.url_a, pan_type="fixture_a")
+        id_b = history.insert(*self.work.args, share_url=self.url_b, pan_type="fixture_b")
         result_a = self.save(self.service_a, self.url_a, transfer_id=id_a)
         result_b = self.save(self.service_b, self.url_b, transfer_id=id_b)
         self.assertEqual((result_a[0], result_b[0]), (id_a, id_b))
@@ -330,7 +355,7 @@ class MultiDriveServiceTests(unittest.TestCase):
         with self.assertRaises(TransferNotReady):
             self.save(self.service_a, self.url_a)
         previous = dict(db.get_transfer(*self.work.args))
-        other = db.create_transfer(*self.work.args, share_url=self.url_b, pan_type="fixture_b")
+        other = history.insert(*self.work.args, share_url=self.url_b, pan_type="fixture_b")
         with self.assertRaises(TransferNeedsReview):
             self.save(self.service_b, self.url_b)
         self.assertEqual(dict(db.get_transfer_by_id(previous["id"])), previous)
@@ -342,7 +367,7 @@ class MultiDriveServiceTests(unittest.TestCase):
 
         def delayed(task_id):
             self.assertEqual(task_id, "fixture-task")
-            db.upsert_transfer(*self.work.args, error="external reconciliation", status="failed")
+            history.seed(*self.work.args, error="external reconciliation", status="failed")
             changed.update(dict(db.get_transfer(*self.work.args)))
 
         with patch.object(self.drive_a, "wait_task", side_effect=delayed):
@@ -371,19 +396,19 @@ class MultiDriveServiceTests(unittest.TestCase):
         self.assertEqual(before, dict(db.get_transfer(*self.work.args)))
 
     def test_persisted_pan_type_controls_factory_and_preferred_reuse(self):
-        selected = driver_for_row(
+        selected = TransferService.for_row(
             {"pan_type": "fixture_b"}, capability="resume",
             preferred=self.service_a,
         )
         self.assertIs(selected, self.service_b)
         self.factory_b.assert_called_once()
         self.factory_a.assert_not_called()
-        selected = driver_for_share(
+        selected = TransferService.for_share(
             self.url_b, capability="save", preferred=self.service_b,
         )
         self.assertIs(selected, self.service_b)
         self.assertEqual(self.factory_b.call_count, 1)
-        selected = driver_for_row({"pan_type": "fixture_a"}, capability="inspect")
+        selected = TransferService.for_row({"pan_type": "fixture_a"}, capability="inspect")
         self.assertIs(selected, self.service_a)
         self.factory_a.assert_called_once()
 
@@ -399,10 +424,10 @@ class MultiDriveServiceTests(unittest.TestCase):
     def test_unsupported_capability_stops_before_factory_or_intent(self):
         read_only = "https://drive-read.invalid/s/" + SHARE_ID
         with self.assertRaises(UnsupportedDriveError):
-            driver_for_share(read_only, capability="save")
+            TransferService.for_share(read_only, capability="save")
         self.factory_read.assert_not_called()
         with self.assertRaises(UnsupportedDriveError):
-            driver_for_row({"pan_type": "fixture_read"}, capability="remove")
+            TransferService.for_row({"pan_type": "fixture_read"}, capability="remove")
         with self.assertRaises(TransferFailed):
             self.save(TransferService(SyntheticDrive("fixture_read")), read_only)
         self.assertEqual(db._conn().execute("SELECT COUNT(*) FROM transfers").fetchone()[0], 0)
@@ -410,12 +435,12 @@ class MultiDriveServiceTests(unittest.TestCase):
 
     def test_expiry_deletes_only_the_persisted_drive_object(self):
         from quark_vod.workers.cleanup import cleanup
-        id_a = db.create_transfer(*self.work.args, share_url=self.url_a, pan_type="fixture_a")
-        id_b = db.create_transfer(*self.work.args, share_url=self.url_b, pan_type="fixture_b")
+        id_a = history.insert(*self.work.args, share_url=self.url_a, pan_type="fixture_a")
+        id_b = history.insert(*self.work.args, share_url=self.url_b, pan_type="fixture_b")
         _, remote_a = self.save(self.service_a, self.url_a, transfer_id=id_a)
         _, remote_b = self.save(self.service_b, self.url_b, transfer_id=id_b)
         for ident in (id_a, id_b):
-            db.upsert_transfer(*self.work.args, _transfer_id=ident, status="done")
+            history.seed(*self.work.args, row_id=ident, status="done")
         with db._conn() as con:
             con.execute("UPDATE cleanup_queue SET due_at=? WHERE transfer_id=?", (db.now()-1, id_a))
         self.drive_a.remove = Mock(wraps=self.drive_a.remove)
@@ -441,21 +466,20 @@ class MultiDriveServiceTests(unittest.TestCase):
 
     def test_server_resolves_fixture_candidate_without_default_quark_service(self):
         from quark_vod.engine.search import search
-        from quark_vod.application.playback import server
         candidate = search.SearchResult(
             engine="panshare", source="fixture_a", name=TITLE, year="2026",
             poster="", episodes=[], share_url=self.url_a,
             pan_type="fixture_a", media_type="movie",
         )
         report = {"results": [candidate], "configured": True, "partial": False}
-        with patch.object(server, "get_transfer", return_value=None) as default_service, \
-                patch.object(server, "get_openlist", return_value=None), \
+        with patch.object(self.runtime.backend, "get_transfer", return_value=None) as default_service, \
+                patch.object(self.runtime.backend, "get_openlist", return_value=None), \
                 patch.object(search, "search_report", return_value=report), \
-                patch.object(server, "_wait_direct_url_ready", return_value=True), \
-                patch.object(server.cleaner, "clean_url_if_obfuscated", side_effect=lambda url: url), \
-                patch("quark_vod.application.playback.subtitles.schedule_pending"), \
+                patch.object(self.runtime.backend, "wait_direct_url_ready", return_value=True), \
+                patch.object(self.runtime.backend.probes, "clean_url_if_obfuscated", side_effect=lambda url: url), \
+                patch("quark_vod.application.playback.subtitles.SubtitleRecovery.schedule"), \
                 patch.dict("os.environ", {"VOD_PREFETCH_ENABLED": "0"}):
-            result = server._resolve_once(self.work)
+            result = playback_resolution.resolve_once(self.runtime._plan(), self.work)
         default_service.assert_called()
         row = dict(db.get_transfer_by_id(result.transfer_id))
         self.assertEqual(row["pan_type"], "fixture_a")
@@ -466,21 +490,21 @@ class MultiDriveServiceTests(unittest.TestCase):
         self.factory_b.assert_not_called()
 
     def test_finish_and_saved_url_use_persisted_drive_media_url(self):
-        from quark_vod.application.playback import server
         transfer_id, remote = self.save(self.service_b, self.url_b)
         row = dict(db.get_transfer_by_id(transfer_id))
         expected = self.drive_b.media_url(remote)
         self.factory_a.reset_mock()
         self.factory_b.reset_mock()
-        with patch.object(server, "get_transfer", side_effect=AssertionError("default service forbidden")), \
-                patch.object(server, "get_openlist", return_value=None), \
+        with patch.object(self.runtime.backend, "get_transfer", side_effect=AssertionError("default service forbidden")), \
+                patch.object(self.runtime.backend, "get_openlist", return_value=None), \
                 patch.object(self.drive_b, "media_url", wraps=self.drive_b.media_url) as media_url, \
-                patch.object(server, "_wait_direct_url_ready", return_value=True) as ready, \
-                patch.object(server.cleaner, "clean_url_if_obfuscated", side_effect=lambda url: url), \
-                patch("quark_vod.application.playback.subtitles.schedule_pending"), \
+                patch.object(self.runtime.backend, "wait_direct_url_ready", return_value=True) as ready, \
+                patch.object(self.runtime.backend.probes, "clean_url_if_obfuscated", side_effect=lambda url: url), \
+                patch("quark_vod.application.playback.subtitles.SubtitleRecovery.schedule"), \
                 patch.dict("os.environ", {"VOD_PREFETCH_ENABLED": "0"}):
-            self.assertEqual(server.saved_url(row), expected)
-            result = server._finish(self.work, transfer_id, remote)
+            with self.runtime.backend.admitted_url(row) as saved:
+                self.assertEqual(saved, expected)
+            result = self.runtime.finish(self.work, transfer_id, remote)
         self.assertEqual(result.url, expected)
         self.assertEqual(media_url.call_count, 2)
         ready.assert_called_once_with(expected, remote_path=remote, transfer=self.service_b, expected_size=row["file_size"])
@@ -488,20 +512,18 @@ class MultiDriveServiceTests(unittest.TestCase):
         self.assertEqual(self.factory_b.call_count, 2)
 
     def test_saved_url_rejects_unsupported_owner_without_default_factory(self):
-        from quark_vod.application.playback import server
         default_factory = Mock(side_effect=AssertionError("default factory forbidden"))
-        self.registry.register(DriveDescriptor(
-            "quark", "Synthetic default", ("pan.quark.cn",), CAPABILITIES))
-        self.registry.bind_driver("quark", default_factory)
-        transfer_id = db.upsert_transfer(
+        self.factories["quark"] = default_factory
+        transfer_id = history.seed(
             *self.work.args, status="done", pan_type="fixture_read",
             remote_path="/fixture-write/vod/vod_unavailable/" + NAME,
         )
         row = dict(db.get_transfer_by_id(transfer_id))
-        with patch.object(server, "get_transfer", side_effect=AssertionError("default service forbidden")), \
-                patch.object(server, "get_openlist", return_value=None):
-            with self.assertRaises(server.PlaybackUnavailable) as caught:
-                server.saved_url(row)
+        with patch.object(self.runtime.backend, "get_transfer", side_effect=AssertionError("default service forbidden")), \
+                patch.object(self.runtime.backend, "get_openlist", return_value=None):
+            with self.assertRaises(playback_outcome.PlaybackUnavailable) as caught:
+                with self.runtime.backend.admitted_url(row):
+                    self.fail("an unverified owner cannot yield a playback URL")
         self.assertEqual(caught.exception.code, "unsupported_drive")
         default_factory.assert_not_called()
         self.factory_read.assert_not_called()
@@ -512,7 +534,7 @@ class MultiDriveServiceTests(unittest.TestCase):
     def test_cross_drive_replacement_rejects_before_inspection_or_deletion(self):
         from types import SimpleNamespace
         from quark_vod.infrastructure.database import coordination
-        from quark_vod.engine.transfer import replacement
+        from quark_vod.engine.transfer import replacement, replacement_journal
         transfer_id, remote = self.save(self.service_a, self.url_a)
         before = dict(db.get_transfer_by_id(transfer_id))
         request = SimpleNamespace(
@@ -524,7 +546,7 @@ class MultiDriveServiceTests(unittest.TestCase):
                 patch.object(self.service_a, "delete_remote", wraps=self.service_a.delete_remote) as delete_old, \
                 patch.object(self.service_b, "delete_remote", wraps=self.service_b.delete_remote) as delete_new:
             with coordination.playback_lease():
-                with self.assertRaises(replacement.ReplacementUnavailable) as caught:
+                with self.assertRaises(replacement_journal.ReplacementUnavailable) as caught:
                     replacement.replace(request, self.service_b, Mock(), Mock())
         self.assertEqual(caught.exception.code, "cross_drive_replacement")
         inspect.assert_not_called()

@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 
 from quark_vod.infrastructure.config import config
-from quark_vod.engine.transfer.transfer_runtime import _request_context
+from quark_vod.infrastructure.http.request_context import request_context as _request_context
 
 
 class OpenListError(Exception):
@@ -53,9 +53,10 @@ def _read_json(response):
 
 class OpenListClient:
     def __init__(self, base=None, user=None, password=None):
-        self.base = base or config.OPENLIST_API
-        self.user = user or config.OPENLIST_ADMIN_USER
-        self.password = password or config.OPENLIST_ADMIN_PASS
+        settings = config.playback_settings()
+        self.base = settings.api if base is None else base
+        self.user = settings.user if user is None else user
+        self.password = settings.password if password is None else password
         self.token = ""
         self._login_lock = threading.Lock()
         self._write_probe_lock = threading.Lock()
@@ -308,8 +309,9 @@ class OpenListClient:
     # ── 直链 ──────────────────────────────────────────
     def direct_url(self, path):
         """Use the configured playback mount for OpenList downloads."""
-        enc = urllib.parse.quote(config.play_path(path))
-        return f"{config.OPENLIST_PUBLIC}/d{enc}"
+        route = config.playback_settings()
+        enc = urllib.parse.quote(route.play_path(path))
+        return f"{route.public}/d{enc}"
 
     # ── 自检 ──────────────────────────────────────────
     def check_write_capable(self):
@@ -323,13 +325,14 @@ class OpenListClient:
             if cached and time.monotonic() - cached[0] < 60:
                 return cached[1]
             name = "vod_write_probe_" + uuid.uuid4().hex
-            probe = f"{config.QUARK_VOD_ROOT}/{name}"
+            root = config.playback_settings().root
+            probe = f"{root}/{name}"
             created = False
             result = (False, "写能力未验证")
             try:
                 self._ok(self._request('/api/fs/mkdir', {'path': probe}), 'probe mkdir')
                 created = True
-                listing = self._ok(self._request('/api/fs/list', {'path': config.QUARK_VOD_ROOT, 'refresh': True}), 'probe list')
+                listing = self._ok(self._request('/api/fs/list', {'path': root, 'refresh': True}), 'probe list')
                 if any(x.get('name') == name and x.get('is_dir') for x in (listing or {}).get('content', [])):
                     result = (True, "写能力就绪")
                 else:

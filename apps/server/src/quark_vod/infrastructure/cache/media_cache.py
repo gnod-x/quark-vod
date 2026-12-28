@@ -5,8 +5,6 @@ minutes, coalesces identical block reads, pipelines bounded sequential read-ahea
 across multiple blocks and reserves upstream slots for immediate foreground seeks.
 The HTTP adapter accepts a saved transfer ID and version, never an arbitrary URL.
 """
-import hashlib
-import json
 import re
 import threading
 import time
@@ -15,11 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
-from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
-from quark_vod.workers.cleanup import cleaner
-from quark_vod.infrastructure.config import config
-from quark_vod.infrastructure.http import download_http
+from quark_vod.infrastructure.http import cleaner, download_http
 
 BLOCK_SIZE = 2 * 1024 * 1024
 MAX_BYTES = 24 * 1024**2
@@ -29,61 +24,6 @@ PREFETCH_WORKERS = 3
 FETCH_SLOTS = 5
 CHUNK_SIZE = 128 * 1024
 SUSTAINED_READ = 512 * 1024
-
-
-def version(row):
-    from quark_vod.engine.drives.drive_plugins import fingerprint
-    from quark_vod.engine.drives.drives import persisted_drive_id
-
-    drive_id = persisted_drive_id(row)
-    identity = "\0".join((drive_id, str(row["id"]), row["remote_path"], str(row["file_size"])))
-    generation = fingerprint(drive_id)
-    if generation:
-        identity += "\0" + generation
-    settings = config._saved_runtime_doc()
-    if settings == 'unavailable':
-        raise cleaner.CleanStreamError(503, "playback configuration unavailable")
-    backend = (
-        config.OPENLIST_API, config.OPENLIST_PUBLIC, config.VOD_OPENLIST_INTERNAL_DOWNLOADS,
-        config.OPENLIST_ADMIN_USER, config.OPENLIST_ADMIN_PASS,
-        config.QUARK_MOUNT, config.QUARK_VOD_ROOT,
-        config.QUARK_PLAY_MOUNT, config.QUARK_PLAY_ROOT,
-    )
-    if isinstance(settings, dict):
-        fields = (
-            'openlist_api', 'openlist_public', 'openlist_admin_user',
-            'openlist_admin_pass', 'quark_mount', 'quark_vod_root',
-            'quark_play_mount', 'quark_play_root',
-        )
-        backend += tuple(settings.get(key) for key in fields)
-    identity += '\0backend:' + hashlib.sha256(json.dumps(backend).encode()).hexdigest()
-    return hashlib.sha256(identity.encode()).hexdigest()[:24]
-
-
-def player_url(row, url):
-    """Choose the same versioned route for HEAD, GET and browser playback."""
-    path = row["remote_path"].lower()
-    cached = path.endswith((".mp4", ".m4v", ".mov", ".mp41"))
-    if not cached and not (config.VOD_MKV_RANGE_CACHE and path.endswith(".mkv")):
-        return url
-    parsed = urlsplit(url)
-    skip = int(parse_qs(parsed.query).get("skip", ["0"])[0]) if parsed.path.endswith("/clean") else 0
-    return playback_url(row, skip)
-
-
-def playback_url(row, skip=0):
-    return f"{config.PENDING_BASE_URL}/media/{row['id']}?v={version(row)}&skip={skip}"
-
-
-def bind_clean_url(row, url):
-    """Bind newly issued VOD cleaning routes to the saved owner and generation."""
-    parsed = urlsplit(url)
-    if parsed.path.rstrip("/").endswith("/clean"):
-        query = parsed.query + ("&" if parsed.query else "") + urlencode({
-            "transfer_id": row["id"], "v": version(row),
-        })
-        return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, parsed.fragment))
-    return url
 
 
 @dataclass(frozen=True)
@@ -192,9 +132,12 @@ class RangeCache:
         prefetch_blocks=PREFETCH_BLOCKS,
         prefetch_workers=PREFETCH_WORKERS,
         fetch_slots=FETCH_SLOTS,
+        *,
+        on_unavailable=None,
     ):
         if block_size <= 0:
             raise ValueError("block_size must be positive")
+        self._on_unavailable = on_unavailable
         self.block_size = block_size
         self.prefetch_workers = max(1, int(prefetch_workers))
         slots = max(1, int(fetch_slots))
@@ -224,14 +167,16 @@ class RangeCache:
     def _entries(self):
         return self._store.entries
 
-    def invalidate(self):
+    def invalidate(self, *, on_unavailable=None):
         """An old in-flight fetch cannot repopulate the current cache epoch."""
         with self._lock:
             self._epoch += 1
+            if on_unavailable is not None:
+                self._on_unavailable = on_unavailable
             self._store.clear()
 
     def _check_epoch(self, epoch):
-        if epoch != self._epoch:
+        if self._closed or epoch != self._epoch:
             raise cleaner.CleanStreamError(409, "playback configuration changed")
 
     @contextmanager
@@ -254,11 +199,12 @@ class RangeCache:
                 if not flight.users:
                     del self._flights[key]
 
-    def _fetch(self, url, skip, index):
+    def _fetch(self, url, skip, index, on_unavailable):
         start = index * self.block_size
         end = start + self.block_size - 1
         with closing(cleaner.open_clean_stream(
             url, skip, f"bytes={start}-{end}", opener=download_http.urlopen,
+            on_unavailable=on_unavailable,
         )) as stream:
             match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", stream.headers.get("Content-Range", ""))
             if stream.status != 206 or not match or stream.discard > 8:
@@ -302,7 +248,8 @@ class RangeCache:
             try:
                 with self._lock:
                     self._check_epoch(epoch)
-                fetched = self._fetch(url, skip, index)
+                    on_unavailable = self._on_unavailable
+                fetched = self._fetch(url, skip, index, on_unavailable)
             finally:
                 self._fetch_slots.release()
 
@@ -357,16 +304,13 @@ class RangeCache:
                 self._prefetching.add(key)
                 future.add_done_callback(partial(self._prefetch_finished, key))
 
-    def start(self):
-        with self._lock:
-            self._closed = False
-
     def close(self):
         with self._lock:
             self._closed = True
+            self.invalidate()
             pool, self._prefetch_pool = self._prefetch_pool, None
         if pool is not None:
-            pool.shutdown(wait=False, cancel_futures=True)
+            pool.shutdown(wait=True, cancel_futures=True)
 
     def _resolve_range(self, identity, url, skip, selected, known_total, epoch):
         suffix = selected is not None and selected[0] is None
@@ -431,8 +375,3 @@ class RangeCache:
         request, index, first = self._resolve_range(identity, url, skip, selected, known_total, epoch)
         chunks = self._chunks(identity, url, skip, epoch, request, index, first)
         return 206 if request.partial else 200, request.headers(content_type), chunks
-
-
-cache = RangeCache()
-# Jellyfin opens parallel video/audio ranges when building a seek index.
-stream_slots = threading.BoundedSemaphore(32)

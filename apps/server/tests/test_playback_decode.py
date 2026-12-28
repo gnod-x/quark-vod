@@ -28,10 +28,13 @@ os.environ.update(
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from fastapi.testclient import TestClient
+from quark_vod.application.playback import media as media_links
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
 from quark_vod.infrastructure.cache import media_cache
-from quark_vod.engine.matching.identity import Work
+from quark_vod.domain.identity import Work
 from quark_vod.engine.transfer.transfer import TransferService
 from quark_vod import main
 
@@ -147,7 +150,8 @@ class PlaybackDecodeSmoke(unittest.TestCase):
             "OPENLIST_PUBLIC",
             f"http://127.0.0.1:{self.http.server_port}",
         )
-        self.cache_patch = patch.object(main.media_cache, "cache", self.cache)
+        self.client = self.enterContext(TestClient(main.create_app()))
+        self.cache_patch = patch.object(self.client.app.state.playback.media, "cache", self.cache)
         self.direct_url_patch = patch.object(TransferService, "playback_url", return_value=self.origin)
         self.openlist_patch.start()
         self.cache_patch.start()
@@ -156,17 +160,15 @@ class PlaybackDecodeSmoke(unittest.TestCase):
         self.addCleanup(self.cache_patch.stop)
         self.addCleanup(self.openlist_patch.stop)
         self.addCleanup(self.cache.close)
-        self.client = TestClient(main.app)
-        self.addCleanup(self.client.close)
 
     def test_media_route_preserves_fixture_and_decodes_first_five_seconds(self):
         work = Work("电影", "五秒解码验收样例 (2026)")
         remote_path = config.QUARK_VOD_ROOT + "/sample/six-second-fixture.mp4"
-        transfer_id = db.upsert_transfer(*work.args, status="done", remote_path=remote_path)
+        transfer_id = history.seed(*work.args, status="done", remote_path=remote_path)
         row = db.get_transfer_by_id(transfer_id)
         response = self.client.get(
             f"/media/{transfer_id}",
-            params={"v": media_cache.version(row), "skip": 0},
+            params={"v": media_links.version(row), "skip": 0},
         )
 
         self.assertEqual(response.status_code, 200, response.text)

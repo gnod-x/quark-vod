@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
+from quark_vod.application.library import skip_journal
 from quark_vod.infrastructure.config import config
 from quark_vod.application.library import workbench_media as media, workbench_operations as ops
 from quark_vod.integrations.hometheater import mkv_sub_extractor as extractor
@@ -70,16 +71,54 @@ class MediaTests(base.WorkbenchTests):
         self.assertTrue(preview['executable']);self.assertEqual(self.writes,[])
         with patch.object(media,'maintenance_window',return_value=contextlib.nullcontext()),patch.object(ops,'_protected'):
             result=ops.execute_operation('skip_rule',self.scope,{'_preview_id':preview['preview_id']},emit=lambda _:None,cancelled=lambda:False)
-        self.assertEqual(result['revision'],1);self.assertEqual(len(self.writes),2);self.assertEqual(media.rules()['revision'],1);self.assertFalse(media._intent_path(self.key).exists())
+        self.assertEqual(result['revision'],1);self.assertEqual(len(self.writes),2);self.assertEqual(skip_journal.rules()['revision'],1);self.assertFalse(skip_journal.pending(self.key))
         with self.assertRaises(media.WorkbenchError):ops.preview('skip_rule',self.scope,parameters)
     def test_skip_unknown_retains_intent_and_blocks_retry(self):
         parameters=self.skip_setup();preview=ops.preview('skip_rule',self.scope,parameters)
         from quark_vod.integrations.hometheater import skip_manager
         with patch.object(media,'maintenance_window',return_value=contextlib.nullcontext()),patch.object(ops,'_protected'),patch.object(skip_manager,'write_episode_timestamps',side_effect=TimeoutError('synthetic timeout')):
             result=ops.execute_operation('skip_rule',self.scope,{'_preview_id':preview['preview_id']},emit=lambda _:None,cancelled=lambda:False)
-        self.assertEqual(result['status'],'unknown');self.assertTrue(media._intent_path(self.key).exists())
+        self.assertEqual(result['status'],'unknown');self.assertTrue(skip_journal.pending(self.key))
         with self.assertRaises(media.WorkbenchError) as caught:ops.preview('skip_rule',self.scope,parameters)
         self.assertEqual(caught.exception.code,'workbench_skip_unresolved_intent')
+    def test_malformed_or_linked_intent_cannot_be_acknowledged(self):
+        self.skip_setup()
+        intent = self.data / ("workbench-skip-intent-" + self.key + ".json")
+        intent.write_text(json.dumps({"work_key": self.key, "items": [], "revision": 0,
+                                      "status": "unknown", "scope": self.scope, "parameters": {}}))
+        intent.chmod(0o600)
+        with self.assertRaises(media.WorkbenchError):
+            media.reconcile_intent(self.key, 0)
+        before = intent.read_bytes()
+        (self.data / "alias").hardlink_to(intent)
+        with self.assertRaises(media.WorkbenchError):
+            media.reconcile_intent(self.key, 0)
+        self.assertEqual(intent.read_bytes(), before)
+        self.assertEqual(skip_journal.rules()["revision"], 0)
+        self.assertEqual(self.writes, [])
+
+    def test_reconcile_after_lost_rules_commit_does_not_publish_or_send_twice(self):
+        from quark_vod.infrastructure.storage import private
+
+        preview = ops.preview("skip_rule", self.scope, self.skip_setup())
+        write = private.write_json
+
+        def late(directory, name, *args, **options):
+            write(directory, name, *args, **options)
+            if name == "workbench-skip-rules.json":
+                raise OSError("directory sync failed")
+
+        with patch.object(media, "maintenance_window", return_value=contextlib.nullcontext()), \
+                patch.object(ops, "_protected"), patch.object(private, "write_json", side_effect=late):
+            result = ops.execute_operation("skip_rule", self.scope, {"_preview_id": preview["preview_id"]},
+                                           emit=lambda _: None, cancelled=lambda: False)
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(skip_journal.rules()["revision"], 1)
+        self.assertEqual(skip_journal.status()[0]["completed"], 1)
+        self.assertEqual(media.reconcile_intent(self.key, 1)["revision"], 1)
+        self.assertFalse(skip_journal.pending(self.key))
+        self.assertEqual(len(self.writes), 2)
+
     def test_skip_disabled_and_parameter_invalid(self):
         parameters={'revision':0,'intro_start':0,'intro_end':90,'outro_duration':60}
         result=ops.preview('skip_rule',self.scope,parameters);self.assertFalse(result['executable'])
@@ -104,14 +143,14 @@ class MediaTests(base.WorkbenchTests):
         with patch.object(media,'maintenance_window',return_value=contextlib.nullcontext()),patch.object(ops,'_protected'),patch.object(skip_manager,'write_episode_timestamps',side_effect=timed_out_after_projection):
             result=ops.execute_operation('skip_rule',self.scope,{'_preview_id':preview['preview_id']},emit=lambda _:None,cancelled=lambda:False)
         self.assertEqual(result['status'],'unknown');writes=len(self.writes)
-        result=media.reconcile_intent(self.key,0);self.assertEqual(result['revision'],1);self.assertEqual(len(self.writes),writes);self.assertFalse(media._intent_path(self.key).exists())
+        result=media.reconcile_intent(self.key,0);self.assertEqual(result['revision'],1);self.assertEqual(len(self.writes),writes);self.assertFalse(skip_journal.pending(self.key))
     def test_intent_reconcile_refuses_unprojected_unknown(self):
         parameters=self.skip_setup();preview=ops.preview('skip_rule',self.scope,parameters)
         from quark_vod.integrations.hometheater import skip_manager
         with patch.object(media,'maintenance_window',return_value=contextlib.nullcontext()),patch.object(ops,'_protected'),patch.object(skip_manager,'write_episode_timestamps',side_effect=TimeoutError()):
             ops.execute_operation('skip_rule',self.scope,{'_preview_id':preview['preview_id']},emit=lambda _:None,cancelled=lambda:False)
         with self.assertRaises(media.WorkbenchError) as caught:media.reconcile_intent(self.key,0)
-        self.assertEqual(caught.exception.code,'workbench_skip_still_unconfirmed');self.assertTrue(media._intent_path(self.key).exists())
+        self.assertEqual(caught.exception.code,'workbench_skip_still_unconfirmed');self.assertTrue(skip_journal.pending(self.key))
     def test_long_ebml_dialogue_is_complete_not_651_byte_prefix(self):
         from quark_vod.integrations.hometheater import paths
         root=self.root/'mount';root.mkdir();dialogue='很长的正常对白'*100+'完整结束标记';(root/'long.mkv').write_bytes(matroska(dialogue))

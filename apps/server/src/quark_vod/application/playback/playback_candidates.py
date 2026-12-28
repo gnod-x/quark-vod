@@ -1,18 +1,19 @@
 """Search and bounded inspection plan for playback candidates."""
 
-from concurrent.futures import TimeoutError as FutureTimeout, as_completed
 import os
 import sqlite3
 import time
+from concurrent.futures import TimeoutError as FutureTimeout
+from concurrent.futures import as_completed
 
-from quark_vod.engine.drives.drives import parse_share
-
-from quark_vod.infrastructure.config import config
-from quark_vod.engine.search import search
-from quark_vod.engine.quality import share_profile
-from quark_vod.engine.matching import source_selection
 from quark_vod.application.automation import season_preferences
+from quark_vod.infrastructure.drives.catalogue import parse_share
+from quark_vod.engine.matching import source_selection
+from quark_vod.engine.quality import share_profile
 from quark_vod.engine.quality.quality import video_quality_hint, video_rank
+from quark_vod.engine.search import search
+from quark_vod.infrastructure.http.request_context import request_context as _request_context
+from quark_vod.infrastructure.config import config
 
 
 def plan_candidates(
@@ -169,7 +170,6 @@ def plan_candidates(
 def representative(matched, candidate, pref):
     if not pref or pref.get("preferred_tier") in ("", "unknown", None):
         return matched[0]
-    from quark_vod.application.automation.season_preferences import tier_preference_key
 
     def preference(video):
         path = video.get("path") or video.get("relative_path", "")
@@ -177,7 +177,7 @@ def representative(matched, candidate, pref):
             video.get("share") or video, relative_path=path, share_title=candidate.name
         ).get("tier", "unknown")
         return (
-            tier_preference_key(tier, pref["preferred_tier"]),
+            season_preferences.tier_preference_key(tier, pref["preferred_tier"]),
             season_preferences.dir_affinity(path, pref.get("dir_prefix", "")),
             video_rank(video),
         )
@@ -186,7 +186,6 @@ def representative(matched, candidate, pref):
 
 
 def remember_selection(work, candidate, remote, pref, title, aliases, source_context, episode_metadata):
-    from quark_vod.engine.transfer.transfer_runtime import _request_context
 
     selected_video = getattr(_request_context, "last_selected_video", None)
     source_path = (selected_video or {}).get("path") or ""

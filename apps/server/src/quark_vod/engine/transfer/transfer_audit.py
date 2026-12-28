@@ -1,10 +1,10 @@
 """Bounded private transfer diagnostics, without URLs, credentials or raw bodies."""
 
-import json
 from pathlib import Path
 import time
 
-from quark_vod.infrastructure.config import config, runtime_settings as private
+from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.storage import private
 
 
 def record(transfer_id, phase, *, outcome, code=None, error_type=None, diagnostic=None):
@@ -14,7 +14,7 @@ def record(transfer_id, phase, *, outcome, code=None, error_type=None, diagnosti
         return _record(
             transfer_id, phase, outcome=outcome, code=code, error_type=error_type, diagnostic=diagnostic
         )
-    except (private.RuntimeSettingsError, OSError, ValueError, TypeError, RecursionError):
+    except (OSError, ValueError, TypeError, RecursionError):
         return False
 
 
@@ -42,19 +42,9 @@ def _record(transfer_id, phase, *, outcome, code=None, error_type=None, diagnost
     from quark_vod.infrastructure.http.upstream_diagnostics import safe_diagnostic
 
     event.update(safe_diagnostic(diagnostic))
-    with private._locked(root) as directory:
-        raw = private._read_regular_bytes(directory, name, 65536)
-        events = (
-            []
-            if raw is private._MISSING
-            else json.loads(raw.decode("utf-8"), object_pairs_hook=private._pairs)
-        )
-        if not isinstance(events, list):
-            return False
-        encoded = json.dumps((events + [event])[-16:], allow_nan=False).encode()
-        if len(encoded) > 65536:
-            return False
-        private._write_atomic(directory, name, encoded)
+    with private.locked(root) as directory:
+        events = private.read_json(directory, name, 65536, kind=list) or []
+        private.write_json(directory, name, (events + [event])[-16:], 65536)
     return True
 
 
@@ -64,21 +54,13 @@ _OUTCOMES = frozenset(("started", "accepted", "saved", "failed", "unknown"))
 
 def latest(transfer_id):
     """Only a closed vocabulary crosses the administration API boundary."""
-    import os
-
     if type(transfer_id) is not int or transfer_id <= 0:
         return None
     try:
-        directory = private._open_dir_readonly(os.path.join(config.DATA_DIR, "transfer_audits"))
-        if directory is None:
-            return None
-        try:
-            raw = private._read_regular_bytes(directory, f"{transfer_id}.json", 65536)
-        finally:
-            os.close(directory)
-        if raw is private._MISSING:
-            return None
-        events = json.loads(raw.decode("utf-8"), object_pairs_hook=private._pairs)
+        with private.directory(Path(config.DATA_DIR) / "transfer_audits") as directory:
+            if directory is None:
+                return None
+            events = private.read_json(directory, f"{transfer_id}.json", 65536, kind=list)
         if not isinstance(events, list) or not 1 <= len(events) <= 16:
             return None
         event = events[-1]
@@ -91,5 +73,5 @@ def latest(transfer_id):
         ):
             return None
         return {field: event[field] for field in ("at", "phase", "outcome")}
-    except (private.RuntimeSettingsError, OSError, ValueError, TypeError, RecursionError):
+    except (OSError, ValueError, TypeError, RecursionError):
         return None

@@ -11,11 +11,13 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from types import SimpleNamespace
 
+from quark_vod.domain.identity import split_title
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.search import search, search_ai
 from quark_vod.engine.matching import selection_snapshot, source_selection
 from quark_vod.engine.quality import share_profile
-from quark_vod.engine.search.panshare_matrix import PanshareMatrix, canonical_share
+from quark_vod.engine.search.panshare_matrix import PanshareMatrix
+from quark_vod.infrastructure.drives.catalogue import canonical_share
 from quark_vod.engine.quality.quality import TIERS, quality_hint, video_quality_hint
 
 from .catalog import _aliases, _options, _work
@@ -84,7 +86,6 @@ def _cached_evidence(candidate, work=None):
 
 def _source_context(work):
     from dataclasses import replace
-    from quark_vod.engine.matching.identity import split_title
     from quark_vod.engine.matching.source_selection import work_context
 
     metadata = work.get("episode_data") or {}
@@ -171,7 +172,7 @@ def _saved_candidate(work):
     }
 
 
-def source_search(payload):
+def source_search(payload, *, remote_exists=None):
     work = _work(payload)
     item = work["item"]
     season = work["season"]
@@ -182,9 +183,7 @@ def source_search(payload):
     saved_unconfirmed = False
     if payload.get("prefer_saved") is True and not deep and has_saved:
         try:
-            from quark_vod.application.playback.server import _remote_still_exists
-
-            has_saved = _remote_still_exists(saved) is True
+            has_saved = remote_exists is not None and remote_exists(saved) is True
         except Exception:
             has_saved = False
         if has_saved:
@@ -565,7 +564,7 @@ def _inspection_slot(*, background=False, timeout=5):
 
 
 def _pan_type(url):
-    from quark_vod.engine.drives.drives import parse_share
+    from quark_vod.infrastructure.drives.catalogue import parse_share
 
     return parse_share(url).drive_id
 
@@ -578,15 +577,15 @@ def _candidate_ready(url):
 
 
 def _share_service(url):
-    from quark_vod.engine.drives.drives import driver_for_share
+    from quark_vod.engine.transfer.transfer import TransferService
 
-    return driver_for_share(url)
+    return TransferService.for_share(url)
 
 
 @contextmanager
 def _inspection_service(selected, *, background=False, timeout=5):
     """A queue wait may span a drive reload. Check under the admitted lease."""
-    from quark_vod.engine.drives.drive_plugins import operation
+    from quark_vod.infrastructure.drives.runtime import operation
 
     with _inspection_slot(background=background, timeout=timeout):
         service = _share_service(selected["candidate"].share_url)
@@ -623,8 +622,8 @@ def _bind_inspection(choice, video, context, inspection):
 
 
 def _inspect(selected):
-    from quark_vod.engine.drives.drive_plugins import require_active
-    from quark_vod.engine.transfer.transfer_runtime import _request_context
+    from quark_vod.infrastructure.drives.runtime import require_active
+    from quark_vod.infrastructure.http.request_context import request_context as _request_context
 
     candidate = selected["candidate"]
     if candidate is None:

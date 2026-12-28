@@ -79,13 +79,13 @@ class VersionConsistency(unittest.TestCase):
         self.assertIn("quark_vod.infrastructure.database.init_volumes", bundle)
 
     def test_fastapi_and_health_use_package_version(self):
-        self.assertEqual(api.app.version, __version__)
-        self.assertEqual(api.app.openapi()["info"]["version"], __version__)
-        with TestClient(api.app) as client:
+        self.assertEqual(api.create_app().version, __version__)
+        self.assertEqual(api.create_app().openapi()["info"]["version"], __version__)
+        with TestClient(api.create_app()) as client:
             self.assertEqual(client.get("/health").json()["version"], __version__)
 
     def test_admin_footer_displays_health_version(self):
-        with TestClient(api.app) as client:
+        with TestClient(api.create_app()) as client:
             health_version = client.get("/health").json()["version"]
             response = client.get("/admin")
         self.assertEqual(response.status_code, 200)

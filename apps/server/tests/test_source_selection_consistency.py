@@ -16,18 +16,20 @@ sys.path.insert(0, str(ROOT / "src"))
 os.environ.update(VOD_BASE_DIR=BASE.name, VOD_ENV_FILE="", AI_PARSE_ENABLED="0",
                   QUARK_COOKIE="synthetic-account", VOD_JELLYFIN_ENABLED="0")
 
+from quark_vod.application.playback import coordinator
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.search import search_ai
 from quark_vod.engine.quality import share_profile
 from quark_vod.engine.matching import source_bindings, source_resolution
 from quark_vod.engine.matching import source_identity as si, selection_snapshot as snapshot
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.application.playback import server
 from quark_vod.api.admin import transfer_admin_api
-from quark_vod.engine.transfer import transfer_runtime
-from quark_vod.engine.drives.drives import parse_share
-from quark_vod.engine.matching.identity import Work
+from quark_vod.domain.transfer_errors import TransferNeedsReview
+from quark_vod.infrastructure.drives.catalogue import parse_share
+from quark_vod.domain.identity import Work
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
 from quark_vod.engine.matching.source_selection import supplemental_candidates
 from quark_vod.engine.transfer.transfer import TransferService
@@ -59,6 +61,7 @@ def inventory():
 
 class SelectionTests(unittest.TestCase):
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         db.close()
         self.addCleanup(db.close)
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=BASE.name)))
@@ -228,7 +231,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_real_directory_is_retained_on_activation_and_variant_creation(self):
         path = self.folder / (TITLE + ".strm")
-        path.write_text(strm_manager.PENDING_PREFIX + "?s=0&e=0")
+        path.write_text(strm_manager.pending_prefix() + "?s=0&e=0")
         db.save_strm_map(CAT, TITLE, 0, 0, str(path))
         with patch.object(strm_manager, "trigger_jellyfin_refresh_item"):
             strm_manager.activate(*self.work.args, "https://example.invalid/fixture.mp4")
@@ -377,7 +380,7 @@ class SelectionTests(unittest.TestCase):
 import json,sys
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.engine.matching import selection_snapshot
-from quark_vod.engine.matching.identity import Work
+from quark_vod.domain.identity import Work
 p = json.load(sys.stdin)
 w = Work(p['cat'], p['title'])
 context, sig = selection_snapshot.verify(p['ref'], w, strm_manager.library_work_context(*w.args),
@@ -517,7 +520,7 @@ assert context.tmdb_id == 42 and len(sig) == 64
 
     def test_simulated_resolve_saves_one_file_then_activates_the_physical_entry(self):
         path = self.folder / (TITLE + ".strm")
-        path.write_text(strm_manager.PENDING_PREFIX + "?s=0&e=0")
+        path.write_text(strm_manager.pending_prefix() + "?s=0&e=0")
         db.save_strm_map(CAT, TITLE, 0, 0, str(path))
         ref = self.issue()
         service = self.service
@@ -537,14 +540,14 @@ assert context.tmdb_id == 42 and len(sig) == 64
         drive.wait_task = Mock()
         service.share_files = Mock(return_value=self.files)
         req = transfer_admin_api.ResolveRequest(**self.payload, selection_ref=ref)
-        with patch.object(transfer_admin_api, "driver_for_share", return_value=service), \
-             patch.object(server, "get_openlist"), patch.object(server, "get_transfer", return_value=service), \
-             patch.object(server, "playback_driver", return_value=service), \
-             patch.object(server, "_wait_direct_url_ready", return_value=True), \
+        with patch.object(transfer_admin_api.TransferService, "for_share", return_value=service), \
+             patch.object(self.runtime.backend, "get_openlist"), patch.object(self.runtime.backend, "get_transfer", return_value=service), \
+             patch.object(self.runtime.backend, "playback_driver", return_value=service), \
+             patch.object(self.runtime.backend, "wait_direct_url_ready", return_value=True), \
              patch.object(config, "VOD_JELLYFIN_ENABLED", True), \
              patch.object(strm_manager, "trigger_jellyfin_refresh_item"), \
-             patch("quark_vod.application.playback.subtitles.schedule_pending"), patch("quark_vod.application.playback.subtitles.queue_companions"):
-            result = transfer_admin_api.admin_resolve(req)
+             patch("quark_vod.application.playback.subtitles.SubtitleRecovery.schedule"), patch("quark_vod.engine.transfer.companions.queue_companions"):
+            result = transfer_admin_api.admin_resolve(req, playback=self.runtime)
         if not isinstance(result, dict):
             self.fail(f"unexpected status {result.status_code}, {json.loads(result.body).get('type')}")
         self.assertEqual(result["state"], "ready")
@@ -558,7 +561,7 @@ assert context.tmdb_id == 42 and len(sig) == 64
         """A lost reply with the original remote file already visible."""
         slot = self.service.source_slot(self.work, parse_share(URL), "amzn")
         path = slot + "/" + self.target["file_name"]
-        tid = db.upsert_transfer(*self.work.args, share_url=URL, status="saving",
+        tid = history.seed(*self.work.args, share_url=URL, status="saving",
                                  save_started_at=1, save_target=path, file_size=self.target["size"])
         drive = self.service.drive
         drive.ensure_ready = Mock()
@@ -582,10 +585,10 @@ assert context.tmdb_id == 42 and len(sig) == 64
                     candidate = SimpleNamespace(name=TITLE, share_url=url)
                     preview = snapshot.capture(self.portal, self.context, candidate, item)
                     payload["selection_ref"] = snapshot.issue(preview, payload)
-                with patch.object(transfer_admin_api, "driver_for_share", return_value=self.service), \
-                     patch.object(server, "get_openlist"), patch.object(server, "get_transfer"), \
-                     patch.object(server, "_finish") as finish:
-                    result = transfer_admin_api.admin_resolve(transfer_admin_api.ResolveRequest(**payload))
+                with patch.object(transfer_admin_api.TransferService, "for_share", return_value=self.service), \
+                     patch.object(self.runtime.backend, "get_openlist"), patch.object(self.runtime.backend, "get_transfer"), \
+                     patch.object(self.runtime, "finish") as finish:
+                    result = transfer_admin_api.admin_resolve(transfer_admin_api.ResolveRequest(**payload), playback=self.runtime)
                 finish.assert_not_called()
                 self.assertEqual(result.status_code, 409)
                 self.assertEqual(json.loads(result.body)["reason_code"], "save_intent_unconfirmed")
@@ -656,7 +659,7 @@ assert context.tmdb_id == 42 and len(sig) == 64
                 self.assertFalse(restored["play_url"])
 
     def test_new_candidate_cannot_get_ready_from_preheating_an_already_saved_file(self):
-        db.upsert_transfer(*self.work.args, share_url=URL, status="done", remote_path="/saved/a.mp4")
+        history.seed(*self.work.args, share_url=URL, status="done", remote_path="/saved/a.mp4")
         job = dict(stage="queued", key=(CAT, TITLE, 0, 0), work=self.portal)
         selected = dict(work=self.portal, candidate=self.candidate, selected_fid="itunes")
         with patch.object(jobs, "CINEMA2", config.CINEMA2_DIR), patch.object(jobs, "_slots"), \
@@ -683,12 +686,12 @@ assert context.tmdb_id == 42 and len(sig) == 64
         with patch.object(config, "get_quark_cookie", return_value="__uid=other-user"), \
              self.assertRaises(snapshot.SelectionError):
             snapshot.verify(ref, self.work, self.local(), URL, TITLE, "amzn")
-        db.upsert_transfer(CAT, TITLE, 0, 0, share_url=URL, status="saving",
+        history.seed(CAT, TITLE, 0, 0, share_url=URL, status="saving",
                            save_started_at=1, save_target=config.QUARK_VOD_ROOT + "/old/one.mp4")
         self.service.drive.ensure_ready = Mock()
         self.service.drive.resolve_share = Mock()
         self.service.drive.submit_save = Mock()
-        with self.assertRaises(transfer_runtime.TransferNeedsReview):
+        with self.assertRaises(TransferNeedsReview):
             self.service.transfer(*self.work.args, URL, selected_fid="amzn",
                                   share_title=TITLE, selection_ref=self.issue())
         self.service.drive.resolve_share.assert_not_called()

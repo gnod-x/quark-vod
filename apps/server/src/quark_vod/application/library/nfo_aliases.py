@@ -15,8 +15,8 @@ from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 
+from quark_vod.domain.identity import confirmation_aliases, split_title
 from quark_vod.infrastructure.config import config
-from quark_vod.engine.matching.identity import confirmation_aliases, split_title
 from quark_vod.engine.matching.source_identity import _compact
 
 MAX_NFO_BYTES = 128 * 1024

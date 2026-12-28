@@ -13,17 +13,19 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_continuous_round1_track_a as fixtures
 
+from quark_vod.application.playback import coordinator
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.engine.drives import drive_owners
-from quark_vod.application.playback import server
 from quark_vod.engine.matching import source_selection
 from quark_vod.workers.maintenance import quark_owner_backfill as owners
 from quark_vod.api.admin import transfer_admin_api as admin
 from quark_vod.integrations.hometheater import daily_update_and_prune as daily
 from quark_vod.integrations.hometheater import tmdb_populate as tm, vod_automation as vod
 from quark_vod.application.cinema import catalog, library
-from quark_vod.engine.transfer.transfer_runtime import TransferNotReady
+from quark_vod.domain.transfer_errors import TransferNotReady
 
 
 class FrozenAdoptionTests(fixtures.QuarkFixture):
@@ -269,7 +271,7 @@ class CalendarAuthorizationTests(fixtures.IsolatedState):
         ).fetchone()[0]
 
     def test_saved_movie_automatic_markers_and_other_category_pins_never_authorize_tv(self):
-        db.upsert_transfer("电影", self.title, 0, 0, status="done", remote_path="/saved.mkv")
+        history.seed("电影", self.title, 0, 0, status="done", remote_path="/saved.mkv")
         db.pin_item("电影", self.title, "manual")
         db.pin_item(self.cat, self.title, "played")
         broad = self.mock(daily, "get_protected_titles", db.ProtectedTitles([self.title]))
@@ -341,6 +343,7 @@ class AiringDeliveryTests(fixtures.IsolatedState):
     season = 2
 
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         super().setUp()
         self.item = {"id": self.ident, "name": "镜湖", "first_air_date": "2025-01-01"}
         self.detail = dict(self.item, status="Returning Series", seasons=[
@@ -353,7 +356,7 @@ class AiringDeliveryTests(fixtures.IsolatedState):
         self.mock(tm, "download_poster")
         self.mock(tm, "download_fanart")
         self.source = self.mock(vod, "source_evidence", {"found": {1: {}}, "complete": True})
-        self.playback = self.mock(server, "resolve_playback")
+        self.playback = self.mock(coordinator.Playback, "resolve_playback")
         self.request = self.mock(library, "_jf_request", {"Items": [], "TotalRecordCount": 0})
 
     def tmdb(self, url, field):
@@ -497,7 +500,7 @@ class AiringDeliveryTests(fixtures.IsolatedState):
                 attempt = db.record_airing_attempt(row)
                 with self.con:
                     self.con.execute(change)
-                vod._deliver_airing(row, attempt)
+                vod._deliver_airing(row, attempt, resolve_playback=self.runtime.resolve_playback)
                 self.playback.assert_not_called()
                 if "is_user_watching=0" in change:
                     self.assertIsNone(db.list_airing_calendar()[0]["preheat_episode"])
@@ -545,10 +548,10 @@ class PreheatIdentityTests(fixtures.IsolatedState):
         super().setUp()
         from quark_vod import main
 
-        self.client = TestClient(main.app)
-        self.addCleanup(self.client.close)
+        self.client = self.enterContext(TestClient(main.create_app()))
+        self.runtime = self.client.app.state.playback
         self.mock(config, "get_admin_token", "offline-fixture")
-        self.submit = self.mock(server, "_submit", (None, False))
+        self.submit = self.mock(self.runtime, "_submit", (None, False))
 
     def register(self, season, episode, *, cat=None, variant="", title=None):
         cat, title = cat or self.cat, title or self.title
@@ -584,7 +587,7 @@ class PreheatIdentityTests(fixtures.IsolatedState):
         self.post((self.cat, 1, 2), e=2)
         self.post(None, cat=self.cat)
         self.post(None)
-        self.assertEqual(server._resolve_strm_row(self.cat, self.title), (self.cat, 0, 0, False))
+        self.assertEqual(coordinator._resolve_strm_row(self.cat, self.title), (self.cat, 0, 0, False))
 
     def test_movie_category_selects_only_movies_and_respects_versions_and_years(self):
         cat = "国产电影"
@@ -711,7 +714,7 @@ class PinAndNfoTests(fixtures.IsolatedState):
         valid = self.folder("新译名")
         (valid / "tvshow.nfo").write_text("<tvshow><tmdbid>42</tmdbid></tvshow>")
         self.assertEqual(catalog._library_folder(self.cat, "星河", "", 42), valid)
-        db.upsert_transfer(self.cat, invalid.name, 1, 1, status="done", remote_path="/saved.mkv")
+        history.seed(self.cat, invalid.name, 1, 1, status="done", remote_path="/saved.mkv")
         self.mock(catalog, "_tmdb", {"results": []})
         self.assertEqual(catalog.discovery()["saved"], [])
 

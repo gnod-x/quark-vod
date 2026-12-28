@@ -1,20 +1,12 @@
 """New work notification is scoped to one existing media directory."""
-import ast
 import json
 from pathlib import Path
-from types import SimpleNamespace
 import tempfile
 import unittest
-import urllib.parse
-import urllib.request
 from unittest.mock import Mock, patch
 
 from quark_vod.application.cinema import library as _packaged_portal
-SOURCE = Path(_packaged_portal.__file__)
-TREE=ast.parse(SOURCE.read_text())
-from quark_vod.application.cinema import jobs, catalog
-for module in (jobs, catalog):
-    TREE.body.extend(ast.parse(Path(module.__file__).read_text()).body)
+from quark_vod.application.cinema import jobs
 
 
 class PortalLibraryNotifyTests(unittest.TestCase):
@@ -67,13 +59,13 @@ class JellyfinJsonRequestTests(unittest.TestCase):
         response.read.return_value=b''
         response.__enter__=Mock(return_value=response)
         response.__exit__=Mock(return_value=False)
-        node=next(x for x in TREE.body if isinstance(x,ast.FunctionDef) and x.name=='_jf_request')
-        ns={'config':SimpleNamespace(JELLYFIN2_API='http://jellyfin.invalid',get_jellyfin2_key=lambda:'test-only'),
-            'json':json,'urllib':urllib,'api_http':__import__('quark_vod.infrastructure.http.api_http',fromlist=['urlopen'])}
-        exec(compile(ast.Module(body=[node],type_ignores=[]),str(SOURCE),'exec'),ns)
-        payload={'Updates':[{'Path':'/library/one','UpdateType':'Created'}]}
-        with patch('quark_vod.infrastructure.http.api_http.urlopen',return_value=response) as opened:
-            self.assertEqual(ns['_jf_request']('/Library/Media/Updated','POST',payload),{})
+        payload = {"Updates": [{"Path": "/library/one", "UpdateType": "Created"}]}
+        with (
+            patch.object(_packaged_portal.config, "JELLYFIN2_API", "http://jellyfin.invalid"),
+            patch.object(_packaged_portal.config, "get_jellyfin2_key", return_value="test-only"),
+            patch.object(_packaged_portal.api_http, "urlopen", return_value=response) as opened,
+        ):
+            self.assertEqual(_packaged_portal._jf_request("/Library/Media/Updated", "POST", payload), {})
         request=opened.call_args.args[0]
         self.assertEqual(json.loads(request.data),payload)
         self.assertEqual(request.get_header('Content-type'),'application/json')
@@ -86,13 +78,14 @@ class PreservedLibraryNotifyTests(unittest.TestCase):
             'refresh_ok':False,'refresh_attempted':False,'work':{'fixture':True},
             'links':{'play_url':'/play','jellyfin_item_id':None}}
         refresh=Mock(return_value=True)
-        ns={'_jobs':{},'_recall':lambda *args:job,'time':__import__('time'),
-            'db':SimpleNamespace(find_done_transfer=Mock(return_value=None),get_transfer=Mock(return_value=None)),
-            '_refresh_work':refresh}
-        node=next(x for x in TREE.body if isinstance(x,ast.FunctionDef) and x.name=='job_status')
-        exec(compile(ast.Module(body=[node],type_ignores=[]),str(SOURCE),'exec'),ns)
-        self.assertTrue(ns['job_status']('same-job')['refresh_ok'])
-        self.assertTrue(ns['job_status']('same-job')['refresh_ok'])
+        with (
+            patch.object(jobs, "_recall", return_value=job),
+            patch.object(jobs.db, "find_done_transfer", return_value=None),
+            patch.object(jobs.db, "get_transfer", return_value=None),
+            patch.object(jobs, "_refresh_work", refresh),
+        ):
+            self.assertTrue(jobs.job_status("same-job")["refresh_ok"])
+            self.assertTrue(jobs.job_status("same-job")["refresh_ok"])
         refresh.assert_called_once_with(job['work'])
 
 

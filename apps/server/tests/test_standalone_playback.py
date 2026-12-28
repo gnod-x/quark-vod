@@ -15,12 +15,16 @@ os.environ.update(VOD_BASE_DIR=TMP.name, VOD_DATA_DIR=TMP.name+'/data',
                   VOD_CINEMA2_DIR=TMP.name+'/library', VOD_JELLYFIN_ENABLED='0',
                   VOD_MAINTENANCE_ENABLED='0', AI_PARSE_ENABLED='0')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'))
+from quark_vod.application.playback import coordinator
+from quark_vod.domain import playback as playback_outcome
+from quark_vod.application.playback import backend as playback_backend
+from quark_vod.application.playback import resolution as playback_resolution
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db, coordination
-from quark_vod.application.playback import server
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.workers.cleanup import cleaner
-from quark_vod.engine.matching.identity import Work
+from quark_vod.domain.identity import Work
 config.ensure_dirs()
 db.init_db()
 MEDIA = b'\x1a\x45\xdf\xa3' + b'synthetic-media' * 20
@@ -50,13 +54,14 @@ class StandaloneTests(unittest.TestCase):
         cls.http.shutdown(); cls.http.server_close(); cls.thread.join()
 
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         self.work = Work('电影', '独立样例 (2026)')
         self.remote = config.QUARK_VOD_ROOT + '/sample/video.mkv'
-        self.tid = db.upsert_transfer(*self.work.args, status='done', remote_path=self.remote)
+        self.tid = history.seed(*self.work.args, status='done', remote_path=self.remote)
         self.patches = [patch.object(config, 'OPENLIST_PUBLIC', self.public),
                         patch.object(config, 'VOD_JELLYFIN_ENABLED', False),
-                        patch.object(server, '_remote_still_exists', return_value=True),
-                        patch.object(cleaner, 'clean_url_if_obfuscated', side_effect=lambda u:u)]
+                        patch.object(self.runtime.backend, 'remote_still_exists', return_value=True),
+                        patch.object(self.runtime.backend.probes, 'clean_url_if_obfuscated', side_effect=lambda u:u)]
         for p in self.patches: p.start()
 
     def tearDown(self):
@@ -65,7 +70,7 @@ class StandaloneTests(unittest.TestCase):
     def test_first_install_without_strm_returns_actually_readable_url(self):
         self.assertEqual(db._conn().execute('SELECT COUNT(*) FROM strm_map').fetchone()[0], 0)
         with patch.object(strm_manager, 'activate', side_effect=AssertionError('unexpected library mutation')):
-            result = server._resolve_once(self.work)
+            result = playback_resolution.resolve_once(self.runtime._plan(), self.work)
         self.assertEqual(result.transfer_id, self.tid)
         with urllib.request.urlopen(result.url) as response:
             self.assertEqual(response.read(), MEDIA)
@@ -73,10 +78,10 @@ class StandaloneTests(unittest.TestCase):
         self.assertEqual(db._conn().execute('SELECT COUNT(*) FROM playback_access WHERE transfer_id=?', (self.tid,)).fetchone()[0], 1)
 
     def test_saved_identity_accepts_casefold_equivalent_title_for_head_and_get(self):
-        from quark_vod.engine.matching.identity import Work
+        from quark_vod.domain.identity import Work
         row = db.get_transfer_by_id(self.tid)
         equivalent = Work(self.work.cat, self.work.title.upper(), self.work.season, self.work.episode)
-        self.assertIs(server.validate_saved_identity(equivalent, row, self.remote), row)
+        self.assertIs(playback_backend.validate_saved_identity(equivalent, row, self.remote), row)
 
     def test_existing_symlink_and_outside_mapping_are_never_written(self):
         outside = Path(TMP.name)/'outside.strm'
@@ -86,11 +91,11 @@ class StandaloneTests(unittest.TestCase):
         if not link.is_symlink(): link.symlink_to(outside)
         db.save_strm_map(*self.work.args, str(link))
         try:
-            server._resolve_once(self.work)
+            playback_resolution.resolve_once(self.runtime._plan(), self.work)
             self.assertTrue(link.is_symlink())
             self.assertEqual(outside.read_text(), 'preserve me')
             db.save_strm_map(*self.work.args, str(outside))
-            server._resolve_once(self.work)
+            playback_resolution.resolve_once(self.runtime._plan(), self.work)
             self.assertEqual(outside.read_text(), 'preserve me')
         finally:
             db._conn().execute('DELETE FROM strm_map'); db._conn().commit()
@@ -98,15 +103,15 @@ class StandaloneTests(unittest.TestCase):
 
     def test_enabled_jellyfin_retains_missing_mapping_failure(self):
         with patch.object(config, 'VOD_JELLYFIN_ENABLED', True):
-            with self.assertRaises(server.PlaybackUnavailable) as failed:
-                server._resolve_once(self.work)
+            with self.assertRaises(playback_outcome.PlaybackUnavailable) as failed:
+                playback_resolution.resolve_once(self.runtime._plan(), self.work)
         self.assertEqual(failed.exception.code, 'activation_failed')
 
     def test_unreadable_saved_file_still_fails_before_access_or_activation(self):
-        with patch.object(server, '_wait_direct_url_ready', return_value=False), \
+        with patch.object(self.runtime.backend, 'wait_direct_url_ready', return_value=False), \
              patch.object(db, 'record_access') as access:
-            with self.assertRaises(server.PlaybackUnavailable) as failed:
-                server._resolve_once(self.work)
+            with self.assertRaises(playback_outcome.PlaybackUnavailable) as failed:
+                playback_resolution.resolve_once(self.runtime._plan(), self.work)
         self.assertEqual(failed.exception.code, 'saved_not_ready')
         access.assert_not_called()
 
@@ -117,8 +122,8 @@ class StandaloneTests(unittest.TestCase):
             with concurrent.futures.ThreadPoolExecutor(1) as pool:
                 with self.assertRaises(coordination.Busy): pool.submit(exclusive).result()
             return True
-        with patch.object(server, '_wait_direct_url_ready', side_effect=probe):
-            server._resolve_once(self.work)
+        with patch.object(self.runtime.backend, 'wait_direct_url_ready', side_effect=probe):
+            playback_resolution.resolve_once(self.runtime._plan(), self.work)
         with patch.object(config, 'VOD_MAINTENANCE_ENABLED', True):
             with self.assertRaises(coordination.Busy): coordination.ensure_idle()
 

@@ -13,9 +13,11 @@ os.environ.update(VOD_BASE_DIR=TMP.name,VOD_DATA_DIR=TMP.name+'/data',
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
+from quark_vod.infrastructure.storage import private, subtitle_intents
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.application.playback import subtitles, prefetch
-from quark_vod.engine.matching.identity import Work
+from quark_vod.application.playback import prefetch, subtitles
+from quark_vod.engine.transfer import companions
+from quark_vod.domain.identity import Work
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
 from quark_vod.engine.transfer.transfer import TransferService
 
@@ -43,12 +45,12 @@ class PrefetchSubtitleSafetyTests(unittest.TestCase):
         for item in self.patches:item.start();self.addCleanup(item.stop)
 
     def test_prefetch_matches_dated_work_by_exact_strm_path_without_series_year(self):
-        self.assertTrue(prefetch.SmartPrefetcher()._watching(self.work))
+        self.assertTrue(prefetch.SmartPrefetcher(self.fail)._watching(self.work))
         self.sessions[0]['PlayState']['IsPaused']=True
-        self.assertFalse(prefetch.SmartPrefetcher()._watching(self.work))
+        self.assertFalse(prefetch.SmartPrefetcher(self.fail)._watching(self.work))
 
     def test_prefetch_rejects_wrong_work_episode_and_version(self):
-        watcher=prefetch.SmartPrefetcher()
+        watcher=prefetch.SmartPrefetcher(self.fail)
         self.sessions[0]['NowPlayingItem']['Path']='/cinema2/欧美剧集/其他 (2026)/Season 01/S01E01.strm'
         self.assertFalse(watcher._watching(self.work))
         self.sessions[0]['NowPlayingItem']['Path']='/cinema2/'+str(self.path.relative_to(config.CINEMA2_DIR))
@@ -64,7 +66,7 @@ class PrefetchSubtitleSafetyTests(unittest.TestCase):
         item=self.sessions[0]['NowPlayingItem']
         item['MediaSources']=[{'Id':'default','Path':item['Path']},
                               {'Id':'other','Path':'/cinema2/other.strm'}]
-        watcher=prefetch.SmartPrefetcher()
+        watcher=prefetch.SmartPrefetcher(self.fail)
         self.assertFalse(watcher._watching(self.work))
         self.sessions[0]['PlayState']['MediaSourceId']='other'
         self.assertFalse(watcher._watching(self.work))
@@ -78,14 +80,14 @@ class PrefetchSubtitleSafetyTests(unittest.TestCase):
         lower=item('精确剧.S01E01.双语.ass')
         english=item('精确剧.S01E01.ENG.srt')
         cht=item('精确剧.S01E01.CHT.ass')
-        chosen=subtitles.matching_subtitles(TransferService(QuarkDrive()),[lower,chs,english,cht],selected,1,1)
+        chosen=companions.matching_subtitles(TransferService(QuarkDrive()),[lower,chs,english,cht],selected,1,1)
         self.assertEqual(chosen,[chs,cht])
 
     def test_prefetch_rejects_dirty_mapping_even_when_session_matches_it(self):
         hdrpath=Path(strm_manager.ensure_variant(*self.work.args,'hdr'))
         db.save_strm_map(*self.work.args,str(hdrpath))
         self.sessions[0]['NowPlayingItem']['Path']='/cinema2/'+str(hdrpath.relative_to(config.CINEMA2_DIR))
-        self.assertFalse(prefetch.SmartPrefetcher()._watching(self.work))
+        self.assertFalse(prefetch.SmartPrefetcher(self.fail)._watching(self.work))
 
     def test_activation_empty_paths_is_not_success(self):
         original=self.path.read_text()
@@ -125,10 +127,16 @@ class PrefetchSubtitleSafetyTests(unittest.TestCase):
         transfer.extract_episode_num.return_value=1
         transfer.drive.folder_id.return_value='slot'
         transfer.drive.list_folder.return_value=[{'name':source['file_name'],'size':1024,'fid':'saved','is_dir':False}]
-        with patch('quark_vod.infrastructure.http.download_http.urlopen') as download:
-            with self.assertRaises(RuntimeError):
-                subtitles.save_companions(transfer,self.work,99,[source],selected,
-                                         'https://pan.quark.cn/s/fixture',config.QUARK_VOD_ROOT+'/vod_fixture')
+        with patch('quark_vod.infrastructure.http.download_http.urlopen') as download, \
+                subtitles.file_lock('subtitle:99'):
+            self.assertTrue(subtitle_intents.enqueue(
+                self.work, 99, source, selected, 'https://pan.quark.cn/s/fixture',
+                config.QUARK_VOD_ROOT + '/vod_fixture',
+            ))
+            with private.directory(subtitle_intents.root()) as directory:
+                intent = subtitle_intents.Intent.load(directory, 99, 'sub-outside')
+                with self.assertRaisesRegex(RuntimeError, '字幕媒体库映射'):
+                    subtitles._save_companion(transfer, self.work, {'id': 99}, intent)
             download.assert_not_called()
         self.assertTrue((Path(config.DATA_DIR)/'subtitle_intents/99-sub-outside.json').exists())
 

@@ -88,6 +88,8 @@ MKV 默认沿用原播放路径。确认挂载支持精确 Range 后，可在服
 - [跨平台项目结构](CROSS_PLATFORM_PLAN.md#21-仓库布局与依赖)：[公共契约](contracts/README.md)、[客户端 SDK](packages/sdk/README.md)、[Rust 共享核心](core/README.md) 与各应用的开发边界。
 
 - [安装、配置与运维](docs/quickstart.md)：All-in-One、独立 Compose、原生安装与备份升级指南
+- [私密文件与故障恢复](docs/architecture.md#私密文件与故障恢复)说明运行卷条件、写入顺序和未知结果的核验方式。
+
 - [系统架构说明](docs/architecture.md)：搜索、转存、状态库、存储边界与同源工作台架构
 - [转存失败与人工恢复](docs/transfer-recovery.md)：明确拒绝重试、未知提交核验与保留旧任务的隔离恢复
 - [搜索插件与存储边界](docs/plugins.md)：搜索节点 JSON 规范、协议与 `Drive` 契约

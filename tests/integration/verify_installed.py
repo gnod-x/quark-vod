@@ -22,9 +22,21 @@ def main():
     expected = sys.argv[1] if len(sys.argv) > 1 else version("quark-vod")
     assert quark_vod.__version__ == version("quark-vod") == expected
     assert Path(quark_vod.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
-    for module in ("infrastructure.database.init_volumes", "engine.drives.drive_protocol", "engine.drives.drive_common", "engine.drives.drives", "engine.drives.drive_plugins",
+    for module in ("domain.identity", "domain.transfer_state", "infrastructure.database.transfer_ledger",
+                   "infrastructure.storage.private", "infrastructure.storage.job_store",
+                   "infrastructure.storage.subtitle_intents", "infrastructure.config.runtime_document",
+                   "infrastructure.config.drive_accounts", "engine.drives.drive_settings",
+                   "application.connections", "engine.transfer.replacement_journal", "application.library.skip_journal",
+                   "infrastructure.database.init_volumes", "engine.drives.drive_protocol", "engine.drives.drive_common", "engine.drives.sessions", "engine.drives.admission",
+                   "domain.shares", "domain.transfer_errors", "infrastructure.http.request_context",
+                   "infrastructure.drives.document", "engine.matching.programme_labels",
+                   "infrastructure.drives.runtime", "infrastructure.drives.catalogue", "infrastructure.drives.manifest",
+                   "engine.drives.providers.quark_accounts", "engine.drives.drive_plugins",
                    "engine.drives.providers.quark_drive", "engine.transfer.transfer", "engine.transfer.transfer_confirmation", "engine.transfer.transfer_runtime",
-                   "engine.drives.drive_owners", "infrastructure.database.storage_status", "infrastructure.database.state_schema", "application.automation.season_queue", "engine.matching.source_selection", "engine.matching.variety",
+                   "engine.drives.drive_owners", "application.library.storage_status", "infrastructure.database.state_schema", "application.automation.season_queue", "engine.matching.source_selection", "engine.matching.variety",
+                   "domain.playback", "application.playback.coordinator", "application.playback.backend",
+                   "application.playback.media", "application.playback.resolution", "api.dependencies",
+                   "infrastructure.http.cleaner", "engine.transfer.companions", "application.playback.subtitles",
                    "application.playback.playback_jobs", "application.playback.playback_ready", "application.playback.playback_candidates", "workers.cleanup.metadata_cleanup",
                    "engine.matching.text_normalization", "application.library.nfo_aliases", "engine.matching.source_identity_ai",
                    "api.admin.settings_api", "api.admin.operations_api", "api.media.media_api", "api.admin.transfer_admin_api"):
@@ -32,6 +44,13 @@ def main():
         assert Path(implementation.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
     assert importlib.util.find_spec("quark_vod.integrations.hometheater.vod_search_and_add") is None
     assert importlib.util.find_spec("quark_vod.backends") is None
+    assert importlib.util.find_spec("quark_vod.engine.matching.identity") is None
+    assert importlib.util.find_spec("quark_vod.infrastructure.config.drive_settings") is None
+    assert importlib.util.find_spec("quark_vod.application.playback.server") is None
+    assert importlib.util.find_spec("quark_vod.workers.cleanup.cleaner") is None
+    from quark_vod.main import create_app
+
+    assert create_app() is not create_app()
     resources = files("quark_vod")
     page = resources.joinpath("static/admin.html").read_text()
     manifest = json.loads(resources.joinpath("static/admin-manifest.json").read_text())
@@ -55,7 +74,7 @@ def main():
     executable = Path(sys.prefix) / "bin/quark-vod"
     token = "installed-distribution-fixture"
     for module in ("engine.drives.providers.alipan_drive", "engine.drives.providers.p115_drive", "engine.drives.providers.cloud189_drive", "engine.drives.providers.baidu_drive",
-                   "infrastructure.config.drive_settings", "engine.drives.drive_owners", "engine.drives.drive_plugins", "engine.drives.drive_plugin_bundle",
+                   "engine.drives.drive_settings", "engine.drives.drive_owners", "engine.drives.drive_plugins", "engine.drives.drive_plugin_bundle",
                    "workers.maintenance.drive_runtime_maintenance"):
         importlib.import_module("quark_vod." + module)
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -222,10 +241,17 @@ def main():
         # Import the shipped integration from site-packages without external I/O.
         os.environ.clear()
         os.environ.update(environment, VOD_BASE_DIR=str(runtime), VOD_ENV_FILE=str(configuration))
-        for name in ("cinema.state", "cinema.catalog", "cinema.sources", "cinema.confirmation", "cinema.library", "cinema.jobs", "cinema.receipts", "cinema.gateway", "cinema.wishlist", "ai_night_worker", "rss_subscriber", "auto_sync",
-                     "daily_update_and_prune", "airing_chase", "vod_automation", "execute",
-                     "douban_watchlist_sync", "wishlist_bot"):
-            module = importlib.import_module("quark_vod.integrations.hometheater." + name)
+        for name in (
+            "application.cinema.state", "application.cinema.catalog", "application.cinema.sources",
+            "application.cinema.confirmation", "application.cinema.library", "application.cinema.jobs",
+            "application.cinema.receipts", "application.cinema.gateway", "application.cinema.wishlist",
+            "integrations.hometheater.ai_night_worker", "integrations.hometheater.rss_subscriber",
+            "integrations.hometheater.auto_sync", "integrations.hometheater.daily_update_and_prune",
+            "integrations.hometheater.airing_chase", "integrations.hometheater.vod_automation",
+            "integrations.hometheater.execute", "integrations.hometheater.douban_watchlist_sync",
+            "integrations.hometheater.wishlist_bot",
+        ):
+            module = importlib.import_module("quark_vod." + name)
             assert Path(module.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
         execute = importlib.import_module("quark_vod.integrations.hometheater.execute")
         assert set(execute.TASKS) == set(settings["tasks"])

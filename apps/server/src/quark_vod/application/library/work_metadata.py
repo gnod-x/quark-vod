@@ -6,8 +6,8 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
+from quark_vod.domain.identity import normalize, split_title
 from quark_vod.infrastructure.config import config
-from quark_vod.engine.matching.identity import normalize, split_title
 
 
 @dataclass(frozen=True)

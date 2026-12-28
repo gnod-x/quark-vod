@@ -14,7 +14,7 @@ BOOT = tempfile.TemporaryDirectory(prefix="vod-search-evolution-")
 os.environ.update(VOD_BASE_DIR=BOOT.name, VOD_DATA_DIR=BOOT.name+"/data", AI_PARSE_ENABLED="0")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"src"))
 from quark_vod.engine.search import panshare_matrix as matrix, search_plugins as plugins, search
-from quark_vod.engine.drives.drives import parse_share
+from quark_vod.infrastructure.drives.catalogue import parse_share
 from quark_vod.engine.search.search_providers import telegram_rows, pansou_rows, DEFAULT_TG_CHANNELS
 
 
@@ -144,7 +144,7 @@ class EvolutionTests(unittest.TestCase):
             "天翼 https://cloud.189.cn/t/ct 提取码：ef56\n"
             "百度 https://pan.baidu.com/s/1bd?pwd=gh78"
         )
-        with patch("quark_vod.infrastructure.config.drive_settings.effective", return_value={"enabled": True}):
+        with patch("quark_vod.engine.drives.drive_settings.effective", return_value={"enabled": True}):
             links = matrix.extract_drive_links_and_pwd(text)
             rows = pansou_rows({"data":{"merged_by_type":{
                 "aliyun":[{"url":"https://www.alipan.com/s/ali", "password":"ab12", "note":"Sample"}],
@@ -166,7 +166,7 @@ class EvolutionTests(unittest.TestCase):
         from quark_vod.application.cinema import wishlist as portal
         item = {"id":42, "cat":"电影", "title":"Sample", "year":"2026", "media_type":"movie"}
         work = {"folder":"Sample (2026)", "item":item, "season":0, "episode":0}
-        with patch("quark_vod.infrastructure.config.drive_settings.effective", return_value={"enabled": True}), \
+        with patch("quark_vod.engine.drives.drive_settings.effective", return_value={"enabled": True}), \
                 patch.object(portal, "search_all", return_value=[item]), \
                 patch.object(portal.db, "upsert_staging_media") as staged, \
                 patch.object(portal, "_work", return_value=work), \
@@ -181,7 +181,7 @@ class EvolutionTests(unittest.TestCase):
 
     def test_spider_play_normalizes_enabled_native_candidates_without_network(self):
         from quark_vod.engine.search.search_spiders import _canonical_drive_candidate
-        with patch("quark_vod.infrastructure.config.drive_settings.effective", return_value={"enabled": True}):
+        with patch("quark_vod.engine.drives.drive_settings.effective", return_value={"enabled": True}):
             self.assertEqual(_canonical_drive_candidate("https://anxia.com/s/exact#abcd"),
                              "https://115.com/s/exact#pwd=abcd")
         with self.assertRaises(ValueError):
@@ -190,7 +190,8 @@ class EvolutionTests(unittest.TestCase):
 
     def test_search_cache_isolated_by_enabled_drives_and_native_account(self):
         settings = {"enabled": False, "account_id": "synthetic-first"}
-        with patch("quark_vod.infrastructure.config.drive_settings.effective", side_effect=lambda _ident: dict(settings)):
+        with patch("quark_vod.engine.drives.drive_settings._effective_all",
+                   side_effect=lambda _doc, _catalogue: {"p115": dict(settings)}):
             first = matrix.PanshareMatrix.search_report("Cached sample", snapshot=self.snapshot("pansou"))
             again = matrix.PanshareMatrix.search_report("Cached sample", snapshot=self.snapshot("pansou"))
             self.assertFalse(first["cached"])

@@ -4,96 +4,30 @@ Callers hold the maintenance lease. A small durable journal keeps the candidate
 row separate from the currently playable row and permits the same request to
 resume an uncertain save without submitting it again.
 """
-import hashlib
-import json
-import os
 from pathlib import Path
-import tempfile
 from contextlib import ExitStack, contextmanager
 
+from quark_vod.domain.identity import Work, normalize
+from quark_vod.domain.transfer_state import TransferConflict, pending_save, persisted_drive_id
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.engine.drives.drives import (
-    DriveError,
-    driver_for_row,
-    driver_for_share,
-    parse_share,
-    persisted_drive_id,
-    require_drive,
-)
-from quark_vod.engine.matching.identity import Work, normalize
-from quark_vod.engine.transfer.transfer_runtime import TransferNotReady, pending_save
-
-
-class ReplacementUnavailable(RuntimeError):
-    def __init__(self, message, code="replacement_unavailable", status=409):
-        super().__init__(message)
-        self.code, self.status = code, status
+from quark_vod.domain.shares import DriveError
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.infrastructure.drives.catalogue import parse_share, same_share
+from quark_vod.engine.drives.admission import require_drive
+from quark_vod.engine.transfer import replacement_journal
+from quark_vod.engine.transfer.replacement_journal import ReplacementUnavailable
+from quark_vod.domain.transfer_errors import TransferNotReady
 
 
 def _service_for_row(row, existing, capability):
-    return driver_for_row(
+    return TransferService.for_row(
         row,
         getattr(existing, "ol", None),
         capability=capability,
         preferred=existing,
     )
-
-
-def _share_identity(value):
-    try:
-        ref = parse_share(value)
-        return ref.drive_id, ref.share_id, ref.password
-    except DriveError:
-        return None
-
-
-def _same_share(left, right):
-    identity = _share_identity(left)
-    return identity is not None and identity == _share_identity(right)
-
-
-def _journal_path(work):
-    root = Path(config.DATA_DIR) / "replacement_intents"
-    return root / (hashlib.sha256(repr(work.key).encode()).hexdigest() + ".json")
-
-
-def read_journal(work):
-    path = _journal_path(work)
-    try:
-        if path.is_symlink():
-            raise ValueError()
-        if not path.exists():
-            return None
-        if not path.is_file() or path.stat().st_size > 256 * 1024:
-            raise ValueError()
-        result = json.loads(path.read_bytes())
-        if not isinstance(result, dict) or type(result.get("candidate_id")) is not int:
-            raise ValueError()
-        return result
-    except (ValueError, OSError, RecursionError) as exc:
-        raise ReplacementUnavailable("换源记录无法读取，已保留所有状态") from exc
-
-
-def _write(path, state):
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=".replacement-", dir=path.parent)
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(state, stream, ensure_ascii=False)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
 
 
 def _snapshot(work):
@@ -143,9 +77,7 @@ def _retire_old(state, transfer):
     old = db.get_transfer_by_id(state.get("old_id")) if state.get("old_id") else None
     if not old or old["status"] == "cleaned" or not old["remote_path"]:
         return True
-    if not db._conn().execute(
-            "SELECT 1 FROM replacement_commits WHERE candidate_id=? AND old_transfer_id=?",
-            (state["candidate_id"], old["id"])).fetchone():
+    if not replacement_journal.publication_receipt(state):
         return False
     try:
         old_service = _service_for_row(old, transfer, "remove")
@@ -179,7 +111,7 @@ def _retire_old(state, transfer):
                 or not cleanup._registered_leaf(old_service, target, [old])
                 or not cleanup.delete_verified(old_service, target, [old])):
             return False
-        cleanup._commit_cleaned([dict(old)], mismatch=False)
+        db.transfers().retire_deleted([old])
     except Exception:
         return False
     return True
@@ -200,12 +132,12 @@ def replace(req, transfer, finish, invalidate):
 def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=None):
     try:
         new_ref = parse_share(req.share_url)
-        new_service = driver_for_share(
+        new_service = TransferService.for_share(
             new_ref, getattr(transfer, "ol", None), capability="save",
             preferred=transfer)
     except DriveError as exc:
         raise ReplacementUnavailable(str(exc), status=422) from None
-    from quark_vod.engine.drives.drive_plugins import operation
+    from quark_vod.infrastructure.drives.runtime import operation
     with operation(new_service):
         return _replace_with_service(work, req, transfer, finish, invalidate,
                                      new_service, new_ref, recovery_from=recovery_from)
@@ -213,8 +145,7 @@ def _replace_locked(work, req, transfer, finish, invalidate, *, recovery_from=No
 
 def _replace_with_service(work, req, transfer, finish, invalidate,
                           new_service, new_ref, *, recovery_from=None):
-    path = _journal_path(work)
-    state = read_journal(work)
+    state = replacement_journal.read(work)
     checked = None
     checked_quality = None
     if state:
@@ -232,41 +163,44 @@ def _replace_with_service(work, req, transfer, finish, invalidate,
             raise ReplacementUnavailable(
                 "新旧片源属于不同网盘，当前版本不会跨盘清理旧源",
                 "cross_drive_replacement", 422)
-        different = (not _same_share(candidate["share_url"], req.share_url)
+        receipt = replacement_journal.publication_receipt(state)
+        if state["phase"] == "activating" and receipt:
+            state["phase"] = "committed"
+            replacement_journal.write(work, state)
+        different = (not same_share(candidate["share_url"], req.share_url)
                      or state["selected_fid"] != req.selected_fid)
-        terminal_empty = (candidate["status"] in ("failed", "cleaned") and not any(
-            candidate[key] for key in ("remote_path", "save_started_at", "save_task_id", "save_target", "save_file_fid")))
+        terminal_empty = (candidate["status"] in ("failed", "cleaned") and not pending_save(candidate)
+                          and not candidate["remote_path"] and not candidate["save_file_fid"])
         if different and terminal_empty and not state.get("preserve_old") and state["phase"] == "preparing":
-            path.unlink()
+            replacement_journal.finish(work, state)
             return _replace_locked(work, req, transfer, finish, invalidate)
         if different and state["phase"] == "committed":
             if state.get('preserve_old'):
                 # Preserve the original unknown submission without permanently
                 # preventing a later replacement of the now-playable candidate.
-                archive = path.parent / (path.stem + '.preserved-' + str(state['old_id']) + '-' + str(state['candidate_id']) + '.json')
-                os.replace(path, archive)
+                replacement_journal.finish(work, state, archive=True)
                 return _replace_locked(work, req, transfer, finish, invalidate)
             if _retire_old(state, transfer):
-                path.unlink()
+                replacement_journal.finish(work, state)
             else:
                 # Retain durable cleanup evidence without locking the work to
                 # this already-published selection forever. The old transfer's
                 # ordinary expiry queue also remains retryable.
-                archive = path.parent / (path.stem + ".cleanup-" + str(state["candidate_id"]) + ".json")
-                os.replace(path, archive)
+                replacement_journal.finish(work, state, archive=True)
             return _replace_locked(work, req, transfer, finish, invalidate)
         if different:
             raise ReplacementUnavailable("此集有尚未结束的换源任务，请先重试原选择或核查候选任务", "replacement_in_progress")
+        if receipt and (candidate["status"] != "done" or not candidate["remote_path"] or pending_save(candidate)):
+            raise ReplacementUnavailable("已发布候选不再有效，停止接续")
     else:
-        old = (db.get_transfer_by_id(recovery_from) if recovery_from is not None else
-               db.find_done_transfer(*work.args, **work.options) or db.get_transfer(*work.args, **work.options))
+        if recovery_from is not None:
+            raise ReplacementUnavailable("隔离恢复日志缺失，保留原任务", "recovery_conflict")
+        old = db.find_done_transfer(*work.args, **work.options) or db.get_transfer(*work.args, **work.options)
         if old and persisted_drive_id(old) != new_ref.drive_id:
             raise ReplacementUnavailable("新旧片源属于不同网盘，当前版本不会跨盘清理旧源", "cross_drive_replacement", 422)
-        if recovery_from is not None and (not old or not old['save_started_at'] or old['save_task_id']):
-            raise ReplacementUnavailable('旧任务状态已改变，请重新核验', 'recovery_conflict')
-        if recovery_from is None and old and _same_share(old["share_url"], req.share_url) and not req.selected_fid:
+        if old and same_share(old["share_url"], req.share_url) and not req.selected_fid:
             raise ReplacementUnavailable("新旧片源相同，请选择其他分享")
-        if recovery_from is None and pending_save(old):
+        if pending_save(old):
             raise ReplacementUnavailable("当前保存意图尚未确认，不能换源", "save_intent_unconfirmed")
         from quark_vod.engine.matching import selection_snapshot, source_bindings
         source_context = strm_manager.library_work_context(*work.args, **work.options)
@@ -301,31 +235,21 @@ def _replace_with_service(work, req, transfer, finish, invalidate,
                     new_service.paths.write(slot) + "/"):
                 raise ReplacementUnavailable("所选文件已是当前片源，请选择其他文件")
         snapshots = _snapshot(work)
-        tid = db.create_transfer(*work.args, share_url=req.share_url, pan_type=new_ref.drive_id, **work.options)
-        state = {"candidate_id": tid, "old_id": old["id"] if old else None,
-                 "phase": "preparing", "selected_fid": req.selected_fid,
-                 "reason": req.reason, "strm": snapshots}
-        if actual.get("fid"):
-            state["resolved_fid"] = str(actual["fid"])
-            state["source_signature"] = source_bindings.signature(actual)
-        if recovery_from is not None:
-            state['preserve_old'] = True
-            state['duplicate_risk_accepted'] = True
-        _write(path, state)
+        try:
+            with db.transfers().reserve_candidate(
+                work, old, drive_id=new_ref.drive_id, share_url=req.share_url
+            ) as tid:
+                state = {"candidate_id": tid, "old_id": old["id"] if old else None,
+                         "phase": "preparing", "selected_fid": req.selected_fid,
+                         "reason": req.reason, "strm": snapshots}
+                if actual.get("fid"):
+                    state["resolved_fid"] = str(actual["fid"])
+                    state["source_signature"] = source_bindings.signature(actual)
+                replacement_journal.write(work, state, initial=True)
+        except TransferConflict as exc:
+            raise ReplacementUnavailable(str(exc)) from exc
         candidate = db.get_transfer_by_id(tid)
     tid, remote = state["candidate_id"], candidate["remote_path"]
-    # A dedicated receipt is committed in the same SQLite transaction as the
-    # audit and ban. Comparing share URLs is insufficient when selecting another
-    # file from the same share. STRM activation does not publish a transfer.
-    receipt = db._conn().execute(
-        "SELECT old_transfer_id FROM replacement_commits WHERE candidate_id=?", (tid,)).fetchone()
-    if receipt and (receipt["old_transfer_id"] != state.get("old_id") or state["phase"] == "preparing"):
-        raise ReplacementUnavailable("候选发布收据与换源记录不一致")
-    if state["phase"] == "committed" and not receipt:
-        raise ReplacementUnavailable("缺少候选发布收据，停止自动处理")
-    if state["phase"] == "activating" and receipt:
-        state["phase"] = "committed"
-        _write(path, state)
     if state["phase"] != "committed":
         staged = None
         try:
@@ -344,30 +268,44 @@ def _replace_with_service(work, req, transfer, finish, invalidate,
                 )
             # This row must not supersede the still-live source until activation.
             current = dict(db.get_transfer_by_id(tid) or {})
-            if not current or current["remote_path"] != remote or pending_save(current):
+            if (not current or current["remote_path"] != remote or pending_save(current)
+                    or persisted_drive_id(current) != new_ref.drive_id
+                    or not same_share(current["share_url"], req.share_url)):
                 raise ReplacementUnavailable("候选记录已变化，停止激活")
-            staged = db.upsert_transfer(*work.args, _transfer_id=tid, status="found",
-                                        _snapshot=True, _expected=current, **work.options)
+            try:
+                staged = db.transfers().stage(work, current)
+            except TransferConflict as exc:
+                raise ReplacementUnavailable(str(exc)) from exc
             with _entry_locks(state):
                 if _snapshot(work) != state["strm"]:
                     raise ReplacementUnavailable("入口已变化，停止激活")
                 state["phase"] = "activating"
-                _write(path, state)
+                replacement_journal.write(work, state)
                 finish(work, tid, remote)
                 _publish(work, req, state, staged, new_service, old, checked, checked_quality)
-            state["phase"] = "committed"
-            _write(path, state)
-        except Exception:
-            if state["phase"] == "committed":
+                state["phase"] = "committed"
+        except Exception as exc:
+            # Publication can outlive a lost return from _publish or a failed
+            # lock release. Never compensate a committed SQLite transaction.
+            if state["phase"] == "committed" or replacement_journal.publication_receipt(state) is not None:
+                state["phase"] = "committed"
+                try:
+                    replacement_journal.write(work, state)
+                except Exception:
+                    exc.add_note("换源已发布，日志更新失败，重试时将按发布收据接续")
                 raise
-            if staged and dict(db.get_transfer_by_id(tid) or {}) == staged:
-                db.upsert_transfer(*work.args, _transfer_id=tid, status="failed",
-                                   _expected=staged, **work.options)
+            if staged:
+                try:
+                    db.transfers().record_failure(work, staged, staged["error"])
+                except TransferConflict:
+                    pass  # Still restore the entry when a concurrent update won.
             if state["phase"] == "activating":
                 _restore(state, remote, new_service)
             state["phase"] = "preparing"
-            _write(path, state)
+            replacement_journal.write(work, state)
             raise
+        # A journal failure here leaves the receipt available for recovery.
+        replacement_journal.write(work, state)
     if state.get("old_id"):
         invalidate(state["old_id"])
     invalidate(tid)
@@ -383,7 +321,7 @@ def _replace_with_service(work, req, transfer, finish, invalidate,
                 'preserved_transfer_id': state['old_id'], 'cleanup_pending': True}
     retired = _retire_old(state, transfer)
     if retired:
-        path.unlink()
+        replacement_journal.finish(work, state)
     return {"ok": True, "transfer_id": tid, "state": "ready", "cleanup_pending": not retired}
 
 
@@ -398,7 +336,6 @@ def _belongs_to(row, work):
 def _publish(work, req, state, staged, service, old, checked, quality):
     """Publish one verified activation while the entry locks are held."""
     from quark_vod.engine.drives import drive_owners
-    tid = staged["id"]
     if config.VOD_JELLYFIN_ENABLED:
         if not state["strm"]:
             raise ReplacementUnavailable("新入口为空，已保留旧源")
@@ -407,30 +344,19 @@ def _publish(work, req, state, staged, service, old, checked, quality):
             if not current or service.paths.write(current) != service.paths.write(staged["remote_path"]):
                 raise ReplacementUnavailable("新入口激活未确认，已保留旧源")
     drive_owners.require(staged, service)
-    timestamp = db.now()
-    with db._conn() as con:
-        con.execute("BEGIN IMMEDIATE")
-        # find_done_transfer also projects a STRM identity column from the join.
-        current_old = db.get_transfer_by_id(old["id"]) if old else None
-        if (dict(db.get_transfer_by_id(tid) or {}) != staged
-                or old and (not current_old or any(current_old[k] != old[k] for k in current_old.keys()))):
-            raise ReplacementUnavailable("原记录或候选已变化，停止发布")
-        con.execute("UPDATE transfers SET status='done',error=NULL,updated_at=? WHERE id=?", (timestamp, tid))
-        con.execute("INSERT INTO replacement_commits(candidate_id,old_transfer_id,committed_at) VALUES(?,?,?)",
-                    (tid, state.get("old_id"), timestamp))
-        is_4k = int(bool(quality and quality.get("level") == "4k"))
-        con.execute("INSERT OR REPLACE INTO source_audits(cat,title,season,episode,variant,"
-                    "has_quark_source,is_4k,best_share_url,best_share_title,checked_at,check_status) "
-                    "VALUES(?,?,?,?,?,1,?,?,?,?,'selected_file')",
-                    (*work.args, work.variant, is_4k, req.share_url, (checked or {}).get("name", ""), timestamp))
-        ban_old_share = (
-            (work.season == 0 or getattr(req, 'apply_season', False) is True)
-            and getattr(req, 'reason', '') != 'quality_upgrade'
+    ban_old_share = (
+        (work.season == 0 or getattr(req, "apply_season", False) is True)
+        and getattr(req, "reason", "") != "quality_upgrade"
+        and old and old["share_url"] and not same_share(old["share_url"], req.share_url)
+    )
+    try:
+        db.transfers().publish(
+            work, staged, old, share_title=(checked or {}).get("name", ""),
+            is_4k=bool(quality and quality.get("level") == "4k"),
+            ban_reason=state["reason"] if ban_old_share else None,
         )
-        if ban_old_share and old and old["share_url"] and not _same_share(old["share_url"], req.share_url):
-            con.execute("INSERT OR REPLACE INTO dead_sources(source_url,source_type,reason,created_at,expires_at) "
-                        "VALUES(?,'panshare',?,?,?)",
-                        (old["share_url"], state["reason"], timestamp, timestamp + 7*86400))
+    except TransferConflict as exc:
+        raise ReplacementUnavailable("原记录或候选已变化，停止发布") from exc
 
 
 def _apply_season_hint(work, req, transfer, checked, quality):

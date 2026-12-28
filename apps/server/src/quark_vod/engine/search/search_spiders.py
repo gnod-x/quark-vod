@@ -169,7 +169,8 @@ def _canonical_drive_candidate(value):
 
     value = _safe_text(value, 2048)
     parsed = urlsplit(value)
-    from quark_vod.engine.drives.drives import parse_share, require_drive
+    from quark_vod.infrastructure.drives.catalogue import parse_share
+    from quark_vod.engine.drives.admission import require_drive
     ref = parse_share(value)
     if ref.drive_id != "quark":
         if parsed.scheme.casefold() != "https":
@@ -193,7 +194,7 @@ def _canonical_drive_candidate(value):
 
 def _canonical_quark_candidate(value):
     """Legacy Quark-only canary boundary; general playback uses drive parsing."""
-    from quark_vod.engine.drives.drives import parse_share
+    from quark_vod.infrastructure.drives.catalogue import parse_share
     if parse_share(_safe_text(value, 2048)).drive_id != "quark":
         raise ValueError("invalid Spider Quark candidate")
     return _canonical_drive_candidate(value)
@@ -495,7 +496,7 @@ class Spider:
     def playContent(self, url):
         """Normalize a player result without resolving its share or media URL."""
         share_url = _canonical_drive_candidate(url)
-        from quark_vod.engine.drives.drives import parse_share
+        from quark_vod.infrastructure.drives.catalogue import parse_share
         return SpiderPlay(flag=parse_share(share_url).drive_id, id=share_url, share_url=share_url)
 
     def action(self, action, value=None):
@@ -1354,8 +1355,14 @@ def spider_capability_map():
 
 def fetch_spider(node, keyword, limit, max_pages):
     """Run one reviewed adapter and normalize VOD records to enabled drive candidates."""
-    from quark_vod.engine.search.panshare_matrix import (ERROR_CLASSES, ProviderRateLimited, _error_class, _error_status,
-                                  canonical_share, extract_drive_links_and_pwd)
+    from quark_vod.engine.search.panshare_matrix import (
+        ERROR_CLASSES,
+        ProviderRateLimited,
+        _error_class,
+        _error_status,
+        extract_drive_links_and_pwd,
+    )
+    from quark_vod.infrastructure.drives.catalogue import canonical_share
 
     started = time.monotonic()
     timeout = max(.1, float(node.get("timeout", 4)))

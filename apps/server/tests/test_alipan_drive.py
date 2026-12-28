@@ -12,9 +12,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from quark_vod.engine.drives.providers import alipan_drive as alipan
 from quark_vod.engine.drives.providers.alipan_drive import AlipanDrive, NATIVE_APP_ID, SECP256K1_ORDER
-from quark_vod.engine.transfer.transfer_runtime import (
-    SaveRejected, TransferFailed, TransferNotReady, TransferTaskFailed,
-)
+from quark_vod.domain.transfer_errors import SaveRejected, TransferFailed, TransferNotReady, TransferTaskFailed
 
 
 SETTINGS = {
@@ -203,7 +201,7 @@ class AlipanDriveTests(unittest.TestCase):
         self.assertIsNot(mismatch._auth, self.drive._auth)
 
     def test_explicit_settings_never_persist_rotated_credentials(self):
-        with patch("quark_vod.infrastructure.config.drive_settings.rotate_secret", create=True) as rotate:
+        with patch("quark_vod.engine.drives.drive_settings.rotate_secret", create=True) as rotate:
             self.drive.ensure_ready()
         rotate.assert_not_called()
         self.assertEqual(self.drive.settings["refresh_token"], "synthetic-refresh")
@@ -232,8 +230,8 @@ class AlipanDriveTests(unittest.TestCase):
             file_settings[key] = new
             return True
 
-        with patch("quark_vod.infrastructure.config.drive_settings.effective", side_effect=lambda _: dict(file_settings)), \
-                patch("quark_vod.infrastructure.config.drive_settings.rotate_secret", side_effect=rotate_secret,
+        with patch("quark_vod.engine.drives.drive_settings.effective", side_effect=lambda _, **kwargs: dict(file_settings)), \
+                patch("quark_vod.engine.drives.drive_settings.rotate_secret", side_effect=rotate_secret,
                       create=True) as rotate:
             configured = AlipanDrive(transport=self.transport)
             configured.ensure_ready()
@@ -249,8 +247,8 @@ class AlipanDriveTests(unittest.TestCase):
 
     def test_config_factory_persists_a_shared_session_rotated_by_explicit_settings(self):
         self.drive.ensure_ready()
-        with patch("quark_vod.infrastructure.config.drive_settings.effective", return_value=dict(SETTINGS)), \
-                patch("quark_vod.infrastructure.config.drive_settings.rotate_secret", return_value=True,
+        with patch("quark_vod.engine.drives.drive_settings.effective", return_value=dict(SETTINGS)), \
+                patch("quark_vod.engine.drives.drive_settings.rotate_secret", return_value=True,
                       create=True) as rotate:
             configured = AlipanDrive(transport=self.transport)
             configured.ensure_ready()
@@ -260,8 +258,8 @@ class AlipanDriveTests(unittest.TestCase):
         self.assertEqual(len(self.transport.calls_to("/v2/account/token")), 1)
 
     def test_environment_or_competing_cas_does_not_overwrite_explicit_credential(self):
-        with patch("quark_vod.infrastructure.config.drive_settings.effective", return_value=dict(SETTINGS)), \
-                patch("quark_vod.infrastructure.config.drive_settings.rotate_secret", return_value=False,
+        with patch("quark_vod.engine.drives.drive_settings.effective", return_value=dict(SETTINGS)), \
+                patch("quark_vod.engine.drives.drive_settings.rotate_secret", return_value=False,
                       create=True) as rotate:
             configured = AlipanDrive(transport=self.transport)
             configured.ensure_ready()
@@ -275,8 +273,8 @@ class AlipanDriveTests(unittest.TestCase):
         self.assertIsNot(external._auth, configured._auth)
 
     def test_private_rotation_error_preserves_new_memory_token_and_sanitizes_failure(self):
-        with patch("quark_vod.infrastructure.config.drive_settings.effective", return_value=dict(SETTINGS)), \
-                patch("quark_vod.infrastructure.config.drive_settings.rotate_secret",
+        with patch("quark_vod.engine.drives.drive_settings.effective", return_value=dict(SETTINGS)), \
+                patch("quark_vod.engine.drives.drive_settings.rotate_secret",
                       side_effect=OSError("synthetic-renewed must stay private"),
                       create=True) as rotate:
             configured = AlipanDrive(transport=self.transport)
@@ -301,8 +299,8 @@ class AlipanDriveTests(unittest.TestCase):
             file_settings[key] = new
             return True
 
-        with patch("quark_vod.infrastructure.config.drive_settings.effective", side_effect=lambda _: dict(file_settings)), \
-                patch("quark_vod.infrastructure.config.drive_settings.rotate_secret", side_effect=rotate_secret):
+        with patch("quark_vod.engine.drives.drive_settings.effective", side_effect=lambda _, **kwargs: dict(file_settings)), \
+                patch("quark_vod.engine.drives.drive_settings.rotate_secret", side_effect=rotate_secret):
             configured = AlipanDrive(transport=self.transport)
             configured.ensure_ready()
             # Another process rotates the same configured account while this
@@ -329,8 +327,8 @@ class AlipanDriveTests(unittest.TestCase):
             file_settings[key] = new
             return True
 
-        with patch("quark_vod.infrastructure.config.drive_settings.effective", side_effect=lambda _: dict(file_settings)), \
-                patch("quark_vod.infrastructure.config.drive_settings.rotate_secret", side_effect=rotate_secret):
+        with patch("quark_vod.engine.drives.drive_settings.effective", side_effect=lambda _, **kwargs: dict(file_settings)), \
+                patch("quark_vod.engine.drives.drive_settings.rotate_secret", side_effect=rotate_secret):
             configured = AlipanDrive(transport=self.transport)
             configured.ensure_ready()
             for key, value in (("account_id", "different-user"),
@@ -350,10 +348,10 @@ class AlipanDriveTests(unittest.TestCase):
     def test_private_file_rotation_survives_process_restart_without_changing_revision(self):
         import json
         import tempfile
-        from quark_vod.infrastructure.config import config, drive_settings
+        from quark_vod.infrastructure.config import config
+        from quark_vod.engine.drives import drive_settings
         with tempfile.TemporaryDirectory(prefix="vod-alipan-rotation-") as temporary, \
-                patch.object(config, "DATA_DIR", temporary), \
-                patch("quark_vod.application.playback.server.reset_clients"):
+                patch.object(config, "DATA_DIR", temporary):
             drive_settings.update("alipan", {
                 "revision": 0, "enabled": True,
                 "values": {key: value for key, value in SETTINGS.items() if key != "enabled"},
@@ -385,8 +383,8 @@ class AlipanDriveTests(unittest.TestCase):
 
     def test_wrong_real_account_cannot_rotate_private_configuration(self):
         self.transport.user = "different-fixture-user"
-        with patch("quark_vod.infrastructure.config.drive_settings.effective", return_value=dict(SETTINGS)), \
-                patch("quark_vod.infrastructure.config.drive_settings.rotate_secret", create=True) as rotate:
+        with patch("quark_vod.engine.drives.drive_settings.effective", return_value=dict(SETTINGS)), \
+                patch("quark_vod.engine.drives.drive_settings.rotate_secret", create=True) as rotate:
             configured = AlipanDrive(transport=self.transport)
             with self.assertRaises(TransferNotReady):
                 configured.ensure_ready()

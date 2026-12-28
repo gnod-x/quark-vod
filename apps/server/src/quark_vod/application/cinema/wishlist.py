@@ -16,8 +16,9 @@ def _wishlist_query(text, links):
     """Remove only recognized, enabled share spans and their extraction codes."""
     import html
 
-    from quark_vod.engine.drives.drives import DriveError, parse_share
-    from quark_vod.engine.search.panshare_matrix import canonical_share
+    from quark_vod.domain.shares import DriveError
+    from quark_vod.infrastructure.drives.catalogue import parse_share
+    from quark_vod.infrastructure.drives.catalogue import canonical_share
 
     normalized = html.unescape(text).replace("\\/", "/")
     accepted = {canonical_share(link) for link in links}
@@ -96,7 +97,7 @@ def submit_wishlist(text, source="bot"):
     # Real saves still pass the server-side TMDB identity and transfer selector.
     try:
         if links:
-            from quark_vod.engine.search.panshare_matrix import canonical_share
+            from quark_vod.infrastructure.drives.catalogue import canonical_share
 
             work = _work({"id": item["id"], "media_type": item["media_type"]})
             candidates = []

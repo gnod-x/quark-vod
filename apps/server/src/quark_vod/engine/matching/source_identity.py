@@ -13,7 +13,8 @@ import re
 import threading
 import unicodedata
 
-from quark_vod.engine.matching import release_tokens
+from quark_vod.domain.identity import split_title
+from quark_vod.engine.matching import release_tokens, programme_labels
 from quark_vod.engine.matching.text_normalization import (
     is_low_information_alias,
     normalize_title_text,
@@ -206,7 +207,6 @@ class WorkContext:
 
     @property
     def names(self):
-        from quark_vod.engine.matching.identity import split_title
         return tuple(dict.fromkeys([split_title(self.title)[0], *self.aliases]))
 
     @property
@@ -299,7 +299,6 @@ def _without_release_years(value, names):
 
 def _year_conflict(value, context, *, season_evidence=False):
     """Apply exact movie years, TV ±1 drift and the existing later-season rule."""
-    from quark_vod.engine.matching.identity import split_title
     from quark_vod.engine.search.search import _extract_season_coverage
 
     wanted_year = split_title(context.title)[1]
@@ -347,7 +346,6 @@ def _label_identity_core(value, title, season, names, parent, episode=0):
     Unknown prefix/suffix text is retained. No substring/fuzzy acceptance occurs.
     """
     from quark_vod.engine.matching.episode_rules import air_date_markers
-    from quark_vod.engine.matching.identity import split_title
     from quark_vod.engine.search.search import _extract_season_coverage
     text = strip_neutral_decorations(normalize_identity_text(value))
     while True:
@@ -429,7 +427,6 @@ def _label_identity(value, title, season, names, parent, episode=0, *, evidence_
 
 def _low_alias_has_identity_evidence(value, title, season, episode=0):
     """Require an exact year or an exact season/episode marker for a short alias."""
-    from quark_vod.engine.matching.identity import split_title
 
     wanted_year = split_title(title)[1]
     years = set(re.findall(r'(?<!\d)(?:19|20)\d{2}(?!\d)', normalize_identity_text(value)))
@@ -632,7 +629,6 @@ def _edition_conflict(value, context):
 
 
 def _part_conflict(value, context):
-    from quark_vod.engine.matching.identity import split_title
 
     text = normalize_identity_text(value)
     title_part = re.search(r'(?i)\bPart[ ._-]*(\d+)\b', split_title(context.title)[0])
@@ -884,7 +880,13 @@ def _resolution_state(matches, decisions, complete):
 
 # Structural gates retained from the existing selector; every rejection now
 # emits its real decision through the shared resolution result.
-from quark_vod.engine.transfer.transfer_runtime import TransferFailed, SUBTITLE_EXTS, _EXTRAS_RE, _is_structural_subdir, is_candidate_video
+from quark_vod.domain.transfer_errors import TransferFailed
+from quark_vod.engine.transfer.transfer_runtime import (
+    SUBTITLE_EXTS,
+    _EXTRAS_RE,
+    _is_structural_subdir,
+    is_candidate_video,
+)
 
 
 @dataclass(frozen=True)
@@ -1053,7 +1055,6 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
                        preferred_dir="", preferred_tier="", episode_title="", _rejected=None,
                        _context=None, _index=None, _bindings=None):
     from quark_vod.engine.search.search import _extract_season_from_name, _extract_season_coverage
-    from quark_vod.engine.matching.identity import split_title
     from quark_vod.engine.matching.episode_rules import (air_date_markers, variety_episode_label, has_variety_label,
                                 replace_variety_label)
 
@@ -1187,9 +1188,8 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
             if not episode or not target_issue:
                 reject(item, 'issue_unknown')
                 continue
-            from quark_vod.engine.matching.variety import named_extra, segment
-            kind = segment(file_title, season)['kind']
-            if kind != segment(episode_title, season)['kind']:
+            kind = programme_labels.segment(file_title, season)['kind']
+            if kind != programme_labels.segment(episode_title, season)['kind']:
                 reject(item, 'extras')
                 continue
             if issue != target_issue:
@@ -1200,7 +1200,7 @@ def _select_candidates(self, files, title, season, episode, *, aliases=(), varia
                 continue
             episode_name = replace_variety_label(file_title, f' S{season:02d}E{episode:02d} ')
             if kind != 'main' and season:
-                verified_extra = named_extra(file_title, episode_title, season, aired_date)
+                verified_extra = programme_labels.named_extra(file_title, episode_title, season, aired_date)
                 if not verified_extra:
                     reject(item, 'extras')
                     continue

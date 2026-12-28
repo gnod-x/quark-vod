@@ -22,17 +22,19 @@ os.environ.update(
 )
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from quark_vod.workers.cleanup import cleaner
+from quark_vod.application.playback import coordinator
+from quark_vod.domain import playback as playback_outcome
+from quark_vod.application.playback import resolution as playback_resolution
+from quark_vod.infrastructure.http import cleaner
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
-from quark_vod.engine.drives import drive_plugins
+from quark_vod.infrastructure.drives import runtime as drive_runtime
 from quark_vod.infrastructure.cache import media_cache
 from quark_vod.application.playback import playback_candidates
 from quark_vod.engine.search import search
-from quark_vod.application.playback import server
 from quark_vod.engine.quality import share_profile
 from quark_vod.engine.matching import source_selection
-from quark_vod.engine.matching.identity import Work
+from quark_vod.domain.identity import Work
 from quark_vod.integrations.hometheater import daily_update_and_prune as daily
 from quark_vod.integrations.hometheater import tmdb_populate as tm, vod_automation as vod
 
@@ -123,6 +125,10 @@ class CacheTests(OfflineState):
 
 
 class SubscriptionTests(OfflineState):
+    def setUp(self):
+        super().setUp()
+        self.runtime = self.enterContext(coordinator.Playback())
+
     def test_manual_year_is_preserved_and_undated_unpin_remains_compatible(self):
         db.pin_item(self.cat, " (2020) ", "manual")
         db.pin_item(self.cat, f"  {self.title}  ", "manual")
@@ -177,14 +183,14 @@ class SubscriptionTests(OfflineState):
                 self.assertTrue(authorize())
                 self.con.execute("UPDATE airing_calendar SET " + change)
                 self.assertFalse(authorize())
-                raise server.PlaybackUnavailable("取消", "subscription_changed")
+                raise playback_outcome.PlaybackUnavailable("取消", "subscription_changed")
 
             stale = change.startswith(("revision=", "last_attempt_at="))
             expected = self.assertRaises(db.AiringAttemptChanged) if stale else nullcontext()
-            with self.subTest(change=change), patch.object(server, "resolve_playback", resolve):
+            with self.subTest(change=change), patch.object(self.runtime, "resolve_playback", resolve):
                 try:
                     with expected:
-                        vod._deliver_airing(row, attempted_at)
+                        vod._deliver_airing(row, attempted_at, resolve_playback=self.runtime.resolve_playback)
                     self.assertEqual(row["preheat_episode"], 1)
                     self.assertTrue(self.con.in_transaction)
                 finally:
@@ -192,14 +198,14 @@ class SubscriptionTests(OfflineState):
 
     def test_revoke_before_admission_or_under_work_lock(self):
         work = Work(self.cat, self.title, 1, 1)
-        with patch.object(server, "_submit") as submit:
-            with self.assertRaises(server.PlaybackUnavailable) as caught:
-                server.resolve_playback(work, authorize=lambda: False)
+        with patch.object(self.runtime, "_submit") as submit:
+            with self.assertRaises(playback_outcome.PlaybackUnavailable) as caught:
+                self.runtime.resolve_playback(work, authorize=lambda: False)
             self.assertEqual(caught.exception.code, "subscription_changed")
             submit.assert_not_called()
-        service = self.mock(server, "get_transfer")
-        with self.assertRaises(server.PlaybackUnavailable) as caught:
-            server.resolve_playback(work, authorize=Mock(side_effect=[True, False]))
+        service = self.mock(self.runtime.backend, "get_transfer")
+        with self.assertRaises(playback_outcome.PlaybackUnavailable) as caught:
+            self.runtime.resolve_playback(work, authorize=Mock(side_effect=[True, False]))
         self.assertEqual(caught.exception.code, "subscription_changed")
         service.assert_not_called()
 
@@ -207,10 +213,10 @@ class SubscriptionTests(OfflineState):
         self.subscribe(1)
         self.mock(vod, "publish_staged", {"published": 0, "partial": False})
         service = Mock(drive_id="quark")
-        self.mock(server, "get_transfer", service)
-        self.mock(server, "driver_for_share", service)
-        self.mock(server, "get_openlist")
-        self.mock(drive_plugins, "operation", side_effect=lambda _: nullcontext())
+        self.mock(self.runtime.backend, "get_transfer", service)
+        self.mock(playback_resolution.TransferService, "for_share", service)
+        self.mock(self.runtime.backend, "get_openlist")
+        self.mock(drive_runtime, "operation", side_effect=lambda _: nullcontext())
         self.mock(source_selection, "season_candidates", [])
 
         def search_then_unsubscribe(*args, **kwargs):
@@ -222,7 +228,7 @@ class SubscriptionTests(OfflineState):
             return {"partial": False}, [candidate]
 
         plan = self.mock(playback_candidates, "plan_candidates", side_effect=search_then_unsubscribe)
-        result = vod.airing_chase()
+        result = vod._chase(20, self.runtime.resolve_playback)
         plan.assert_called_once()
         service.transfer.assert_not_called()
         self.assertFalse(result["partial"])
@@ -241,14 +247,14 @@ class SubscriptionTests(OfflineState):
             return True
 
         service.is_ready.side_effect = revoke
-        self.mock(server, "get_transfer", service)
-        self.mock(server, "driver_for_share", service)
-        self.mock(server, "get_openlist")
-        self.mock(drive_plugins, "operation", side_effect=lambda _: nullcontext())
+        self.mock(self.runtime.backend, "get_transfer", service)
+        self.mock(playback_resolution.TransferService, "for_share", service)
+        self.mock(self.runtime.backend, "get_openlist")
+        self.mock(drive_runtime, "operation", side_effect=lambda _: nullcontext())
         self.mock(db, "get_locked_4k_share", ("https://pan.quark.cn/s/fixture", True, self.title))
         plan = self.mock(playback_candidates, "plan_candidates")
         with self.assertRaises(db.AiringAttemptChanged):
-            vod._deliver_airing(row, attempt)
+            vod._deliver_airing(row, attempt, resolve_playback=self.runtime.resolve_playback)
         service.is_ready.assert_called_once()
         service.transfer.assert_not_called()
         plan.assert_not_called()
@@ -258,26 +264,30 @@ class SubscriptionTests(OfflineState):
         pending = Future()
         executor = Mock()
         executor.submit.return_value = pending
-        registry = server.PlaybackJobRegistry(executor=executor)
-        self.enterContext(patch.object(server, "_job_registry", registry))
-        manual, started = server._submit(work)
+        registry = coordinator.PlaybackJobRegistry(executor=executor)
+        self.enterContext(patch.object(self.runtime, "jobs", registry))
+        manual, started = self.runtime._submit(work)
         self.assertTrue(started)
-        joined, started = server._submit(work, authorize=lambda: False)
+        joined, started = self.runtime._submit(work, authorize=lambda: False)
         self.assertFalse(started)
         self.assertIs(joined, manual)
-        executor.submit.assert_called_once_with(server._run, work)
-        with self.assertRaises(server.PlaybackUnavailable):
-            server.resolve_playback(work, authorize=lambda: False)
+        executor.submit.assert_called_once()
+        runner, submitted = executor.submit.call_args.args
+        self.assertEqual(submitted, work)
+        self.assertEqual(runner.func, self.runtime._run)
+        self.assertIsNone(runner.keywords["authorize"])
+        with self.assertRaises(playback_outcome.PlaybackUnavailable):
+            self.runtime.resolve_playback(work, authorize=lambda: False)
         self.assertFalse(manual.done())
         manual.set_result(None)
         self.assertFalse(registry.in_flight)
 
     def test_manual_waiter_cannot_surface_internal_subscription_error(self):
         cancelled = Future()
-        cancelled.set_exception(server.PlaybackUnavailable("取消", "subscription_changed"))
-        self.mock(server, "_submit", (cancelled, False))
-        with self.assertRaises(server.PlaybackUnavailable) as caught:
-            server.resolve_playback(Work(self.cat, self.title, 1, 1))
+        cancelled.set_exception(playback_outcome.PlaybackUnavailable("取消", "subscription_changed"))
+        self.mock(self.runtime, "_submit", (cancelled, False))
+        with self.assertRaises(playback_outcome.PlaybackUnavailable) as caught:
+            self.runtime.resolve_playback(Work(self.cat, self.title, 1, 1))
         self.assertEqual(caught.exception.code, "temporarily_unavailable")
 
     def test_disk_refresh_survives_subscription_change_before_preheat_claim(self):
@@ -289,7 +299,7 @@ class SubscriptionTests(OfflineState):
 
         publication = self.mock(vod, "publish_staged", side_effect=publish)
         refresh = self.mock(vod, "refresh_series")
-        playback = self.mock(server, "resolve_playback")
+        playback = self.mock(coordinator.Playback, "resolve_playback")
         self.assertFalse(vod.airing_chase()["partial"])
         live, = db.list_airing_calendar()
         self.assertTrue(live["refresh_pending"])

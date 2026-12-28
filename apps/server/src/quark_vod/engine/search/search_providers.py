@@ -150,7 +150,8 @@ def _blocked_pansou_item(value):
 
 def pansou_rows(body, keyword, source, limit):
     """Accept merged_by_type, results[].links and compatible items shapes."""
-    from quark_vod.engine.search.panshare_matrix import canonical_share, extract_drive_links_and_pwd
+    from quark_vod.infrastructure.drives.catalogue import canonical_share
+    from quark_vod.engine.search.panshare_matrix import extract_drive_links_and_pwd
     if not isinstance(body, dict):
         raise ValueError("invalid provider response")
     if body.get("code") not in (None, 0, 200, "0", "200"):
@@ -187,18 +188,19 @@ def pansou_rows(body, keyword, source, limit):
 
 def fetch_pansou(node, keyword, limit, max_pages):
     from quark_vod.engine.search.panshare_matrix import _http_request
-    from quark_vod.engine.drives.drives import DRIVES, DriveError
+    from quark_vod.domain.shares import DriveError
+    from quark_vod.engine.drives.admission import require_capability
+    from quark_vod.infrastructure.drives import catalogue
+
     types = []
-    names = {"quark":"quark","alipan":"aliyun","p115":"115","cloud189":"tianyi","baidu":"baidu"}
-    from quark_vod.engine.drives.drive_plugins import manifests
-    names.update({ident: manifest["pansou_type"] for ident, manifest in manifests().items()
-                  if manifest.get("pansou_type")})
-    for ident, name in names.items():
+    for item in catalogue.current().entries:
+        if not item.descriptor.pansou_type:
+            continue
         try:
-            DRIVES.require_id(ident,"inspect")
-            types.append(name)
+            require_capability(item, "inspect")
+            types.append(item.descriptor.pansou_type)
         except DriveError:
-            pass
+            continue
     payload = {"kw": keyword, "cloud_types": types, "res": "merge"}
     body = json.loads(_http_request(node["base"].rstrip("/") + node.get("path", "/api/search"),
                                    node.get("timeout", 4), method="POST", json_body=payload))

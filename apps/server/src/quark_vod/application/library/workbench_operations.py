@@ -1,9 +1,7 @@
 """Fixed workbench operations with immutable previews and cooperative cancellation."""
 from contextlib import closing, nullcontext
 from datetime import datetime, timezone
-import hashlib
 import importlib
-import json
 import os
 from pathlib import Path
 import re
@@ -11,7 +9,9 @@ import secrets
 import stat
 import time
 import xml.etree.ElementTree as ET
+from quark_vod.domain.transfer_state import pending_save
 from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.storage import private
 from quark_vod.infrastructure.database.coordination import maintenance_window, file_lock, Busy
 from quark_vod.application.library.workbench_library import WorkbenchError, selection, associated, checked, content, fingerprint, diagnostics, metadata
 
@@ -149,25 +149,64 @@ def _plans(operation_id,scope,parameters):
         frozen[plan['target']]=fingerprint(plan['target'])
     return found,plans,frozen
 
-def _directory():
-    path=Path(config.DATA_DIR)/'workbench-previews'
-    if any(item.is_symlink() for item in (path,*path.parents)):raise WorkbenchError('workbench_preview_unavailable',503)
-    return path
+_PREVIEW_BYTES = 4 * 1024**2
+_PREVIEW_NAME = re.compile(r"[0-9a-f]{48}\.json")
+
+
+def _preview_root():
+    return Path(config.DATA_DIR) / "workbench-previews"
+
+
+def _check_permissions(directory):
+    if stat.S_IMODE(os.fstat(directory).st_mode) & 0o077:
+        raise WorkbenchError("workbench_preview_permissions", 503)
+
+
+def _read_preview(directory, name):
+    record = private.read_json(directory, name, _PREVIEW_BYTES)
+    if record is None:
+        return None
+    if (set(record) != {"version", "operation_id", "scope", "parameters", "files", "expires"}
+            or type(record["version"]) is not int or record["version"] != 1
+            or type(record["expires"]) is not int or not isinstance(record["operation_id"], str)
+            or any(not isinstance(record[key], dict) for key in ("scope", "parameters", "files"))):
+        raise private.StateError()
+    return record
+
+
+def _prune_previews(directory, now):
+    count = 0
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if not _PREVIEW_NAME.fullmatch(entry.name):
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+                if now - info.st_mtime > 3600:
+                    record = _read_preview(directory, entry.name)
+                    if record and record["expires"] < now:
+                        private.remove(directory, entry.name, expected=info)
+                        continue
+            except OSError:
+                pass  # Preserve unknown entries and count them toward capacity.
+            count += 1
+            if count >= 256:
+                raise WorkbenchError("workbench_preview_limit", 429)
+
 
 def _private_store(record):
-    encoded=json.dumps(record,ensure_ascii=False,allow_nan=False)
-    if len(encoded.encode())>4*1024**2:raise WorkbenchError('workbench_preview_limit',413)
-    directory=_directory();directory.mkdir(parents=True,exist_ok=True,mode=0o700)
-    if directory.stat().st_uid!=os.geteuid() or stat.S_IMODE(directory.stat().st_mode)&0o077:raise WorkbenchError('workbench_preview_permissions',503)
-    # Keep at most 256 outstanding previews; delete only expired owned records.
-    existing=list(directory.glob('*.json'))
-    for path in existing:
-        if not path.is_symlink() and time.time()-path.stat().st_mtime>3600:path.unlink()
-    if len(list(directory.glob('*.json')))>=256:raise WorkbenchError('workbench_preview_limit',429)
-    token=secrets.token_hex(24);target=directory/(token+'.json')
-    descriptor=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
-    with os.fdopen(descriptor,'w') as stream:stream.write(encoded);stream.flush();os.fsync(stream.fileno())
-    return token
+    try:
+        with private.locked(_preview_root(), ".previews.lock", owned=True) as directory:
+            _check_permissions(directory)
+            _prune_previews(directory, time.time())
+            ident = secrets.token_hex(24)
+            private.write_json(directory, ident + ".json", record, _PREVIEW_BYTES, create_only=True)
+            return ident
+    except private.TooLarge:
+        raise WorkbenchError("workbench_preview_limit", 413) from None
+    except private.StateError:
+        raise WorkbenchError("workbench_preview_unavailable", 503) from None
+
 
 def preview(operation_id,scope,parameters):
     found,plans,frozen=_plans(operation_id,scope,parameters)
@@ -181,17 +220,20 @@ def preview(operation_id,scope,parameters):
 
 def load_preview(token):
     if not isinstance(token,str) or not re.fullmatch('[0-9a-f]{48}',token):raise WorkbenchError('workbench_invalid_preview')
-    path=_directory()/(token+'.json')
     try:
-        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
-        with os.fdopen(fd) as stream:
-            st=os.fstat(stream.fileno())
-            if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or stat.S_IMODE(st.st_mode)&0o077 or st.st_size>4*1024**2:raise WorkbenchError('workbench_preview_unavailable',409)
-            record=json.load(stream)
-    except FileNotFoundError:raise WorkbenchError('workbench_preview_not_found',404) from None
-    except (OSError,ValueError):raise WorkbenchError('workbench_preview_unavailable',409) from None
-    if record['expires']<time.time():raise WorkbenchError('workbench_preview_expired',409)
+        with private.directory(_preview_root(), owned=True) as directory:
+            if directory is None:
+                raise WorkbenchError("workbench_preview_not_found", 404)
+            _check_permissions(directory)
+            record = _read_preview(directory, token + ".json")
+    except private.StateError:
+        raise WorkbenchError("workbench_preview_unavailable", 409) from None
+    if record is None:
+        raise WorkbenchError("workbench_preview_not_found", 404)
+    if record["expires"] < time.time():
+        raise WorkbenchError("workbench_preview_expired", 409)
     return record
+
 
 def validate_frozen(record):
     module=extension(record['operation_id'])
@@ -217,14 +259,13 @@ def _protected(found):
 
     with closing(readonly()) as con:
         for row in found:
-            pending = con.execute("""
-                SELECT 1 FROM transfers
-                WHERE cat=? AND title=? AND season=? AND episode=? AND variant=?
-                  AND (status IN ('saving','searching') OR save_target IS NOT NULL
-                       OR save_task_id IS NOT NULL OR save_started_at IS NOT NULL)
-                LIMIT 1
-            """, (row["cat"], row["title"], row["season"], row["episode"], row["variant"])).fetchone()
-            if pending:
+            registrations = con.execute("""
+                SELECT status,save_started_at,save_target,save_task_id,save_file_fid
+                FROM transfers WHERE cat=? AND title=? AND season=? AND episode=? AND variant=?
+            """, (row["cat"], row["title"], row["season"], row["episode"], row["variant"]))
+            if any(item["status"] == "searching" or pending_save(item)
+                   or item["save_target"] is not None or item["save_task_id"] is not None
+                   for item in registrations):
                 raise Busy('该作品存在未决保存意图，暂缓维护')
     protected = get_protected_titles()
     if any(protected_title(row["title"], protected, row["cat"]) for row in found):

@@ -15,7 +15,8 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 from quark_vod.infrastructure.http import api_http
-from quark_vod.infrastructure.config import automation_settings as settings, config
+from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.storage import job_store
 from quark_vod.infrastructure.database import db
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.infrastructure.database.coordination import Busy, ensure_idle, file_lock, playback_lease, work_lock_name
@@ -260,8 +261,8 @@ def _record(previous, reason, now):
 
 
 def _load():
-    with settings.locked() as directory:
-        saved = settings.read_json(directory, STATE)
+    with job_store.locked() as directory:
+        saved = job_store.read_json(directory, STATE)
     if saved is None:
         return {}
     if not isinstance(saved, dict) or saved.get("version") != 1 or not isinstance(saved.get("retry"), dict):
@@ -275,8 +276,8 @@ def _load():
 
 def _save(retry):
     latest = sorted(retry, key=lambda k: retry[k][0], reverse=True)[:512]
-    with settings.locked() as directory:
-        settings.write_json(directory, STATE, {"version": 1, "retry": {k: retry[k] for k in latest}})
+    with job_store.locked() as directory:
+        job_store.write_json(directory, STATE, {"version": 1, "retry": {k: retry[k] for k in latest}})
 
 
 def _failure(stats, code):

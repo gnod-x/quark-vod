@@ -18,6 +18,7 @@ import urllib.parse
 import urllib.request
 from quark_vod.infrastructure.http import api_http
 from quark_vod.infrastructure.config import config, automation_settings as settings
+from quark_vod.infrastructure.storage import job_store
 from quark_vod.infrastructure.database.coordination import maintenance_window, Busy
 from quark_vod.application.library.workbench_library import WorkbenchError
 
@@ -101,7 +102,7 @@ def _gate(op):
 
 def capability(op):
     try:reasons=_gate(op)
-    except (settings.AutomationError,OSError,ValueError):
+    except (job_store.AutomationError,OSError,ValueError):
         return {'status':'unconfigured','reason':'无法安全读取阶段配置或凭据存在状态'}
     status='available' if not reasons else 'unconfigured' if any('未配置' in r or '不可用' in r for r in reasons) else 'disabled'
     return {'status':status,'reason':'；'.join(reasons) if reasons else '独立手动适配可用；执行前重新核验预览、保护与锁'}
@@ -292,7 +293,7 @@ def _execute_orphans(snapshot,emit,cancelled):
             'message':'仅注销完整引用审计中未引用且API身份匹配的人物实体；所有磁盘头像保留'}
 
 def _receipt_value(directory):
-    value=settings.read_json(directory,RECEIPTS)
+    value=job_store.read_json(directory,RECEIPTS)
     if value is None:return []
     if (type(value) is not list or len(value)>128
             or any(type(r) is not dict or type(r.get('key')) is not str
@@ -303,13 +304,13 @@ def _receipt_value(directory):
     return value
 
 def _receipts():
-    with settings.locked() as directory:return _receipt_value(directory)
+    with job_store.locked() as directory:return _receipt_value(directory)
 
 def _pending():
     return any(row.get('state')=='unknown' for row in _receipts())
 
 def _receipt(key,state,*,operation_id='',item_id='',expected_hash=''):
-    with settings.locked() as directory:
+    with job_store.locked() as directory:
         value=_receipt_value(directory)
         old=next((r for r in value if r['key']==key),None)
         if old:old.update(state=state,updated_at=int(time.time()))
@@ -318,7 +319,7 @@ def _receipt(key,state,*,operation_id='',item_id='',expected_hash=''):
             index=next((i for i,r in enumerate(value) if r['state']!='unknown'),None)
             if index is None:raise WorkbenchError('workbench_receipt_queue_full',409)
             value.pop(index)
-        settings.write_json(directory,RECEIPTS,value)
+        job_store.write_json(directory,RECEIPTS,value)
 
 def prepare(op,scope,params,found):
     limit=_parameters(op,scope,params)

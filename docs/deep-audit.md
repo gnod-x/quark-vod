@@ -95,7 +95,7 @@ F04 位置：[source_identity.py:411](../apps/server/src/quark_vod/engine/matchi
 
 ## F06：兼容查到旧片源，最终结果校验又拒绝
 
-位置：[db.py:805](../apps/server/src/quark_vod/infrastructure/database/db.py#L805)、825 行，[server.py:230](../apps/server/src/quark_vod/application/playback/server.py#L230)、693 行。
+位置：[db.py:805](../apps/server/src/quark_vod/infrastructure/database/db.py#L805)、825 行，[server.py:230](architecture-round-3.md#旧入口对照)、693 行。
 
 `library_title` 和 `find_done_transfer` 能从唯一 STRM 映射将无年份旧记录认成带年份作品；`resolve_playback` 也先恢复该身份。但 `_finish` 将请求与原始数据库 Work 严格比较，无年份与带年份 title 不等，故报 `transfer_result_changed`，正常播放返回不可用。
 

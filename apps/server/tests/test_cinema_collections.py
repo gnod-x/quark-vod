@@ -18,6 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from fastapi.testclient import TestClient
 from quark_vod import main
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.application.automation import season_queue
 from quark_vod.application.cinema import catalog
@@ -62,7 +64,7 @@ def add_work(ident, title, cat="国产电影", year=2024, saved=False):
     number = 0 if movie else 1
     db.save_strm_map(cat, folder, number, number, str(entry))
     if saved:
-        db.upsert_transfer(cat, folder, number, number, status="done", remote_path=f"/test/{ident}.mkv")
+        history.seed(cat, folder, number, number, status="done", remote_path=f"/test/{ident}.mkv")
     return nfo
 
 
@@ -76,7 +78,7 @@ class CinemaCollections(unittest.TestCase):
         self.enterContext(patch.object(catalog, "_tmdb", side_effect=synthetic_tmdb))
         self.enterContext(patch.object(catalog.variety, "scan", return_value={"status": "ok", "pending": []}))
         self.enterContext(patch.object(config, "get_admin_token", return_value=secrets.token_hex(20)))
-        self.client = TestClient(main.app)
+        self.client = TestClient(main.create_app())
         self.addCleanup(self.client.close)
         self.addCleanup(db.close)
         self.headers = {"Authorization": "Bearer " + config.get_admin_token()}
@@ -241,13 +243,13 @@ class CinemaCollections(unittest.TestCase):
                 self.assertEqual(self.library(saved_only=1)["total"], 1)
                 self.assertEqual(self.library(q="旅行", saved_only=1)["total"], 0)
             movie.write_text("<movie><title>beta</title><tmdbid>32</tmdbid></movie>")
-            db.upsert_transfer("国产电影", "beta (2025)", 0, 0, status="done", remote_path="/new")
+            history.seed("国产电影", "beta (2025)", 0, 0, status="done", remote_path="/new")
             self.assertEqual(self.library(q="beta", saved_only=1)["items"][0]["id"], 32)
 
     def test_library_excludes_pathless_and_retired_transfers_from_saved(self):
         for ident, title, path in ((31, "空路径", ""), (32, "无路径", None), (33, "旧源", "/old.mkv")):
             add_work(ident, title)
-            tid = db.upsert_transfer("国产电影", f"{title} (2024)", 0, 0, status="done", remote_path=path)
+            tid = history.seed("国产电影", f"{title} (2024)", 0, 0, status="done", remote_path=path)
             if path:
                 with db._conn() as con:
                     con.execute("INSERT INTO replacement_commits(candidate_id,old_transfer_id,committed_at) "
@@ -289,7 +291,7 @@ class CinemaCollections(unittest.TestCase):
     def test_library_skips_conflicting_metadata_symlinks_and_ambiguous_legacy_saves(self):
         add_work(20, "同名", year=2020)
         add_work(21, "同名", year=2021)
-        db.upsert_transfer("国产电影", "同名", 0, 0, status="done", remote_path="/old")
+        history.seed("国产电影", "同名", 0, 0, status="done", remote_path="/old")
         conflict = add_work(22, "冲突")
         conflict.write_text(
             '<movie><title>冲突</title><tmdbid>22</tmdbid><uniqueid type="tmdb">33</uniqueid></movie>'
@@ -302,7 +304,7 @@ class CinemaCollections(unittest.TestCase):
         with patch.object(db, "_conn", side_effect=AssertionError("expected read-only connection")):
             self.assertEqual([r["id"] for r in self.library()["items"]], [21, 20])
             self.assertEqual(self.library(q="2020", saved_only=1)["total"], 0)
-        db.upsert_transfer("国产电影", "同名 (2021)", 0, 0, status="done", remote_path="/new")
+        history.seed("国产电影", "同名 (2021)", 0, 0, status="done", remote_path="/new")
         self.assertEqual([r["id"] for r in self.library(saved_only=1)["items"]], [21])
 
 

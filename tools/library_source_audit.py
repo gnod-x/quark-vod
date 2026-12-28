@@ -332,10 +332,10 @@ def _audit_one(unit, *, root, cache, offline_only, deep_search, config_fingerpri
     search, strm_manager, source_selection, parse_share, canonical_share, driver_for_share, operation = modules
     from quark_vod.infrastructure.database import db
     from quark_vod.workers.maintenance.auditor import _confirmed_dead
-    from quark_vod.engine.matching.identity import split_title
+    from quark_vod.domain.identity import split_title
     from quark_vod.engine.matching.source_identity import MatchDecision, resolve_inventory
     from quark_vod.engine.transfer.transfer import TransferService
-    from quark_vod.engine.transfer.transfer_runtime import _request_context
+    from quark_vod.infrastructure.http.request_context import request_context as _request_context
 
     class Selector:
         extract_episode_num = staticmethod(TransferService.extract_episode_num)
@@ -637,13 +637,15 @@ def run_audit(args):
             from quark_vod.engine.search import search
             from quark_vod.integrations.strm import strm_manager
             from quark_vod.engine.matching import source_selection
-            from quark_vod.engine.drives.drives import driver_for_share, parse_share
-            from quark_vod.engine.drives.drive_plugins import operation
-            from quark_vod.engine.search.panshare_matrix import canonical_share, source_snapshot
+            from quark_vod.engine.transfer.transfer import TransferService
+            from quark_vod.infrastructure.drives.catalogue import parse_share
+            from quark_vod.infrastructure.drives.runtime import operation
+            from quark_vod.infrastructure.drives.catalogue import canonical_share
+            from quark_vod.engine.search.panshare_matrix import source_snapshot
             snapshot, config_error = source_snapshot()
             fingerprint = snapshot.fingerprint if not config_error else "unconfigured"
             modules = (search, strm_manager, source_selection, parse_share, canonical_share,
-                       driver_for_share, operation)
+                       TransferService.for_share, operation)
             completed = []
             with ThreadPoolExecutor(max_workers=args.workers, thread_name_prefix="library-audit") as pool:
                 futures = [pool.submit(

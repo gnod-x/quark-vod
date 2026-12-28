@@ -14,15 +14,17 @@ os.environ.update(
 )
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
+from quark_vod.application.playback import coordinator
+from quark_vod.domain import playback as playback_outcome
+from quark_vod.application.playback import resolution as playback_resolution
 from quark_vod.workers.maintenance import auditor
-from quark_vod.infrastructure.database import db
 from quark_vod.engine.matching import episode_rules
 from quark_vod.engine.search import panshare_matrix, search, search_providers
-from quark_vod.application.playback import server
 from quark_vod.engine.matching import source_identity as identity
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
 from quark_vod.engine.transfer.transfer import TransferService
-from quark_vod.engine.transfer.transfer_runtime import TransferFailed, _is_structural_subdir
+from quark_vod.domain.transfer_errors import TransferFailed
+from quark_vod.engine.transfer.transfer_runtime import _is_structural_subdir
 
 
 def make_item(name, parent='目标剧', fid='f1', size=2 * 1024**3, duration=2600):
@@ -39,6 +41,7 @@ def make_item(name, parent='目标剧', fid='f1', size=2 * 1024**3, duration=260
 
 class SourceMatchAndSearchAuditFixesTests(unittest.TestCase):
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         self.tr = TransferService(QuarkDrive(None))
 
     def test_tv_sxxexx_with_release_year_and_modern_codec_suffix_matches(self):
@@ -242,8 +245,8 @@ class SourceMatchAndSearchAuditFixesTests(unittest.TestCase):
     def test_dead_codes_and_auditor_viable_slot_continuation(self):
         for code in ('41010', '41011', '41012', '41031'):
             self.assertTrue(auditor._confirmed_dead(f'TransferFailed: upstream HTTP 404 [bcode={code}]'))
-            self.assertIn(code, server.DEAD_SHARE_MARKERS)
-        self.assertIn('分享链接内没有文件', server.DEAD_SHARE_MARKERS)
+            self.assertIn(code, playback_resolution.DEAD_SHARE_MARKERS)
+        self.assertIn('分享链接内没有文件', playback_resolution.DEAD_SHARE_MARKERS)
 
         # Auditor skips 7 dead/0-video shares and still evaluates 8th viable share!
         cands = [
@@ -274,7 +277,7 @@ class SourceMatchAndSearchAuditFixesTests(unittest.TestCase):
                 patch('quark_vod.engine.matching.source_selection.preference', return_value=None), \
                 patch('quark_vod.engine.matching.source_selection.complete_search', return_value=True), \
                 patch('quark_vod.engine.matching.source_selection.ranked', return_value=cands), \
-                patch('quark_vod.engine.drives.drives.driver_for_share', return_value=self.tr), \
+                patch('quark_vod.engine.transfer.transfer.TransferService.for_share', return_value=self.tr), \
                 patch('quark_vod.engine.matching.source_selection.share_inventory', side_effect=fake_inventory):
             complete, is4k, url, _ = aud.audit_tv_season('国产剧集', '目标剧', 1, [1], force=False)
         self.assertTrue(complete)
@@ -346,7 +349,7 @@ class SourceMatchAndSearchAuditFixesTests(unittest.TestCase):
                 patch('quark_vod.engine.matching.source_selection.preference', return_value=None), \
                 patch('quark_vod.engine.matching.source_selection.complete_search', return_value=True), \
                 patch('quark_vod.engine.matching.source_selection.ranked', side_effect=lambda report, *args: report['results']), \
-                patch('quark_vod.engine.drives.drives.driver_for_share', return_value=self.tr), \
+                patch('quark_vod.engine.transfer.transfer.TransferService.for_share', return_value=self.tr), \
                 patch('quark_vod.engine.matching.source_selection.share_inventory', side_effect=read):
             result = aud.audit_tv_season('剧集', context.title, 1, [1])
         return result, checked, deep_call, [call.args[3] for call in save.call_args_list]
@@ -389,12 +392,12 @@ class SourceMatchAndSearchAuditFixesTests(unittest.TestCase):
                                     'https://pan.quark.cn/s/sok00001')]
             checked = []
             with self.subTest(limit=limit):
-                with self.assertRaises(server.PlaybackUnavailable):
+                with self.assertRaises(playback_outcome.PlaybackUnavailable):
                     self._server_budget_fixture(cands, checked)
                 self.assertEqual(len(checked), limit)
 
     def _server_budget_fixture(self, cands, checked=None):
-        from quark_vod.engine.matching.identity import Work
+        from quark_vod.domain.identity import Work
         if checked is None:
             checked = []
 
@@ -406,7 +409,7 @@ class SourceMatchAndSearchAuditFixesTests(unittest.TestCase):
                 return True
             def transfer(self, cat, title, season, ep, url, **kw):
                 from quark_vod.engine.matching.source_identity import Resolution, MatchDecision
-                from quark_vod.engine.transfer.transfer_runtime import _request_context
+                from quark_vod.infrastructure.http.request_context import request_context as _request_context
                 if kw.get('share_title') != '目标剧' and not str(kw.get('share_title', '')).startswith('目标剧-'):
                     raise AssertionError('share title was not forwarded to save-time selection')
                 checked.append(url)
@@ -429,26 +432,26 @@ class SourceMatchAndSearchAuditFixesTests(unittest.TestCase):
                 return 99, '/vod/目标剧/S01E01.mkv'
 
         work = Work('国产剧集', '目标剧', 1, 1)
-        with patch.object(server.db, 'get_transfer', return_value=None), \
-                patch.object(server.db, 'get_locked_4k_share', return_value=(None, None, None)), \
-                patch.object(server.db, 'is_dead_source', return_value=False), \
-                patch.object(server.db, 'mark_dead_source'), \
-                patch.object(server.db, 'get_transfer_by_id', return_value={'status': 'done', 'id': 99}), \
-                patch.object(server.db, 'save_source_audit'), \
-                patch.object(server.strm_manager, 'library_search_identity', return_value=('目标剧', ())), \
-                patch.object(server.strm_manager, 'episode_metadata', return_value={}), \
-                patch.object(server.strm_manager, 'library_work_context', return_value=identity.WorkContext('目标剧', 1, 1)), \
-                patch.object(server.share_profile, 'get_cached_profile', return_value=None), \
+        with patch.object(coordinator.db, 'get_transfer', return_value=None), \
+                patch.object(coordinator.db, 'get_locked_4k_share', return_value=(None, None, None)), \
+                patch.object(coordinator.db, 'is_dead_source', return_value=False), \
+                patch.object(coordinator.db, 'mark_dead_source'), \
+                patch.object(coordinator.db, 'get_transfer_by_id', return_value={'status': 'done', 'id': 99}), \
+                patch.object(coordinator.db, 'save_source_audit'), \
+                patch.object(coordinator.strm_manager, 'library_search_identity', return_value=('目标剧', ())), \
+                patch.object(coordinator.strm_manager, 'episode_metadata', return_value={}), \
+                patch.object(coordinator.strm_manager, 'library_work_context', return_value=identity.WorkContext('目标剧', 1, 1)), \
+                patch.object(playback_resolution.share_profile, 'get_cached_profile', return_value=None), \
                 patch('quark_vod.engine.matching.source_selection.season_candidates', return_value=[]), \
                 patch('quark_vod.engine.matching.source_selection.preference', return_value=None), \
                 patch('quark_vod.application.playback.playback_candidates.plan_candidates', return_value=({'partial': False, 'configured': True}, cands)), \
                 patch('quark_vod.application.playback.playback_candidates.remember_selection'), \
-                patch.object(server, 'driver_for_share', side_effect=lambda url, ol, **kw: FakeDriver(url)), \
-                patch.object(server, '_finish', side_effect=lambda w, tid, rem: server.PlaybackResult('http://ok', tid, rem)), \
-                patch.object(server, '_transfer', return_value=self.tr), \
-                patch('quark_vod.application.playback.server.coordination.task', create=True) if False else patch('quark_vod.engine.drives.drives.parse_share', return_value=type('Ref', (), {'drive_id': 'quark', 'scope_key': 'k'})()), \
-                patch.object(server, '_supported_candidate', side_effect=lambda c, cap: type('Ref', (), {'drive_id': 'quark', 'scope_key': c.share_url})()):
-            res = server._resolve_once(work)
+                patch.object(playback_resolution.TransferService, 'for_share', side_effect=lambda url, ol, **kw: FakeDriver(url)), \
+                patch.object(self.runtime, 'finish', side_effect=lambda w, tid, rem: playback_outcome.PlaybackResult('http://ok', tid, rem)), \
+                patch.object(self.runtime.backend, '_transfer', return_value=self.tr), \
+                patch('quark_vod.infrastructure.drives.catalogue.parse_share', return_value=type('Ref', (), {'drive_id': 'quark', 'scope_key': 'k'})()), \
+                patch.object(playback_resolution, '_supported_candidate', side_effect=lambda c, cap: type('Ref', (), {'drive_id': 'quark', 'scope_key': c.share_url})()):
+            res = playback_resolution.resolve_once(self.runtime._plan(), work)
         return res, checked
 
     def test_episode_title_fullwidth_and_prefix_and_range_regressions(self):

@@ -9,7 +9,6 @@ import datetime
 import shutil
 import sqlite3
 import subprocess
-import time
 import unittest
 import urllib.request
 
@@ -31,6 +30,8 @@ API_NETWORK = patch("quark_vod.infrastructure.http.api_http.urlopen", side_effec
 API_NETWORK.start()
 
 from quark_vod.infrastructure.config import config as vod_cfg
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db as vod_db
 from quark_vod.infrastructure.database import coordination
 from quark_vod.integrations.hometheater import tmdb_populate
@@ -521,7 +522,7 @@ class TestJobEntrypoints(unittest.TestCase):
                 'first_air_date' if series else 'release_date': f'{tmdb_populate.CUR_YEAR}-01-01'}
 
     def test_slow_category_yields_and_keeps_its_first_unprocessed_item(self):
-        from quark_vod.engine.transfer.transfer_runtime import _request_context
+        from quark_vod.infrastructure.http.request_context import request_context as _request_context
         from types import SimpleNamespace
         clock = SimpleNamespace(now=100.0)
         calls = []
@@ -685,7 +686,7 @@ class TestJobEntrypoints(unittest.TestCase):
             patch.object(vod_automation, "gate_media", return_value=({1: {2}}, True)),
             patch.object(vod_automation, "refresh_series"),
             patch.object(vod_automation, "notify"),
-            patch("quark_vod.application.playback.server.resolve_playback"),
+            patch("quark_vod.application.playback.coordinator.Playback.resolve_playback"),
         ):
             return vod_automation.airing_chase(limit=1)
 
@@ -699,7 +700,7 @@ class TestJobEntrypoints(unittest.TestCase):
             "<episodedetails><season>1</season><episode>1</episode></episodedetails>"
         )
         vod_db.save_strm_map("国产剧集", show.name, 1, 1, str(live))
-        vod_db.upsert_transfer("国产剧集", show.name, 1, 1, status="done", remote_path=remote)
+        history.seed("国产剧集", show.name, 1, 1, status="done", remote_path=remote)
         result = self.chase_series(show, {"episodes": [
             {"episode_number": 1, "air_date": "2020-01-01"},
             {"episode_number": 2, "air_date": "2020-01-02"},

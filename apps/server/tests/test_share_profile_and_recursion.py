@@ -22,22 +22,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.testclient import TestClient
+from quark_vod.application.playback import coordinator
+from quark_vod.application.playback import resolution as playback_resolution
 from quark_vod.api.admin import cinema_api
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.matching import name_parser
 from quark_vod.engine.search import search
-from quark_vod.application.playback import server
 from quark_vod.engine.quality import share_profile
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.workers.maintenance.auditor import VodAuditor
-from quark_vod.engine.matching.identity import Work
+from quark_vod.domain.identity import Work
 from quark_vod.application.cinema import sources as portal
 from quark_vod.engine.quality.quality import (TIERS, classify_dimensions, parse_media_tags, quality_hint,
                                video_quality_hint, video_rank)
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
-from quark_vod.engine.transfer.transfer import (TransferService, TransferFailed, _request_context,
-                                _SHARE_TREE_CACHE, _SHARE_TREE_CACHE_LOCK)
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.domain.transfer_errors import TransferFailed
+from quark_vod.infrastructure.http.request_context import request_context as _request_context
+from quark_vod.engine.transfer.transfer_runtime import _SHARE_TREE_CACHE, _SHARE_TREE_CACHE_LOCK
 
 GIB = 1024**3
 URL = 'https://pan.quark.cn/s/syntheticshare'
@@ -700,6 +703,10 @@ class PortalTests(IsolatedCase):
 
 
 class IntegrationTests(IsolatedCase):
+    def setUp(self):
+        super().setUp()
+        self.runtime = self.enterContext(coordinator.Playback())
+
     def test_auditor_uses_native_metadata(self):
         self.tr.share_files = Mock(return_value=[file('单身即地狱/S05/01.mp4', video_width=3840, video_height=2160)])
         audit = VodAuditor(self.tr)
@@ -725,13 +732,13 @@ class IntegrationTests(IsolatedCase):
         preview = Mock(side_effect=AssertionError('cached profiles do not consume preview slots'))
         self.tr.transfer = save
         self.tr.inspect_share_video = preview
-        with patch.object(server, 'get_transfer', return_value=self.tr), patch.object(server, '_finish', return_value='ready'), \
+        with patch.object(self.runtime.backend, 'get_transfer', return_value=self.tr), patch.object(self.runtime, 'finish', return_value='ready'), \
                 patch.object(db, 'find_done_transfer', return_value=None), patch.object(db, 'get_transfer', return_value=None), \
                 patch.object(db, 'get_locked_4k_share', return_value=('', False, '')), \
                 patch.object(strm_manager, 'library_search_identity', return_value=(TITLE, ALIASES)), \
                 patch.object(search, 'search_report', return_value={'results': [low, high, dead], 'partial': False}), \
                 patch.object(search, 'rank_candidates', return_value=[low, high, dead]):
-            self.assertEqual(server._resolve_once(work), 'ready')
+            self.assertEqual(playback_resolution.resolve_once(self.runtime._plan(), work), 'ready')
         self.assertEqual(save.call_args.args[-1], high.share_url)
         preview.assert_not_called()
 

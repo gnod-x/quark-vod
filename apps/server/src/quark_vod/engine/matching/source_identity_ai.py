@@ -6,10 +6,10 @@ import math
 import re
 import threading
 
+from quark_vod.domain.identity import normalize, split_title
 from quark_vod.infrastructure.config import config
 from quark_vod.engine.search import search_ai
 from quark_vod.engine.matching.episode_rules import air_date_markers, variety_episode_label
-from quark_vod.engine.matching.identity import split_title
 from quark_vod.engine.search.search import _extract_season_coverage
 from quark_vod.engine.matching.source_bindings import scope_files
 from quark_vod.engine.matching.source_identity import (
@@ -208,7 +208,6 @@ def adjudicate_identity(transfer, files, context, resolution, *, selected_fid=''
         from quark_vod.engine.matching.source_bindings import share_scope
         scope = share_scope(share_url) if share_url else ""
         # Canonicalize presentation differences, keep season-wide cache reuse.
-        from quark_vod.engine.matching.identity import normalize
         basis = replace(context, title=normalize(context.title),
                         aliases=tuple(normalize(x) for x in context.aliases), runtime_minutes=0,
                         episode_table=())

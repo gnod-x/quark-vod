@@ -15,11 +15,13 @@ os.environ.update(VOD_BASE_DIR=TMP.name, VOD_ENV_FILE="", VOD_JELLYFIN_ENABLED="
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from quark_vod.workers.cleanup import cleanup
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.transfer import replacement
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.api.admin import transfer_admin_api
-from quark_vod.engine.matching.identity import Work, normalize
+from quark_vod.domain.identity import Work, normalize
 from quark_vod.integrations.hometheater import daily_update_and_prune as daily
 from quark_vod.application.cinema import catalog, jobs
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
@@ -56,7 +58,7 @@ class LibraryTitleTests(unittest.TestCase):
             path = self.folder / "Season 01" / f"分集{ep}.strm"
             path.parent.mkdir(exist_ok=True)
             path.write_text(config.PENDING_BASE_URL + "/play?" + urlencode({"r": remote}))
-            tid = db.upsert_transfer(CAT, LEGACY, 1, ep, status="done", remote_path=remote, file_size=123)
+            tid = history.seed(CAT, LEGACY, 1, ep, status="done", remote_path=remote, file_size=123)
             db.save_strm_map(CAT, DISK, 1, ep, str(path))
             self.transfers[ep] = dict(db.get_transfer_by_id(tid))
             self.paths[ep] = path
@@ -98,7 +100,7 @@ class LibraryTitleTests(unittest.TestCase):
     def test_dated_transfers_do_not_cross_categories_of_the_same_kind(self):
         title = "同名 (2026)"
         for episode, (saved, other) in enumerate((("欧美剧集", "国产剧集"), ("国产剧集", "欧美剧集")), 1):
-            tid = db.upsert_transfer(saved, title, 1, episode, status="done", remote_path=f"/{episode}.mkv")
+            tid = history.seed(saved, title, 1, episode, status="done", remote_path=f"/{episode}.mkv")
             self.assertIsNone(db.find_done_transfer(other, title, 1, episode))
             self.assertEqual(db.find_done_transfer(saved, title, 1, episode)["id"], tid)
             self.assertEqual(db.find_done_transfer(f"　{saved}　", title, 1, episode)["id"], tid)
@@ -180,7 +182,7 @@ class LibraryTitleTests(unittest.TestCase):
         self.assertTrue(all(strm_manager.is_live(p.read_text()) for p in (other, self.paths[4])))
         self.assertEqual(catalog.discovery()["saved"], [])
         self.assertIsNotNone(db.find_done_transfer(CAT, DISK, 1, 5))
-        exact = db.upsert_transfer(CAT, normalize(REMAKE), 1, 4, status="done", remote_path="/remake")
+        exact = history.seed(CAT, normalize(REMAKE), 1, 4, status="done", remote_path="/remake")
         found = db.find_done_transfer(CAT, REMAKE, 1, 4)
         self.assertEqual(found["id"], exact)
         self.assertEqual(found["identity_strm_path"], str(other))
@@ -217,9 +219,9 @@ class LibraryTitleTests(unittest.TestCase):
         self.assertTrue(item["in_library"])
         self.assertEqual(item["folder"], folder.name)
         self.assertEqual(catalog._work(request)["folder"], item["folder"])
-        db.upsert_transfer("日本电影", folder.name, 0, 0, status="done", remote_path="/movie")
-        db.upsert_transfer(CAT, normalize(DISK), 1, 10, status="done", remote_path="/alias")
-        db.upsert_transfer(CAT, DISK, 1, 11, status="done", remote_path="")
+        history.seed("日本电影", folder.name, 0, 0, status="done", remote_path="/movie")
+        history.seed(CAT, normalize(DISK), 1, 10, status="done", remote_path="/alias")
+        history.seed(CAT, DISK, 1, 11, status="done", remote_path="")
         with db._conn() as con:
             con.execute("UPDATE transfers SET updated_at=CASE WHEN episode=11 THEN 90 "
                         "WHEN cat='日本电影' THEN 80 WHEN episode=7 THEN 60 ELSE 10 END")
@@ -229,7 +231,7 @@ class LibraryTitleTests(unittest.TestCase):
 
     def test_job_reads_failed_and_running_canonical_rows(self):
         for status, state in (("failed", "failed"), ("searching", "preparing")):
-            db.upsert_transfer(CAT, normalize(DISK), 1, 3, variant="hdr", status=status)
+            history.seed(CAT, normalize(DISK), 1, 3, variant="hdr", status=status)
             job = {"key": (CAT, DISK, 1, 3), "stage": "submitted", "variant": "hdr",
                    "refresh_ok": False, "updated_at": time.time()}
             with patch.object(jobs, "_recall", return_value=job):

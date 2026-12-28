@@ -1,6 +1,7 @@
 """Offline hot-plug lifecycle, shared admission and durable owner regressions."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from dataclasses import replace
 import asyncio
 import json
 import os
@@ -11,22 +12,28 @@ import subprocess
 import sys
 import tempfile
 import threading
+from types import MethodType
 import unittest
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from quark_vod.application.playback import coordinator
+from quark_vod.infrastructure.storage import private
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
+from quark_vod.infrastructure.drives import runtime as drive_runtime
 from quark_vod.engine.drives import drive_owners, drive_plugin_bundle, drive_plugins
-from quark_vod.infrastructure.config import drive_settings
-from quark_vod.engine.drives import drives
+from quark_vod.engine.drives import drive_settings
+from quark_vod.domain.shares import UnsupportedDriveError
+from quark_vod.infrastructure.drives import catalogue
 from quark_vod.engine.drives.drive_common import MountedDrive
-from quark_vod.engine.drives.drive_plugins import DrivePluginError
+from quark_vod.infrastructure.drives.runtime import DrivePluginError
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
 from quark_vod.engine.transfer.transfer import TransferService
-from quark_vod.engine.transfer.transfer_runtime import TransferNotReady, _SHARE_TREE_CACHE, _SHARE_TREE_CACHE_LOCK
+from quark_vod.domain.transfer_errors import TransferNotReady
+from quark_vod.engine.transfer.transfer_runtime import _SHARE_TREE_CACHE, _SHARE_TREE_CACHE_LOCK
 
 IDENT = "fixture_hot"
 TITLE = "合成影片 (2026)"
@@ -46,8 +53,8 @@ from pathlib import Path
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.drives.drive_common import MountedDrive
-from quark_vod.engine.drives.drives import parse_share
-from quark_vod.engine.transfer.transfer_runtime import TransferNotReady
+from quark_vod.infrastructure.drives.catalogue import parse_share
+from quark_vod.domain.transfer_errors import TransferNotReady
 
 NAME = "合成影片 (2026).1080p.mkv"
 SIZE = 800 * 1024**2
@@ -133,6 +140,7 @@ class FixtureDrive(MountedDrive):
 
 class DriveHotplugTests(unittest.TestCase):
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         db.close()
         temporary = tempfile.TemporaryDirectory(prefix="vod-drive-hotplug-")
         self.addCleanup(temporary.cleanup)
@@ -152,17 +160,9 @@ class DriveHotplugTests(unittest.TestCase):
             **{"VOD_DRIVE_" + ident + "_ENABLED": "0"
                for ident in ("ALIPAN", "P115", "CLOUD189", "BAIDU", "FIXTURE_HOT")},
         }))
-        self.reset_clients = self.start(patch("quark_vod.application.playback.server.reset_clients"))
         self.start(patch("httpx.Client", side_effect=AssertionError("network forbidden")))
         self.start(patch("urllib.request.urlopen", side_effect=AssertionError("network forbidden")))
-        registry = drives.DriveRegistry([
-            descriptor for ident, descriptor in drives.DRIVES._by_id.items()
-            if ident in drive_plugins.BUILTINS])
-        registry._driver_factories = {
-            ident: factory for ident, factory in drives.DRIVES._driver_factories.items()
-            if ident in drive_plugins.BUILTINS}
-        self.start(patch.object(drives, "DRIVES", registry))
-        self.start(patch.object(drive_plugins, "_local", threading.local()))
+        self.start(patch.object(drive_runtime, "_local", threading.local()))
         self.addCleanup(db.close)
         self.addCleanup(self.clear_caches)
         self.clear_caches()
@@ -210,7 +210,7 @@ class DriveHotplugTests(unittest.TestCase):
         })
 
     def service(self):
-        return drives.driver_for_share(URL, capability="save")
+        return TransferService.for_share(URL, capability="save")
 
     def ready(self):
         self.load()
@@ -262,8 +262,10 @@ class DriveHotplugTests(unittest.TestCase):
     def request(self, method, path, *, body=None, headers=None, token="synthetic-admin-token"):
         import httpx
         from quark_vod import main
+        app = main.create_app()
+        app.state.playback = self.runtime
         async def call():
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                          base_url="http://synthetic-api.invalid") as client:
                 return await client.request(method, path, content=body, headers=headers or {})
         with patch.object(config, "get_admin_token", return_value=token):
@@ -322,7 +324,7 @@ class DriveHotplugTests(unittest.TestCase):
         item = next(row for row in config_response.json()["drives"] if row["id"] == IDENT)
         self.assertTrue(item["secrets"]["cookie"])
         self.assertTrue(self.service().is_ready())
-        with drive_plugins.lease(drive_plugins.token(IDENT)):
+        with drive_runtime.lease(drive_runtime.token(IDENT)):
             response = self.api_update(IDENT, {"revision": 1, "action": "drain"})
             self.assertEqual(response.status_code, 200)
             self.assertTrue(next(row for row in response.json()["plugins"] if row["id"] == IDENT)["busy"])
@@ -335,7 +337,7 @@ class DriveHotplugTests(unittest.TestCase):
 
     def test_runtime_record_limit_rejects_before_persisting_unreadable_state(self):
         self.load()
-        document = drive_plugins._read()
+        document = drive_runtime.read()
         for index in range(68):
             ident = "synthetic_" + str(index)
             manifest = deepcopy(MANIFEST)
@@ -345,20 +347,20 @@ class DriveHotplugTests(unittest.TestCase):
                 "state": "unloaded", "generation": "1" * 32, "manifest": manifest,
                 "bundle": "fixture", "digest": "a" * 64,
             }
-        with drive_plugins.private._locked(drive_plugins._path()) as directory:
+        with private.locked(drive_runtime.path()) as directory:
             for ident in document["plugins"]:
-                gate = drive_plugins._ensure_gate(directory, ident, document)
+                gate = drive_runtime._ensure_gate(directory, ident, document)
                 os.close(gate)
-            drive_plugins.private._write_atomic(directory, drive_plugins.FILE,
-                                                json.dumps(document).encode())
-        self.assertEqual(len(drive_plugins._read()["plugins"]), 69)
+            private.write_bytes(directory, drive_runtime.FILE,
+                                                json.dumps(document).encode(), drive_runtime.MAX_BYTES)
+        self.assertEqual(len(drive_runtime.read()["plugins"]), 69)
         path = self.data / "drive-runtime/plugins.json"
         before = path.read_bytes()
         self.assert_status(400, drive_plugins.update, "quark", {
             "revision": document["revision"], "action": "drain",
         })
         self.assertEqual(path.read_bytes(), before)
-        self.assertEqual(len(drive_plugins._read()["plugins"]), 69)
+        self.assertEqual(len(drive_runtime.read()["plugins"]), 69)
         self.assertEqual(drive_plugins.public_view()["revision"], document["revision"])
 
     def test_invalid_persisted_json_field_types_fail_closed_without_rewriting(self):
@@ -415,7 +417,7 @@ from quark_vod import main
 from quark_vod.infrastructure.config import config
 config.get_admin_token = lambda: "synthetic-admin-token"
 async def call():
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app, raise_app_exceptions=False),
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.create_app(), raise_app_exceptions=False),
                                  base_url="http://synthetic-api.invalid") as client:
         response = await client.get("/api/admin/drive-plugins",
                                     headers={"Authorization": "Bearer synthetic-admin-token"})
@@ -438,25 +440,27 @@ asyncio.run(call())
             drive.drive_id = "quark"
             drive.submit_save = writer
             return TransferService(drive)
-        return drive_plugins.build_service("quark", factory), writer
+        with patch.object(TransferService, "_create", side_effect=lambda entry, client: factory(client)):
+            return TransferService.for_row({"pan_type": "quark"}), writer
 
     def test_initialized_state_file_loss_cannot_revive_zero_generation(self):
         headers = {"Authorization": "Bearer synthetic-admin-token"}
         self.assertEqual(self.request("GET", "/api/admin/drive-plugins",
                                       headers=headers).status_code, 200)
         self.assertFalse(self.data.exists())
-        old_handle = drive_plugins.token("quark")
-        self.assertEqual(old_handle[2], "0" * 32)
+        old_entry = catalogue.current().lookup("quark")
+        old_handle = drive_runtime.token("quark")
+        self.assertEqual(old_handle.generation, "0" * 32)
         self.assertFalse(self.data.exists())
         old_service, old_writer = self.default_quark_service()
         self.assertTrue(old_service.is_ready())
-        marker = self.data / drive_plugins.MARKER
+        marker = self.data / drive_runtime.MARKER
         path = self.data / "drive-runtime/plugins.json"
         self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
         self.assertEqual(marker.read_bytes(), b"1")
         before = path.read_bytes()
         marker.chmod(0o644)
-        self.assert_status(503, drive_plugins.token, "quark")
+        self.assert_status(503, drive_runtime.token, "quark")
         self.assert_status(503, old_service.drive.submit_save, "token", "share", {}, "target")
         self.assertEqual(self.request("GET", "/api/admin/drive-plugins",
                                       headers=headers).status_code, 503)
@@ -474,15 +478,16 @@ asyncio.run(call())
         self.change("unload", "quark")
         self.change("load", "quark")
         new_service, new_writer = self.default_quark_service()
-        self.assertNotEqual(drive_plugins.token("quark"), old_handle)
+        self.assertNotEqual(drive_runtime.token("quark"), old_handle)
         self.assert_status(409, old_service.drive.submit_save, "token", "share", {}, "target")
         path.unlink()
-        self.assert_status(503, drive_plugins.lease(old_handle).__enter__)
+        self.assert_status(503, drive_runtime.lease(old_handle).__enter__)
         self.assert_status(503, old_service.drive.submit_save, "token", "share", {}, "target")
         self.assert_status(503, new_service.drive.submit_save, "token", "share", {}, "target")
         factory = Mock()
-        self.assert_status(503, drive_plugins.build_service, "quark", factory)
-        self.assert_status(503, drive_plugins.token, "quark")
+        with patch.object(TransferService, "_create", factory):
+            self.assert_status(503, TransferService._mount, old_entry, None, None)
+        self.assert_status(503, drive_runtime.token, "quark")
         self.assertEqual(self.request("GET", "/api/admin/drive-plugins",
                                       headers=headers).status_code, 503)
         self.assertFalse(path.exists())
@@ -492,29 +497,31 @@ asyncio.run(call())
         new_writer.assert_not_called()
 
     def test_runtime_tree_loss_with_marker_preserved_cannot_reinitialize_drives(self):
-        old_handle = drive_plugins.token("quark")
-        self.assertEqual(old_handle[2], "0" * 32)
+        old_entry = catalogue.current().lookup("quark")
+        old_handle = drive_runtime.token("quark")
+        self.assertEqual(old_handle.generation, "0" * 32)
         old_service, old_writer = self.default_quark_service()
         self.change("drain", "quark")
         self.change("unload", "quark")
         self.change("load", "quark")
         new_service, new_writer = self.default_quark_service()
-        self.assertNotEqual(drive_plugins.token("quark"), old_handle)
+        self.assertNotEqual(drive_runtime.token("quark"), old_handle)
         runtime = self.data / "drive-runtime"
-        marker = self.data / drive_plugins.MARKER
+        marker = self.data / drive_runtime.MARKER
         shutil.rmtree(runtime)
         self.assertTrue(marker.is_file())
         self.assertFalse(runtime.exists())
         self.assert_status(503, drive_plugins.public_view)
-        self.assert_status(503, drive_plugins.token, "quark")
+        self.assert_status(503, drive_runtime.token, "quark")
         self.assertEqual(self.request("GET", "/api/admin/drive-plugins",
             headers={"Authorization": "Bearer synthetic-admin-token"}).status_code, 503)
         self.assertFalse(runtime.exists())
-        self.assert_status(503, drive_plugins.lease(old_handle).__enter__)
+        self.assert_status(503, drive_runtime.lease(old_handle).__enter__)
         self.assert_status(503, old_service.drive.submit_save, "token", "share", {}, "target")
         self.assert_status(503, new_service.drive.submit_save, "token", "share", {}, "target")
         factory = Mock()
-        self.assert_status(503, drive_plugins.build_service, "quark", factory)
+        with patch.object(TransferService, "_create", factory):
+            self.assert_status(503, TransferService._mount, old_entry, None, None)
         self.assert_status(503, self.change, "load", "quark")
         self.assertFalse((runtime / "plugins.json").exists())
         self.assertEqual(marker.read_bytes(), b"1")
@@ -523,10 +530,21 @@ asyncio.run(call())
         old_writer.assert_not_called()
         new_writer.assert_not_called()
 
+    def test_lost_marker_does_not_relabel_a_persisted_runtime(self):
+        service = self.ready()
+        path = self.data / "drive-runtime" / drive_runtime.FILE
+        original = path.read_bytes()
+        marker = self.data / drive_runtime.MARKER
+        marker.unlink()
+        self.assert_status(503, service.is_ready)
+        self.assert_status(503, drive_plugins.public_view)
+        self.assertFalse(marker.exists())
+        self.assertEqual(path.read_bytes(), original)
+
     def test_initial_status_discovers_without_creating_runtime_state_or_importing(self):
         view = drive_plugins.public_view()
         self.assertEqual(view["revision"], 0)
-        self.assertEqual({row["id"] for row in view["plugins"]}, set(drive_plugins.BUILTINS))
+        self.assertEqual({row["id"] for row in view["plugins"]}, set(drive_runtime.BUILTINS))
         self.assertTrue(all(row["state"] == "active" and not row["busy"] for row in view["plugins"]))
         self.assertEqual(len(view["candidates"]), 1)
         self.assertFalse(view["errors"])
@@ -540,7 +558,7 @@ asyncio.run(call())
         self.assertEqual(self.state()["origin"], "plugin")
         self.assertFalse(drive_settings.effective(IDENT)["enabled"])
         self.assertFalse((self.data / "synthetic-plugin-cloud.json").exists())
-        with self.assertRaises(drives.UnsupportedDriveError):
+        with self.assertRaises(UnsupportedDriveError):
             self.service()
         self.assertEqual((self.data / "drive-runtime/plugins.json").stat().st_mode & 0o777, 0o600)
 
@@ -570,9 +588,87 @@ asyncio.run(call())
         self.change("drain")
         for operation in (service.is_ready, captured, lambda: service.drive.list_folder("root")):
             self.assert_status(409, operation)
-        with self.assertRaises(drives.UnsupportedDriveError):
+        with self.assertRaises(UnsupportedDriveError):
             self.service()
         self.assertEqual(self.state()["state"], "draining")
+
+    def test_same_generation_registration_drift_precedes_factory_and_keeps_evidence(self):
+        service = self.ready()
+        config.ensure_dirs()
+        db.init_db()
+        tid, _ = service.transfer("电影", TITLE, 0, 0, URL)
+        row = dict(db.get_transfer_by_id(tid))
+        owner = Path(*drive_owners._location(tid))
+        path = self.data / "drive-runtime" / drive_runtime.FILE
+        original = json.loads(path.read_bytes())
+        entry = catalogue.current().lookup(IDENT)
+        retained = service.drive.list_folder
+        files = (owner, self.data / "drive-settings.json", self.data / "synthetic-plugin-cloud.json")
+        before = [file.read_bytes() for file in files]
+        for field, value in (
+            ("name", "变更后的登记名称"),
+            ("bundle", "other_bundle"),
+            ("digest", "f" * 64),
+            ("capabilities", ["inspect"]),
+        ):
+            with self.subTest(field=field):
+                changed = deepcopy(original)
+                record = changed["plugins"][IDENT]
+                target = record if field in record else record["manifest"]
+                target[field] = value
+                raw = json.dumps(changed, indent=2).encode()
+                path.write_bytes(raw)
+                inode = path.stat().st_ino
+                current = catalogue.current().lookup(IDENT)
+                self.assertEqual(current.handle.generation, entry.handle.generation)
+                self.assertNotEqual(current.handle, entry.handle)
+                with patch.object(TransferService, "_create") as factory:
+                    self.assert_status(409, TransferService._mount, entry, None, None, row=row)
+                    self.assert_status(409, retained, "root")
+                    self.assert_status(409, TransferService._mount, current, None, service, row=row)
+                    factory.assert_not_called()
+                self.assertEqual(drive_runtime.object_token(service), entry.handle)
+                self.assertEqual(drive_runtime.object_token(service.drive), entry.handle)
+                self.assertEqual(path.read_bytes(), raw)
+                self.assertEqual(path.stat().st_ino, inode)
+                self.assertEqual([file.read_bytes() for file in files], before)
+                self.assertEqual(dict(db.get_transfer_by_id(tid)), row)
+
+    def test_capabilities_are_part_of_nested_and_outer_lease_identity(self):
+        self.ready()
+        original = drive_runtime.token(IDENT)
+        changed = replace(original, capabilities=frozenset({"inspect"}))
+        self.assert_status(409, drive_runtime.lease(changed).__enter__)
+        with drive_runtime.lease(original):
+            self.assert_status(409, drive_runtime.lease(changed).__enter__)
+            self.assertFalse(drive_runtime.admitted(changed))
+            self.assertTrue(drive_runtime.admitted(original))
+
+    def test_dynamic_operations_captured_before_and_after_mount_recheck_the_lease(self):
+        drive = QuarkDrive()
+        service = TransferService(drive)
+        observed = []
+
+        def dynamic(instance, value):
+            observed.append((value, drive_runtime.admitted(drive_runtime.object_token(instance))))
+
+        drive.submit_save = MethodType(dynamic, drive)
+        service.remote_exists = MethodType(dynamic, service)
+        drive.remove_file = Mock(side_effect=lambda value: dynamic(drive, value))
+        before = [drive.submit_save, service.remote_exists, drive.remove_file]
+        self.assertIs(TransferService.for_row({"pan_type": "quark"}, preferred=service), service)
+        after = [drive.submit_save, service.remote_exists, drive.remove_file]
+        for index, invoke in enumerate(before + after):
+            invoke(index)
+        self.assertEqual(observed, [(i, True) for i in range(6)])
+        self.change("drain", "quark")
+        for invoke in before + after:
+            self.assert_status(409, invoke, "drained")
+        self.change("unload", "quark")
+        self.change("load", "quark")
+        for invoke in before + after:
+            self.assert_status(409, invoke, "stale")
+        self.assertEqual(len(observed), 6)
 
     def test_quark_resources_stay_intact_and_retained_operations_obey_drain(self):
         import inspect
@@ -585,7 +681,7 @@ asyncio.run(call())
         # The preferred service can already have a bound method in use.
         check = service.is_ready
         capacity = drive.capacity
-        self.assertIs(drives.driver_for_row({"pan_type": "quark"}, preferred=service), service)
+        self.assertIs(TransferService.for_row({"pan_type": "quark"}, preferred=service), service)
         self.assertIsInstance(service.drive, QuarkDrive)
         self.assertIs(service.drive.ol, client)
         self.assertIs(service.ol, client)
@@ -605,29 +701,29 @@ asyncio.run(call())
         self.assert_status(409, check)
         self.assert_status(409, capacity)
         self.assert_status(409, submit)
-        self.assert_status(409, drive_plugins.build_service, "quark", Mock(),
+        self.assert_status(409, TransferService._mount, catalogue.current().lookup("quark"), None,
                            preferred=TransferService(drive))
         writer.assert_not_called()
 
     def test_anonymous_or_foreign_preference_cannot_replace_the_quark_driver(self):
         for preferred in (Mock(), Mock(drive_id="p115")):
-            service = drives.driver_for_share("https://pan.quark.cn/s/synthetic",
+            service = TransferService.for_share("https://pan.quark.cn/s/synthetic",
                                               preferred=preferred)
             self.assertIsInstance(service.drive, QuarkDrive)
             self.assertIsNot(service, preferred)
             preferred.is_ready.assert_not_called()
         for value in (False, 0, " ", "unknown"):
-            with self.subTest(value=value), self.assertRaises(drives.UnsupportedDriveError):
-                drives.driver_for_row({"pan_type": value})
+            with self.subTest(value=value), self.assertRaises(UnsupportedDriveError):
+                TransferService.for_row({"pan_type": value})
         for value in (None, ""):
-            self.assertIsInstance(drives.driver_for_row({"pan_type": value}).drive, QuarkDrive)
+            self.assertIsInstance(TransferService.for_row({"pan_type": value}).drive, QuarkDrive)
 
     def test_nested_inflight_work_continues_after_drain_and_prevents_unload(self):
         service = self.ready()
-        handle = drive_plugins.token(IDENT)
-        with drive_plugins.lease(handle):
+        handle = drive_runtime.token(IDENT)
+        with drive_runtime.lease(handle):
             self.change("drain")
-            with drive_plugins.operation(service), drive_plugins.lease(handle):
+            with drive_runtime.operation(service), drive_runtime.lease(handle):
                 self.assertTrue(service.is_ready())
                 self.assertEqual(service.drive.check_capacity(1), (True, 100*1024**3))
             self.assertTrue(self.state()["busy"])
@@ -638,18 +734,18 @@ asyncio.run(call())
 
     def test_resume_reopens_same_generation_without_stealing_inflight_calls(self):
         service = self.ready()
-        handle = drive_plugins.token(IDENT)
-        with drive_plugins.lease(handle):
+        handle = drive_runtime.token(IDENT)
+        with drive_runtime.lease(handle):
             self.change("drain")
             self.change("resume")
-            self.assertEqual(drive_plugins.token(IDENT), handle)
+            self.assertEqual(drive_runtime.token(IDENT), handle)
             self.assertTrue(service.is_ready())
         self.assertTrue(service.is_ready())
         self.assertEqual(self.state()["state"], "active")
 
     def test_unload_then_same_digest_reload_invalidates_old_instances_and_keeps_config(self):
         service = self.ready()
-        old_handle = drive_plugins.token(IDENT)
+        old_handle = drive_runtime.token(IDENT)
         old_class = type(service.drive)
         config_path = self.data / "drive-settings.json"
         original = config_path.read_bytes()
@@ -658,7 +754,7 @@ asyncio.run(call())
         self.assertFalse(drive_plugin_bundle._CACHE)
         self.assertNotIn(old_class.__module__, sys.modules)
         self.load()
-        self.assertNotEqual(drive_plugins.token(IDENT), old_handle)
+        self.assertNotEqual(drive_runtime.token(IDENT), old_handle)
         self.assert_status(409, service.is_ready)
         self.assertTrue(self.service().is_ready())
         self.assertEqual(config_path.read_bytes(), original)
@@ -673,9 +769,9 @@ asyncio.run(call())
         self.change("unload")
         self.load(candidate)
         self.assertEqual(self.state()["version"], "2.0.0")
-        self.assert_status(409, drive_plugins.build_service, IDENT, Mock(), preferred=service)
-        with self.assertRaises(drives.UnsupportedDriveError):
-            drives.driver_for_share(URL, capability="save", preferred=service)
+        self.assert_status(409, TransferService._mount, catalogue.current().lookup(IDENT), None, preferred=service)
+        with self.assertRaises(UnsupportedDriveError):
+            TransferService.for_share(URL, capability="save", preferred=service)
         self.assertTrue(self.service().is_ready())
 
     def test_protocol_change_under_same_id_is_rejected_after_unload(self):
@@ -700,15 +796,15 @@ asyncio.run(call())
         self.assertEqual([row["id"] for row in drive_plugins.public_view()["plugins"] if row["origin"] == "plugin"], [IDENT])
 
     def test_builtin_drive_can_drain_unload_and_reload_without_plugin_bundle(self):
-        handle = drive_plugins.token("quark")
-        with drive_plugins.lease(handle):
+        handle = drive_runtime.token("quark")
+        with drive_runtime.lease(handle):
             self.change("drain", "quark")
             self.assert_status(409, self.change, "unload", "quark")
         self.change("unload", "quark")
-        self.assert_status(409, drive_plugins.lease(handle).__enter__)
+        self.assert_status(409, drive_runtime.lease(handle).__enter__)
         self.change("load", "quark")
         self.assertEqual(self.state("quark")["state"], "active")
-        self.assertNotEqual(drive_plugins.token("quark"), handle)
+        self.assertNotEqual(drive_runtime.token("quark"), handle)
         self.assertFalse(drive_plugin_bundle._CACHE)
 
     def test_bad_payload_and_builtin_bundle_fields_are_rejected(self):
@@ -724,11 +820,11 @@ asyncio.run(call())
 
     def test_parallel_leases_are_shared_and_drain_rejects_other_thread_admission(self):
         self.ready()
-        handle = drive_plugins.token(IDENT)
+        handle = drive_runtime.token(IDENT)
         entered = threading.Event()
         release = threading.Event()
         def hold():
-            with drive_plugins.lease(handle):
+            with drive_runtime.lease(handle):
                 entered.set()
                 if not release.wait(5):
                     raise AssertionError("test did not release the held lease")
@@ -736,10 +832,10 @@ asyncio.run(call())
             future = executor.submit(hold)
             self.assertTrue(entered.wait(5))
             try:
-                with drive_plugins.lease(handle):
+                with drive_runtime.lease(handle):
                     self.assertTrue(self.state()["busy"])
                 self.change("drain")
-                self.assert_status(409, drive_plugins.lease(handle).__enter__)
+                self.assert_status(409, drive_runtime.lease(handle).__enter__)
                 self.assert_status(409, self.change, "unload")
             finally:
                 release.set()
@@ -750,14 +846,14 @@ asyncio.run(call())
         before = (self.data / "drive-runtime/plugins.json").read_bytes()
         original_inode = path.stat().st_ino if path.exists() else None
         with self.assertRaises(DrivePluginError) as caught:
-            with drive_plugins.lease(handle):
+            with drive_runtime.lease(handle):
                 self.fail("damaged gate admitted a new operation")
         self.assertEqual(caught.exception.status, 503)
         self.assert_status(503, drive_plugins.public_view)
         self.assertEqual(self.request("GET", "/api/admin/drive-plugins", headers={
             "Authorization": "Bearer synthetic-admin-token"}).status_code, 503)
         for action in ("drain", "unload", "load", "resume"):
-            payload = {"revision": drive_plugins._read()["revision"], "action": action}
+            payload = {"revision": drive_runtime.read()["revision"], "action": action}
             if ident == IDENT and action == "load":
                 candidate = drive_plugin_bundle.read_bundle("fixture")
                 payload.update(bundle=candidate["bundle"], digest=candidate["digest"])
@@ -774,7 +870,7 @@ asyncio.run(call())
         original = path.read_bytes()
         doc = json.loads(original)
         self.assertEqual(doc["schema"], 2)
-        self.assertIn(drive_plugins._CONTROL, doc["gates"])
+        self.assertIn(drive_runtime.CONTROL, doc["gates"])
         for variant in (
             {key: value for key, value in doc.items() if key != "gates"},
             {**doc, "schema": 1},
@@ -791,33 +887,33 @@ asyncio.run(call())
 
     def test_oversized_runtime_load_does_not_create_an_orphan_gate(self):
         candidate = drive_plugin_bundle.read_bundle("fixture")
-        baseline = drive_plugins._empty()
+        baseline = drive_runtime._empty()
         baseline["plugins"][IDENT] = {
             "state": "active", "generation": "a" * 32, **candidate}
         before_gate_bytes = len(json.dumps(baseline, ensure_ascii=False).encode())
-        with patch.object(drive_plugins, "MAX_BYTES", before_gate_bytes + 1):
+        with patch.object(drive_runtime, "MAX_BYTES", before_gate_bytes + 1):
             self.assert_status(400, drive_plugins.update, IDENT, {
                 "revision": 0, "action": "load",
                 "bundle": candidate["bundle"], "digest": candidate["digest"]})
         self.assertFalse((self.data / "drive-runtime" / (IDENT + ".lock")).exists())
         self.assertFalse((self.data / "drive-runtime/plugins.json").exists())
-        self.assertFalse((self.data / drive_plugins.MARKER).exists())
+        self.assertFalse((self.data / drive_runtime.MARKER).exists())
         # A normal subsequent load still succeeds without manual cleanup.
         self.load(candidate)
 
     def test_builtin_first_lease_records_gate_once_without_changing_generation_or_revision(self):
-        handle = drive_plugins.token("quark")
+        handle = drive_runtime.token("quark")
         self.assertFalse(self.data.exists())
-        with drive_plugins.lease(handle):
+        with drive_runtime.lease(handle):
             pass
         path = self.data / "drive-runtime/plugins.json"
         original = path.read_bytes()
         doc = json.loads(original)
         self.assertEqual(doc["schema"], 2)
-        self.assertEqual(set(doc["gates"]), {"quark", drive_plugins._CONTROL})
+        self.assertEqual(set(doc["gates"]), {"quark", drive_runtime.CONTROL})
         self.assertEqual(doc["revision"], 0)
-        self.assertEqual(drive_plugins.token("quark"), handle)
-        with drive_plugins.lease(handle):
+        self.assertEqual(drive_runtime.token("quark"), handle)
+        with drive_runtime.lease(handle):
             self.assertTrue(next(row for row in drive_plugins.public_view()["plugins"]
                                  if row["id"] == "quark")["busy"])
         self.assertEqual(path.read_bytes(), original)
@@ -830,14 +926,14 @@ asyncio.run(call())
                     # A fresh gate is required after each intentionally destructive
                     # scenario; never repair an actual persisted binding.
                     process = self.process("""import sys
-from quark_vod.engine.drives.drive_plugins import token, lease
+from quark_vod.infrastructure.drives.runtime import token, lease
 with lease(token(sys.argv[1])):
     print("held", flush=True)
     sys.stdin.readline()
     print("completed", flush=True)
 """, ident)
                     self.assertEqual(self.line(process), "held")
-                    handle = drive_plugins.token(ident)
+                    handle = drive_runtime.token(ident)
                     path = self.data / "drive-runtime" / (ident + ".lock")
                     held_path = path.with_suffix(".held")
                     path.rename(held_path)
@@ -857,16 +953,17 @@ with lease(token(sys.argv[1])):
     def test_control_gate_replacement_cannot_admit_another_manager(self):
         self.ready()
         process = self.process("""import sys
-from quark_vod.engine.drives import drive_plugins
-with drive_plugins.private._locked(drive_plugins._path()):
+from quark_vod.infrastructure.drives import runtime as drive_runtime
+from quark_vod.infrastructure.storage import private
+with private.locked(drive_runtime.path()):
     print("held", flush=True)
     sys.stdin.readline()
     print("completed", flush=True)
 """)
         self.assertEqual(self.line(process), "held")
-        path = self.data / "drive-runtime" / drive_plugins.private._LOCK_FILE
+        path = self.data / "drive-runtime" / private.CONTROL_LOCK
         before = (self.data / "drive-runtime/plugins.json").read_bytes()
-        revision = drive_plugins._read()["revision"]
+        revision = drive_runtime.read()["revision"]
         held_path = path.with_suffix(".held")
         path.rename(held_path)
         try:
@@ -903,19 +1000,19 @@ with drive_plugins.private._locked(drive_plugins._path()):
 
     def test_exception_releases_lease_and_does_not_leave_thread_admitted(self):
         self.ready()
-        handle = drive_plugins.token(IDENT)
+        handle = drive_runtime.token(IDENT)
         with self.assertRaisesRegex(ValueError, "synthetic"):
-            with drive_plugins.lease(handle):
+            with drive_runtime.lease(handle):
                 raise ValueError("synthetic")
         self.assertFalse(self.state()["busy"])
         self.change("drain")
         self.change("unload")
-        self.assert_status(409, drive_plugins.lease(handle).__enter__)
+        self.assert_status(409, drive_runtime.lease(handle).__enter__)
 
     def test_cross_process_lease_blocks_unload_and_nested_work_survives_drain(self):
         self.ready()
         process = self.process('''import sys
-from quark_vod.engine.drives.drive_plugins import token, lease
+from quark_vod.infrastructure.drives.runtime import token, lease
 handle = token(sys.argv[1])
 with lease(handle):
     print("held", flush=True)
@@ -937,7 +1034,7 @@ print("released", flush=True)
     def test_cross_process_stale_token_and_new_admission_are_rejected_after_reload(self):
         self.ready()
         process = self.process('''import sys
-from quark_vod.engine.drives.drive_plugins import token, lease, DrivePluginError
+from quark_vod.infrastructure.drives.runtime import token, lease, DrivePluginError
 handle = token(sys.argv[1])
 print("captured", flush=True)
 sys.stdin.readline()
@@ -966,11 +1063,11 @@ with lease(token(sys.argv[1])):
         row = dict(db.get_transfer_by_id(tid))
         directory, name = drive_owners._location(tid)
         original = (Path(directory) / name).read_bytes()
-        self.assertEqual(json.loads(original)["implementation"], drive_plugins.implementation(IDENT))
+        self.assertEqual(json.loads(original)["implementation"], drive_runtime.implementation(IDENT))
         self.change("drain")
         self.change("unload")
         self.load()
-        restored = drives.driver_for_row(row, capability="resume")
+        restored = TransferService.for_row(row, capability="resume")
         self.assertTrue(restored.remote_exists(remote))
         self.assertTrue(restored.delete_remote(remote))
         self.assertFalse(restored.remote_exists(remote))
@@ -993,7 +1090,7 @@ with lease(token(sys.argv[1])):
         self.load(candidate)
         for capability in ("resume", "playback", "remove"):
             with self.subTest(capability=capability), self.assertRaises(TransferNotReady):
-                drives.driver_for_row(row, capability=capability)
+                TransferService.for_row(row, capability=capability)
         self.assertEqual(dict(db.get_transfer_by_id(tid)), row)
         self.assertEqual(cloud_path.read_bytes(), cloud_bytes)
         cloud = json.loads(cloud_bytes)
@@ -1021,10 +1118,10 @@ with lease(token(sys.argv[1])):
 
     def test_token_from_another_data_directory_is_not_reinterpreted(self):
         self.ready()
-        handle = drive_plugins.token(IDENT)
+        handle = drive_runtime.token(IDENT)
         other = self.base / "other-data"
         with patch.object(config, "DATA_DIR", str(other)):
-            self.assert_status(409, drive_plugins.lease(handle).__enter__)
+            self.assert_status(409, drive_runtime.lease(handle).__enter__)
         self.assertFalse(other.exists())
 
 

@@ -120,7 +120,7 @@ db.close()
     items=json.loads(initialized.stdout.strip().splitlines()[-1]);key=items[0]['key'];scope={'work_key':key}
     def start(command,name):
         stream=(root/(name+'.log')).open('ab');process=subprocess.Popen(command,cwd=runtime_cwd,env=env,stdout=stream,stderr=subprocess.STDOUT,start_new_session=True);stream.close();CHILDREN.append(process);return process
-    api=start([runtime,'-m','uvicorn','quark_vod.api:create_app','--factory','--host','127.0.0.1','--port',str(PORT),'--no-access-log'],'api')
+    api=start([runtime,'-m','uvicorn','quark_vod.main:create_app','--factory','--host','127.0.0.1','--port',str(PORT),'--no-access-log'],'api')
     origin='http://127.0.0.1:'+str(PORT)
     calls=[]
     def request(path,method='GET',body=None,status=200,auth=True):

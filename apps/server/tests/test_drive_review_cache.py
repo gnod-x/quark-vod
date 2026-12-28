@@ -17,8 +17,8 @@ sys.path.insert(0, str(ROOT / "tests"))
 import test_native_drive_lifecycle as fixture
 from test_cloud189_baidu_drives import baidu_item, cloud_item, cloud_page
 from quark_vod.infrastructure.database import db
-from quark_vod.engine.drives.drives import driver_for_share
-from quark_vod.engine.transfer.transfer_runtime import TransferNotReady
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.domain.transfer_errors import TransferNotReady
 
 
 class CachedNativeSessionTests(unittest.TestCase):
@@ -65,7 +65,7 @@ class CachedNativeSessionTests(unittest.TestCase):
         warm = first.share_files(token, share_id, roots)
         self.assertEqual(len(warm), 1)
         self.assertGreater(warm[0]["relative_path"].count("/"), 0)
-        second = driver_for_share(url, self.fixture.openlist, capability="save")
+        second = TransferService.for_share(url, self.fixture.openlist, capability="save")
         token, share_id, roots = second.resolve_share(url)
         calls_before = len([call for call in transport.calls if call[1] == endpoint])
         cached = second.share_files(token, share_id, roots)
@@ -83,7 +83,7 @@ class CachedNativeSessionTests(unittest.TestCase):
         self.assertEqual(transport.save_count, 1)
         # Another factory for the same cached share/work must still recheck the
         # source and reuse the existing target, with no second cloud save.
-        third = driver_for_share(url, self.fixture.openlist, capability="save")
+        third = TransferService.for_share(url, self.fixture.openlist, capability="save")
         self.assertEqual(third.transfer(*self.fixture.work.args, url), (tid, remote))
         self.assertEqual(transport.save_count, 1)
 
@@ -147,7 +147,7 @@ class CachedNativeSessionTests(unittest.TestCase):
         token, share_id, roots = first.resolve_share(url)
         self.assertEqual(len(first.share_files(token, share_id, roots)), 2)
         for episode in (1, 2):
-            service = driver_for_share(url, self.fixture.openlist, capability="save")
+            service = TransferService.for_share(url, self.fixture.openlist, capability="save")
             token, share_id, roots = service.resolve_share(url)
             before = len([call for call in transport.calls if call[1] == endpoint])
             self.assertEqual(len(service.share_files(token, share_id, roots, season=1)), 2)
@@ -183,7 +183,7 @@ class CachedNativeSessionTests(unittest.TestCase):
             ]
         for index, mutate in enumerate(mutations):
             source[:] = [deepcopy(original)]
-            second = driver_for_share(url, self.fixture.openlist, capability="save")
+            second = TransferService.for_share(url, self.fixture.openlist, capability="save")
             token, share_id, roots = second.resolve_share(url)
             self.assertEqual(second.share_files(token, share_id, roots)[0], selected)
             mutate()
@@ -192,7 +192,7 @@ class CachedNativeSessionTests(unittest.TestCase):
             self.assertEqual(transport.save_count, 0)
         # A successful prepare must not authorize a later changed source.
         source[:] = [deepcopy(original)]
-        second = driver_for_share(url, self.fixture.openlist, capability="save")
+        second = TransferService.for_share(url, self.fixture.openlist, capability="save")
         token, share_id, roots = second.resolve_share(url)
         cached = second.share_files(token, share_id, roots)[0]
         token, share_id, checked = second.drive.prepare_save(url, token, share_id, cached)

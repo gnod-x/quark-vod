@@ -1,5 +1,4 @@
 """Real local integration preferences and manual recognition memory fixtures."""
-import copy
 import json
 import os
 from pathlib import Path
@@ -34,7 +33,7 @@ class WorkbenchPreferences(unittest.TestCase):
         for p in self.patchers:
             p.start()
             self.addCleanup(p.stop)
-        self.client = TestClient(main.app)
+        self.client = TestClient(main.create_app())
         self.addCleanup(self.client.close)
 
     def document(self):
@@ -177,7 +176,7 @@ class WorkbenchPreferences(unittest.TestCase):
 
     def test_prefix_auth_and_assets_use_same_boundary(self):
         from quark_vod.api.admin import admin_assets
-        with TestClient(main.app, root_path="/services/vod") as client:
+        with TestClient(main.create_app(), root_path="/services/vod") as client:
             self.assertEqual(client.get("/services/vod/api/admin/workbench/settings").status_code, 401)
             self.assertEqual(client.get("/services/vod/api/admin/overview").status_code, 401)
             self.assertEqual(client.get("/services/vod/api/admin/workbench/settings", headers=AUTH).status_code, 200)

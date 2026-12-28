@@ -8,12 +8,15 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
-from quark_vod.infrastructure.config import config, drive_settings
+from quark_vod.infrastructure.config import config, drive_accounts
+from quark_vod.engine.drives import drive_settings
 from quark_vod.engine.drives import drive_owners
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.drives.drive_common import DriveHttp, MountedDrive
-from quark_vod.engine.drives.drives import parse_share, UnsupportedDriveError, driver_for_share
-from quark_vod.engine.transfer.transfer import TransferService, TransferNotReady
+from quark_vod.infrastructure.drives.catalogue import parse_share
+from quark_vod.domain.shares import UnsupportedDriveError
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.domain.transfer_errors import TransferNotReady
 
 
 class SettingsTests(unittest.TestCase):
@@ -45,11 +48,25 @@ class SettingsTests(unittest.TestCase):
         catalogue = drive_settings.providers()
         with patch.object(drive_settings, 'providers', side_effect=[catalogue,
                 AssertionError('provider catalogue reread for every account field')]) as read:
-            values = drive_settings._effective_all({'drives': {}})
+            values = {row["id"]: row for row in drive_settings.public_view()["drives"]}
         self.assertEqual(set(values), set(catalogue))
         self.assertFalse(any(item['enabled'] for item in values.values()))
         self.assertEqual(read.call_count, 1)
         self.assertFalse(self.data.exists())
+
+    def test_search_scope_and_binding_identity_read_one_account_snapshot(self):
+        self.save()
+        for method in (drive_settings.search_scope, lambda: drive_settings.account_key("p115")):
+            with patch.object(drive_settings, "providers", wraps=drive_settings.providers) as catalogue, \
+                    patch.object(drive_accounts, "read", wraps=drive_accounts.read) as read:
+                self.assertEqual(len(method()), 64)
+                self.assertEqual(catalogue.call_count, 1)
+                self.assertEqual(read.call_count, 1)
+        before = drive_settings.search_scope()
+        self.assertTrue(drive_settings.rotate_secret("p115", "access_token", "synthetic-access", "rotated"))
+        self.assertEqual(before, drive_settings.search_scope())
+        drive_settings.update("p115", {"revision": 1, "values": {"account_id": "synthetic-new"}})
+        self.assertNotEqual(before, drive_settings.search_scope())
 
     def test_private_cas_and_write_only_credentials(self):
         result=self.save()
@@ -143,7 +160,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_disabled_native_share_is_rejected_before_factory_http(self):
         with self.assertRaises(UnsupportedDriveError):
-            driver_for_share("https://pan.baidu.com/s/1synthetic")
+            TransferService.for_share("https://pan.baidu.com/s/1synthetic")
 
     def test_provider_grammars_and_passwords_are_isolated(self):
         urls=("https://www.alipan.com/s/same?pwd=1234","https://115.com/s/same#1234",

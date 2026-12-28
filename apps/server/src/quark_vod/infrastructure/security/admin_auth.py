@@ -4,7 +4,6 @@ import base64
 from dataclasses import dataclass, field
 import hashlib
 import hmac
-import json
 import os
 import re
 import secrets
@@ -13,7 +12,8 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, Response
 
-from quark_vod.infrastructure.config import config, runtime_settings
+from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.storage import private
 
 SESSION_COOKIE = "qv_admin_session"
 SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
@@ -91,10 +91,9 @@ class _Revocations:
 
     @classmethod
     def read(cls, directory: int) -> "_Revocations":
-        raw = runtime_settings._read_regular_bytes(directory, _LEDGER_FILE, _LEDGER_BYTES)
-        if raw is runtime_settings._MISSING:
+        data = private.read_json(directory, _LEDGER_FILE, _LEDGER_BYTES)
+        if data is None:
             return cls()
-        data = runtime_settings.parse_json_bytes(raw, max_bytes=_LEDGER_BYTES)
         entries = data.get("revoked")
         if (
             set(data) != {"version", "revoked_before", "revoked"}
@@ -108,20 +107,20 @@ class _Revocations:
                 for digest, expiry in entries.items()
             )
         ):
-            raise runtime_settings.RuntimeSettingsError()
+            raise private.StateError()
         return cls(data["revoked_before"], entries)
 
     @classmethod
     def snapshot(cls) -> "_Revocations":
         # Atomic replacement gives readers one complete snapshot, even on a
         # read-only mount. A missing directory and a refused open are distinct.
-        directory = runtime_settings._open_dir_readonly(config.DATA_DIR)
+        directory = private.open_directory(config.DATA_DIR)
         if directory is None:
             try:
                 os.lstat(config.DATA_DIR)
             except FileNotFoundError:
                 return cls()
-            raise runtime_settings.RuntimeSettingsError()
+            raise private.StateError()
         try:
             return cls.read(directory)
         finally:
@@ -148,8 +147,7 @@ class _Revocations:
             if expiry - SESSION_TTL_SECONDS >= self.revoked_before
         }
         data = {"version": 1, "revoked_before": self.revoked_before, "revoked": entries}
-        raw = json.dumps(data, separators=(",", ":")).encode("ascii")
-        runtime_settings._write_atomic(directory, _LEDGER_FILE, raw)
+        private.write_json(directory, _LEDGER_FILE, data, _LEDGER_BYTES)
 
 
 def revoke_session(value: str | None, secret: str | None = None, now: int | None = None) -> bool:
@@ -159,7 +157,7 @@ def revoke_session(value: str | None, secret: str | None = None, now: int | None
     session = _Session.verify(value, expected, current)
     if session is None:
         return False
-    with runtime_settings._locked() as directory:
+    with private.locked(config.DATA_DIR) as directory:
         ledger = _Revocations.read(directory)
         current = _now(now)
         ledger.revoke(session, current)
@@ -170,7 +168,7 @@ def revoke_session(value: str | None, secret: str | None = None, now: int | None
 def revoke_all_sessions(now: int | None = None) -> None:
     """Invalidate logins before this second without rolling back a newer cutoff."""
     current = _now(now)
-    with runtime_settings._locked() as directory:
+    with private.locked(config.DATA_DIR) as directory:
         ledger = _Revocations.read(directory)
         ledger.revoked_before = max(ledger.revoked_before, current)
         ledger.save(directory, current)
@@ -182,7 +180,7 @@ def _active_session(value: str | None, secret: str, current: int) -> _Session | 
         return None
     try:
         return session if _Revocations.snapshot().allows(session) else None
-    except (runtime_settings.RuntimeSettingsError, OSError):
+    except OSError:
         return None
 
 

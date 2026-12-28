@@ -31,7 +31,6 @@ if os.environ.get("QV_TEST_INSTALLED") != "1":
 
 from quark_vod.engine.search import search
 from quark_vod.engine.matching import source_identity
-from quark_vod.engine.matching.identity import Work
 from quark_vod.integrations.hometheater import tmdb_populate, vod_automation
 from quark_vod.application.library.nfo_aliases import backfill_aliases
 from quark_vod.engine.search.panshare_matrix import source_snapshot
@@ -367,7 +366,7 @@ class DeepIntegrationAndAliasForwardingTests(unittest.TestCase):
                 patch.object(source_selection, "ranked", side_effect=lambda report, *a: report["results"]), \
                 patch.object(db, "is_dead_source", return_value=False), \
                 patch.object(vod_automation, "OpenListClient", return_value=None), \
-                patch("quark_vod.engine.drives.drives.driver_for_share"), \
+                patch("quark_vod.engine.transfer.transfer.TransferService.for_share"), \
                 patch.object(source_selection, "operation", side_effect=lambda service: nullcontext()), \
                 patch.object(source_selection, "share_inventory", return_value=[]) as inventory, \
                 patch.object(source_selection.strm_manager, "library_work_context", return_value=None), \
@@ -444,7 +443,7 @@ class DeepIntegrationAndAliasForwardingTests(unittest.TestCase):
 
     def test_auditor_confirmed_dead_reads_business_code_and_diagnostic(self):
         from quark_vod.workers.maintenance.auditor import _confirmed_dead
-        from quark_vod.engine.transfer.transfer_runtime import TransferFailed
+        from quark_vod.domain.transfer_errors import TransferFailed
         exc = TransferFailed("upstream HTTP 404")
         exc.code = 404
         exc.business_code = 41012
@@ -480,8 +479,8 @@ class DeepIntegrationAndAliasForwardingTests(unittest.TestCase):
                 patch.object(source_selection, "share_inventory", return_value=[{}]), \
                 patch.object(source_selection, "select_file",
                              side_effect=[(None, "missing"), (found_video, "matched")]), \
-                patch("quark_vod.engine.drives.drives.driver_for_share", return_value=Mock()), \
-                patch("quark_vod.engine.drives.drive_plugins.operation", side_effect=lambda *_: nullcontext()):
+                patch("quark_vod.engine.transfer.transfer.TransferService.for_share", return_value=Mock()), \
+                patch("quark_vod.infrastructure.drives.runtime.operation", side_effect=lambda *_: nullcontext()):
             result = auditor.audit_tv_season("剧集", "Sample", 1, [1], force=True)
         quick.assert_called_once()
         self.assertEqual(quick.call_args.kwargs["aliases"], ("Original",))
@@ -579,9 +578,9 @@ class DeepIntegrationAndAliasForwardingTests(unittest.TestCase):
         with patch.object(vod_automation, "maintenance_window", side_effect=nullcontext), \
                 patch("quark_vod.integrations.hometheater.daily_update_and_prune.get_protected_titles",
                       return_value={row["title"]}), \
-                patch("quark_vod.infrastructure.config.automation_settings.locked", side_effect=[nullcontext(None), nullcontext(None)]), \
-                patch("quark_vod.infrastructure.config.automation_settings.read_json", return_value={"after_id": 0}), \
-                patch("quark_vod.infrastructure.config.automation_settings.write_json"), \
+                patch("quark_vod.infrastructure.storage.job_store.locked", side_effect=[nullcontext(None), nullcontext(None)]), \
+                patch("quark_vod.infrastructure.storage.job_store.read_json", return_value={"after_id": 0}), \
+                patch("quark_vod.infrastructure.storage.job_store.write_json"), \
                 patch.object(vod_automation.db, "upgrade_candidates", return_value=[row]), \
                 patch.object(vod_automation, "_old_upgrade_quality", return_value={"level": "hd", "score": 1}), \
                 patch.object(vod_automation.strm_manager, "library_search_identity",

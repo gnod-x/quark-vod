@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from quark_vod.infrastructure.config import config
 from quark_vod.workers.maintenance import selfheal
 from quark_vod.engine.drives.drive_protocol import DrivePaths
-from quark_vod.engine.drives.drives import UnsupportedDriveError
+from quark_vod.domain.shares import UnsupportedDriveError
 
 
 class SyntheticService:
@@ -42,7 +42,7 @@ class MultiDriveSelfhealTests(unittest.TestCase):
         self.patches.enter_context(patch.object(selfheal, "maintenance_window", side_effect=nullcontext))
         self.patches.enter_context(patch.object(selfheal, "_iter_live_strms", return_value=[]))
         self.patches.enter_context(patch.object(
-            selfheal, "driver_for_row", side_effect=self.driver_for_row))
+            selfheal.DriveSession, "for_row", side_effect=self.driver_for_row))
 
     def driver_for_row(self, row, *_args, **_kwargs):
         drive_id = row["pan_type"] or "quark"
@@ -143,8 +143,14 @@ class MultiDriveSelfhealTests(unittest.TestCase):
         remote = "/demo/write/vod_same/video.mkv"
         self.row(1, "demo", remote)
         self.row(2, "future-drive", remote)
-        selfheal._invalidate_db_by_remote(
-            remote, "demo", transfer_ids=[1, 2], service=self.services["demo"])
+        from quark_vod.domain.transfer_state import TransferConflict
+
+        expected = self.connection.execute("SELECT * FROM transfers ORDER BY id").fetchall()
+        ledger = selfheal.db.transfers()
+        with self.assertRaises(TransferConflict):
+            ledger.retire_missing(expected, drive_id="demo", paths=(remote,), references=[])
+        self.assertEqual((self.status(1), self.status(2)), ("done", "done"))
+        ledger.retire_missing(expected[:1], drive_id="demo", paths=(remote,), references=[])
         self.assertEqual((self.status(1), self.status(2)), ("cleaned", "done"))
 
     def test_unowned_live_path_is_not_assumed_to_be_quark(self):
@@ -158,7 +164,7 @@ class MultiDriveSelfhealTests(unittest.TestCase):
         from quark_vod.engine.drives.drive_common import MountedDrive
         from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
         from quark_vod.engine.transfer.transfer import TransferService
-        from quark_vod.engine.transfer.transfer_runtime import TransferNotReady
+        from quark_vod.domain.transfer_errors import TransferNotReady
 
         for drive in (QuarkDrive(), MountedDrive({"write_mount": "/demo"})):
             with self.subTest(adapter=type(drive).__name__):

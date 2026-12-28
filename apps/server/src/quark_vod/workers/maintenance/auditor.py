@@ -17,7 +17,7 @@ from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.search import search as search_mod
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.engine.transfer.transfer_runtime import TransferFailed
+from quark_vod.domain.transfer_errors import TransferFailed
 from quark_vod.integrations.openlist.openlist_client import OpenListClient
 
 # Compatibility function: a name hint, never inferred from size/HDR/REMUX.
@@ -113,7 +113,8 @@ class VodAuditor:
                 and db.now() - row['checked_at'] < 86400 for row in cached.values()):
             return False, False, '', 'cached scoped no_source'
         def hint_available(row):
-            from quark_vod.engine.drives.drives import DriveError, require_drive
+            from quark_vod.domain.shares import DriveError
+            from quark_vod.engine.drives.admission import require_drive
             try:
                 require_drive(row["best_share_url"], "inspect")
             except DriveError:
@@ -135,15 +136,15 @@ class VodAuditor:
         inspection_errors = []
         episode_contexts = {}
 
-        from quark_vod.engine.drives.drive_plugins import operation
+        from quark_vod.infrastructure.drives.runtime import operation
 
         def inspect_source(url, label):
             if url in attempted or db.is_dead_source(url):
                 return 'skipped'
             attempted.add(url)
             try:
-                from quark_vod.engine.drives.drives import driver_for_share
-                transfer = driver_for_share(url, self.ol, preferred=self.tr)
+                from quark_vod.engine.transfer.transfer import TransferService
+                transfer = TransferService.for_share(url, self.ol, preferred=self.tr)
                 with operation(transfer):
                     files = source_selection.share_inventory(transfer, url, season)
                     from quark_vod.engine.matching.source_identity import inventory_fingerprint
@@ -366,8 +367,8 @@ class VodAuditor:
         confirmed_dead = False
         unknown_reason = ''
         try:
-            from quark_vod.engine.drives.drives import driver_for_share
-            _, _, listed = driver_for_share(share_url, self.ol, preferred=self.tr).resolve_share(share_url)
+            from quark_vod.engine.transfer.transfer import TransferService
+            _, _, listed = TransferService.for_share(share_url, self.ol, preferred=self.tr).resolve_share(share_url)
             if listed:
                 print(f" - [分享可读] 【{cat}】《{title}》({tag})，分集文件证据由片源审计更新")
                 return 'healthy'

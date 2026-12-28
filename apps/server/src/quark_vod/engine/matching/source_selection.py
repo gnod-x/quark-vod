@@ -7,21 +7,23 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass, replace
 
+from quark_vod.domain.identity import split_title
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.search import search
 from quark_vod.application.automation import season_preferences
 from quark_vod.engine.quality import share_profile
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.engine.drives.drive_plugins import DrivePluginError, operation
-from quark_vod.infrastructure.config.drive_settings import DriveSettingsError
-from quark_vod.engine.drives.drives import DriveError, parse_share
+from quark_vod.infrastructure.drives.runtime import DrivePluginError, operation
+from quark_vod.engine.drives.drive_settings import DriveSettingsError
+from quark_vod.domain.shares import DriveError
+from quark_vod.infrastructure.drives.catalogue import parse_share
 from quark_vod.engine.matching.episode_rules import air_date_markers
-from quark_vod.engine.search.panshare_matrix import canonical_share
+from quark_vod.infrastructure.drives.catalogue import canonical_share
 from quark_vod.engine.quality.quality import video_quality_hint
-from quark_vod.infrastructure.config.runtime_settings import RuntimeSettingsError
 from quark_vod.engine.matching.source_identity import WorkContext
 from quark_vod.engine.transfer.transfer import TransferService
-from quark_vod.engine.transfer.transfer_runtime import TransferFailed, _request_context
+from quark_vod.domain.transfer_errors import TransferFailed
+from quark_vod.infrastructure.http.request_context import request_context as _request_context
 
 
 def episode_table(episodes, season):
@@ -179,7 +181,6 @@ def unique(candidates):
 
 def supplemental_candidates(candidates, title, season, episode, cat, aliases=()):
     """Reserve at most two recall opportunities. No abbreviation proves a file."""
-    from quark_vod.engine.matching.identity import split_title
     from quark_vod.engine.matching.source_identity_ai import _hard_conflict
     from quark_vod.engine.search.search_ai import _to_pinyin_tokens
 
@@ -357,7 +358,7 @@ class ScanPosition:
         return ScanPosition(offset, (self.round + 1) % 2**31)
 
 
-_CACHE_ERRORS = (OSError, ValueError, sqlite3.Error, DrivePluginError, DriveSettingsError, RuntimeSettingsError)
+_CACHE_ERRORS = (OSError, ValueError, sqlite3.Error, DrivePluginError, DriveSettingsError)
 
 
 def _strict_tree(service, url, season):
@@ -439,7 +440,7 @@ def inspect_candidates(
     pool=None,
 ):
     """Inspect at most twelve distinct shares. Unknown scans never prove absence."""
-    from quark_vod.engine.drives.drives import driver_for_share
+
 
     def _scope_key(url):
         try:
@@ -491,7 +492,7 @@ def inspect_candidates(
             break
         inspected += 1
         try:
-            service = driver_for_share(
+            service = TransferService.for_share(
                 candidate.share_url,
                 factory(),
                 capability="inspect",

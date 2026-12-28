@@ -31,7 +31,9 @@ os.environ.update(
 sys.path.insert(0, str(ROOT / "src"))
 
 from fastapi.testclient import TestClient  # noqa: E402
+from quark_vod.application.playback import coordinator
 from quark_vod import main  # noqa: E402
+from quark_vod.application import connections
 from quark_vod.infrastructure.config import config, runtime_settings
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.search import search_plugins
@@ -65,7 +67,11 @@ class RuntimeSettingsTests(unittest.TestCase):
             )
         )
         config.apply_runtime_settings()
-        self.client = TestClient(main.app)
+        # Exercise only the route. Starting the DB would itself create DATA_DIR.
+        app = main.create_app()
+        self.runtime = self.enterContext(coordinator.Playback())
+        app.state.playback = self.runtime
+        self.client = TestClient(app)
 
     def tearDown(self):
         self.client.close()
@@ -162,7 +168,7 @@ class RuntimeSettingsTests(unittest.TestCase):
         self.assertEqual(config.OPENLIST_API, "http://127.0.0.1:15244")
         self.assertEqual(config.OPENLIST_PUBLIC, "http://192.0.2.10:5244")
         self.assertEqual(config.PENDING_BASE_URL, "http://192.0.2.10:8099")
-        self.assertEqual(strm_manager.PENDING_PREFIX, "http://192.0.2.10:8099/pending")
+        self.assertEqual(strm_manager.pending_prefix(), "http://192.0.2.10:8099/pending")
         self.assertEqual(config.QUARK_VOD_ROOT, "/云盘/点播")
         self.assertTrue(config.VOD_JELLYFIN_ENABLED)
         self.assertEqual(config.get_jellyfin2_key(), "synthetic-jf-key")
@@ -190,6 +196,22 @@ class RuntimeSettingsTests(unittest.TestCase):
         self.assertEqual(config.get_tmdb_api_key(), "")
         self.assertEqual(config.OPENLIST_ADMIN_PASS, "synthetic-openlist-pass")
 
+    def test_successful_put_projects_its_commit_when_another_writer_races_the_response(self):
+        def after_commit():
+            runtime_settings.save_settings({"revision": 1, "openlist_admin_user": "newer"})
+
+        result = connections.update_settings({
+            "revision": 0, "openlist_admin_user": "first", "openlist_admin_pass": "synthetic-private",
+        }, reset_clients=after_commit)
+        self.assertEqual(result["revision"], 1)
+        self.assertEqual(result["openlist_admin_user"], "first")
+        self.assertNotIn("synthetic-private", json.dumps(result))
+        latest = connections.public_view()
+        self.assertEqual(latest["revision"], 2)
+        self.assertEqual(latest["openlist_admin_user"], "newer")
+        self.assertTrue(latest["secrets"]["openlist_pass_configured"])
+        self.assertNotIn("synthetic-private", json.dumps(latest))
+
     def test_tmdb_status_detects_host_xml_key_when_runtime_setting_is_blank(self):
         registry = search_plugins.get_registry()
         key = "synthetic-host-tmdb-key"
@@ -197,9 +219,9 @@ class RuntimeSettingsTests(unittest.TestCase):
         tmdb_xml.write_text(f"<Config><TmdbApiKey>{key}</TmdbApiKey></Config>", encoding="utf-8")
         with patch.object(tmdb_populate, "TMDB_XML", str(tmdb_xml)), \
              patch.object(registry, "status", return_value={"enabled_count": 0}):
-            defaults = runtime_settings._environment_defaults()
+            defaults = runtime_settings.snapshot()
             defaults["tmdb_api_key"] = ""
-            response = runtime_settings._project_public({**defaults, "source": "server"})
+            response = connections._project_public({**defaults, "source": "server"})
 
         self.assertTrue(response["secrets"]["tmdb_key_configured"])
         self.assertTrue(response["readiness"]["tmdb_configured"])
@@ -285,12 +307,12 @@ class RuntimeSettingsTests(unittest.TestCase):
             access_token="old-access", refresh_token="old-refresh", device_id="device",
             expires_at="2000-01-01T00:00:00Z",
         )
-        before = runtime_settings.read_saved_readonly()
+        before = runtime_settings.snapshot()
         rotated = {"access_token": "rotated-access", "refresh_token": "rotated-refresh",
                    "device_id": "device", "expires_at": "2030-01-01T00:00:00Z"}
         with patch.object(OfficialQuarkApi, "rotate_access_token", return_value=rotated):
             OfficialQuarkApi("old-access")._refresh_if_needed()
-        after = runtime_settings.read_saved_readonly()
+        after = runtime_settings.snapshot()
         self.assertEqual(after["quark_official_access_token"], rotated["access_token"])
         self.assertEqual(after["revision"], before["revision"] + 1)
         oauth_fields = {"revision", "quark_official_access_token", "quark_official_refresh_token",
@@ -332,18 +354,18 @@ class RuntimeSettingsTests(unittest.TestCase):
              patch.object(config, "AI_PARSE_BASE_URL", "https://ai.example.test/v1"), \
              patch.object(config, "AI_PARSE_MODEL", "fixture-model"), \
              patch.object(config, "load_cliproxy_token", return_value="synthetic-ai-token"), \
-             patch.object(runtime_settings.api_http, "urlopen", side_effect=open_probe), \
-             patch("quark_vod.engine.drives.drives.driver_for_row", return_value=object()), \
-             patch("quark_vod.engine.drives.drive_plugins.operation", return_value=nullcontext()), \
-             patch.object(runtime_settings, "_test_quark_connections", return_value=(
+             patch.object(connections.api_http, "urlopen", side_effect=open_probe), \
+             patch("quark_vod.engine.drives.sessions.DriveSession.for_row", return_value=object()), \
+             patch("quark_vod.infrastructure.drives.runtime.operation", return_value=nullcontext()), \
+             patch.object(connections, "_test_quark_connections", return_value=(
                  {"ok": True, "detail": "fixture"}, {"ok": True, "detail": "fixture"}
              )), \
              patch.object(search_plugins, "get_registry", return_value=SimpleNamespace(
                  status=lambda **_kwargs: {"enabled_count": 1}
              )):
-            result = runtime_settings.test_connections()
+            result = connections.test_connections()
             with patch.object(config, "AI_PARSE_MODEL", "missing-model"):
-                unavailable = runtime_settings.test_connections()
+                unavailable = connections.test_connections()
                 self.assertTrue(unavailable["ai"]["ok"])
                 self.assertFalse(unavailable["ai"]["model_listed"])
                 self.assertEqual(unavailable["ai"]["detail"], "AI 接口可达；配置模型未列出，调用能力待验证")
@@ -352,8 +374,8 @@ class RuntimeSettingsTests(unittest.TestCase):
                          b'{"Id":123,"Version":"1","data":[{"id":""}]}',
                          b'{"Id":"fixture","Version":"","data":[{"id":42}]}'):
                 with self.subTest(invalid_schema=body), \
-                     patch.object(runtime_settings.api_http, "urlopen", return_value=Response(body)):
-                    invalid = runtime_settings.test_connections()
+                     patch.object(connections.api_http, "urlopen", return_value=Response(body)):
+                    invalid = connections.test_connections()
                     self.assertFalse(invalid["jellyfin"]["ok"])
                     self.assertFalse(invalid["ai"]["ok"])
 
@@ -366,7 +388,7 @@ class RuntimeSettingsTests(unittest.TestCase):
         self.assertEqual(requests[1].get_header("Authorization"), "Bearer synthetic-ai-token")
         for body in (b"not json", b"[]", b"null", b" " * 65537):
             with self.subTest(body_size=len(body)):
-                self.assertIsNone(runtime_settings._probe_json(Response(body)))
+                self.assertIsNone(connections._probe_json(Response(body)))
 
     def test_default_pansou_seed_only_when_missing(self):
         target = self.root / "seeded" / "search.json"

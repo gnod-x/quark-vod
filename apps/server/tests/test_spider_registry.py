@@ -218,7 +218,7 @@ class SpiderRegistryTierTests(unittest.TestCase):
              patch.object(main.config, "get_admin_token", return_value="synthetic-rule-api-test"), \
              patch.object(main.operations_api.search_status, "sidecar_health", return_value={}), \
              patch.object(main.operations_api.search_status, "freshness_status", return_value={}):
-            client = TestClient(main.app)
+            client = TestClient(main.create_app())
             try:
                 self.assertEqual(client.put("/api/admin/plugins/config", json={
                     "version": 1, "nodes": [node()]}).status_code, 401)

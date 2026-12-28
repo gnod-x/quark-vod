@@ -17,11 +17,10 @@ import uuid
 
 from quark_vod.infrastructure.config import config
 from quark_vod.engine.drives.drive_common import MountedDrive, safe_name
-from quark_vod.engine.drives.drives import DriveError, parse_share
-from quark_vod.engine.transfer.transfer_runtime import (
-    SaveRejected, TransferFailed, TransferNotReady, TransferTaskFailed,
-    _request_context,
-)
+from quark_vod.domain.shares import DriveError
+from quark_vod.infrastructure.drives.catalogue import parse_share
+from quark_vod.domain.transfer_errors import SaveRejected, TransferFailed, TransferNotReady, TransferTaskFailed
+from quark_vod.infrastructure.http.request_context import request_context as _request_context
 
 API = "https://api.alipan.com"
 AUTH = "https://auth.alipan.com/v2/account/token"
@@ -169,7 +168,7 @@ class AlipanDrive(MountedDrive):
     def _sync_configured_refresh(self):
         if not self._from_config:
             return
-        from quark_vod.infrastructure.config.drive_settings import effective
+        from quark_vod.engine.drives.drive_settings import effective
         latest = effective(self.drive_id)
         stable = lambda item: {key: value for key, value in item.items()
                                if key != "refresh_token"}
@@ -244,7 +243,7 @@ class AlipanDrive(MountedDrive):
         if attempt == self._rotation_attempt:
             return
         try:
-            from quark_vod.infrastructure.config.drive_settings import rotate_secret
+            from quark_vod.engine.drives.drive_settings import rotate_secret
             persisted = rotate_secret(self.drive_id, "refresh_token", old, new)
         except Exception:
             # Keep the issued token in memory; do not replay authentication or
@@ -356,7 +355,7 @@ class AlipanDrive(MountedDrive):
         return session, ref.share_id, self.list_share_children(session, ref.share_id, "root")
 
     def inventory_scope(self, share_id):
-        from quark_vod.engine.drives.drive_plugins import fingerprint
+        from quark_vod.infrastructure.drives.runtime import fingerprint
         scope = getattr(self._local, "share_scope", None) or str(share_id)
         epoch = fingerprint(self.drive_id)
         # Preserve the original namespace until the built-in is managed.

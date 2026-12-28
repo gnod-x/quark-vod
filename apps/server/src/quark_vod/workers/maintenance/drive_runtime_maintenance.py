@@ -14,14 +14,13 @@ import os
 import re
 import secrets
 
-from quark_vod.infrastructure.config import config, runtime_settings as private
-from quark_vod.engine.drives import drive_plugins as runtime
-from quark_vod.engine.drives.drive_plugin_bundle import PluginBundleError, _manifest
+from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.storage import private
+from quark_vod.infrastructure.drives import runtime
+from quark_vod.domain.shares import BUILTINS
+from quark_vod.infrastructure.drives import document
 
-_ID = re.compile(r"[a-z][a-z0-9_-]{1,31}\Z")
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
-_GENERATION = re.compile(r"[0-9a-f]{32}\Z")
-_BUNDLE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\Z")
 
 
 class RuntimeMaintenanceError(RuntimeError):
@@ -32,78 +31,27 @@ class RuntimeMaintenanceError(RuntimeError):
         self.code = code
 
 
-def _validate_document(raw):
-    """Reuse private JSON/manifest checks while accepting both offline shapes.
-
-    The online validator intentionally verifies current inodes. A copied backup
-    cannot pass that check before repair, so offline validation checks the same
-    schemas and provider records without accepting their old inode bindings.
-    """
-    doc = private.parse_json_bytes(raw, max_bytes=runtime.MAX_BYTES)
-    schema = doc.get("schema")
-    expected_keys = {"schema", "revision", "plugins"}
-    if type(schema) is not int or schema not in (1, runtime.SCHEMA):
-        raise RuntimeMaintenanceError()
-    if schema == runtime.SCHEMA:
-        expected_keys.add("gates")
-    if (set(doc) != expected_keys or not private._revision_valid(doc.get("revision"))
-            or type(doc.get("plugins")) is not dict or len(doc["plugins"]) > 69):
-        raise RuntimeMaintenanceError()
-    for ident, item in doc["plugins"].items():
-        if (not _ID.fullmatch(ident) or type(item) is not dict
-                or item.get("state") not in ("active", "draining", "unloaded")
-                or type(item.get("generation")) is not str
-                or not _GENERATION.fullmatch(item["generation"])):
-            raise RuntimeMaintenanceError()
-        fields = {"state", "generation"}
-        if ident not in runtime.BUILTINS:
-            fields.update(("manifest", "bundle", "digest"))
-            if (type(item.get("manifest")) is not dict
-                    or item["manifest"].get("id") != ident
-                    or type(item.get("digest")) is not str
-                    or not _SHA256.fullmatch(item["digest"])
-                    or type(item.get("bundle")) is not str
-                    or not _BUNDLE.fullmatch(item["bundle"])):
-                raise RuntimeMaintenanceError()
-            _manifest(item["manifest"])
-        if set(item) != fields:
-            raise RuntimeMaintenanceError()
-    if schema == runtime.SCHEMA:
-        gates = doc["gates"]
-        if (type(gates) is not dict or len(gates) > 69 + len(runtime.BUILTINS) + 1
-                or runtime._CONTROL not in gates or not set(doc["plugins"]) <= gates.keys()):
-            raise RuntimeMaintenanceError()
-        for ident, identity in gates.items():
-            if (ident != runtime._CONTROL and ident not in runtime.BUILTINS
-                    and ident not in doc["plugins"]
-                    or type(identity) is not list or len(identity) != 2
-                    or any(type(part) is not int or part < 0 for part in identity)
-                    or identity[1] == 0):
-                raise RuntimeMaintenanceError()
-    return doc
-
-
 def _source(directory):
-    raw = private._read_regular_bytes(directory, runtime.FILE, runtime.MAX_BYTES)
-    if raw is private._MISSING:
+    raw = private.read_bytes(directory, runtime.FILE, document.MAX_BYTES)
+    if raw is None:
         raise RuntimeMaintenanceError("drive_runtime_missing")
     return raw
 
 
 def _require_marker(parent):
-    raw = private._read_regular_bytes(parent, runtime.MARKER, 8)
-    if raw is private._MISSING or raw != b"1":
+    raw = private.read_bytes(parent, runtime.MARKER, 8)
+    if raw is None or raw != b"1":
         raise RuntimeMaintenanceError("drive_runtime_marker_invalid")
 
 
 def _check_directories(parent, directory):
-    current = private._open_dir_readonly(config.DATA_DIR)
+    current = private.open_directory(config.DATA_DIR)
     if current is None:
         raise RuntimeMaintenanceError("drive_runtime_source_changed")
     try:
         named_runtime = os.stat("drive-runtime", dir_fd=parent, follow_symlinks=False)
-        if (runtime._lock_identity(os.fstat(current)) != runtime._lock_identity(os.fstat(parent))
-                or runtime._lock_identity(named_runtime) != runtime._lock_identity(os.fstat(directory))):
+        if (runtime.lock_identity(os.fstat(current)) != runtime.lock_identity(os.fstat(parent))
+                or runtime.lock_identity(named_runtime) != runtime.lock_identity(os.fstat(directory))):
             raise RuntimeMaintenanceError("drive_runtime_source_changed")
     finally:
         os.close(current)
@@ -114,16 +62,16 @@ def _open_lock(directory, ident, *, create=False):
     if create:
         flags |= os.O_CREAT | os.O_EXCL
     try:
-        fd = os.open(runtime._lock_name(ident), flags, 0o600, dir_fd=directory)
+        fd = os.open(runtime.lock_name(ident), flags, 0o600, dir_fd=directory)
     except FileNotFoundError:
         if not create:
             return None
         raise
     try:
-        private._private_file(fd)
+        private.check_file(fd)
         info = os.fstat(fd)
-        named = os.stat(runtime._lock_name(ident), dir_fd=directory, follow_symlinks=False)
-        if runtime._lock_identity(info) != runtime._lock_identity(named):
+        named = os.stat(runtime.lock_name(ident), dir_fd=directory, follow_symlinks=False)
+        if runtime.lock_identity(info) != runtime.lock_identity(named):
             raise RuntimeMaintenanceError()
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -137,20 +85,20 @@ def _open_lock(directory, ident, *, create=False):
 
 def _plan(doc, raw):
     plugins = deepcopy(doc["plugins"])
-    for ident in runtime.BUILTINS:
+    for ident in BUILTINS:
         plugins.setdefault(ident, {"state": "active", "generation": "0" * 32})
-    if len(plugins) > 69 or not private._revision_valid(doc["revision"] + 1):
+    if len(plugins) > document.MAX_DRIVES or not private.revision_valid(doc["revision"] + 1):
         raise RuntimeMaintenanceError("drive_runtime_limit")
-    lock_ids = [runtime._CONTROL, *sorted(plugins)]
+    lock_ids = [document.CONTROL, *sorted(plugins)]
     prospective = {
-        "schema": runtime.SCHEMA, "revision": doc["revision"] + 1,
+        "schema": document.SCHEMA, "revision": doc["revision"] + 1,
         "plugins": deepcopy(plugins),
         "gates": {ident: [2**128 - 1, 2**128 - 1] for ident in lock_ids},
     }
-    if len(json.dumps(prospective, ensure_ascii=False).encode()) > runtime.MAX_BYTES:
+    if len(json.dumps(prospective, ensure_ascii=False).encode()) > document.MAX_BYTES:
         raise RuntimeMaintenanceError("drive_runtime_limit")
     return plugins, lock_ids, {
-        "source_schema": doc["schema"], "target_schema": runtime.SCHEMA,
+        "source_schema": doc["schema"], "target_schema": document.SCHEMA,
         "source_sha256": hashlib.sha256(raw).hexdigest(),
         "revision": doc["revision"], "source_revision": doc["revision"],
         "next_revision": doc["revision"] + 1,
@@ -168,13 +116,13 @@ def rebind_locks(*, apply=False, writers_stopped=False, expected_sha256=None):
     opened, created = {}, {}
     write_started = False
     try:
-        parent = private._open_dir_readonly(config.DATA_DIR)
-        directory = private._open_dir_readonly(runtime._path())
+        parent = private.open_directory(config.DATA_DIR)
+        directory = private.open_directory(runtime.path())
         if parent is None or directory is None:
             raise RuntimeMaintenanceError("drive_runtime_missing")
         _require_marker(parent)
         raw = _source(directory)
-        doc = _validate_document(raw)
+        doc = document.parse_document(raw, offline=True)
         plugins, lock_ids, result = _plan(doc, raw)
         if apply and result["source_sha256"] != expected_sha256:
             raise RuntimeMaintenanceError("drive_runtime_source_changed")
@@ -197,7 +145,7 @@ def rebind_locks(*, apply=False, writers_stopped=False, expected_sha256=None):
         for ident in missing:
             fd = _open_lock(directory, ident, create=True)
             opened[ident] = fd
-            created[ident] = runtime._lock_identity(os.fstat(fd))
+            created[ident] = runtime.lock_identity(os.fstat(fd))
         # A concurrent writer or filesystem replacement is not repaired by guess.
         _check_directories(parent, directory)
         _require_marker(parent)
@@ -205,38 +153,38 @@ def rebind_locks(*, apply=False, writers_stopped=False, expected_sha256=None):
             raise RuntimeMaintenanceError("drive_runtime_source_changed")
         gates = {}
         for ident, fd in opened.items():
-            private._private_file(fd)
-            actual = runtime._lock_identity(os.fstat(fd))
-            named = os.stat(runtime._lock_name(ident), dir_fd=directory, follow_symlinks=False)
-            if runtime._lock_identity(named) != actual:
+            private.check_file(fd)
+            actual = runtime.lock_identity(os.fstat(fd))
+            named = os.stat(runtime.lock_name(ident), dir_fd=directory, follow_symlinks=False)
+            if runtime.lock_identity(named) != actual:
                 raise RuntimeMaintenanceError("drive_runtime_source_changed")
             gates[ident] = actual
         for item in plugins.values():
             item["generation"] = secrets.token_hex(16)
         target = {
-            "schema": runtime.SCHEMA, "revision": doc["revision"] + 1,
+            "schema": document.SCHEMA, "revision": doc["revision"] + 1,
             "plugins": plugins, "gates": gates,
         }
         encoded = json.dumps(target, ensure_ascii=False).encode()
-        _validate_document(encoded)
+        document.parse_document(encoded)
         # Once atomic persistence starts, a late fsync error cannot prove that
         # replacement did not happen. Preserve all identities for recovery.
         write_started = True
-        private._write_atomic(directory, runtime.FILE, encoded)
+        private.write_bytes(directory, runtime.FILE, encoded, document.MAX_BYTES)
         return {**result, "revision": target["revision"], "result": "rebound"}
     except RuntimeMaintenanceError:
         raise
-    except (OSError, ValueError, TypeError, KeyError, private.RuntimeSettingsError,
-            PluginBundleError, runtime.DrivePluginError):
+    except (OSError, ValueError, TypeError, KeyError,
+            document.DrivePluginError):
         raise RuntimeMaintenanceError() from None
     finally:
         if not write_started and directory is not None:
             for ident, identity in created.items():
                 try:
-                    named = os.stat(runtime._lock_name(ident), dir_fd=directory,
+                    named = os.stat(runtime.lock_name(ident), dir_fd=directory,
                                     follow_symlinks=False)
-                    if runtime._lock_identity(named) == identity:
-                        os.unlink(runtime._lock_name(ident), dir_fd=directory)
+                    if runtime.lock_identity(named) == identity:
+                        os.unlink(runtime.lock_name(ident), dir_fd=directory)
                 except OSError:
                     pass
         for fd in opened.values():

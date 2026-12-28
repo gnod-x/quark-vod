@@ -5,7 +5,7 @@ import sys
 import unittest
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
-from quark_vod.workers.cleanup import cleaner
+from quark_vod.infrastructure.http import cleaner
 from quark_vod.infrastructure.http import download_http
 from quark_vod.infrastructure.cache import media_cache
 
@@ -18,7 +18,7 @@ class CacheTests(unittest.TestCase):
         self.patch=patch.object(cleaner,'open_clean_stream',side_effect=self.upstream)
         self.patch.start();self.addCleanup(self.patch.stop)
 
-    def upstream(self,url,skip,rng,*,opener=None):
+    def upstream(self,url,skip,rng,*,opener=None, on_unavailable=None):
         self.assertIs(opener, download_http.urlopen)
         self.calls.append(rng)
         start,end=map(int,rng[6:].split('-'));end=min(end,len(self.body)-1)
@@ -60,7 +60,7 @@ class CacheTests(unittest.TestCase):
         release_slow = threading.Event()
         fast_started = threading.Event()
 
-        def upstream(url, skip, rng, *, opener=None):
+        def upstream(url, skip, rng, *, opener=None, on_unavailable=None):
             start, end = map(int, rng[6:].split('-'))
             if url.endswith('/slow') and start == 0:
                 slow_started.set()
@@ -116,7 +116,7 @@ class CacheTests(unittest.TestCase):
         peak_active=0
         seen=[]
         guard=threading.Lock()
-        def slow_upstream(url,skip,rng,*,opener=None):
+        def slow_upstream(url,skip,rng,*,opener=None, on_unavailable=None):
             nonlocal active,peak_active
             start,end=map(int,rng[6:].split('-'));end=min(end,len(self.body)-1)
             with guard:
@@ -161,7 +161,7 @@ class CacheTests(unittest.TestCase):
         cache=media_cache.RangeCache(block_size=64,max_bytes=512,prefetch_blocks=2,prefetch_workers=2)
         self.addCleanup(cache.close)
         fail_once={'done':False}
-        def flaky(url,skip,rng,*,opener=None):
+        def flaky(url,skip,rng,*,opener=None, on_unavailable=None):
             start,end=map(int,rng[6:].split('-'));end=min(end,len(self.body)-1)
             if start==64 and not fail_once['done']:
                 fail_once['done']=True

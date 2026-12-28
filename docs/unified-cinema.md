@@ -14,7 +14,12 @@
 | `operations_api.py`、`transfer_admin_api.py` | 能力、追更、管理页面、转存恢复与生命周期 |
 | `cinema_api.py` | 固定请求白名单，按需加载影院业务模块 |
 | `season_queue.py`、`source_selection.py` | 追更调度、分集上下文和候选核验 |
-| `server.py`、`playback_jobs.py`、`playback_ready.py`、`playback_candidates.py` | 点播协调、在途任务、就绪缓存和预览排序 |
+| `api/dependencies.py`、`application/playback/coordinator.py` | [每次启动独立分配播放资源](architecture.md#播放生命周期)，注入请求，退出时关闭 |
+| `backend.py`、`resolution.py`、`playback_candidates.py` | 核验网盘归属，优先接续持久任务，再对候选做只读预览和精确文件核验 |
+| `playback_jobs.py`、`playback_ready.py`、`media.py` | 合并同代次在途任务，缓存成功结果，验证媒体版本和限制并发流 |
+| `engine/transfer/companions.py`、`application/playback/subtitles.py` | 保存同目录字幕意图，在应用层异步恢复 |
+| `domain/identity.py`、`domain/transfer_state.py` | 作品版本键、保存意图和精确目标回读判定 |
+| `infrastructure/database/transfer_ledger.py` | [转存账本](architecture.md#转存账本)统一处理保存、换源收据和清理队列写事务 |
 | `storage_status.py`、`transfer_audit.py` | 归属与未决意图的本地核对，转存诊断的限定字段读取 |
 | `cleanup.py`、`metadata_cleanup.py` | 云端生命周期清理和 Jellyfin 元数据引用清理各自独立，分别执行对象身份与完整引用检查 |
 | `season_preferences.py` | schema 外的同季分享、画质与目录轨道偏好，私密原子 JSON |
@@ -29,7 +34,7 @@
 
 ## 影院业务模块
 
-`integrations/hometheater/cinema/` 是影院业务的唯一实现。`catalog` 提供片目和订阅，`sources` 执行候选检查，`confirmation` 处理精确身份确认。`state` 管理有界句柄和驱动代次。`library` 更新 STRM/NFO 并通知媒体库，`jobs` 接单并核对结果，`receipts` 保存有限期的私密收据。宿主经 `gateway` 调用点播服务，`wishlist` 解析心愿单。普通入库按作品和版本加入在途任务，排除换源及终态收据。重启恢复仍需核实当前文件与入口。
+`application/cinema/` 是影院业务的唯一实现。`catalog` 提供片目和订阅，`sources` 执行候选检查，`confirmation` 处理精确身份确认。`state` 管理有界句柄和驱动代次。`library` 更新 STRM/NFO 并通知媒体库，`jobs` 接单并核对结果，`receipts` 保存有限期的私密收据。宿主经 `gateway` 调用点播服务，`wishlist` 解析心愿单。普通入库按作品和版本加入在途任务，排除换源及终态收据。重启恢复仍需核实当前文件与入口。
 
 ### 剧集入库后的核对
 

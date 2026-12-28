@@ -24,9 +24,10 @@ from quark_vod.engine.matching.episode_rules import air_date_markers, classify_b
 from quark_vod.application.cinema import catalog as portal, sources
 from quark_vod.integrations.hometheater import daily_update_and_prune, tmdb_populate
 from quark_vod.integrations.hometheater import programme_updates
-from quark_vod.engine.matching.identity import Work
+from quark_vod.domain.identity import Work
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
-from quark_vod.engine.transfer.transfer import TransferService, _request_context
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.infrastructure.http.request_context import request_context as _request_context
 
 TITLE = '偏爱样例 (2025)'
 PARENT = 'P【亻扁!@愛!#样!&例】/S02'

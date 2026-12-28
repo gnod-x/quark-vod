@@ -24,16 +24,20 @@ from quark_vod.application.automation import automation_events
 from quark_vod.workers.cleanup import cleanup
 from quark_vod import cli
 from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.storage import private
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import coordination, db
+from quark_vod.engine.drives.sessions import DriveSession
 from quark_vod.engine.drives import drive_owners
-from quark_vod.engine.drives import drive_plugins, drives
+from quark_vod.infrastructure.drives import runtime as drive_runtime
 from quark_vod.workers.maintenance import quark_owner_backfill as backfill
 from quark_vod.api.admin import transfer_admin_api as api
 from quark_vod.integrations.hometheater import airing_chase as child, daily_update_and_prune as daily
 from quark_vod.integrations.hometheater import episode_artwork, tmdb_populate as tm, vod_automation as vod
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
 from quark_vod.engine.transfer.transfer import TransferService
-from quark_vod.engine.transfer.transfer_runtime import TransferNotReady
+from quark_vod.domain.transfer_errors import TransferNotReady
 
 
 class IsolatedState(unittest.TestCase):
@@ -195,7 +199,7 @@ class PinTests(IsolatedState):
         title = "同名 (2026)"
         self.insert("同名")
         for cat in ("电影", self.cat):
-            db.upsert_transfer(cat, title, 0, 0, status="done")
+            history.seed(cat, title, 0, 0, status="done")
         rows = api.admin_lifecycle()["protected"]
         self.assertEqual([row["cat"] for row in rows if "pinned" in row["protections"]], [self.cat])
 
@@ -256,7 +260,7 @@ class QuotaTests(IsolatedState):
     def test_vetoed_old_work_still_counts_towards_quota(self):
         old = self.pending("旧片 (2010)", 1)
         recent = self.pending("新片 (2026)", 2)
-        db.upsert_transfer("电影", old.parent.name, 0, 0, status="pending")
+        history.seed("电影", old.parent.name, 0, 0, status="pending")
         self.assertEqual(daily.prune_category("电影", set(), limit=1, current_year=2026), 1)
         self.assertTrue(old.exists())
         self.assertFalse(recent.exists())
@@ -328,7 +332,7 @@ class QuotaTests(IsolatedState):
         broken.write_text(broken.read_text().strip() + "&e=2")
         self.mock(daily, "get_protected_titles", db.get_all_pinned_titles())
         db.upsert_airing_calendar(9, cat, "订阅", 1, "2099-01-01", is_user_watching=True)
-        db.upsert_transfer(cat, "正在转存", 1, 1, status="pending")
+        history.seed(cat, "正在转存", 1, 1, status="pending")
         self.mock(coordination, "ensure_idle")
         self.assertEqual(daily.prune_unaired_pending_strms(dry_run=True), 1)
         self.assertTrue(removable.exists())
@@ -425,7 +429,7 @@ class DailyStageTests(IsolatedState):
         self.enterContext(patch("quark_vod.application.automation.notifier.notify"))
         with self.child(1, state), patch.object(sys, "argv", ["daily", "--fresh"]):
             self.assertEqual(daily.main(), 1)
-        raw = (self.root / daily.REPORT_FILE).read_text()
+        raw = (self.root / private.DAILY_REPORT).read_text()
         self.assertNotIn("private", raw)
         entry = next(stage for stage in json.loads(raw)["stages"] if stage["name"] == "tmdb")
         self.assertEqual((entry["status"], entry["error_code"]), ("unconfirmed", "stage_incomplete"))
@@ -739,7 +743,7 @@ class QuarkFixture(IsolatedState):
         self.remote = self.service.paths.root
         self.tree = {self.remote: []}
         self.folders = {}
-        self.factory = self.mock(drives, "driver_for_row", self.service)
+        self.factory = self.mock(DriveSession, "for_row", self.service)
         self.mock(self.service.drive, "get_cookie", "__uid=offline-fixture")
         self.mock(self.service.drive, "folder_id", side_effect=self.folders.get)
         self.listing = self.mock(self.service, "list_remote", side_effect=self.tree.__getitem__)
@@ -762,7 +766,7 @@ class QuarkFixture(IsolatedState):
     def transfer(self, title, remote, **options):
         values = dict(status="done", remote_path=remote, file_size=100, pan_type="quark")
         values.update(options)
-        tid = db.upsert_transfer("电影", title, 0, 0, **values)
+        tid = history.seed("电影", title, 0, 0, **values)
         return dict(db.get_transfer_by_id(tid))
 
     def owner_path(self, row):
@@ -794,7 +798,7 @@ class QuarkBackfillTests(QuarkFixture):
         with self.assertRaises(TransferNotReady):
             drive_owners.deletion_fid(legacy, self.service)
         before = list(self.con.execute("SELECT * FROM transfers ORDER BY id"))
-        operation = self.enterContext(patch.object(drive_plugins, "operation", wraps=drive_plugins.operation))
+        operation = self.enterContext(patch.object(drive_runtime, "operation", wraps=drive_runtime.operation))
         dry = self.cli_json("drives", "backfill-quark-owners", "--json")
         self.factory.assert_called_once_with({"pan_type": "quark"}, capability="inspect")
         operation.assert_any_call(self.service)
@@ -825,11 +829,11 @@ class QuarkBackfillTests(QuarkFixture):
 
     def test_automatic_expiry_cannot_claim_even_a_perfectly_matching_file(self):
         item = self.transfer("未绑定", self.file("vod_legacy", "known"))
-        db.enqueue_cleanup(item["id"], item["remote_path"], 1)
+        history.expiry(item["id"], item["remote_path"], 1)
         self.mock(coordination, "ensure_idle")
         self.mock(cleanup, "get_protected_titles", set())
         self.mock(cleanup, "OpenListClient")
-        self.mock(cleanup, "driver_for_row", self.service)
+        self.mock(cleanup.DriveSession, "for_row", self.service)
         result = cleanup.run_cleanup(verbose=False)
         self.assertEqual(result, (0, 0, 1))
         self.assertEqual(result.reasons, {"identity": 1})

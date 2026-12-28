@@ -10,14 +10,15 @@ from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
 
+from quark_vod.domain.identity import aliases_from_detail, confirmation_aliases, normalize, split_title
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.engine.search import search, search_ai
 from quark_vod.integrations.strm import strm_manager
+from quark_vod.engine.matching import programme_labels
 from quark_vod.engine.matching import variety
 from quark_vod.application.library import workbench_library
 from quark_vod.integrations.hometheater import paths, tmdb_populate
 from quark_vod.integrations.tmdb.client import fetch as _tmdb
-from quark_vod.engine.matching.identity import normalize, split_title
 from quark_vod.application.library.work_metadata import storage_name
 
 from .state import _details, _recall, _remember
@@ -360,7 +361,7 @@ def _programme_episodes(data, item, season, folder, variant):
     episodes = list(data.get("episodes", []))
     table = episode_table(episodes, season)
     numbers = {n for n, _, _ in table}
-    labels = [variety.segment(name, season) for _, name, _ in table]
+    labels = [programme_labels.segment(name, season) for _, name, _ in table]
     cat = item["cat"]
     mapped = db.list_season_strm_episodes(cat, folder, season, variant=variant)
     directory = Path(CINEMA2) / cat / folder / f"Season {season:02d}"
@@ -380,7 +381,7 @@ def _programme_episodes(data, item, season, folder, variant):
         if (local.tmdb_id != item["id"] or local.library_location != (cat, folder)
                 or not local.aired or local.aired > time.strftime("%Y%m%d")):
             continue
-        part = variety.segment(local.episode_title, season)
+        part = programme_labels.segment(local.episode_title, season)
         if not part["issue"] or part in labels:
             continue
         labels.append(part)
@@ -468,7 +469,6 @@ def _work(payload, *, require_episode=True):
 
 
 def _aliases(work):
-    from quark_vod.engine.matching.identity import confirmation_aliases
 
     item = work["item"]
     return confirmation_aliases(
@@ -513,7 +513,7 @@ def catalogue(payload):
     item["folder"] = folder
     if existing:
         item["in_library"] = True
-    from quark_vod.engine.search.panshare_matrix import canonical_share
+    from quark_vod.infrastructure.drives.catalogue import canonical_share
 
     if "season" in payload:
         season = int(payload["season"])
@@ -602,7 +602,7 @@ def catalogue(payload):
                     "strm_state": state,
                     "locked_tier": locked_tier,
                     **({"local": True} if ep.get("local") else {}),
-                    **(variety.segment(ep.get("name"), season) if item.get("variety") else {}),
+                    **(programme_labels.segment(ep.get("name"), season) if item.get("variety") else {}),
                 }
             )
     season_lock = None
@@ -663,7 +663,6 @@ def catalogue(payload):
         subscription = db.season_subscription(ident, item["cat"], folder, season)
         result["subscribed"] = bool(subscription)
     if item.get("variety"):
-        from quark_vod.engine.matching.identity import aliases_from_detail
 
         meta = subscription["metadata"] if subscription else {}
         if not isinstance(meta, dict):

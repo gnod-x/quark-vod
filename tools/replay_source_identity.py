@@ -33,7 +33,8 @@ def main():
                 os.environ.pop(key)
         os.environ.update(VOD_BASE_DIR=root, VOD_DATA_DIR=root+'/data', AI_PARSE_ENABLED='0')
         from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
-        from quark_vod.engine.transfer.transfer import TransferService, _request_context
+        from quark_vod.engine.transfer.transfer import TransferService
+        from quark_vod.infrastructure.http.request_context import request_context as _request_context
         transfer = TransferService(QuarkDrive(None))
         _request_context.profile_read_only = True
         with patch('urllib.request.urlopen', side_effect=AssertionError('network forbidden')):

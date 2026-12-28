@@ -4,9 +4,16 @@ import json
 import os
 import re
 
-from quark_vod.infrastructure.config import config, runtime_settings as private
-from quark_vod.engine.drives.drive_protocol import DrivePaths
-from quark_vod.engine.transfer.transfer_runtime import TransferNotReady
+from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.database import db
+from quark_vod.infrastructure.drives.runtime import implementation
+from quark_vod.infrastructure.storage import private
+from quark_vod.engine.drives.drive_common import MountedDrive
+from quark_vod.engine.drives.drive_protocol import DrivePaths, destination_digest, verify_destination
+from quark_vod.engine.drives.providers import quark_accounts
+from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
+from quark_vod.domain.transfer_errors import TransferNotReady
+from quark_vod.domain.transfer_state import persisted_drive_id
 
 
 def _location(transfer_id):
@@ -19,22 +26,25 @@ def _location(transfer_id):
 
 
 def _quark(service):
-    from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
     return isinstance(getattr(service, 'drive', None), QuarkDrive)
+
+
+def _quark_scope(route, account, paths):
+    if route != config.playback_settings():
+        raise TransferNotReady("核对归属时播放配置已变化")
+    return {
+        "drive_id": "quark", "account": account,
+        "write_mount": paths.write_mount, "write_root": paths.root,
+        "play_mount": paths.play_mount, "play_root": paths.play_root,
+        "backend": hashlib.sha256("\0".join((route.api, route.user)).encode()).hexdigest(),
+    }
 
 
 def _scope(service):
     drive = service.drive
-    from quark_vod.engine.drives.drive_plugins import implementation
     if _quark(service):
-        return {
-            "drive_id": "quark", "account": drive.account_scope(),
-            "write_mount": drive.paths.write_mount, "write_root": drive.paths.root,
-            "play_mount": drive.paths.play_mount, "play_root": drive.paths.play_root,
-            "backend": hashlib.sha256("\0".join((
-                config.OPENLIST_API, config.OPENLIST_ADMIN_USER,
-            )).encode()).hexdigest(),
-        }
+        route = config.playback_settings()
+        return _quark_scope(route, drive.account_scope(), drive.paths)
     settings = getattr(drive, "settings", {})
     scope = {
         "drive_id": drive.drive_id,
@@ -54,12 +64,9 @@ def _scope(service):
 
 def _read(directory, name):
     try:
-        raw = private._read_regular_bytes(directory, name, 8192)
-        if raw is private._MISSING:
+        value = private.read_json(directory, name, 8192)
+        if value is None:
             return None
-        value = private.parse_json_bytes(raw, max_bytes=8192)
-        if not isinstance(value, dict):
-            raise TransferNotReady("任务归属记录损坏，已保留原记录")
         if "destination" in value and not _digest(value["destination"]):
             raise TransferNotReady("保存目录身份损坏")
         if "object" in value:
@@ -69,21 +76,64 @@ def _read(directory, name):
                 raise TransferNotReady("目标文件身份损坏")
             _object("", leaf["fid"], leaf["size"])
         return value
-    except private.RuntimeSettingsError:
+    except private.StateError:
         raise TransferNotReady("原任务账号绑定无法安全读取，已保留原记录") from None
+
+
+def local_status(row):
+    """Describe only what the local binding can prove, without loading plugins."""
+    try:
+        path, name = _location(row["id"])
+        with private.directory(path) as directory:
+            if directory is None:
+                return "unreadable" if os.path.lexists(path) else "missing"
+            binding = _read(directory, name)
+        if binding is None:
+            return "missing"
+        scope = _binding_scope(binding)
+        if not scope.get("account") or not scope.get("drive_id"):
+            return "unreadable"
+        if scope["drive_id"] != persisted_drive_id(row):
+            return "mismatch"
+        if scope["drive_id"] != "quark":
+            return "unchecked"
+        route = config.playback_settings()
+        account = quark_accounts.pool.read_only_scope()
+        if not account:
+            return "unchecked"
+        paths = DrivePaths(route.root, route.mount, route.play_mount, route.play_root)
+        if scope != _quark_scope(route, account, paths):
+            return "mismatch"
+        leaf = binding.get("object")
+        if not isinstance(leaf, dict) or not row["remote_path"]:
+            return "incomplete"
+        expected = _object(
+            paths.write(row["remote_path"]), leaf.get("fid"), row["file_size"]
+        )
+        if expected != leaf or (row["save_file_fid"] and str(row["save_file_fid"]) != expected["fid"]):
+            return "mismatch"
+        return "matched"
+    except (
+        TransferNotReady,
+        OSError,
+        ValueError,
+        TypeError,
+        RecursionError,
+    ):
+        return "unreadable"
 
 
 def bind(transfer_id, service):
     path, name = _location(transfer_id)
     expected = _scope(service)
     try:
-        with private._locked(path) as directory:
+        with private.locked(path) as directory:
             old = _read(directory, name)
             if old is not None and _binding_scope(old) != expected:
                 raise TransferNotReady("原任务绑定其它账号或目录，已保留原记录")
             if old is None:
-                private._write_atomic(directory, name, json.dumps(expected).encode())
-    except private.RuntimeSettingsError:
+                private.write_json(directory, name, expected, 8192)
+    except private.StateError:
         raise TransferNotReady("原任务账号绑定无法安全保存，已保留原记录") from None
 
 
@@ -97,41 +147,28 @@ def _digest(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
 
 
-def _destination(path, folder):
-    if type(folder) not in (int, str) or not str(folder).strip() or str(folder) == "0":
-        raise TransferNotReady("目标父目录身份无法确认")
-    return hashlib.sha256(json.dumps([path, str(folder)]).encode()).hexdigest()
-
-
 def bind_destination(row, service, parent, folder):
     """Persist the target directory identity before opening a submission."""
-    from quark_vod.infrastructure.database import db
     path, name = _location(row["id"])
     if dict(db.get_transfer_by_id(row["id"]) or {}) != row:
         raise TransferNotReady("转存记录已变化，停止绑定")
-    destination = _destination(parent, folder)
+    destination = destination_digest(parent, folder)
     try:
-        with private._locked(path) as directory:
+        with private.locked(path) as directory:
             saved = _read(directory, name)
             if not saved or _binding_scope(saved) != _scope(service) or "object" in saved:
                 raise TransferNotReady("保存目标或归属已变化，停止提交")
             if saved.get("destination") != destination:
                 saved["destination"] = destination
-                private._write_atomic(directory, name, json.dumps(saved).encode())
+                private.write_json(directory, name, saved, 8192)
             return saved
-    except private.RuntimeSettingsError:
+    except private.StateError:
         raise TransferNotReady("无法持久保存目标目录身份") from None
-
-
-def verify_destination(binding, parent, folder):
-    if binding and "destination" in binding and binding["destination"] != _destination(parent, folder):
-        raise TransferNotReady("目标父目录与提交时不同，保留原意图")
 
 
 def folder_identity(drive, folder):
     """Some protocols address a folder by path but expose a separate persistent ID."""
-    from quark_vod.engine.drives.providers.baidu_drive import BaiduDrive
-    return drive.folder_identity(folder) if isinstance(drive, BaiduDrive) else folder
+    return drive.folder_identity(folder) if isinstance(drive, MountedDrive) else folder
 
 
 def verify_parent(row, service, binding):
@@ -159,14 +196,14 @@ def remember_file(transfer_id, service, remote, entry, *, binding=None):
     expected = _scope(service)
     leaf = _object(service.paths.write(remote), entry.get("fid"), entry.get("size"))
     try:
-        with private._locked(path) as directory:
+        with private.locked(path) as directory:
             old = _read(directory, name)
             if (not old or _binding_scope(old) != expected or (binding and old != binding)
                     or old.get("object", leaf) != leaf):
                 raise TransferNotReady("转存账号或目标文件已改变，保留原记录")
             if "object" not in old:
-                private._write_atomic(directory, name, json.dumps({**old, "object": leaf}).encode())
-    except private.RuntimeSettingsError:
+                private.write_json(directory, name, {**old, "object": leaf}, 8192)
+    except private.StateError:
         raise TransferNotReady("目标文件身份无法安全保存，已保留原任务") from None
 
 
@@ -206,7 +243,7 @@ def require(row, service):
         return
     path, name = _location(item["id"])
     try:
-        directory = private._open_dir_readonly(path)
+        directory = private.open_directory(path)
         if directory is None:
             if durable and (not quark or os.path.lexists(path)):
                 raise TransferNotReady("原任务缺少账号绑定，停止自动读取或清理")
@@ -215,7 +252,7 @@ def require(row, service):
             old = _read(directory, name)
         finally:
             os.close(directory)
-    except private.RuntimeSettingsError:
+    except private.StateError:
         raise TransferNotReady("原任务账号绑定无法安全读取，已保留原记录") from None
     if old is None and (not durable or quark):
         return
@@ -233,3 +270,13 @@ def require(row, service):
             if leaf != _object(remote, leaf["fid"], item.get("file_size")):
                 raise TransferNotReady("原任务目标文件路径或大小已变化")
     return old
+
+
+def same_parent(service, rows):
+    """Recheck every parent binding before retiring a missing registration."""
+    try:
+        for row in rows:
+            verify_parent(row, service, require(row, service))
+        return True
+    except Exception:
+        return False

@@ -10,9 +10,10 @@ from unittest.mock import Mock, patch
 if os.environ.get('QV_TEST_INSTALLED') != '1':
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-from quark_vod.application.devices import quark_accounts
+from quark_vod.engine.drives.providers import quark_accounts
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
-from quark_vod.engine.transfer.transfer_runtime import TransferFailed, _request_context
+from quark_vod.domain.transfer_errors import TransferFailed
+from quark_vod.infrastructure.http.request_context import request_context as _request_context
 
 
 class QuarkInventoryMetadataTests(unittest.TestCase):

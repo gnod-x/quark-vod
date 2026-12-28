@@ -10,18 +10,19 @@ import sqlite3
 from collections import Counter
 from contextlib import closing, ExitStack
 
+from quark_vod.domain.identity import same_title
+from quark_vod.domain.transfer_state import (
+    TransferConflict, pending_save, persisted_drive_id, unresolved, valid_remote_id,
+)
 from quark_vod.infrastructure.database.coordination import Busy, maintenance
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.application.library import work_metadata
-from quark_vod.engine.matching.identity import same_title
 from quark_vod.integrations.openlist.openlist_client import OpenListClient, OpenListError
-from quark_vod.engine.drives.drives import driver_for_row, persisted_drive_id
-from quark_vod.engine.drives.drive_plugins import operation
-from quark_vod.engine.drives.drive_owners import deletion_fid, require as require_owner
-from quark_vod.engine.transfer.transfer_confirmation import _valid_id
-from quark_vod.engine.transfer.transfer_runtime import pending_save
+from quark_vod.engine.drives.sessions import DriveSession
+from quark_vod.infrastructure.drives.runtime import operation
+from quark_vod.engine.drives.drive_owners import deletion_fid, require as require_owner, same_parent
 from quark_vod.engine.drives.drive_common import MountedDrive, safe_name
 
 JF_DB = config.JELLYFIN2_DB
@@ -43,7 +44,7 @@ def resolve_quotas(max_bytes=None, target_bytes=None):
     账号容量查询失败时退化为旧常量，保证行为不劣化。
     """
     try:
-        service = driver_for_row({"pan_type": "quark"}, capability="inspect")
+        service = DriveSession.for_row({"pan_type": "quark"}, capability="inspect")
         with operation(service):
             total, used = service.drive.capacity()
     except Exception as e:
@@ -204,11 +205,10 @@ def _unresolved_cloud_references(con):
     """All non-done and durable-intent paths constrain every cloud deletion."""
     rows = []
     for row in con.execute("SELECT * FROM transfers"):
-        if pending_save(row):
-            if not (row["save_target"] or row["remote_path"]):
-                raise OpenListError("未决保存意图缺少可核对路径，停止云端删除")
-        elif row["status"] in ("done", "cleaned"):
+        if not unresolved(row):
             continue
+        if pending_save(row) and not (row["save_target"] or row["remote_path"]):
+            raise OpenListError("未决保存意图缺少可核对路径，停止云端删除")
         rows.append(row)
     return rows
 
@@ -235,7 +235,7 @@ def _reference_paths(row, service):
             values.append(config.write_path(value).rstrip("/"))
         else:
             try:
-                owner = driver_for_row(row, capability="playback")
+                owner = DriveSession.for_row(row, capability="playback")
                 values.append(owner.paths.write(value).rstrip("/"))
             except Exception:
                 pass
@@ -319,7 +319,7 @@ def _valid_listing(entries):
         names.add(item["name"])
         if "fid" in item:
             fid = item["fid"]
-            if not _valid_id(fid) or str(fid) in ids:
+            if not valid_remote_id(fid) or str(fid) in ids:
                 return False
             ids.add(str(fid))
     return True
@@ -586,24 +586,21 @@ def _release_size(service, rows):
     return sum({service.paths.write(row["remote_path"]): row["file_size"] for row in rows}.values())
 
 
-def _commit_cleaned(rows, *, mismatch):
-    """Atomically retire exactly the verified registrations and their active queues."""
-    con = db._conn()
-    con.execute("BEGIN IMMEDIATE")
+def retire_missing(service, remote, rows):
+    """The caller proved absence and restored the live entries under its leases."""
+    if not rows or not same_parent(service, rows):
+        return False
+    references = _unresolved_cloud_references(db._conn())
+    if _has_unresolved_overlap(remote, references, service):
+        return False
     try:
-        for row in rows:
-            current = db.get_transfer_by_id(row["id"])
-            if not current or dict(current) != row:
-                raise OpenListError("转存记录已变化，停止清理状态写回")
-            error = "[自动巡检] 清除错配文件" if mismatch else row["error"]
-            con.execute(
-                "UPDATE transfers SET status='cleaned',remote_path=NULL,error=?,updated_at=? WHERE id=?",
-                (error, db.now(), row["id"]),
-            )
-        con.commit()
-    except BaseException:
-        con.rollback()
-        raise
+        db.transfers().retire_missing(
+            rows, drive_id=service.drive_id, paths=(service.paths.write(remote), service.paths.play(remote)),
+            references=references,
+        )
+    except TransferConflict:
+        return False
+    return True
 
 
 def _delete_registered(service, request, protected, *, dry_run, verbose, inventory=None):
@@ -644,7 +641,10 @@ def _delete_registered(service, request, protected, *, dry_run, verbose, invento
             return _Outcome("delete_failed", failed=True)
         if not removed:
             return _Outcome("delete_failed", failed=True)
-        _commit_cleaned(rows, mismatch=request.mismatch)
+        try:
+            db.transfers().retire_deleted(rows, mismatch=request.mismatch)
+        except TransferConflict as exc:
+            raise OpenListError("转存记录已变化，停止清理状态写回") from exc
         return _Outcome(released=_release_size(service, rows))
     finally:
         if not removed:
@@ -730,7 +730,7 @@ def enforce_vod_quota(ol=None, max_bytes=None, target_bytes=None,
     excess = (acct_used if acct_total else total_bytes) - target_bytes
     goal = min(max(0, excess), max_evict)
     protected = get_protected_titles()
-    service = driver_for_row({"pan_type": "quark"}, ol, capability="remove")
+    service = DriveSession.for_row({"pan_type": "quark"}, ol, capability="remove")
     evicted = failed = released = planned = 0
     with operation(service):
         for request in _quota_candidates(service, items):
@@ -773,7 +773,7 @@ def run_cleanup(dry_run=False, verbose=True):
     attempted = set()
     # Process enclosing directories before their registered children, even
     # when a leaf queue has an earlier deadline. Never retry a failed subtree.
-    for queue in sorted(db.due_cleanups(limit=100), key=lambda item: item["remote_path"].count("/")):
+    for queue in sorted(db.transfers().due(limit=100), key=lambda item: item["remote_path"].count("/")):
         tid = queue["transfer_id"]
         row = db.get_transfer_by_id(tid)
         if not row or row["status"] != "done":
@@ -781,20 +781,19 @@ def run_cleanup(dry_run=False, verbose=True):
             skipped += 1
             if not dry_run:
                 if not row or row["status"] == "cleaned":
-                    with db._conn() as con:
-                        con.execute("UPDATE cleanup_queue SET cleaned=1 WHERE id=? AND cleaned=0", (queue["id"],))
+                    db.transfers().close_orphan(queue)
                 else:
-                    db.defer_cleanup(queue["id"], seconds=3600)
+                    db.transfers().defer(queue["id"], seconds=3600)
             continue
         with ExitStack() as runtime:
             try:
-                service = driver_for_row(row, ol, capability="remove")
+                service = DriveSession.for_row(row, ol, capability="remove")
                 runtime.enter_context(operation(service))
             except Exception:
                 reasons["drive_unavailable"] += 1
                 skipped += 1
                 if not dry_run:
-                    db.defer_cleanup(queue["id"], seconds=3600)
+                    db.transfers().defer(queue["id"], seconds=3600)
                 continue
             remote = service.paths.write(queue["remote_path"])
             if any(drive == service.drive_id and _overlap(remote, prior)
@@ -815,12 +814,12 @@ def run_cleanup(dry_run=False, verbose=True):
             else:
                 skipped += 1
                 if not dry_run and result.reason in {"protected", "recent", "identity"}:
-                    db.defer_cleanup(queue["id"])
+                    db.transfers().defer(queue["id"])
                 elif not dry_run and result.reason in {
                     "retired", "queue_conflict", "invalid_path", "overlap",
                     "restore_disabled", "shared_directory",
                 }:
-                    db.defer_cleanup(queue["id"], seconds=3600)
+                    db.transfers().defer(queue["id"], seconds=3600)
     return ExpiryResult(ok, failed, skipped, released, dict(reasons))
 
 
@@ -830,7 +829,7 @@ def _restore_all(tr, verbose=True, *, verify_only=False):
     variant = dict(tr).get("variant") or ""
     opts = {"variant": variant} if variant else {}
     try:
-        service = driver_for_row(tr, capability="playback")
+        service = DriveSession.for_row(tr, capability="playback")
         expected = service.paths.write(tr["remote_path"] or dict(tr).get("save_target") or "")
         if not service.paths.contains(expected):
             return False
@@ -896,7 +895,7 @@ def clean_mismatched_short_dramas(dry_run=False, verbose=True):
     for row in movies:
         with ExitStack() as runtime:
             try:
-                service = driver_for_row(row, ol, capability="remove")
+                service = DriveSession.for_row(row, ol, capability="remove")
                 runtime.enter_context(operation(service))
                 remote = service.paths.write(row["remote_path"])
                 if not service.paths.contains(remote):

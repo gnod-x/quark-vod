@@ -9,8 +9,9 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from quark_vod.infrastructure.config import config
-from quark_vod.engine.drives.drive_protocol import DrivePaths, LeasedOperations
-from quark_vod.engine.transfer.transfer_runtime import TransferFailed, TransferNotReady, _request_context
+from quark_vod.engine.drives.drive_protocol import DrivePaths, LeasedOperations, verify_destination
+from quark_vod.domain.transfer_errors import TransferFailed, TransferNotReady
+from quark_vod.infrastructure.http.request_context import request_context as _request_context
 
 
 class DriveHttp:
@@ -100,7 +101,7 @@ class MountedDrive(LeasedOperations):
     def __init__(self, settings=None, openlist_client=None, *, transport=None):
         self._config_bound = settings is None
         if settings is None:
-            from quark_vod.infrastructure.config.drive_settings import effective
+            from quark_vod.engine.drives.drive_settings import effective
             settings = effective(self.drive_id)
         self.settings = dict(settings)
         self._playback_backend = (config.OPENLIST_API, config.OPENLIST_PUBLIC,
@@ -121,11 +122,10 @@ class MountedDrive(LeasedOperations):
 
     def _check_settings_snapshot(self):
         if self._config_bound:
-            from quark_vod.infrastructure.config.drive_settings import DriveSettingsError, effective
-            from quark_vod.infrastructure.config.runtime_settings import RuntimeSettingsError
+            from quark_vod.engine.drives.drive_settings import DriveSettingsError, effective
             try:
                 current = effective(self.drive_id)
-            except (DriveSettingsError, RuntimeSettingsError, OSError, ValueError):
+            except (DriveSettingsError, OSError, ValueError):
                 raise TransferNotReady("网盘配置无法安全读取，原任务已保留") from None
             if current != self.settings:
                 raise TransferNotReady("网盘配置在任务执行期间已变化，请核验原任务")
@@ -153,7 +153,7 @@ class MountedDrive(LeasedOperations):
 
     def inventory_scope(self, share_id):
         scope = self._share_scope or str(share_id)
-        from quark_vod.engine.drives.drive_plugins import fingerprint
+        from quark_vod.infrastructure.drives.runtime import fingerprint
         return (self.drive_id, scope, fingerprint(self.drive_id)), self.account_scope().encode()
 
     def prepare_save(self, share_url, token, share_id, selected):
@@ -164,6 +164,10 @@ class MountedDrive(LeasedOperations):
         self.ensure_ready()
         self.list_folder(self.root_id)
         return self.root_id
+
+    def folder_identity(self, folder):
+        """Baidu overrides this to verify its path against the stable native folder ID."""
+        return folder
 
     def folder_id(self, path):
         normalized = self.paths.write(path).rstrip("/")
@@ -278,8 +282,7 @@ class MountedDrive(LeasedOperations):
                                           or exact[0]["size"] != expected_size):
             raise TransferNotReady("删除目标大小已变化，停止清理")
         if destination is not None:
-            from quark_vod.engine.drives.drive_owners import folder_identity, verify_destination
-            verify_destination({"destination": destination}, parent, folder_identity(self, parent_id))
+            verify_destination({"destination": destination}, parent, self.folder_identity(parent_id))
         self._check_settings_snapshot()
         if self.remove_file(str(exact[0]["fid"]), parent_id) is not True:
             raise TransferNotReady("网盘未确认文件删除")

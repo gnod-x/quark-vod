@@ -17,7 +17,10 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.config import config, automation_settings as s
+from quark_vod.infrastructure.storage import job_store
 from quark_vod.workers.scheduler import automation_runner as r
 from quark_vod.api.admin.automation_api import create_router
 
@@ -55,9 +58,9 @@ class AutomationTests(unittest.TestCase):
         self.assertFalse(value['enabled'])
         self.assertFalse(any(t['enabled'] for t in value['tasks'].values()))
         self.assertEqual(s.ai_models(),[])
-        self.assertFalse((self.root/s.FILENAME).exists())
+        self.assertFalse((self.root/job_store.SETTINGS).exists())
         self.assertEqual(r.tick(),{'queued':[],'scheduler_enabled':False})
-        with self.assertRaises(s.AutomationError) as cm:
+        with self.assertRaises(job_store.AutomationError) as cm:
             r.enqueue('digest',0)
         self.assertEqual(cm.exception.code,'automation_task_disabled')
 
@@ -73,7 +76,7 @@ class AutomationTests(unittest.TestCase):
 
     def test_atomic_settings_conflict_and_private_permissions(self):
         before=self.enable()
-        target=self.root/s.FILENAME
+        target=self.root/job_store.SETTINGS
         inode=target.stat().st_ino
         value=self.api_value()
         value['ai'].update(enabled=True,base_url='https://example.invalid/v1/',primary_model='test/model',
@@ -85,7 +88,7 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(s.ai_models(),['test/model','test/fallback'])
         self.assertEqual(s.get_ai_config()['base_url'],'https://example.invalid/v1')
         content=target.read_bytes()
-        with self.assertRaises(s.AutomationError) as cm:s.update_settings(value)
+        with self.assertRaises(job_store.AutomationError) as cm:s.update_settings(value)
         self.assertEqual(cm.exception.code,'automation_revision_conflict')
         self.assertEqual(target.read_bytes(),content)
 
@@ -103,19 +106,19 @@ class AutomationTests(unittest.TestCase):
             lambda v:v['tasks'].update(arbitrary={'enabled':True}),
         ]:
             value=s.defaults();mutate(value)
-            with self.assertRaises(s.AutomationError):s.update_settings(value)
+            with self.assertRaises(job_store.AutomationError):s.update_settings(value)
         for raw in (b'{"revision":0,"revision":1}',b'{"a":NaN}',b'[]',b'x'*32769):
-            with self.assertRaises(s.AutomationError):s.parse_request(raw)
+            with self.assertRaises(job_store.AutomationError):s.parse_request(raw)
 
     def test_corrupt_and_symlink_settings_fail_closed(self):
         self.enable()
-        target=self.root/s.FILENAME
+        target=self.root/job_store.SETTINGS
         target.write_text('{"version":1,"revision":1}')
-        with self.assertRaises(s.AutomationError):s.get_settings()
+        with self.assertRaises(job_store.AutomationError):s.get_settings()
         target.unlink()
         outside=self.root/'outside';outside.write_text('{}');outside.chmod(0o600)
         target.symlink_to(outside)
-        with self.assertRaises(s.AutomationError):s.get_settings()
+        with self.assertRaises(job_store.AutomationError):s.get_settings()
         self.assertEqual(outside.read_text(),'{}')
 
     def test_cron_timezone_or_semantics_and_minute_dedup(self):
@@ -133,9 +136,9 @@ class AutomationTests(unittest.TestCase):
 
     def test_manual_cas_dry_run_dedup_and_disable_before_execution(self):
         self.enable()
-        with self.assertRaises(s.AutomationError):r.enqueue('digest',0)
+        with self.assertRaises(job_store.AutomationError):r.enqueue('digest',0)
         job=r.enqueue('digest',1)
-        with self.assertRaises(s.AutomationError):r.enqueue('digest',1)
+        with self.assertRaises(job_store.AutomationError):r.enqueue('digest',1)
         with patch.object(r.subprocess,'Popen',side_effect=AssertionError('must not spawn')):
             self.assertEqual(r.run_next()['status'],'dry_run')
         self.assertEqual(r.runs()['runs'][0]['status'],'dry_run')
@@ -190,7 +193,7 @@ class AutomationTests(unittest.TestCase):
 
     def test_worker_singleton_and_graceful_stop(self):
         with r.worker_lock():
-            with self.assertRaises(s.AutomationError): 
+            with self.assertRaises(job_store.AutomationError):
                 with r.worker_lock():pass
         event=threading.Event()
         thread=threading.Thread(target=r.worker,kwargs={'stop_event':event,'poll_seconds':.1})
@@ -233,7 +236,7 @@ class AutomationTests(unittest.TestCase):
             (sdir / 'season.nfo').write_text('<season><seasonnumber>1</seasonnumber></season>')
             strm_path = Path(tm.episode_strm_path(str(sdir), 'LiveNfoRepair', 1, 1))
             remote = f'{config.QUARK_VOD_ROOT}/LiveNfoRepair/S01E01.mkv'
-            db.complete_transfer(cat, title, 1, 1, remote, 1024**3, db.now() + 86400)
+            history.saved(cat, title, 1, 1, remote, 1024**3, db.now() + 86400)
             strm_path.write_text(f'{config.PENDING_BASE_URL}/play?cat={cat}&t={title}&s=1&e=1&r={remote}')
             db.save_strm_map(cat, title, 1, 1, str(strm_path))
             row = {
@@ -297,7 +300,7 @@ class AutomationTests(unittest.TestCase):
                     patch.object(tm, 'download_poster'), patch.object(tm, 'download_fanart'), \
                     patch.object(va, 'gate_media', return_value=({1: {1}}, True)), \
                     patch.object(va, 'refresh_series') as refresh, \
-                    patch('quark_vod.application.playback.server.resolve_playback') as preheat:
+                    patch('quark_vod.application.playback.coordinator.Playback.resolve_playback') as preheat:
                 first = va.airing_chase(limit=5)
                 self.assertEqual(first['errors'], 1)
                 refresh.assert_not_called()
@@ -384,7 +387,7 @@ class AutomationTests(unittest.TestCase):
                                  env={**os.environ,'VOD_AUTOMATION_RUN_ID':job['run_id']},
                                  start_new_session=True)
         try:
-            with s.locked() as directory:
+            with job_store.locked() as directory:
                 state=r._state(directory)
                 state['runs'][0].update(**r.execution_context())
                 state['runs'][0].update(status='running',owner_pid=99999999,owner_identity='missing',
@@ -403,7 +406,7 @@ class AutomationTests(unittest.TestCase):
 
     def test_recover_dead_owner_without_writer_releases_task(self):
         self.enable();job=r.enqueue('digest',1,False)
-        with s.locked() as directory:
+        with job_store.locked() as directory:
             state=r._state(directory)
             state['runs'][0].update(**r.execution_context())
             state['runs'][0].update(status='running',owner_pid=99999999,owner_identity='missing')
@@ -439,7 +442,7 @@ class AutomationTests(unittest.TestCase):
 
     def test_recovery_refuses_mixed_pid_namespaces_on_same_boot(self):
         self.enable();job=r.enqueue('digest',1,False)
-        with s.locked() as directory:
+        with job_store.locked() as directory:
             state=r._state(directory)
             state['runs'][0].update(**r.execution_context())
             state['runs'][0].update(status='running',owner_pid=99999999,owner_identity='missing',
@@ -447,14 +450,14 @@ class AutomationTests(unittest.TestCase):
             r._save(directory,state)
         before=(self.root/r.STATE_FILE).read_bytes()
         for terminate in (False,True):
-            with self.assertRaises(s.AutomationError) as cm:
+            with self.assertRaises(job_store.AutomationError) as cm:
                 r.recover(terminate)
             self.assertEqual(cm.exception.code,'automation_recovery_namespace_mismatch')
         self.assertEqual((self.root/r.STATE_FILE).read_bytes(),before)
 
     def test_recovery_previous_boot_is_interrupted_without_pid_signals(self):
         self.enable();job=r.enqueue('digest',1,False)
-        with s.locked() as directory:
+        with job_store.locked() as directory:
             state=r._state(directory)
             state['runs'][0].update(**r.execution_context())
             state['runs'][0].update(status='running',owner_pid=os.getpid(),owner_identity=r._identity(os.getpid()),
@@ -471,11 +474,11 @@ class AutomationTests(unittest.TestCase):
         def child(argv,**kwargs):
             p=real_popen([sys.executable,'-c','pass'],**kwargs);children.append(p);return p
         with patch.object(r.subprocess,'Popen',side_effect=child), \
-             patch.object(r,'_stop_group',side_effect=s.AutomationError('automation_processes_survived')):
+             patch.object(r,'_stop_group',side_effect=job_store.AutomationError('automation_processes_survived')):
             self.assertEqual(r.run_next()['status'],'running')
         for p in children:p.wait(timeout=2)
         self.assertEqual(r.runs()['runs'][0]['error'],'recovery_required')
-        with self.assertRaises(s.AutomationError):r.enqueue('digest',1)
+        with self.assertRaises(job_store.AutomationError):r.enqueue('digest',1)
 
 
     def test_large_legal_settings_above_notification_limit_round_trip(self):
@@ -490,7 +493,7 @@ class AutomationTests(unittest.TestCase):
         parsed=s.parse_request(raw)
         saved=s.update_settings(parsed)
         self.assertEqual(s.get_settings()['tasks'],saved['tasks'])
-        target=self.root/s.FILENAME
+        target=self.root/job_store.SETTINGS
         self.assertGreater(target.stat().st_size,16384)
         self.assertLessEqual(target.stat().st_size,s.MAX_BYTES)
         self.assertEqual(target.stat().st_mode&0o777,0o600)
@@ -512,7 +515,7 @@ class AutomationTests(unittest.TestCase):
                 self.assertEqual(r.run_next()['status'],'complete')
         target=self.root/r.STATE_FILE
         self.assertGreater(target.stat().st_size,16384)
-        self.assertLessEqual(target.stat().st_size,s.STATE_MAX_BYTES)
+        self.assertLessEqual(target.stat().st_size,job_store.STATE_MAX_BYTES)
         records=r.runs()['runs']
         self.assertEqual(len(records),32)
         self.assertEqual({row['id'] for row in records},set(identifiers[2:]))
@@ -521,31 +524,31 @@ class AutomationTests(unittest.TestCase):
                           'owner_pid','owner_identity','started_at','finished_at','settings_revision'):
                 self.assertIn(field,row)
             self.assertEqual(row['status'],'complete')
-        with s.locked() as directory:
+        with job_store.locked() as directory:
             state=r._state(directory)
             r._save(directory,state)
         self.assertEqual(r.runs()['runs'],records)
 
     def test_storage_limits_refuse_oversize_without_changing_previous_value(self):
         self.enable()
-        for filename,limit in ((s.FILENAME,s.MAX_BYTES),(r.STATE_FILE,s.STATE_MAX_BYTES)):
-            with s.locked() as directory:
+        for filename,limit in ((job_store.SETTINGS,s.MAX_BYTES),(r.STATE_FILE,job_store.STATE_MAX_BYTES)):
+            with job_store.locked() as directory:
                 if filename == r.STATE_FILE:
                     r._save(directory,r._state(directory))
                 target=self.root/filename
                 before=target.read_bytes();inode=target.stat().st_ino
-                with self.assertRaises(s.AutomationError) as cm:
-                    s.write_json(directory,filename,{'padding':'x'*limit})
+                with self.assertRaises(job_store.AutomationError) as cm:
+                    job_store.write_json(directory,filename,{'padding':'x'*limit})
                 self.assertEqual(cm.exception.code,'automation_file_too_large')
                 self.assertEqual(target.read_bytes(),before)
                 self.assertEqual(target.stat().st_ino,inode)
                 self.assertFalse(any(p.name.startswith('.'+filename) for p in self.root.iterdir()))
-                self.assertIsNotNone(s.read_json(directory,filename))
+                self.assertIsNotNone(job_store.read_json(directory,filename))
         # Invalid external oversized files fail closed rather than returning truncated JSON.
         target=self.root/r.STATE_FILE
-        target.write_bytes(b' '*s.STATE_MAX_BYTES+b'{}')
-        with s.locked() as directory:
-            with self.assertRaises(s.AutomationError):s.read_json(directory,r.STATE_FILE)
+        target.write_bytes(b' '*job_store.STATE_MAX_BYTES+b'{}')
+        with job_store.locked() as directory:
+            with self.assertRaises(job_store.AutomationError):job_store.read_json(directory,r.STATE_FILE)
 
 if __name__ == '__main__':
     unittest.main()

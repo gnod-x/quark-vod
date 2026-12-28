@@ -22,7 +22,8 @@ from quark_vod.engine.drives.providers.quark_official import (
     OfficialQuarkError,
 )
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
-from quark_vod.engine.transfer.transfer import TransferService, TransferNotReady
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.domain.transfer_errors import TransferNotReady
 
 
 class _Response:

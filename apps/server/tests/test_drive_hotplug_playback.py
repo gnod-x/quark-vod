@@ -31,15 +31,23 @@ os.environ.update(
 )
 sys.path.insert(0, str(ROOT / "src"))
 
-from quark_vod.workers.cleanup import cleaner
+from quark_vod.application.playback import coordinator
+from quark_vod.domain import playback as playback_outcome
+from quark_vod.application.playback import backend as playback_backend
+from quark_vod.application.playback import resolution as playback_resolution
+from quark_vod.application.playback import media as media_links
+from quark_vod.infrastructure.http import cleaner
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
+from quark_vod.infrastructure.drives import runtime as drive_runtime
 from quark_vod.engine.drives import drive_owners, drive_plugins
 from quark_vod.infrastructure.cache import media_cache
-from quark_vod.application.playback import server
+from quark_vod.engine.drives.sessions import DriveSession
 from quark_vod.engine.drives.drive_common import MountedDrive
-from quark_vod.engine.drives.drives import UnsupportedDriveError
-from quark_vod.engine.matching.identity import Work
+from quark_vod.domain.shares import UnsupportedDriveError
+from quark_vod.domain.identity import Work
 from quark_vod.engine.transfer.transfer import TransferService
 
 SETTINGS = {
@@ -60,6 +68,7 @@ class SyntheticDrive(MountedDrive):
 
 class PlaybackAdmissionTests(unittest.TestCase):
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         self.temporary = tempfile.TemporaryDirectory(prefix="vod-hotplug-row-")
         self.addCleanup(self.temporary.cleanup)
         self.stack = ExitStack()
@@ -74,11 +83,11 @@ class PlaybackAdmissionTests(unittest.TestCase):
         db.close()
         db.init_db()
         self.addCleanup(db.close)
-        server._ready_cache.values.clear()
-        self.addCleanup(server._ready_cache.values.clear)
+        self.runtime.ready.values.clear()
+        self.addCleanup(self.runtime.ready.values.clear)
         self.work = Work("电影", "合成热插拔影片 (2026)")
         self.remote = "/fixture-write/vod/vod_fixture/合成影片.mkv"
-        self.tid = db.upsert_transfer(
+        self.tid = history.seed(
             *self.work.args, status="done", pan_type="p115",
             remote_path=self.remote, file_size=1024,
         )
@@ -88,20 +97,20 @@ class PlaybackAdmissionTests(unittest.TestCase):
         self.generation = "first-generation"
         self.local = threading.local()
         self.factory = self.stack.enter_context(patch.object(
-            server, "driver_for_row", side_effect=self.local_factory))
+            playback_backend.TransferService, "for_row", side_effect=self.local_factory))
         self.openlist = self.stack.enter_context(patch.object(
-            server, "get_openlist", return_value=None))
+            self.runtime.backend, "get_openlist", return_value=None))
         self.stack.enter_context(patch.object(
-            drive_plugins, "fingerprint", side_effect=self.fingerprint))
+            drive_runtime, "fingerprint", side_effect=self.fingerprint))
         self.stack.enter_context(patch.object(
-            drive_plugins, "operation", side_effect=self.operation))
+            drive_runtime, "operation", side_effect=self.operation))
         self.probe = self.stack.enter_context(patch.object(
-            server, "_wait_direct_url_ready", return_value=True))
+            self.runtime.backend, "wait_direct_url_ready", return_value=True))
         self.stack.enter_context(patch.object(
-            cleaner, "clean_url_if_obfuscated", side_effect=lambda value: value))
+            self.runtime.backend.probes, "clean_url_if_obfuscated", side_effect=lambda value: value))
         self.activate = self.stack.enter_context(patch.object(
-            server.strm_manager, "activate"))
-        self.stack.enter_context(patch("quark_vod.application.playback.subtitles.schedule_pending"))
+            coordinator.strm_manager, "activate"))
+        self.stack.enter_context(patch("quark_vod.application.playback.subtitles.SubtitleRecovery.schedule"))
 
     def row(self):
         return db.get_transfer_by_id(self.tid)
@@ -127,19 +136,19 @@ class PlaybackAdmissionTests(unittest.TestCase):
         return self.service
 
     def cache(self, *, generation=None, drive_id="p115"):
-        result = server.PlaybackResult(
+        result = playback_outcome.PlaybackResult(
             "http://fixture.invalid/old-media", self.tid, self.remote,
             drive_id, self.fingerprint("p115") if generation is None else generation,
-            media_cache.version(self.row()),
+            media_links.version(self.row()),
         )
-        server._ready_cache.values[self.work.key] = (time.monotonic() + 300, result)
+        self.runtime.ready.values[self.work.key] = (time.monotonic() + 300, result)
         return result
 
     def test_ready_hit_checks_local_owner_without_cloud_or_openlist_login(self):
         expected = self.cache()
-        with patch.object(server, "_submit", side_effect=AssertionError("cache miss")), \
+        with patch.object(self.runtime, "_submit", side_effect=AssertionError("cache miss")), \
                 patch.object(self.service.drive, "media_url", side_effect=AssertionError("cloud call")):
-            actual = server.resolve_playback(self.work)
+            actual = self.runtime.resolve_playback(self.work)
         self.assertIs(actual, expected)
         self.openlist.assert_not_called()
         self.factory.assert_called_once()
@@ -153,76 +162,76 @@ class PlaybackAdmissionTests(unittest.TestCase):
                 self.state = "active"
                 self.cache()
                 self.state = state
-                with patch.object(server, "_submit") as submit:
-                    with self.assertRaises(server.PlaybackUnavailable) as caught:
-                        server.resolve_playback(self.work)
+                with patch.object(self.runtime, "_submit") as submit:
+                    with self.assertRaises(playback_outcome.PlaybackUnavailable) as caught:
+                        self.runtime.resolve_playback(self.work)
                 self.assertEqual(caught.exception.code, "unsupported_drive")
                 submit.assert_not_called()
-                self.assertNotIn(self.work.key, server._ready_cache.values)
+                self.assertNotIn(self.work.key, self.runtime.ready.values)
 
     def test_changed_generation_discards_ready_url_and_reenters_resolution(self):
         original = self.cache()
         self.generation = "second-generation"
-        replacement = server.PlaybackResult(
+        replacement = playback_outcome.PlaybackResult(
             "http://fixture.invalid/new-media", self.tid, self.remote,
-            "p115", self.fingerprint("p115"), media_cache.version(self.row()),
+            "p115", self.fingerprint("p115"), media_links.version(self.row()),
         )
         future = Future()
         future.set_result(replacement)
-        with patch.object(server, "_submit", return_value=(future, True)) as submit:
-            actual = server.resolve_playback(self.work)
+        with patch.object(self.runtime, "_submit", return_value=(future, True)) as submit:
+            actual = self.runtime.resolve_playback(self.work)
         self.assertIs(actual, replacement)
         self.assertIsNot(actual, original)
-        submit.assert_called_once_with(self.work)
+        submit.assert_called_once_with(self.work, stamp=self.runtime._stamp(), authorize=None)
 
     def test_cached_result_with_another_persisted_drive_is_not_reused(self):
         self.cache(drive_id="quark")
-        replacement = server.PlaybackResult(
+        replacement = playback_outcome.PlaybackResult(
             "http://fixture.invalid/verified-native", self.tid, self.remote,
-            "p115", self.fingerprint("p115"), media_cache.version(self.row()),
+            "p115", self.fingerprint("p115"), media_links.version(self.row()),
         )
         future = Future()
         future.set_result(replacement)
-        with patch.object(server, "_submit", return_value=(future, True)) as submit:
-            self.assertIs(server.resolve_playback(self.work), replacement)
+        with patch.object(self.runtime, "_submit", return_value=(future, True)) as submit:
+            self.assertIs(self.runtime.resolve_playback(self.work), replacement)
         submit.assert_called_once()
 
     def test_joined_future_rechecks_lease_generation_and_file_before_return(self):
         result = self.cache()
-        server._ready_cache.clear()
+        self.runtime.ready.clear()
         future = Future()
         future.set_result(result)
         for changed in ("generation", "size", "draining"):
             with self.subTest(changed=changed):
                 self.generation = "changed" if changed == "generation" else "first-generation"
                 self.state = "draining" if changed == "draining" else "active"
-                db.upsert_transfer(*self.work.args, file_size=4096 if changed == "size" else 1024)
-                with patch.object(server, "_submit", return_value=(future, False)) as submit:
-                    with self.assertRaises(server.PlaybackUnavailable) as caught:
-                        server.resolve_playback(self.work)
+                history.seed(*self.work.args, file_size=4096 if changed == "size" else 1024)
+                with patch.object(self.runtime, "_submit", return_value=(future, False)) as submit:
+                    with self.assertRaises(playback_outcome.PlaybackUnavailable) as caught:
+                        self.runtime.resolve_playback(self.work)
                 self.assertEqual(caught.exception.code, "unsupported_drive" if changed == "draining"
                                  else "transfer_result_changed")
-                submit.assert_called_once_with(self.work)
-                self.assertNotIn(self.work.key, server._ready_cache.values)
+                submit.assert_called_once_with(self.work, stamp=self.runtime._stamp(), authorize=None)
+                self.assertNotIn(self.work.key, self.runtime.ready.values)
         self.openlist.assert_not_called()
         self.probe.assert_not_called()
 
     def test_joined_success_populates_cache_after_lease_validation(self):
         result = self.cache()
-        server._ready_cache.clear()
+        self.runtime.ready.clear()
         future = Future()
         future.set_result(result)
         observed = []
-        version = media_cache.version
+        version = media_links.version
 
         def verify(row):
             observed.append(self.local.depth)
             return version(row)
 
-        with patch.object(server, "_submit", return_value=(future, False)) as submit, \
-                patch.object(media_cache, "version", side_effect=verify):
-            self.assertIs(server.resolve_playback(self.work), result)
-            self.assertIs(server.resolve_playback(self.work), result)
+        with patch.object(self.runtime, "_submit", return_value=(future, False)) as submit, \
+                patch.object(media_links, "version", side_effect=verify):
+            self.assertIs(self.runtime.resolve_playback(self.work), result)
+            self.assertIs(self.runtime.resolve_playback(self.work), result)
         self.assertEqual(observed, [1, 1])
         submit.assert_called_once()
         self.openlist.assert_not_called()
@@ -233,9 +242,9 @@ class PlaybackAdmissionTests(unittest.TestCase):
         directory, name = drive_owners._location(self.tid)
         owner = Path(directory) / name
         owner.unlink()
-        with patch.object(server, "_submit") as submit:
-            with self.assertRaises(server.PlaybackUnavailable) as caught:
-                server.resolve_playback(self.work)
+        with patch.object(self.runtime, "_submit") as submit:
+            with self.assertRaises(playback_outcome.PlaybackUnavailable) as caught:
+                self.runtime.resolve_playback(self.work)
         self.assertEqual(caught.exception.code, "transfer_owner_unavailable")
         self.assertFalse(owner.exists())
         self.assertEqual(self.row()["status"], "done")
@@ -247,8 +256,8 @@ class PlaybackAdmissionTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.cache()
                 self.service = TransferService(SyntheticDrive(dict(SETTINGS, **changes)))
-                with self.assertRaises(server.PlaybackUnavailable) as caught:
-                    server.resolve_playback(self.work)
+                with self.assertRaises(playback_outcome.PlaybackUnavailable) as caught:
+                    self.runtime.resolve_playback(self.work)
                 self.assertEqual(caught.exception.code, "transfer_owner_unavailable")
                 self.assertEqual(self.row()["remote_path"], self.remote)
 
@@ -258,8 +267,8 @@ class PlaybackAdmissionTests(unittest.TestCase):
         owner = Path(directory) / name
         private = '{"synthetic-private-cookie":'
         owner.write_text(private)
-        with self.assertRaises(server.PlaybackUnavailable) as caught:
-            server.resolve_playback(self.work)
+        with self.assertRaises(playback_outcome.PlaybackUnavailable) as caught:
+            self.runtime.resolve_playback(self.work)
         self.assertNotIn("synthetic-private-cookie", str(caught.exception))
         self.assertEqual(owner.read_text(), private)
         self.assertEqual(self.row()["status"], "done")
@@ -277,19 +286,20 @@ class PlaybackAdmissionTests(unittest.TestCase):
         self.activate.side_effect = lambda *args, **kwargs: observe("activation")
         with patch.object(config, "VOD_JELLYFIN_ENABLED", True), \
                 patch.object(db, "record_access", side_effect=lambda tid: observe("access")):
-            result = server._finish(self.work, self.tid, self.remote)
+            result = self.runtime.finish(self.work, self.tid, self.remote)
         self.assertEqual(observed, ["probe", "activation", "access"])
         self.assertEqual(result.drive_id, "p115")
         self.assertEqual(result.drive_fingerprint, self.fingerprint("p115"))
         self.assertEqual(getattr(self.local, "depth", 0), 0)
-        with self.assertRaises(server.PlaybackUnavailable):
-            server.saved_url(self.row())
+        with self.assertRaises(playback_outcome.PlaybackUnavailable):
+            with self.runtime.backend.admitted_url(self.row()):
+                self.fail("an unverified owner cannot yield a playback URL")
 
     def test_readiness_failure_releases_publication_lease_without_access(self):
         self.probe.return_value = False
         with patch.object(db, "record_access") as access:
-            with self.assertRaises(server.PlaybackUnavailable) as caught:
-                server._finish(self.work, self.tid, self.remote)
+            with self.assertRaises(playback_outcome.PlaybackUnavailable) as caught:
+                self.runtime.finish(self.work, self.tid, self.remote)
         self.assertEqual(caught.exception.code, "saved_not_ready")
         self.assertEqual(getattr(self.local, "depth", 0), 0)
         access.assert_not_called()
@@ -300,16 +310,16 @@ class PlaybackAdmissionTests(unittest.TestCase):
         self.activate.side_effect = OSError("synthetic failure")
         with patch.object(config, "VOD_JELLYFIN_ENABLED", True), \
                 patch.object(db, "record_access") as access:
-            with self.assertRaises(server.PlaybackUnavailable) as caught:
-                server._finish(self.work, self.tid, self.remote)
+            with self.assertRaises(playback_outcome.PlaybackUnavailable) as caught:
+                self.runtime.finish(self.work, self.tid, self.remote)
         self.assertEqual(caught.exception.code, "activation_failed")
         self.assertEqual(getattr(self.local, "depth", 0), 0)
         access.assert_not_called()
         self.assertEqual(self.row()["remote_path"], self.remote)
 
     def test_finish_refuses_old_remote_result_before_any_upstream_access(self):
-        with self.assertRaises(server.PlaybackUnavailable) as caught:
-            server._finish(self.work, self.tid, self.remote + ".stale")
+        with self.assertRaises(playback_outcome.PlaybackUnavailable) as caught:
+            self.runtime.finish(self.work, self.tid, self.remote + ".stale")
         self.assertEqual(caught.exception.code, "transfer_result_changed")
         self.factory.assert_not_called()
         self.openlist.assert_not_called()
@@ -317,29 +327,30 @@ class PlaybackAdmissionTests(unittest.TestCase):
 
     def test_finish_refuses_result_from_another_work(self):
         other = Work(self.work.cat, "另一合成影片 (2026)")
-        with self.assertRaises(server.PlaybackUnavailable) as caught:
-            server._finish(other, self.tid, self.remote)
+        with self.assertRaises(playback_outcome.PlaybackUnavailable) as caught:
+            self.runtime.finish(other, self.tid, self.remote)
         self.assertEqual(caught.exception.code, "transfer_result_changed")
         self.factory.assert_not_called()
         self.probe.assert_not_called()
 
     def test_saved_url_account_verification_failure_is_a_sanitized_playback_error(self):
-        from quark_vod.engine.transfer.transfer_runtime import TransferNotReady
+        from quark_vod.domain.transfer_errors import TransferNotReady
         with patch.object(self.service.drive, "media_url",
                           side_effect=TransferNotReady("synthetic-private-cookie")):
-            with self.assertRaises(server.PlaybackUnavailable) as caught:
-                server.saved_url(self.row())
+            with self.assertRaises(playback_outcome.PlaybackUnavailable) as caught:
+                with self.runtime.backend.admitted_url(self.row()):
+                    self.fail("an unverified owner cannot yield a playback URL")
         self.assertEqual(caught.exception.code, "saved_not_ready")
         self.assertNotIn("synthetic-private-cookie", str(caught.exception))
         self.assertEqual(getattr(self.local, "depth", 0), 0)
 
     def test_finish_account_verification_failure_cannot_publish_or_record_access(self):
-        from quark_vod.engine.transfer.transfer_runtime import TransferNotReady
+        from quark_vod.domain.transfer_errors import TransferNotReady
         with patch.object(self.service.drive, "media_url",
                           side_effect=TransferNotReady("synthetic-private-cookie")), \
                 patch.object(db, "record_access") as access:
-            with self.assertRaises(server.PlaybackUnavailable) as caught:
-                server._finish(self.work, self.tid, self.remote)
+            with self.assertRaises(playback_outcome.PlaybackUnavailable) as caught:
+                self.runtime.finish(self.work, self.tid, self.remote)
         self.assertEqual(caught.exception.code, "saved_not_ready")
         access.assert_not_called()
         self.probe.assert_not_called()
@@ -351,7 +362,8 @@ class PlaybackAdmissionTests(unittest.TestCase):
             self.assertGreater(getattr(self.local, "depth", 0), 0)
             return "http://fixture.invalid/guarded"
         with patch.object(self.service, "playback_url", side_effect=direct):
-            self.assertEqual(server.saved_url(self.row()), "http://fixture.invalid/guarded")
+            with self.runtime.backend.admitted_url(self.row()) as saved:
+                self.assertEqual(saved, "http://fixture.invalid/guarded")
         self.assertEqual(getattr(self.local, "depth", 0), 0)
 
 
@@ -363,17 +375,17 @@ class MediaGenerationTests(unittest.TestCase):
         }
 
     def test_unmanaged_builtin_version_is_stable_until_backend_changes(self):
-        with patch.object(drive_plugins, "fingerprint", return_value=""):
-            expected = media_cache.version(self.row)
-            self.assertEqual(media_cache.version(self.row), expected)
+        with patch.object(drive_runtime, "fingerprint", return_value=""):
+            expected = media_links.version(self.row)
+            self.assertEqual(media_links.version(self.row), expected)
             with patch.object(config, 'OPENLIST_PUBLIC', 'https://other-backend.invalid'):
-                self.assertNotEqual(media_cache.version(self.row), expected)
+                self.assertNotEqual(media_links.version(self.row), expected)
 
     def test_state_or_generation_changes_invalidate_the_same_saved_row(self):
         identities = []
         for fingerprint in ("active:first", "draining:first", "unloaded:first", "active:second"):
-            with patch.object(drive_plugins, "fingerprint", return_value=fingerprint):
-                identities.append(media_cache.version(self.row))
+            with patch.object(drive_runtime, "fingerprint", return_value=fingerprint):
+                identities.append(media_links.version(self.row))
         self.assertEqual(len(set(identities)), 4)
 
     def test_new_generation_cannot_reuse_old_generation_media_blocks(self):
@@ -381,7 +393,7 @@ class MediaGenerationTests(unittest.TestCase):
         self.addCleanup(cache.close)
         bodies = [b"a" * 32, b"b" * 32]
         calls = []
-        def upstream(url, skip, range_header, *, opener=None):
+        def upstream(url, skip, range_header, *, opener=None, on_unavailable=None):
             calls.append(range_header)
             start, end = map(int, range_header[6:].split("-"))
             body = bodies[len(calls) - 1]
@@ -393,8 +405,8 @@ class MediaGenerationTests(unittest.TestCase):
         results = []
         with patch.object(cleaner, "open_clean_stream", side_effect=upstream):
             for generation in ("active:first", "active:second"):
-                with patch.object(drive_plugins, "fingerprint", return_value=generation):
-                    identity = media_cache.version(self.row)
+                with patch.object(drive_runtime, "fingerprint", return_value=generation):
+                    identity = media_links.version(self.row)
                 _, _, chunks = cache.open(identity, "http://fixture.invalid/same-path", 0, "bytes=0-3")
                 results.append(b"".join(chunks))
         self.assertEqual(results, [b"aaaa", b"bbbb"])
@@ -405,6 +417,7 @@ class RealLeaseCase(unittest.TestCase):
     """Use the actual shared-state manager and a separate process for drains."""
 
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         self.temporary = tempfile.TemporaryDirectory(prefix="vod-hotplug-real-")
         self.addCleanup(self.temporary.cleanup)
         self.stack = ExitStack()
@@ -419,27 +432,27 @@ class RealLeaseCase(unittest.TestCase):
         db.close()
         db.init_db()
         self.addCleanup(db.close)
-        server._ready_cache.values.clear()
-        self.addCleanup(server._ready_cache.values.clear)
+        self.runtime.ready.values.clear()
+        self.addCleanup(self.runtime.ready.values.clear)
         self.work = Work("电影", "真实租约合成影片 (2026)")
         self.remote = config.QUARK_VOD_ROOT.rstrip("/") + "/vod_fixture/file.mkv"
-        self.tid = db.upsert_transfer(
+        self.tid = history.seed(
             *self.work.args, status="done", pan_type="quark",
             remote_path=self.remote, file_size=1024,
         )
         self.openlist = self.stack.enter_context(patch.object(
-            server, "get_openlist", return_value=None))
+            self.runtime.backend, "get_openlist", return_value=None))
         self.probe = self.stack.enter_context(patch.object(
-            server, "_wait_direct_url_ready", return_value=True))
+            self.runtime.backend, "wait_direct_url_ready", return_value=True))
         self.stack.enter_context(patch.object(
-            cleaner, "clean_url_if_obfuscated", side_effect=lambda value: value))
-        self.activate = self.stack.enter_context(patch.object(server.strm_manager, "activate"))
-        self.stack.enter_context(patch("quark_vod.application.playback.subtitles.schedule_pending"))
+            self.runtime.backend.probes, "clean_url_if_obfuscated", side_effect=lambda value: value))
+        self.activate = self.stack.enter_context(patch.object(coordinator.strm_manager, "activate"))
+        self.stack.enter_context(patch("quark_vod.application.playback.subtitles.SubtitleRecovery.schedule"))
 
     def change_in_other_process(self, *actions, drive_id="quark"):
         script = (
             "import json, sys\n"
-            "from quark_vod.infrastructure.config import config; from quark_vod.engine.drives import drive_plugins\n"
+            "from quark_vod.infrastructure.config import config; from quark_vod.engine.drives import drive_plugins; from quark_vod.infrastructure.drives import runtime as drive_runtime\n"
             "config.DATA_DIR = sys.argv[1]\n"
             "result = []\n"
             "drive_id = sys.argv[2]\n"
@@ -448,7 +461,7 @@ class RealLeaseCase(unittest.TestCase):
             "        revision = drive_plugins.public_view()['revision']\n"
             "        drive_plugins.update(drive_id, {'revision': revision, 'action': action})\n"
             "        result.append(200)\n"
-            "    except drive_plugins.DrivePluginError as exc:\n"
+            "    except drive_runtime.DrivePluginError as exc:\n"
             "        result.append(exc.status)\n"
             "print(json.dumps(result))\n"
         )
@@ -460,21 +473,21 @@ class RealLeaseCase(unittest.TestCase):
         return json.loads(child.stdout.strip().splitlines()[-1])
 
     def cache(self):
-        result = server.PlaybackResult(
+        result = playback_outcome.PlaybackResult(
             "http://fixture.invalid/cached", self.tid, self.remote,
-            "quark", drive_plugins.fingerprint("quark"), media_cache.version(db.get_transfer_by_id(self.tid)),
+            "quark", drive_runtime.fingerprint("quark"), media_links.version(db.get_transfer_by_id(self.tid)),
         )
-        server._ready_cache.values[self.work.key] = (time.monotonic() + 300, result)
+        self.runtime.ready.values[self.work.key] = (time.monotonic() + 300, result)
         return result
 
 class RealLeasePlaybackTests(RealLeaseCase):
     def test_another_process_draining_blocks_a_still_resident_ready_cache(self):
         self.cache()
         self.assertEqual(self.change_in_other_process("drain"), [200])
-        self.assertIn(self.work.key, server._ready_cache.values)
-        with patch.object(server, "_submit") as submit:
-            with self.assertRaises(server.PlaybackUnavailable) as caught:
-                server.resolve_playback(self.work)
+        self.assertIn(self.work.key, self.runtime.ready.values)
+        with patch.object(self.runtime, "_submit") as submit:
+            with self.assertRaises(playback_outcome.PlaybackUnavailable) as caught:
+                self.runtime.resolve_playback(self.work)
         self.assertEqual(caught.exception.code, "unsupported_drive")
         submit.assert_not_called()
         self.openlist.assert_not_called()
@@ -489,38 +502,40 @@ class RealLeasePlaybackTests(RealLeaseCase):
             return True
         self.probe.side_effect = ready
         with patch.object(config, "VOD_JELLYFIN_ENABLED", True):
-            result = server._finish(self.work, self.tid, self.remote)
+            result = self.runtime.finish(self.work, self.tid, self.remote)
         self.assertEqual(observed, [200, 409])
         self.activate.assert_called_once()
         self.assertEqual(result.drive_id, "quark")
         self.assertEqual(self.change_in_other_process("unload"), [200])
-        with self.assertRaises(server.PlaybackUnavailable):
-            server.saved_url(db.get_transfer_by_id(self.tid))
+        with self.assertRaises(playback_outcome.PlaybackUnavailable):
+            with self.runtime.backend.admitted_url(db.get_transfer_by_id(self.tid)):
+                self.fail("an unverified owner cannot yield a playback URL")
 
     def test_actual_reload_invalidates_ready_and_media_identity_without_cloud_checks(self):
         original = self.cache()
         row = dict(db.get_transfer_by_id(self.tid))
-        original_media = media_cache.version(row)
+        original_media = media_links.version(row)
         self.assertEqual(self.change_in_other_process("drain", "unload", "load"), [200, 200, 200])
-        self.assertNotEqual(media_cache.version(row), original_media)
-        replacement = server.PlaybackResult(
+        self.assertNotEqual(media_links.version(row), original_media)
+        replacement = playback_outcome.PlaybackResult(
             "http://fixture.invalid/new-generation", self.tid, self.remote,
-            "quark", drive_plugins.fingerprint("quark"), media_cache.version(db.get_transfer_by_id(self.tid)),
+            "quark", drive_runtime.fingerprint("quark"), media_links.version(db.get_transfer_by_id(self.tid)),
         )
         future = Future()
         future.set_result(replacement)
-        with patch.object(server, "_submit", return_value=(future, True)):
-            self.assertIs(server.resolve_playback(self.work), replacement)
+        with patch.object(self.runtime, "_submit", return_value=(future, True)):
+            self.assertIs(self.runtime.resolve_playback(self.work), replacement)
         self.assertNotEqual(original.drive_fingerprint, replacement.drive_fingerprint)
         self.openlist.assert_not_called()
         self.probe.assert_not_called()
 
     def test_stale_service_rejected_between_factory_and_url_is_a_safe_playback_error(self):
-        service = server.playback_driver(db.get_transfer_by_id(self.tid), local_only=True)
+        service = self.runtime.backend.playback_driver(db.get_transfer_by_id(self.tid), local_only=True)
         self.assertEqual(self.change_in_other_process("drain", "unload", "load"), [200, 200, 200])
-        with patch.object(server, "playback_driver", return_value=service):
-            with self.assertRaises(server.PlaybackUnavailable) as caught:
-                server.saved_url(db.get_transfer_by_id(self.tid))
+        with patch.object(self.runtime.backend, "playback_driver", return_value=service):
+            with self.assertRaises(playback_outcome.PlaybackUnavailable) as caught:
+                with self.runtime.backend.admitted_url(db.get_transfer_by_id(self.tid)):
+                    self.fail("an unverified owner cannot yield a playback URL")
         self.assertEqual(caught.exception.code, "unsupported_drive")
         self.probe.assert_not_called()
 
@@ -538,7 +553,7 @@ class RealRangeAdmissionTests(RealLeaseCase):
             "quark_vod.engine.drives.drive_common.DriveHttp.request",
             side_effect=AssertionError("native HTTP is forbidden in route fixtures"),
         ))
-        self.stack.enter_context(patch.object(media_api, "_record_access_throttled"))
+        self.stack.enter_context(patch.object(self.runtime.media, "record_access"))
 
     def request(self, path="/media/fixture", method="GET"):
         from starlette.requests import Request
@@ -573,10 +588,10 @@ class RealRangeAdmissionTests(RealLeaseCase):
         return db.get_transfer_by_id(self.tid)
 
     def current_version(self):
-        return media_cache.version(self.row())
+        return media_links.version(self.row())
 
     def native_owner(self):
-        from quark_vod.infrastructure.config import drive_settings
+        from quark_vod.engine.drives import drive_settings
         settings = dict(SETTINGS, access_token="synthetic-private-access")
         self.stack.enter_context(patch.object(
             drive_settings, "effective", return_value=settings))
@@ -589,14 +604,14 @@ class RealRangeAdmissionTests(RealLeaseCase):
         return service
 
     def expected_url(self, service=None):
-        service = service or server.playback_driver(self.row(), local_only=True)
+        service = service or self.runtime.backend.playback_driver(self.row(), local_only=True)
         return config.OPENLIST_PUBLIC + "/d" + urllib.parse.quote(
             service.paths.play(self.row()["remote_path"]))
 
     def corrupt_state(self):
         runtime = self.directory / "drive-runtime"
         runtime.mkdir(mode=0o700, exist_ok=True)
-        state = runtime / drive_plugins.FILE
+        state = runtime / drive_runtime.FILE
         state.write_text('{"synthetic-private-state":')
         state.chmod(0o600)
 
@@ -608,6 +623,7 @@ class RealRangeAdmissionTests(RealLeaseCase):
         response = self.main.cached_media(
             self.request(method=method), self.tid,
             self.current_version() if version is None else version, 0,
+            playback=self.runtime,
         )
         return self.remember(response)
 
@@ -615,12 +631,13 @@ class RealRangeAdmissionTests(RealLeaseCase):
         response = self.main.clean_stream(
             self.request("/clean", method), url=url, skip=8,
             transfer_id=self.tid if transfer_id is None else transfer_id, v=version,
+            playback=self.runtime,
         )
         return self.remember(response)
 
     def test_media_version_check_and_first_block_share_one_cross_process_lease(self):
         version = self.current_version()
-        original_version = media_cache.version
+        original_version = media_links.version
         observed = []
         def change_after_read(row):
             value = original_version(row)
@@ -628,14 +645,14 @@ class RealRangeAdmissionTests(RealLeaseCase):
             return value
         def first_block(identity, url, skip, range_header, *, known_total, content_type):
             self.assertEqual(identity, version)
-            self.assertTrue(drive_plugins._held())
+            self.assertTrue(drive_runtime._held())
             self.assertIn("/d/", url)
             self.assertEqual((skip, range_header), (0, "bytes=0-3"))
             self.assertEqual(known_total, 1024)
             self.assertEqual(content_type, "video/x-matroska")
             return 206, {"Content-Length": "4"}, self.host_chunks()
-        with patch.object(media_cache, "version", side_effect=change_after_read), \
-                patch.object(media_cache.cache, "open", side_effect=first_block) as opened:
+        with patch.object(media_links, "version", side_effect=change_after_read), \
+                patch.object(self.runtime.media.cache, "open", side_effect=first_block) as opened:
             response = self.media_response(version)
         self.assertEqual(response.status_code, 206)
         self.assertEqual(observed, [200, 409])
@@ -645,7 +662,7 @@ class RealRangeAdmissionTests(RealLeaseCase):
 
     def test_media_new_ranges_reject_draining_and_unloaded_before_upstream(self):
         version = self.current_version()
-        with patch.object(media_cache.cache, "open") as opened:
+        with patch.object(self.runtime.media.cache, "open") as opened:
             for action in ("drain", "unload"):
                 self.assertEqual(self.change_in_other_process(action), [200])
                 for method in ("GET", "HEAD"):
@@ -658,13 +675,13 @@ class RealRangeAdmissionTests(RealLeaseCase):
 
     def test_media_factory_to_operation_drain_is_a_503_without_upstream(self):
         version = self.current_version()
-        factory = server.playback_driver
+        factory = self.runtime.backend.playback_driver
         def drain_after_factory(*args, **kwargs):
             service = factory(*args, **kwargs)
             self.assertEqual(self.change_in_other_process("drain"), [200])
             return service
-        with patch.object(server, "playback_driver", side_effect=drain_after_factory), \
-                patch.object(media_cache.cache, "open") as opened:
+        with patch.object(self.runtime.backend, "playback_driver", side_effect=drain_after_factory), \
+                patch.object(self.runtime.media.cache, "open") as opened:
             response = self.media_response(version)
         self.assertEqual(response.status_code, 503)
         opened.assert_not_called()
@@ -673,7 +690,7 @@ class RealRangeAdmissionTests(RealLeaseCase):
         version = self.current_version()
         url = self.expected_url()
         self.corrupt_state()
-        with patch.object(media_cache.cache, "open") as media, \
+        with patch.object(self.runtime.media.cache, "open") as media, \
                 patch.object(cleaner, "open_clean_stream") as clean:
             for response in (self.media_response(version),
                              self.clean_response(url, version)):
@@ -684,14 +701,14 @@ class RealRangeAdmissionTests(RealLeaseCase):
 
     def test_media_state_corruption_after_admission_is_a_503_without_upstream(self):
         version = self.current_version()
-        operation = drive_plugins.operation
+        operation = drive_runtime.operation
         @contextmanager
         def admitted_then_corrupt(service):
             with operation(service):
                 self.corrupt_state()
                 yield
-        with patch.object(drive_plugins, "operation", side_effect=admitted_then_corrupt), \
-                patch.object(media_cache.cache, "open") as opened:
+        with patch.object(drive_runtime, "operation", side_effect=admitted_then_corrupt), \
+                patch.object(self.runtime.media.cache, "open") as opened:
             response = self.media_response(version)
         self.assertEqual(response.status_code, 503)
         self.assertNotIn(b"synthetic-private-state", response.body)
@@ -699,14 +716,14 @@ class RealRangeAdmissionTests(RealLeaseCase):
 
     def test_existing_media_host_stream_finishes_after_unload_without_plugin_calls(self):
         version = self.current_version()
-        with patch.object(media_cache.cache, "open", return_value=(
+        with patch.object(self.runtime.media.cache, "open", return_value=(
                 206, {"Content-Length": "4"}, self.host_chunks())):
             response = self.media_response(version)
         self.assertEqual(response.status_code, 206)
         self.assertEqual(self.change_in_other_process("drain", "unload"), [200, 200])
-        with patch.object(drive_plugins, "lease", side_effect=AssertionError("plugin lease")), \
-                patch.object(drive_plugins, "guard_callable", side_effect=AssertionError("plugin code")), \
-                patch.object(server, "playback_driver", side_effect=AssertionError("plugin factory")):
+        with patch.object(drive_runtime, "lease", side_effect=AssertionError("plugin lease")), \
+                patch.object(drive_runtime, "guard_callable", side_effect=AssertionError("plugin code")), \
+                patch.object(self.runtime.backend, "playback_driver", side_effect=AssertionError("plugin factory")):
             self.assertEqual(self.render(response), b"abcd")
 
     def test_bound_clean_new_ranges_reject_stopped_native_owner_before_upstream(self):
@@ -755,12 +772,12 @@ class RealRangeAdmissionTests(RealLeaseCase):
     def test_bound_clean_factory_to_operation_drain_is_503_before_upstream(self):
         version = self.current_version()
         url = self.expected_url()
-        factory = server.playback_driver
+        factory = self.runtime.backend.playback_driver
         def drain_after_factory(*args, **kwargs):
             service = factory(*args, **kwargs)
             self.assertEqual(self.change_in_other_process("drain"), [200])
             return service
-        with patch.object(server, "playback_driver", side_effect=drain_after_factory), \
+        with patch.object(self.runtime.backend, "playback_driver", side_effect=drain_after_factory), \
                 patch.object(cleaner, "open_clean_stream") as opened:
             response = self.clean_response(url, version)
         self.assertEqual(response.status_code, 503)
@@ -776,9 +793,9 @@ class RealRangeAdmissionTests(RealLeaseCase):
             response = self.clean_response(url, version)
         self.assertEqual(response.status_code, 206)
         self.assertEqual(self.change_in_other_process("drain", "unload", drive_id="p115"), [200, 200])
-        with patch.object(drive_plugins, "lease", side_effect=AssertionError("plugin lease")), \
-                patch.object(drive_plugins, "guard_callable", side_effect=AssertionError("plugin code")), \
-                patch.object(server, "playback_driver", side_effect=AssertionError("plugin factory")):
+        with patch.object(drive_runtime, "lease", side_effect=AssertionError("plugin lease")), \
+                patch.object(drive_runtime, "guard_callable", side_effect=AssertionError("plugin code")), \
+                patch.object(self.runtime.backend, "playback_driver", side_effect=AssertionError("plugin factory")):
             self.assertEqual(self.render(response), b"abcd")
         self.assertTrue(body.closed)
 
@@ -788,9 +805,9 @@ class RealRangeAdmissionTests(RealLeaseCase):
         body = io.BytesIO(b"abcd")
         stream = cleaner.CleanStream(body, 206, {"Content-Length": "4"}, 0, 4)
         with patch.object(cleaner, "open_clean_stream", return_value=stream), \
-                patch.object(server, "playback_driver", side_effect=AssertionError("plugin factory")):
+                patch.object(self.runtime.backend, "playback_driver", side_effect=AssertionError("plugin factory")):
             response = self.remember(self.main.clean_stream(
-                self.request("/clean"), url=url, skip=8, transfer_id=None, v=""))
+                self.request("/clean"), url=url, skip=8, transfer_id=None, v="", playback=self.runtime))
         self.assertEqual(response.status_code, 206)
         self.assertEqual(self.render(response), b"abcd")
         self.assertTrue(body.closed)
@@ -800,9 +817,9 @@ class RealRangeAdmissionTests(RealLeaseCase):
         clean_url = config.PENDING_BASE_URL + "/clean?" + urllib.parse.urlencode({
             "url": url, "skip": 8,
         })
-        with patch.object(cleaner, "clean_url_if_obfuscated", return_value=clean_url), \
+        with patch.object(self.runtime.backend.probes, "clean_url_if_obfuscated", return_value=clean_url), \
                 patch.object(config, "VOD_JELLYFIN_ENABLED", True):
-            result = server._finish(self.work, self.tid, self.remote)
+            result = self.runtime.finish(self.work, self.tid, self.remote)
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(result.url).query)
         self.assertEqual(query["transfer_id"], [str(self.tid)])
         self.assertEqual(query["v"], [self.current_version()])
@@ -813,8 +830,8 @@ class RealRangeAdmissionTests(RealLeaseCase):
 
 class IndependentProviderPlaybackTests(RealLeaseCase):
     def prepare_active_native_source_with_quark_unloaded(self):
-        from quark_vod.infrastructure.config import drive_settings
-        from quark_vod.engine.drives import drives
+        from quark_vod.engine.drives import drive_settings
+        from quark_vod.engine.drives.admission import require_drive_id
         self.work = Work("电影", "夸克停止后独立片源 (2026)")
         self.share_url = "https://115.com/s/synthetic-independent-source"
         self.remote = SETTINGS["write_root"] + "/vod_independent/file.mkv"
@@ -823,12 +840,16 @@ class IndependentProviderPlaybackTests(RealLeaseCase):
         self.saved = Mock(side_effect=self.complete_native_transfer)
         self.service.transfer = self.saved
         self.factory = Mock(return_value=self.service)
+
+        def create_session(entry, client):
+            self.assertEqual(entry.descriptor.drive_id, "p115")
+            return self.factory(client)
+
         self.stack.enter_context(patch.object(
-            drives.DRIVES, "_driver_factories",
-            dict(drives.DRIVES._driver_factories, p115=self.factory)))
+            DriveSession, "_create", side_effect=create_session))
         self.stack.enter_context(patch.object(
             drive_settings, "effective", return_value=self.service.drive.settings))
-        self.stack.enter_context(patch.object(server, "_transfer", None))
+        self.stack.enter_context(patch.object(self.runtime.backend, "_transfer", None))
         self.openlist.return_value = Mock(name="synthetic-local-openlist")
         self.stack.enter_context(patch(
             "quark_vod.engine.drives.drive_common.DriveHttp.request",
@@ -836,13 +857,13 @@ class IndependentProviderPlaybackTests(RealLeaseCase):
         ))
         self.assertEqual(self.change_in_other_process("drain", "unload"), [200, 200])
         with self.assertRaises(UnsupportedDriveError):
-            drives.require_drive_id("quark", "save")
-        drives.require_drive_id("p115", "save")
+            require_drive_id("quark", "save")
+        require_drive_id("p115", "save")
 
     def complete_native_transfer(self, *args, **options):
         self.assertEqual(args[:4], self.work.args)
         self.assertEqual(args[4], self.share_url)
-        tid = db.upsert_transfer(
+        tid = history.seed(
             *self.work.args, status="done", pan_type="p115",
             share_url=self.share_url, remote_path=self.remote, file_size=800 * 1024**2,
         )
@@ -853,11 +874,12 @@ class IndependentProviderPlaybackTests(RealLeaseCase):
         row = db.get_transfer_by_id(transfer_id)
         self.assertEqual(row["pan_type"], "p115")
         self.assertEqual(row["status"], "done")
-        self.assertEqual(server.saved_url(row), self.service.drive.media_url(self.remote))
+        with self.runtime.backend.admitted_url(row) as saved:
+            self.assertEqual(saved, self.service.drive.media_url(self.remote))
         drive_owners.require(row, self.service)
         self.saved.assert_called_once()
         self.factory.assert_called()
-        self.assertIsNone(server._transfer)
+        self.assertIsNone(self.runtime.backend._transfer)
 
     def test_fresh_server_source_and_native_saved_url_survive_quark_unload(self):
         from quark_vod.engine.search import search
@@ -875,13 +897,13 @@ class IndependentProviderPlaybackTests(RealLeaseCase):
                 "share": {"file_name": "file.mkv", "size": 800 * 1024**2},
             }],
         }
-        with patch.object(server, "get_transfer", wraps=server.get_transfer) as default, \
+        with patch.object(self.runtime.backend, "get_transfer", wraps=self.runtime.backend.get_transfer) as default, \
                 patch.object(search, "search_report", return_value={
                     "results": [candidate], "configured": True, "partial": False,
                 }), \
-                patch.object(server.share_profile, "get_cached_profile", return_value=profile), \
-                patch.object(server.share_profile, "summarize_profile", return_value=summary):
-            result = server._resolve_once(self.work)
+                patch.object(playback_resolution.share_profile, "get_cached_profile", return_value=profile), \
+                patch.object(playback_resolution.share_profile, "summarize_profile", return_value=summary):
+            result = playback_resolution.resolve_once(self.runtime._plan(), self.work)
         default.assert_called()
         self.assertEqual(result.remote_path, self.remote)
         self.assert_saved_native_playback(result.transfer_id)
@@ -893,7 +915,7 @@ class IndependentProviderPlaybackTests(RealLeaseCase):
             cat=self.work.cat, title=self.work.title, season=0, episode=0,
             share_url=self.share_url, selected_fid="synthetic-selected-file",
         )
-        result = transfer_admin_api.admin_resolve(request)
+        result = transfer_admin_api.admin_resolve(request, playback=self.runtime)
         self.assertIsInstance(result, dict)
         self.assertTrue(result["ok"])
         self.assertEqual(result["state"], "ready")

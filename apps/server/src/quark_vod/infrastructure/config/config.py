@@ -4,6 +4,7 @@ Only VOD_ENV_FILE opts into an environment file. Paths and integration switches
 are explicit; importing this module never creates directories or probes services.
 """
 from contextlib import closing
+from dataclasses import dataclass
 import json
 import math
 import os
@@ -11,9 +12,11 @@ from pathlib import Path
 import re
 import shlex
 import sqlite3
-import tempfile
-import time
+import threading
 from urllib.parse import urlsplit
+
+from quark_vod.infrastructure.config import runtime_document
+from quark_vod.infrastructure.storage import private
 
 _MAX_SECRET_BYTES = 1024 * 1024
 
@@ -201,22 +204,8 @@ _ENV_RUNTIME_DEFAULTS = {
 }
 
 
-def _runtime_module():
-    if not __package__:
-        return None
-    from quark_vod.infrastructure.config import runtime_settings
-
-    return runtime_settings
-
-
-def _saved_runtime_doc():
-    mod = _runtime_module()
-    if mod is None:
-        return None
-    try:
-        return mod.read_saved_readonly(DATA_DIR)
-    except Exception:
-        return "unavailable"
+def saved_runtime():
+    return runtime_document.read_saved(DATA_DIR, _ENV_RUNTIME_DEFAULTS)
 
 
 def get_client_browse_token():
@@ -229,33 +218,31 @@ def get_admin_token():
     explicit = _secret("VOD_ADMIN_TOKEN")
     if explicit:
         return explicit
-    mod = _runtime_module()
-    if mod is None or not os.path.lexists(os.path.join(os.path.abspath(DATA_DIR), "admin-token")):
-        return ""
-    return mod.read_bootstrapped_admin_token(DATA_DIR)
+    return runtime_document.read_admin_token(DATA_DIR)
 
 
-def refresh_admin_token():
-    global VOD_ADMIN_TOKEN
-    VOD_ADMIN_TOKEN = get_admin_token()
-    return VOD_ADMIN_TOKEN
+# Preserve startup validation of explicit credential files without keeping a copy.
+_secret("VOD_ADMIN_TOKEN")
 
 
-VOD_ADMIN_TOKEN = get_admin_token()
-
-
-def get_jellyfin2_key():
-    saved = _saved_runtime_doc()
-    if saved == "unavailable":
+def get_jellyfin2_key(*, expected_api=None):
+    try:
+        saved = saved_runtime()
+    except runtime_document.RuntimeSettingsError:
         return ""
     if isinstance(saved, dict):
+        if expected_api is not None and expected_api != saved["jellyfin_api_base"]:
+            return ""
         return saved.get("jellyfin_api_key", "")
+    if expected_api is not None and expected_api != _ENV_RUNTIME_DEFAULTS["jellyfin_api_base"]:
+        return ""
     return _secret("JELLYFIN2_KEY")
 
 
 def get_tmdb_api_key():
-    saved = _saved_runtime_doc()
-    if saved == "unavailable":
+    try:
+        saved = saved_runtime()
+    except runtime_document.RuntimeSettingsError:
         return ""
     if isinstance(saved, dict):
         return saved.get("tmdb_api_key", "")
@@ -263,18 +250,13 @@ def get_tmdb_api_key():
 
 
 def get_jellyfin_public_url():
-    saved = _saved_runtime_doc()
-    if saved == "unavailable":
+    try:
+        saved = saved_runtime()
+    except runtime_document.RuntimeSettingsError:
         return ""
     if isinstance(saved, dict):
         return saved.get("jellyfin_public_url", "")
     return _value("VOD_JELLYFIN_PUBLIC_URL")
-
-
-JELLYFIN2_KEY = get_jellyfin2_key()
-_cached_quark_cookie = ""
-_cached_cookie_ts = 0.0
-_cached_cookie_source = ""
 
 
 def _checked_cookie(value):
@@ -285,25 +267,24 @@ def _checked_cookie(value):
 
 def get_quark_cookie():
     """Read explicit cookie sources; OpenList SQLite inheritance is opt-in."""
-    global _cached_quark_cookie, _cached_cookie_ts, _cached_cookie_source
-    if os.path.isfile(COOKIE_OVERRIDE_FILE):
-        try:
-            with open(COOKIE_OVERRIDE_FILE, "r", encoding="utf-8") as stream:
-                value = stream.read(_MAX_SECRET_BYTES + 1).strip()
-            if value:
-                return _checked_cookie(value)
-        except (OSError, UnicodeError):
-            raise ValueError("QUARK_COOKIE_OVERRIDE_FILE cannot be read") from None
+    path = Path(COOKIE_OVERRIDE_FILE)
+    try:
+        with private.directory(path.parent) as directory:
+            if directory is not None:
+                raw = private.read_bytes(directory, path.name, _MAX_SECRET_BYTES)
+                if raw is not None:
+                    value = _checked_cookie(raw.decode().strip())
+                    if not value:
+                        raise ValueError()
+                    return value
+    except (OSError, UnicodeError, ValueError):
+        raise ValueError("QUARK_COOKIE_OVERRIDE_FILE cannot be read") from None
     if any(key in os.environ or key in _ENV_FILE_VALUES for key in ("QUARK_COOKIE", "QUARK_COOKIE_FILE")):
         direct = _checked_cookie(_secret("QUARK_COOKIE"))
         if direct:
             return direct
     if not OPENLIST_DB_PATH:
         return ""
-    source = OPENLIST_DB_PATH + "|" + QUARK_MOUNT
-    now = time.monotonic()
-    if _cached_quark_cookie and _cached_cookie_source == source and now - _cached_cookie_ts < 60:
-        return _cached_quark_cookie
     try:
         # Read WAL normally; immutable=1 would silently miss committed WAL data.
         uri = Path(OPENLIST_DB_PATH).as_uri() + "?mode=ro"
@@ -314,45 +295,21 @@ def get_quark_cookie():
         value = _checked_cookie(candidate) if isinstance(candidate, str) else ""
     except (OSError, sqlite3.Error, ValueError, TypeError):
         value = ""
-    _cached_quark_cookie = value
-    _cached_cookie_ts = now
-    _cached_cookie_source = source
     return value
 
 
 def set_quark_cookie(new_cookie):
     """Persist an admin override atomically with mode 0600; empty clears it."""
-    global _cached_quark_cookie, _cached_cookie_ts, _cached_cookie_source, QUARK_COOKIE, COOKIE_READY
     value = _checked_cookie((new_cookie or "").strip())
-    temporary = None
-    if value:
-        parent = os.path.dirname(COOKIE_OVERRIDE_FILE)
-        os.makedirs(parent, mode=0o700, exist_ok=True)
-        descriptor, temporary = tempfile.mkstemp(prefix=".quark-cookie-", dir=parent)
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                os.fchmod(stream.fileno(), 0o600)
-                stream.write(value)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, COOKIE_OVERRIDE_FILE)
-            temporary = None
-        finally:
-            if temporary:
-                os.unlink(temporary)
-    else:
-        try:
-            os.unlink(COOKIE_OVERRIDE_FILE)
-        except FileNotFoundError:
-            pass
-    _cached_quark_cookie, _cached_cookie_ts, _cached_cookie_source = "", 0.0, ""
-    QUARK_COOKIE = get_quark_cookie()
-    COOKIE_READY = bool(QUARK_COOKIE)
-    return QUARK_COOKIE
+    path = Path(COOKIE_OVERRIDE_FILE)
+    with private.locked(path.parent, ".quark-cookie.lock") as directory:
+        if value:
+            private.write_bytes(directory, path.name, value.encode(), _MAX_SECRET_BYTES)
+        else:
+            private.remove(directory, path.name, missing_ok=True)
+        return get_quark_cookie()
 
 
-QUARK_COOKIE = get_quark_cookie()
-COOKIE_READY = bool(QUARK_COOKIE)
 # Optional writer backed by the Quark Drive official Open API.  ``auto`` keeps
 # the existing Cookie endpoint unless an OAuth access token is explicitly
 # configured; ``official`` makes missing OAuth configuration fail closed.
@@ -432,26 +389,11 @@ def load_cliproxy_token():
 
 
 def play_path(remote_path):
-    """Translate configured write-root paths to the read-root namespace."""
-    if not remote_path:
-        return remote_path
-    for source, target in ((QUARK_VOD_ROOT, QUARK_PLAY_ROOT), (QUARK_MOUNT, QUARK_PLAY_MOUNT)):
-        if remote_path == source:
-            return target
-        if remote_path.startswith(source + "/"):
-            return target + remote_path[len(source):]
-    return remote_path
+    return playback_settings().play_path(remote_path)
 
 
 def write_path(remote_path):
-    if not remote_path:
-        return remote_path
-    for source, target in ((QUARK_PLAY_ROOT, QUARK_VOD_ROOT), (QUARK_PLAY_MOUNT, QUARK_MOUNT)):
-        if remote_path == source:
-            return target
-        if remote_path.startswith(source + "/"):
-            return target + remote_path[len(source):]
-    return remote_path
+    return playback_settings().write_path(remote_path)
 
 
 def ensure_dirs():
@@ -479,53 +421,92 @@ QUARK_REQUEST_RATE = _number("QUARK_REQUEST_RATE", 3, 0.1, 20, float)
 QUARK_REQUEST_BURST = _number("QUARK_REQUEST_BURST", 5, 1, 32)
 
 
+# Readers copy the effective routing fields as one value. Never hold this lock
+# while logging in, waiting for a drive lease or operating on media.
+_runtime_lock = threading.Lock()
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PlaybackSettings:
+    api: str
+    public: str
+    internal_downloads: bool
+    user: str
+    password: str
+    mount: str
+    root: str
+    play_mount: str
+    play_root: str
+    pending_base: str
+    jellyfin_enabled: bool
+    jellyfin_api: str
+    mkv_range_cache: bool
+
+    @staticmethod
+    def _map(path, pairs):
+        if path:
+            for source, target in pairs:
+                if path == source or path.startswith(source + "/"):
+                    return target + path[len(source):]
+        return path
+
+    def play_path(self, path):
+        return self._map(path, ((self.root, self.play_root), (self.mount, self.play_mount)))
+
+    def write_path(self, path):
+        return self._map(path, ((self.play_root, self.root), (self.play_mount, self.mount)))
+
+
+def playback_settings() -> PlaybackSettings:
+    with _runtime_lock:
+        return PlaybackSettings(
+            OPENLIST_API, OPENLIST_PUBLIC, VOD_OPENLIST_INTERNAL_DOWNLOADS,
+            OPENLIST_ADMIN_USER, OPENLIST_ADMIN_PASS,
+            QUARK_MOUNT, QUARK_VOD_ROOT, QUARK_PLAY_MOUNT, QUARK_PLAY_ROOT,
+            PENDING_BASE_URL, VOD_JELLYFIN_ENABLED, JELLYFIN2_API, VOD_MKV_RANGE_CACHE,
+        )
+
+
 def apply_runtime_settings():
     """Apply saved DATA_DIR/runtime-settings.json in memory; strictly read-only."""
-    import sys
-
     global OPENLIST_API, OPENLIST_PUBLIC, OPENLIST_ADMIN_USER, OPENLIST_ADMIN_PASS
     global QUARK_MOUNT, QUARK_VOD_ROOT, QUARK_PLAY_MOUNT, QUARK_PLAY_ROOT, PENDING_BASE_URL
     global VOD_JELLYFIN_ENABLED, JELLYFIN2_API, JELLYFIN2_KEY
     global AI_PARSE_ENABLED, AI_PARSE_BASE_URL, AI_PARSE_MODEL, _RUNTIME_AI_API_KEY
     global QUARK_OFFICIAL_ACCESS_TOKEN, QUARK_OFFICIAL_REFRESH_TOKEN
     global QUARK_OFFICIAL_ACCESS_TOKEN_EXPIRES_AT, QUARK_OFFICIAL_DEVICE_ID, QUARK_OFFICIAL_TOKEN_SOURCE
-    saved = _saved_runtime_doc()
-    if saved == "unavailable":
-        print(f"[{SERVICE_NAME}] runtime-settings unavailable; keeping environment defaults", flush=True)
-        return False
-    source = saved if isinstance(saved, dict) else _ENV_RUNTIME_DEFAULTS
-    env_official_token = _ENV_RUNTIME_DEFAULTS["quark_official_access_token"]
-    saved_official_token = source.get("quark_official_access_token", "")
-    QUARK_OFFICIAL_ACCESS_TOKEN = env_official_token or saved_official_token
-    QUARK_OFFICIAL_REFRESH_TOKEN = _ENV_RUNTIME_DEFAULTS["quark_official_refresh_token"] or source.get(
-        "quark_official_refresh_token", ""
-    )
-    QUARK_OFFICIAL_ACCESS_TOKEN_EXPIRES_AT = source.get("quark_official_access_token_expires_at", "")
-    QUARK_OFFICIAL_DEVICE_ID = source.get("quark_official_device_id", "")
-    QUARK_OFFICIAL_TOKEN_SOURCE = (
-        "environment" if env_official_token else "server" if saved_official_token else "none"
-    )
-    OPENLIST_API = source["openlist_api"]
-    OPENLIST_PUBLIC = source["openlist_public"]
-    OPENLIST_ADMIN_USER = source["openlist_admin_user"]
-    OPENLIST_ADMIN_PASS = source["openlist_admin_pass"]
-    QUARK_MOUNT = source["quark_mount"]
-    QUARK_VOD_ROOT = source["quark_vod_root"]
-    QUARK_PLAY_MOUNT = source["quark_play_mount"]
-    QUARK_PLAY_ROOT = source["quark_play_root"]
-    PENDING_BASE_URL = source["pending_base_url"]
-    VOD_JELLYFIN_ENABLED = bool(source["jellyfin_enabled"])
-    JELLYFIN2_API = source["jellyfin_api_base"]
-    JELLYFIN2_KEY = source["jellyfin_api_key"]
-    AI_PARSE_ENABLED = bool(source.get("ai_enabled", _ENV_RUNTIME_DEFAULTS["ai_enabled"]))
-    AI_PARSE_BASE_URL = source.get("ai_base_url", _ENV_RUNTIME_DEFAULTS["ai_base_url"])
-    AI_PARSE_MODEL = source.get("ai_model", _ENV_RUNTIME_DEFAULTS["ai_model"])
-    _RUNTIME_AI_API_KEY = source.get("ai_api_key", "")
-    strm_mod = sys.modules.get("quark_vod.integrations.strm.strm_manager")
-    if strm_mod is not None:
-        strm_mod.PENDING_PREFIX = f"{PENDING_BASE_URL}/pending"
-    return isinstance(saved, dict)
+    with _runtime_lock:
+        saved = saved_runtime()
+        source = saved if isinstance(saved, dict) else _ENV_RUNTIME_DEFAULTS
+        env_official_token = _ENV_RUNTIME_DEFAULTS["quark_official_access_token"]
+        saved_official_token = source.get("quark_official_access_token", "")
+        QUARK_OFFICIAL_ACCESS_TOKEN = env_official_token or saved_official_token
+        QUARK_OFFICIAL_REFRESH_TOKEN = _ENV_RUNTIME_DEFAULTS["quark_official_refresh_token"] or source.get(
+            "quark_official_refresh_token", ""
+        )
+        QUARK_OFFICIAL_ACCESS_TOKEN_EXPIRES_AT = source.get("quark_official_access_token_expires_at", "")
+        QUARK_OFFICIAL_DEVICE_ID = source.get("quark_official_device_id", "")
+        QUARK_OFFICIAL_TOKEN_SOURCE = (
+            "environment" if env_official_token else "server" if saved_official_token else "none"
+        )
+        OPENLIST_API = source["openlist_api"]
+        OPENLIST_PUBLIC = source["openlist_public"]
+        OPENLIST_ADMIN_USER = source["openlist_admin_user"]
+        OPENLIST_ADMIN_PASS = source["openlist_admin_pass"]
+        QUARK_MOUNT = source["quark_mount"]
+        QUARK_VOD_ROOT = source["quark_vod_root"]
+        QUARK_PLAY_MOUNT = source["quark_play_mount"]
+        QUARK_PLAY_ROOT = source["quark_play_root"]
+        PENDING_BASE_URL = source["pending_base_url"]
+        VOD_JELLYFIN_ENABLED = bool(source["jellyfin_enabled"])
+        JELLYFIN2_API = source["jellyfin_api_base"]
+        JELLYFIN2_KEY = source["jellyfin_api_key"]
+        AI_PARSE_ENABLED = bool(source.get("ai_enabled", _ENV_RUNTIME_DEFAULTS["ai_enabled"]))
+        AI_PARSE_BASE_URL = source.get("ai_base_url", _ENV_RUNTIME_DEFAULTS["ai_base_url"])
+        AI_PARSE_MODEL = source.get("ai_model", _ENV_RUNTIME_DEFAULTS["ai_model"])
+        _RUNTIME_AI_API_KEY = source.get("ai_api_key", "")
+        return isinstance(saved, dict)
 
 
-if __package__ and os.path.lexists(os.path.join(os.path.abspath(DATA_DIR), "runtime-settings.json")):
-    apply_runtime_settings()
+JELLYFIN2_KEY = get_jellyfin2_key()
+apply_runtime_settings()

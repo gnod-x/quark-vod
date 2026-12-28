@@ -2,7 +2,9 @@
 
 Python 3.11+ 服务端。此目录是独立 Python 分发根，不需要 Node、Android 或 Rust 才能安装。
 
-在本目录执行 `python -m pip install -e '.[test]'`，通过 `quark-vod --help` 查看命令。ASGI 工厂为 `quark_vod.api:create_app`。部署时请显式指定原有数据目录，避免因工作目录变化打开不同的数据库。
+在本目录执行 `python -m pip install -e '.[test]'`，通过 `quark-vod --help` 查看命令。直接启动可使用 `quark-vod serve` 或 `python -m quark_vod serve`。自管 ASGI 使用 `uvicorn quark_vod.main:create_app --factory --lifespan on --no-access-log`，保持单 worker。部署时请显式指定原有数据目录，避免因工作目录变化打开不同的数据库。
+
+每次工厂调用返回独立的应用。生命周期启动时才分配播放客户端、任务池和媒体缓存。测试使用 `with TestClient(create_app()) as client`，请求从依赖取得所属应用的资源。退出等待已接收的保存任务和子任务结束。追更任务单独创建和关闭自己的播放实例。多实例仍共享进程配置和显式指定的数据目录。
 
 - `src/quark_vod/api/`：管理、设备、会话和媒体路由。
 - `application/`：片库、影院、点播、自动化和设备用例。

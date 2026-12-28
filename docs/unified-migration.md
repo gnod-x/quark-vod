@@ -64,6 +64,10 @@ owner 路径为 `drive-owners/<指纹>/<transfer-id>.json`，指纹由 `sha256(o
 
 播放器边界也须单独验收：新 `/media` HEAD/Range 与带 `transfer_id/v` 的 VOD `/clean` 重核验代次和owner，但旧/独立 clean URL 继续原同源主机白名单，已打开纯主机字节流和外部OpenList直链不被卸载撤回。不能把排空/卸载写为强制终止当前视频或全盘授权撤销。
 
+## 共享私密文件的切换检查
+
+本轮保留 SQLite schema 4、drive-runtime schema 2 和既有私密文件名。停写并按[完整恢复集](quickstart.md#多网盘完整恢复集)核对权限、任务参数、换源和字幕日志、子目录路径及网盘门锁。旧运行设置不合法时，当前代码会在加载阶段停止。应在隔离副本上核查有效用户、权限、容量和文件内容，不得用启动默认值或空文件覆盖。不同版本的 API、worker 和共享目录写者不要混跑。
+
 ## 切换运行
 
 1. 验证网页与基础配置期间，先保持全部新调度任务关闭；保留原本暂停的任务（尤其是 `ai_night_worker`），不要恢复已退役的 `auto_sync`。明确提交 `manual_run` 只单次执行而不启用计划。

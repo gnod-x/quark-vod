@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from quark_vod.engine.drives.providers.baidu_drive import BaiduDrive
 from quark_vod.engine.drives.providers.cloud189_drive import Cloud189Drive
-from quark_vod.engine.transfer.transfer_runtime import TransferFailed, TransferNotReady, TransferTaskFailed
+from quark_vod.domain.transfer_errors import TransferFailed, TransferNotReady, TransferTaskFailed
 
 
 class ScriptTransport:

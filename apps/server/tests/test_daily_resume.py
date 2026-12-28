@@ -17,6 +17,7 @@ if os.environ.get('QV_TEST_INSTALLED') != '1':
 from quark_vod.application.automation import automation_events
 from quark_vod.workers.scheduler import automation_runner as runner
 from quark_vod.infrastructure.config import automation_settings as settings
+from quark_vod.infrastructure.storage import job_store, private
 from quark_vod.workers.cleanup import cleanup
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import coordination, db
@@ -300,11 +301,11 @@ class DailyWorkerTests(IsolatedData):
         self.stamp += dt.timedelta(minutes=17)
 
     def state(self):
-        with settings.locked() as directory:
+        with job_store.locked() as directory:
             return runner._state(directory)
 
     def save(self, state):
-        with settings.locked() as directory:
+        with job_store.locked() as directory:
             runner._save(directory, state)
 
     def start(self, dry_run=False):
@@ -352,7 +353,7 @@ class DailyWorkerTests(IsolatedData):
         state = self.state()
         report = {'run_id': self.original, 'status': 'complete', 'prune_only': False}
         valid = json.dumps(report)
-        path = self.root / daily.REPORT_FILE
+        path = self.root / private.DAILY_REPORT
         for raw in (json.dumps(dict(report, run_id='other')), json.dumps(dict(report, status='partial')),
                     json.dumps(dict(report, prune_only=True)), valid[:-1] + ', "status":"complete"}',
                     valid + ' ' * (1024 * 1024), None):
@@ -445,7 +446,7 @@ class DailyWorkerTests(IsolatedData):
 class DailyReportTests(IsolatedData):
     def setUp(self):
         super().setUp()
-        self.path = self.root / daily.REPORT_FILE
+        self.path = self.root / private.DAILY_REPORT
         self.enterContext(patch.object(daily, 'DATA_DIR', str(self.root)))
         self.enterContext(patch.object(daily, 'CINEMA2', str(self.root / 'cinema')))
         self.enterContext(patch.object(sys, 'argv', ['daily']))

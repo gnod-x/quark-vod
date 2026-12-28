@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory(prefix='quark-unified-browser-') as directory:
     env={k:v for k,v in os.environ.items() if not k.startswith(('VOD_','QUARK_','OPENLIST_','JELLYFIN','TMDB','AI_','SELFHEAL','HOMETHEATER'))}
     env.update(VOD_BASE_DIR=directory,VOD_ADMIN_TOKEN=token,PYTHONPATH=str(ROOT/'apps/server/src'),PYTHONDONTWRITEBYTECODE='1',VOD_JELLYFIN_ENABLED='0',SELFHEAL_ENABLED='0',AI_PARSE_ENABLED='0',VOD_PREFETCH_ENABLED='0')
     with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
-    process=subprocess.Popen([RUNTIME,'-m','uvicorn','quark_vod.main:app','--host','127.0.0.1','--port',str(port),'--no-access-log'],env=env,cwd=ROOT,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True)
+    process=subprocess.Popen([RUNTIME,'-m','uvicorn','quark_vod.main:create_app','--factory','--host','127.0.0.1','--port',str(port),'--no-access-log'],env=env,cwd=ROOT,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True)
     origin=f'http://127.0.0.1:{port}'
     try:
         for _ in range(80):

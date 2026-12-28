@@ -23,7 +23,11 @@ import queue
 import threading
 import time
 
+from quark_vod.domain.identity import Work, media_kind, same_title
+from quark_vod.domain.transfer_state import TransferConflict, pending_save, persisted_drive_id
+from quark_vod.domain.transfer_errors import TransferNotReady
 from quark_vod.infrastructure.config import config
+from quark_vod.engine.transfer import replacement_journal
 from quark_vod.infrastructure.database import db
 from quark_vod.infrastructure.http import api_http, download_http
 
@@ -35,7 +39,10 @@ def variant_from_path(path):
         return "hdr"
     return next((key for key, label in VARIANT_LABELS.items() if stem.endswith(' - ' + label)), '')
 
-PENDING_PREFIX = f"{config.PENDING_BASE_URL}/pending"
+
+def pending_prefix():
+    return f"{config.PENDING_BASE_URL}/pending"
+
 
 # 后台限流刷新队列（解决全季 40 集连带激活时并发发起 40 个 FullRefresh 挤占首播带宽）
 _refresh_queue: "queue.Queue[str]" = queue.Queue()
@@ -117,7 +124,6 @@ def strm_path_for(cat, title, season, episode, *, variant=""):
 def ensure_variant(cat, title, season, episode, variant):
     """Create an opt-in version beside an existing, validated work directory."""
     from pathlib import Path
-    from quark_vod.engine.matching.identity import Work
     work=Work(cat,title,season,episode,variant)
     if not variant:raise ValueError('必须指定版本')
     root=Path(config.CINEMA2_DIR).resolve(strict=True)
@@ -133,7 +139,7 @@ def ensure_variant(cat, title, season, episode, variant):
     with strm_write_lock(path):
         if not path.exists():
             query=urllib.parse.urlencode({'cat':cat,'t':folder.name,'s':season,'e':episode,'variant':variant})
-            _atomic_write(str(path),PENDING_PREFIX+'?'+query)
+            _atomic_write(str(path),pending_prefix()+'?'+query)
     db.save_strm_map(cat, folder.name, season, episode, str(path), variant=variant)
     return str(path)
 
@@ -232,7 +238,7 @@ def read_strm(path):
 
 
 def is_pending(content):
-    return content.startswith(PENDING_PREFIX)
+    return content.startswith(pending_prefix())
 
 
 def is_live(content):
@@ -400,7 +406,7 @@ def _restore_pending_locked(path, cat, title, season, episode, *, variant=None):
     params={"cat":cat,"t":safe_title,"s":season,"e":episode}
     if variant:params['variant']=variant
     q = urllib.parse.urlencode(params)
-    url = f"{PENDING_PREFIX}?{q}"
+    url = f"{pending_prefix()}?{q}"
     cur = read_strm(path)
     if is_pending(cur):
         return False
@@ -410,7 +416,6 @@ def _restore_pending_locked(path, cat, title, season, episode, *, variant=None):
 
 def activation_paths(cat, title, season, episode, *, variant=""):
     """Return exact identity-matched paths used by activation and replacement rollback."""
-    from quark_vod.engine.matching.identity import same_title, media_kind
     opts={"variant":variant} if variant else {}
     actual_title = db.library_title(cat, title, season, episode, **opts)
     rows = db._conn().execute(
@@ -472,21 +477,21 @@ def activate(cat, title, season, episode, direct_url, background_batch=False, *,
 
 def _repair_activation(cat, title, season, episode, remote, variant):
     """Repair an already saved, exact failed entry. Only replacement publishes staged rows."""
-    from quark_vod.engine.drives.drives import persisted_drive_id, driver_for_row
-    from quark_vod.engine.transfer.transfer_runtime import pending_save
+    from quark_vod.engine.drives.sessions import DriveSession
     row = db.get_transfer(cat, title, season, episode, variant=variant)
     if not row or row["status"] != "failed" or not row["remote_path"] or pending_save(row):
         return
-    from quark_vod.engine.matching.identity import Work
-    from quark_vod.engine.transfer.replacement import read_journal
-    state = read_journal(Work(cat, title, season, episode, variant))
+    work = Work(cat, title, season, episode, variant)
+    state = replacement_journal.read(work)
     if state and state["candidate_id"] == row["id"]:
         return
-    service = driver_for_row(row, capability="playback")
+    service = DriveSession.for_row(row, capability="playback")
     if (persisted_drive_id(row) == service.drive_id and service.paths.contains(remote)
             and service.paths.write(row["remote_path"]) == service.paths.write(remote)):
-        db.upsert_transfer(cat, title, season, episode, variant=variant, _transfer_id=row["id"],
-                           _expected=row, status="done", error=None)
+        try:
+            db.transfers().repair_activation(work, row)
+        except TransferConflict as exc:
+            raise TransferNotReady(str(exc)) from exc
 
 
 def trigger_jellyfin_refresh_item(strm_path, throttled=False):
@@ -551,7 +556,6 @@ def _all_strm_paths_by_title(title, season, episode, *, variant=""):
 def _fuzzy_find(cat, title, season, episode, *, variant=""):
     """Find a dated library directory only when work identity agrees."""
     import re
-    from quark_vod.engine.matching.identity import same_title
     catdir = os.path.join(config.CINEMA2_DIR, cat)
     if not os.path.isdir(catdir):
         return None

@@ -1,19 +1,19 @@
 """Private, revisioned directory identity confirmations; independent of the main SQLite schema."""
 from contextlib import contextmanager
-import fcntl
 import json
-import os
 from pathlib import Path
 import re
 import sqlite3
-import stat
-import tempfile
 import time
 import unicodedata
 
+from quark_vod.domain.identity import aliases_from_detail, confirmation_aliases, split_title
 from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.storage import private
 from quark_vod.engine.matching.source_identity import PARSER_VERSION, file_key, fingerprint
 
+FILE = "source-bindings.json"
+LOCK = ".source-bindings.lock"
 MAX_BINDINGS = 1000
 MAX_BYTES = 2 * 1024 * 1024
 
@@ -22,32 +22,12 @@ class BindingConflict(ValueError):
     pass
 
 
-def _paths():
-    root = Path(config.DATA_DIR).absolute()
-    if any(parent.is_symlink() for parent in (root, *root.parents)):
-        raise ValueError('身份记忆目录不安全')
-    return root, root/'source-bindings.json', root/'.source-bindings.lock'
-
-
-def _check(info):
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-            or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
-        raise ValueError('身份记忆文件不安全')
-
-
-def _read(path):
-    try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except FileNotFoundError:
-        return {'version': 1, 'items': []}
-    with os.fdopen(descriptor, 'rb') as stream:
-        _check(os.fstat(stream.fileno()))
-        raw = stream.read(MAX_BYTES+1)
-    if len(raw) > MAX_BYTES:
-        raise ValueError('身份记忆已达容量上限')
-    value = json.loads(raw)
+def _read(directory):
+    value = None if directory is None else private.read_json(directory, FILE, MAX_BYTES)
+    if value is None:
+        return {"version": 1, "items": []}
     if (not isinstance(value, dict) or set(value) != {'version', 'items'}
-            or value['version'] != 1 or not isinstance(value['items'], list)
+            or type(value['version']) is not int or value['version'] != 1 or not isinstance(value['items'], list)
             or len(value['items']) > MAX_BINDINGS):
         raise ValueError('身份记忆损坏，请检查后重试')
     for row in value['items']:
@@ -87,11 +67,12 @@ def _revision(value):
 
 
 def share_scope(share_url):
-    from quark_vod.engine.drives.drives import parse_share, share_scope as drive_share_scope
-    from quark_vod.infrastructure.config.drive_settings import account_key
+    from quark_vod.infrastructure.drives.catalogue import parse_share
+    from quark_vod.engine.drives.admission import share_scope as drive_share_scope
+    from quark_vod.engine.drives.drive_settings import account_key
     ref = parse_share(share_url)
     if ref.drive_id == "quark":
-        from quark_vod.application.devices.quark_accounts import account_identity
+        from quark_vod.engine.drives.providers.quark_accounts import account_identity
         account = account_identity(config.get_quark_cookie())
     else:
         account = account_key(ref.drive_id)
@@ -99,7 +80,6 @@ def share_scope(share_url):
 
 
 def work_key(context):
-    from quark_vod.engine.matching.identity import split_title
     core, year = split_title(context.title)
     return fingerprint([_media_type(context), core.casefold(), year, context.season, context.variant])
 
@@ -170,7 +150,6 @@ def _library_confirmation(context):
     """Rebuild the WebUI view from the same local TMDB record, without changing file matching."""
     from contextlib import closing
     from dataclasses import replace
-    from quark_vod.engine.matching.identity import aliases_from_detail, confirmation_aliases, split_title
 
     if not context.library_location or not context.tmdb_id or context.episode_table:
         return None
@@ -213,8 +192,11 @@ def _library_confirmation(context):
 
 
 def binding_status(share_url, context, files):
-    _, path, _ = _paths()
-    value = _read(path)
+    try:
+        with private.directory(config.DATA_DIR) as directory:
+            value = _read(directory)
+    except private.StateError:
+        raise ValueError("身份记忆文件无法安全读取") from None
     scope, work = share_scope(share_url), work_key(context)
     scoped = [row for row in value['items'] if row['scope'] == scope]
     if getattr(context, 'library_location', ()) and any(row['tmdb_id'] == context.tmdb_id for row in scoped):
@@ -248,45 +230,23 @@ def get_bindings(share_url, context, files):
 
 
 @contextmanager
-def _locked():
-    root, path, lock = _paths()
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    descriptor = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+def _edit():
     try:
-        _check(os.fstat(descriptor))
-        deadline = time.monotonic()+2
-        while True:
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    raise BindingConflict('身份记忆正在更新，请重试') from None
-                time.sleep(.01)
-        yield path
-    finally:
-        os.close(descriptor)
-
-
-def _write(path, value):
-    data = (json.dumps(value, ensure_ascii=False, sort_keys=True)+'\n').encode()
-    if len(data) > MAX_BYTES or len(value['items']) > MAX_BINDINGS:
-        raise ValueError('身份记忆已满，请先撤销不再使用的目录确认')
-    descriptor, temporary = tempfile.mkstemp(prefix='.source-bindings-', dir=path.parent)
-    try:
-        with os.fdopen(descriptor, 'wb') as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        descriptor = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+        with private.locked(config.DATA_DIR, LOCK) as directory:
+            value = _read(directory)
+            previous = _revision(value)
+            yield value
+            if _revision(value) == previous:
+                return
+            if len(value["items"]) > MAX_BINDINGS:
+                raise private.TooLarge()
+            private.write_json(directory, FILE, value, MAX_BYTES)
+    except private.LockBusy:
+        raise BindingConflict("身份记忆正在更新，请重试") from None
+    except private.TooLarge:
+        raise ValueError("身份记忆已满，请先撤销不再使用的目录确认") from None
+    except private.StateError:
+        raise ValueError("身份记忆文件无法安全更新") from None
 
 
 def confirm(share_url, context, files, directory, mapping, revision):
@@ -298,8 +258,7 @@ def confirm(share_url, context, files, directory, mapping, revision):
         raise ValueError('文件或分集映射无效')
     scope, work = share_scope(share_url), work_key(context)
     ident = fingerprint([scope, work, directory])
-    with _locked() as path:
-        value = _read(path)
+    with _edit() as value:
         prior = next((row for row in value['items'] if row['id'] == ident), None)
         snapshot = directory_snapshot(files, directory)
         metadata = _metadata_snapshot(context)
@@ -331,18 +290,15 @@ def confirm(share_url, context, files, directory, mapping, revision):
                'directory': directory, 'snapshot': snapshot,
                'files': mapping, 'updated_at': int(time.time())}
         value['items'] = [item for item in value['items'] if item['id'] != ident]+[row]
-        _write(path, value)
     return ident
 
 
 def revoke(share_url, context, ident, revision):
     scope, work = share_scope(share_url), work_key(context)
-    with _locked() as path:
-        value = _read(path)
+    with _edit() as value:
         if _revision(value) != revision:
             raise BindingConflict('身份记忆已更新，请重新读取')
         rows = [row for row in value['items'] if row['id'] == ident and row['scope'] == scope and row['work'] == work]
         if len(rows) != 1:
             raise ValueError('目录确认不存在或范围不符')
         value['items'].remove(rows[0])
-        _write(path, value)

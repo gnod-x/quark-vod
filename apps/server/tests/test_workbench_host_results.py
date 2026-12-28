@@ -59,8 +59,8 @@ class HostResultTests(unittest.TestCase):
     def test_selfheal_honors_real_maintenance_flag(self):
         for enabled in (False,True):
             event=MagicMock();event.wait.side_effect=[False,True];event.is_set.return_value=False
-            with patch.object(config,'VOD_MAINTENANCE_ENABLED',enabled),patch.object(config,'SELFHEAL_INITIAL_DELAY',0),patch.object(selfheal,'scan_and_heal',return_value=(0,0,0,0)) as scan,patch('quark_vod.application.playback.subtitles.schedule_pending') as subtitles,patch.object(selfheal.db,'close'):
-                selfheal.heal_loop(stop_event=event,verbose=False)
+            with patch.object(config,'VOD_MAINTENANCE_ENABLED',enabled),patch.object(config,'SELFHEAL_INITIAL_DELAY',0),patch.object(selfheal,'scan_and_heal',return_value=(0,0,0,0)) as scan,patch('quark_vod.application.playback.subtitles.SubtitleRecovery.schedule') as subtitles,patch.object(selfheal.db,'close'):
+                selfheal.heal_loop(schedule_pending=subtitles, stop_event=event,verbose=False)
             self.assertEqual(scan.call_count,int(enabled));self.assertEqual(subtitles.call_count,int(enabled))
 
 if __name__=='__main__':unittest.main()

@@ -15,19 +15,19 @@ _RECEIPT_MESSAGES = {
 
 def _job_receipt(ident, job=None):
     """Persist only non-sensitive task identity and status, never candidates or raw errors."""
-    from quark_vod.infrastructure.config import automation_settings as settings
+    from quark_vod.infrastructure.storage import job_store
     from quark_vod.engine.matching.selection_snapshot import MESSAGES
 
     if not ident:
         return None
     receipt_key = hashlib.sha256(ident.encode()).hexdigest()
     now = int(time.time())
-    with settings.locked() as directory:
-        document = settings.read_json(directory, "cinema-jobs.json")
+    with job_store.locked() as directory:
+        document = job_store.read_json(directory, "cinema-jobs.json")
         if document is None:
             document = {}
         if not isinstance(document, dict):
-            raise settings.AutomationError()
+            raise job_store.AutomationError()
         jobs = {
             k: v
             for k, v in document.items()
@@ -71,7 +71,7 @@ def _job_receipt(ident, job=None):
         }
         while len(jobs) > 128 or len(json.dumps(jobs, ensure_ascii=False).encode()) > 60000:
             if len(jobs) == 1:
-                raise settings.AutomationError("automation_file_too_large")
+                raise job_store.AutomationError("automation_file_too_large")
             del jobs[next(iter(jobs))]
-        settings.write_json(directory, "cinema-jobs.json", jobs)
+        job_store.write_json(directory, "cinema-jobs.json", jobs)
     return True

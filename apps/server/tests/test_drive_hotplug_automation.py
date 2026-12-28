@@ -10,9 +10,12 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 
+from quark_vod.engine.transfer.transfer import TransferService
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
-from quark_vod.engine.transfer import replacement
+from quark_vod.engine.transfer import replacement, replacement_journal
 from quark_vod.integrations.hometheater import daily_update_and_prune as daily
 from quark_vod.integrations.hometheater import vod_automation as automation
 from quark_vod.application.cinema import gateway as portal
@@ -61,7 +64,7 @@ class AutomationDriveHotplugTests(unittest.TestCase):
         self.fixture.change("unload", "quark")
 
     def audit(self):
-        db.upsert_transfer("电影", TITLE, 0, 0, status="done",
+        history.seed("电影", TITLE, 0, 0, status="done",
                            share_url=QUARK_URL, remote_path=config.QUARK_VOD_ROOT + "/vod_synthetic/original.1080p.mkv",
                            file_size=hotplug_fixture.SIZE)
         db.save_source_audit("电影", TITLE, 0, 0, has_quark_source=1, is_4k=0,
@@ -71,9 +74,9 @@ class AutomationDriveHotplugTests(unittest.TestCase):
     def test_source_evidence_preserves_preferred_fixture_but_obeys_unload_and_routes_other_drive(self):
         candidates = self.candidates(quark=True)
         self.search(candidates[:1])
-        preferred = Mock(drive_id="quark")
+        preferred = Mock(spec=TransferService, drive=Mock(), drive_id="quark")
         preferred.resolve_share.return_value = ("token", "share", [])
-        preferred.share_files.return_value = []
+        preferred.walk_share_tree.return_value = {"status": "ok", "files": []}
         preferred.select_share_video.return_value = {
             "name": TITLE + ".2160p.mkv", "size": hotplug_fixture.SIZE,
             "share": {"fid": "quark-exact", "file_name": TITLE + ".2160p.mkv",
@@ -97,7 +100,7 @@ class AutomationDriveHotplugTests(unittest.TestCase):
 
     def test_quality_upgrade_routes_available_drive_and_preserves_shared_cross_drive_rejection(self):
         self.audit()
-        tid = db.upsert_transfer("电影", TITLE, 0, 0, status="done",
+        tid = history.seed("电影", TITLE, 0, 0, status="done",
             share_url=QUARK_URL, pan_type="quark",
             remote_path=config.QUARK_VOD_ROOT + "/vod_synthetic/original.1080p.mkv",
             file_size=hotplug_fixture.SIZE)
@@ -117,7 +120,7 @@ class AutomationDriveHotplugTests(unittest.TestCase):
                 selected_fid=selected["selected_fid"], reason=reason,
             )
             service = self.fixture.service()
-            with self.assertRaises(replacement.ReplacementUnavailable) as caught:
+            with self.assertRaises(replacement_journal.ReplacementUnavailable) as caught:
                 replacement.replace(request, service, Mock(), Mock())
             rejected.append(caught.exception.code)
             return {"ok": False, "state": "not_ready"}

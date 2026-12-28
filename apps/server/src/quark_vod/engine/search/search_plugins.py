@@ -174,12 +174,12 @@ def _is_quark_share_host(hostname):
 
 
 def _is_drive_share_host(hostname):
-    from quark_vod.engine.drives.drives import DRIVES
+    from quark_vod.infrastructure.drives import catalogue
+    from quark_vod.domain.shares import matches_host
     if not isinstance(hostname, str):
         return False
     host = hostname.casefold().rstrip(".")
-    return any(host == domain or host.endswith("."+domain)
-               for ident in DRIVES.ids() for domain in DRIVES.descriptor(ident).hosts)
+    return any(matches_host(host, item.descriptor.hosts) for item in catalogue.current().entries)
 
 
 def _valid_base(value):

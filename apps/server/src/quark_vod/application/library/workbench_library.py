@@ -7,8 +7,8 @@ import sqlite3
 import stat
 from urllib.parse import quote
 import xml.etree.ElementTree as ET
+from quark_vod.domain.identity import split_title
 from quark_vod.infrastructure.config import config
-from quark_vod.engine.matching.identity import split_title, media_kind
 
 class WorkbenchError(Exception):
     def __init__(self, code, status=400):

@@ -8,15 +8,18 @@ import urllib.parse
 import urllib.request
 
 from quark_vod.infrastructure.http import api_http
+from quark_vod.engine.drives.providers import quark_accounts
 from quark_vod.infrastructure.config import config
 from quark_vod.engine.drives.drive_common import safe_name
-from quark_vod.engine.drives.drives import DriveError, parse_share as parse_drive_share, require_drive
-from quark_vod.engine.transfer.transfer_runtime import (
-    UA, TransferNotReady, TransferTaskFailed, TransferFailed,
-    SaveRejected, _request_context,
-)
+from quark_vod.domain.shares import DriveError
+from quark_vod.infrastructure.drives.catalogue import parse_share as parse_drive_share
+from quark_vod.engine.drives.admission import require_drive
+from quark_vod.domain.transfer_errors import TransferNotReady, TransferTaskFailed, TransferFailed, SaveRejected
+from quark_vod.infrastructure.http.request_context import request_context as _request_context
 from quark_vod.engine.drives.drive_protocol import DrivePaths, LeasedOperations
 
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 QUARK_SHARE_TOKEN = "https://drive.quark.cn/1/clouddrive/share/sharepage/token?pr=ucpro&fr=pc"
 QUARK_SHARE_DETAIL = "https://drive.quark.cn/1/clouddrive/share/sharepage/detail?pr=ucpro&fr=pc"
 QUARK_SHARE_SAVE = "https://drive.quark.cn/1/clouddrive/share/sharepage/save?pr=ucpro&fr=pc"
@@ -36,15 +39,14 @@ class QuarkDrive(LeasedOperations):
 
 
     def get_cookie(self):
-        from quark_vod.application.devices.quark_accounts import pool
         original = config.get_quark_cookie()
-        generation = pool.generation(original)
+        generation = quark_accounts.pool.generation(original)
         if getattr(self, '_cookie_generation', None) != generation:
             self._path_fids.clear()
             self._vod_fid = None
             self._vod_fid_at = 0
             self._cookie_generation = generation
-        return pool.main(original)
+        return quark_accounts.pool.main(original)
 
 
     def is_ready(self):
@@ -98,18 +100,17 @@ class QuarkDrive(LeasedOperations):
             if remaining <= 0:
                 raise TransferFailed('本轮转存检查超时')
             timeout = min(timeout, remaining)
-        from quark_vod.application.devices.quark_accounts import pool, bucket
         from quark_vod.infrastructure.logging.operational_events import emit
-        source_generation = pool.generation(config.get_quark_cookie())
+        source_generation = quark_accounts.pool.generation(config.get_quark_cookie())
         cookie = self.get_cookie()
-        if source_generation != pool.generation(config.get_quark_cookie()):
+        if source_generation != quark_accounts.pool.generation(config.get_quark_cookie()):
             raise TransferNotReady('夸克凭据已更新，请重新解析分享')
         if '/share/sharepage/token' in url or '/share/sharepage/detail' in url:
             generation = getattr(_request_context, 'read_generation', None)
-            if generation is not None and generation != pool.generation(config.get_quark_cookie()):
+            if generation is not None and generation != quark_accounts.pool.generation(config.get_quark_cookie()):
                 raise TransferNotReady('夸克凭据已更新，请重新解析分享')
             cookie = getattr(_request_context, 'read_cookie', None) or cookie
-        if not bucket.acquire(timeout):
+        if not quark_accounts.bucket.acquire(timeout):
             raise TransferNotReady('网盘请求限流，请稍后重试')
         if deadline is not None:
             timeout=min(timeout,deadline-time.monotonic())
@@ -125,17 +126,17 @@ class QuarkDrive(LeasedOperations):
             req.add_header("Cookie", cookie)
         try:
             with api_http.urlopen(req, timeout=timeout) as r:
-                if source_generation != pool.generation(config.get_quark_cookie()):
+                if source_generation != quark_accounts.pool.generation(config.get_quark_cookie()):
                     raise TransferNotReady('夸克凭据已更新，请重新解析分享')
                 headers = getattr(r,'headers',None)
                 if headers and hasattr(headers,'get_all'):
-                    updated_cookie=pool.rolling(cookie,headers.get_all('Set-Cookie',[]),config.get_quark_cookie())
+                    updated_cookie=quark_accounts.pool.rolling(cookie,headers.get_all('Set-Cookie',[]),config.get_quark_cookie())
                     if getattr(_request_context,'read_cookie',None)==cookie:
                         _request_context.read_cookie=updated_cookie
                 body = r.read(8 * 1024**2 + 1)
                 if len(body) > 8 * 1024**2:
                     raise TransferFailed('上游响应超过大小限制')
-                if source_generation != pool.generation(config.get_quark_cookie()):
+                if source_generation != quark_accounts.pool.generation(config.get_quark_cookie()):
                     raise TransferNotReady('夸克凭据已更新，请重新解析分享')
                 result=json.loads(body.decode('utf-8'))
                 if result.get('code')==14018:
@@ -193,10 +194,9 @@ class QuarkDrive(LeasedOperations):
         self.ensure_ready()
         pwd_id, pwd = self.parse_share(share_url)
         _request_context.share_scope = (pwd_id, parse_drive_share(share_url).scope_key)
-        from quark_vod.application.devices.quark_accounts import pool
         original = config.get_quark_cookie()
-        _request_context.read_generation = pool.generation(original)
-        _request_context.read_cookie = self.get_cookie() if account=='main' else pool.scout(original)
+        _request_context.read_generation = quark_accounts.pool.generation(original)
+        _request_context.read_cookie = self.get_cookie() if account=='main' else quark_accounts.pool.scout(original)
 
         # 1. 取 stoken
         resp = self._request(
@@ -211,7 +211,7 @@ class QuarkDrive(LeasedOperations):
         if not stoken:
             raise TransferFailed("分享解析未返回 stoken")
 
-        pool.remember_token(stoken,_request_context.read_cookie,
+        quark_accounts.pool.remember_token(stoken,_request_context.read_cookie,
                             generation=_request_context.read_generation)
         items = self.list_share_children(stoken, pwd_id, '0')
         if not items:
@@ -429,11 +429,10 @@ class QuarkDrive(LeasedOperations):
 
 
     def list_share_children(self, stoken, pwd_id, parent):
-        from quark_vod.application.devices.quark_accounts import pool
         original = config.get_quark_cookie()
-        generation = pool.generation(original)
-        _request_context.read_cookie=pool.token_cookie(stoken,self.get_cookie())
-        if generation != pool.generation(config.get_quark_cookie()):
+        generation = quark_accounts.pool.generation(original)
+        _request_context.read_cookie=quark_accounts.pool.token_cookie(stoken,self.get_cookie())
+        if generation != quark_accounts.pool.generation(config.get_quark_cookie()):
             raise TransferNotReady('夸克凭据已更新，请重新解析分享')
         _request_context.read_generation=generation
         items, names, fids = [], set(), set()
@@ -491,19 +490,17 @@ class QuarkDrive(LeasedOperations):
 
     @property
     def paths(self):
-        return DrivePaths(config.QUARK_VOD_ROOT, config.QUARK_MOUNT,
-                          config.QUARK_PLAY_MOUNT, config.QUARK_PLAY_ROOT)
+        settings = config.playback_settings()
+        return DrivePaths(settings.root, settings.mount, settings.play_mount, settings.play_root)
 
     def account_scope(self):
-        from quark_vod.application.devices.quark_accounts import account_identity
-        identity = account_identity(self.get_cookie(), fallback=config.get_quark_cookie())
-        return hashlib.sha256(identity.encode()).hexdigest()
+        return quark_accounts.account_scope(self.get_cookie(), config.get_quark_cookie())
 
     def inventory_scope(self, share_id):
         account = getattr(_request_context, "read_cookie", "") or self.get_cookie() or ""
         current = getattr(_request_context, "share_scope", None)
         scope = current[1] if current and current[0] == str(share_id) else str(share_id)
-        from quark_vod.engine.drives.drive_plugins import fingerprint
+        from quark_vod.infrastructure.drives.runtime import fingerprint
         epoch = fingerprint(self.drive_id)
         scope = (scope, epoch) if epoch else scope
         return (self.drive_id, scope), hashlib.sha256(account.encode()).digest()
@@ -520,7 +517,8 @@ class QuarkDrive(LeasedOperations):
         return self.ol.direct_url(playback_path)
 
     def media_url(self, path):
-        return config.OPENLIST_PUBLIC + "/d" + urllib.parse.quote(self.paths.play(path))
+        settings = config.playback_settings()
+        return settings.public + "/d" + urllib.parse.quote(settings.play_path(path))
 
     def refresh_playback(self, playback_path):
         if self.ol:
@@ -530,10 +528,14 @@ class QuarkDrive(LeasedOperations):
     def remove(self, path):
         if not self.ol:
             raise TransferNotReady("未注入远程存储后端")
-        if (not self.paths.contains(path) or self.paths.write(path) != path
+        settings = config.playback_settings()
+        paths = self.paths
+        if (not paths.contains(path) or paths.write(path) != path
                 or not all(safe_name(part) for part in path.split("/")[1:])):
             raise TransferNotReady("删除路径不属于夸克点播写入目录")
-        for field, expected in (("base", config.OPENLIST_API), ("user", config.OPENLIST_ADMIN_USER)):
+        if settings != config.playback_settings():
+            raise TransferNotReady("删除前挂载配置已变化")
+        for field, expected in (("base", settings.api), ("user", settings.user)):
             current = getattr(self.ol, field, None)
             if isinstance(current, str) and current != expected:
                 raise TransferNotReady("删除客户端与当前服务不一致")

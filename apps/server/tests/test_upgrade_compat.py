@@ -17,6 +17,8 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
 
 
@@ -178,7 +180,7 @@ class UpgradeCompatibilityTests(unittest.TestCase):
                 self.assertEqual(tuple(queue),(remote,100+episode))
         hdr_path='/library/'+title+'/Season 01/'+title+' - S01E01 - 4K HDR 原声.strm'
         db.save_strm_map(cat,title,1,1,hdr_path,variant='hdr')
-        hdr_id=db.upsert_transfer(cat,title,1,1,variant='hdr',status='saving',save_file_fid='hdr-fid')
+        hdr_id=history.seed(cat,title,1,1,variant='hdr',status='saving',save_file_fid='hdr-fid')
         db.save_source_audit(cat,title,1,1,True,True,'https://example.invalid/hdr',variant='hdr')
         self.assertNotIn(hdr_id,expected)
         self.assertEqual(db.get_strm_path(cat,title,1,1,variant='hdr'),hdr_path)
@@ -385,7 +387,7 @@ class UpgradeCompatibilityTests(unittest.TestCase):
         from quark_vod import main
 
         async def start():
-            async with main.lifespan(main.app):
+            async with main.lifespan(main.create_app()):
                 self.fail("invalid database must prevent lifespan startup")
 
         for case, setup in {
@@ -402,7 +404,7 @@ class UpgradeCompatibilityTests(unittest.TestCase):
                     patch.object(main.config, "VOD_STARTUP_SCAN", True),
                     patch.object(main.config, "SELFHEAL_ENABLED", True),
                     patch.object(main.config, "VOD_STARTUP_WRITE_PROBE", True),
-                    patch.object(main.playback, "_cleanup_stale_transfers") as cleanup,
+                    patch.object(db.TransferLedger, "interrupt_stale_searches") as cleanup,
                     patch.object(main.threading, "Thread") as thread,
                     patch.object(main.operations_api, "probe_capability") as probe,
                 ):

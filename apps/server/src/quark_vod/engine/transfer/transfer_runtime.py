@@ -1,44 +1,19 @@
-"""Shared transfer exceptions, budgets, media helpers and bounded inventory cache."""
+"""Shared transfer budgets, media helpers and bounded inventory cache."""
 
 import re
 import threading
 import unicodedata
 from collections import OrderedDict
+from quark_vod.domain.transfer_state import VIDEO_EXTS
 from quark_vod.engine.matching.text_normalization import strip_neutral_decorations
 from quark_vod.infrastructure.config import config
 
-UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-      "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-
-VIDEO_EXTS = {".mp4", ".mkv", ".ts", ".m2ts", ".avi", ".mov", ".flv", ".wmv"}
 # 规避审查的伪装后缀（"" 表示无后缀），与 sniff_and_fix_file 的兜底扶正口径保持一致
 DISGUISE_EXTS = {".mkv1", ".mp41", ".mov1", ".bin", ".dat", ""}
 REJECTED_EXTS = {".zip", ".rar", ".7z", ".tar", ".gz", ".iso", ".pdf", ".epub",
                  ".txt", ".apk", ".exe", ".dmg", ".flac", ".mp3", ".wav"}
 SUBTITLE_EXTS = {".ass", ".ssa", ".srt"}
 DISGUISE_MIN_SIZE = 200 * 1024 * 1024
-
-
-def pending_save(record):
-    """A completed object's standalone fid is evidence, not an outstanding write."""
-    if not record:
-        return False
-    row = dict(record)
-    return bool(
-        row.get("status") == "saving"
-        or row.get("save_started_at")
-        or row.get("save_target")
-        or row.get("save_task_id")
-        or (row.get("status") not in {"done", "cleaned"} and row.get("save_file_fid"))
-    )
-
-
-def incomplete_save(record):
-    """A save trace without a start time cannot be safely replayed."""
-    if not pending_save(record):
-        return False
-    started = dict(record).get("save_started_at")
-    return type(started) is not int or started <= 0
 
 
 def is_candidate_video(name, size=0):
@@ -93,7 +68,6 @@ def detect_video_magic(header_bytes):
 _transfer_semaphore = threading.Semaphore(config.TRANSFER_CONCURRENCY)
 
 
-_request_context = threading.local()
 _SHARE_TREE_CACHE = OrderedDict()
 _SHARE_TREE_CACHE_LOCK = threading.RLock()
 _SHARE_TREE_CACHE_LIMIT = 128
@@ -171,28 +145,3 @@ def _is_structural_subdir(parent, season):
         text,
     )
     return not text.strip(' ._-()[]（）【】「」：&+/')
-
-
-class TransferNotReady(Exception):
-    """网盘未授权或写能力未就绪。"""
-
-
-class TransferTaskFailed(Exception):
-    """The official task explicitly reported a terminal failure."""
-
-
-class TransferNeedsReview(TransferNotReady):
-    """An unidentifiable submission needs an explicit administrator decision."""
-
-
-class TransferFailed(Exception):
-    """转存过程失败。"""
-
-
-class SaveRejected(TransferFailed):
-    """The provider proved that the submission was not accepted."""
-
-
-class ConfirmedNonVideo(TransferFailed):
-    """A successful bounded read proved the saved object is not a video."""
-

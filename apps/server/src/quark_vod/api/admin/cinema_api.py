@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from quark_vod.api.dependencies import playback_for
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.infrastructure.database.coordination import Busy
@@ -85,9 +86,9 @@ def _link_result(result, public_prefix=''):
     return result
 
 
-def _call(name, *args, public_prefix=''):
+def _call(name, *args, public_prefix='', **options):
     try:
-        result = getattr(_integration(name), name)(*args)
+        result = getattr(_integration(name), name)(*args, **options)
         return _link_result(result, public_prefix)
     except CinemaOperationError as exc:
         return JSONResponse(
@@ -243,7 +244,14 @@ def create_router(require_admin):
                 return JSONResponse({'error': 'cinema_invalid_request'}, status_code=400)
             if not _valid_payload(operation, payload):
                 return JSONResponse({'error': 'cinema_invalid_request'}, status_code=400)
-            return await run_in_threadpool(_call, _OPERATIONS[operation][0], payload, public_prefix=request.scope.get('root_path', '').rstrip('/'))
+            options = {}
+            if operation == 'sources' and payload.get('prefer_saved') is True:
+                playback = await playback_for(request)
+                options['remote_exists'] = playback.backend.remote_still_exists
+            return await run_in_threadpool(
+                _call, _OPERATIONS[operation][0], payload,
+                public_prefix=request.scope.get('root_path', '').rstrip('/'), **options,
+            )
         post.__name__ = 'cinema_' + operation
         return post
 

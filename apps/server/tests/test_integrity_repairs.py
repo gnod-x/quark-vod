@@ -20,11 +20,16 @@ os.environ.update(
 if os.environ.get("QV_TEST_INSTALLED") != "1":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from quark_vod.application.playback import coordinator
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.search import search
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
-from quark_vod.engine.transfer.transfer import TransferService, TransferNotReady
+from quark_vod.engine.drives.sessions import DriveSession
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.domain.transfer_errors import TransferNotReady
 from quark_vod.engine.drives.providers.quark_official import OfficialQuarkApi
 from quark_vod.integrations.hometheater import daily_update_and_prune as daily
 from quark_vod.integrations.hometheater import vod_automation
@@ -33,7 +38,6 @@ from quark_vod.integrations.hometheater import tmdb_populate as tm
 from quark_vod.workers.cleanup import cleanup
 from quark_vod.infrastructure.database import coordination
 from quark_vod.engine.drives import drive_owners
-from quark_vod.application.playback import server
 from quark_vod.integrations.strm import strm_manager
 
 
@@ -152,7 +156,7 @@ class IntegrityRepairTests(unittest.TestCase):
             {'published': 0, 'partial': False}]))
         refresh = self.enterContext(patch.object(vod_automation, 'refresh_series',
                                                  side_effect=[coordination.Busy(), 'ok']))
-        resolve = self.enterContext(patch.object(server, 'resolve_playback'))
+        resolve = self.enterContext(patch.object(coordinator.Playback, 'resolve_playback'))
         self.assertTrue(vod_automation.airing_chase()['partial'])
         db.close()
         self.assertFalse(vod_automation.airing_chase()['partial'])
@@ -253,8 +257,8 @@ class IntegrityRepairTests(unittest.TestCase):
         with patch.object(vod_automation.search, "search_report", return_value=report), \
              patch.object(vod_automation.search, "rank_candidates", return_value=candidates), \
              patch.object(vod_automation, "OpenListClient", return_value=None), \
-             patch("quark_vod.engine.drives.drives.driver_for_share", return_value=service), \
-             patch("quark_vod.engine.drives.drive_plugins.operation", side_effect=lambda *_args: nullcontext()):
+             patch("quark_vod.engine.transfer.transfer.TransferService.for_share", return_value=service), \
+             patch("quark_vod.infrastructure.drives.runtime.operation", side_effect=lambda *_args: nullcontext()):
             result = vod_automation.source_evidence("电影", "Fixture", 0, [0])
         self.assertIn(0, result["found"])
         self.assertTrue(result["covered"])
@@ -280,7 +284,7 @@ class IntegrityRepairTests(unittest.TestCase):
         ):
             with self.subTest(reply=reply):
                 response.return_value = cookie_response.return_value = reply
-                tid = db.upsert_transfer(*key, status='failed', save_started_at=db.now(),
+                tid = history.seed(*key, status='failed', save_started_at=db.now(),
                                          save_target=target, save_task_id=task_id)
                 with self.assertRaises(TransferNotReady):
                     service._do_transfer(*key, 'https://pan.quark.cn/s/fixture')
@@ -310,7 +314,7 @@ class IntegrityRepairTests(unittest.TestCase):
         target = config.QUARK_VOD_ROOT + '/vod_cache/video.mkv'
         path.write_text(config.OPENLIST_PUBLIC + '/d' + target)
         db.save_strm_map(*key, str(path))
-        db.complete_transfer(*key, target, 1024, db.now() + 600)
+        history.saved(*key, target, 1024, db.now() + 600)
         self.addCleanup(portal._jobs.clear)
         job = {'id': ident, 'key': key, 'stage': 'ready', 'refresh_ok': True,
                'links': {'play_url': '/play', 'jellyfin_item_id': 'old'}}
@@ -343,7 +347,7 @@ class IntegrityRepairTests(unittest.TestCase):
             self.assertEqual(portal.job_status(ident)['state'], 'failed')
             links.assert_not_called()
             target = config.QUARK_VOD_ROOT + '/vod_receipt/x.mkv'
-            db.complete_transfer(*job['key'], target, 100, db.now() + 600)
+            history.saved(*job['key'], target, 100, db.now() + 600)
             path = Path(strm_manager.strm_path_for(*job['key']))
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(config.OPENLIST_PUBLIC + '/d' + target)
@@ -364,10 +368,10 @@ class IntegrityRepairTests(unittest.TestCase):
         self.enterContext(patch.object(coordination, 'ensure_idle'))
         self.enterContext(patch.object(cleanup, 'get_protected_titles', return_value=set()))
         cookie = self.enterContext(patch.object(config, 'get_quark_cookie', return_value='__uid=fixtureA'))
-        self.enterContext(patch.object(TransferService, 'list_remote', return_value=[item]))
+        self.enterContext(patch.object(DriveSession, 'list_remote', return_value=[item]))
         key = ('电影', 'Bound fixture', 0, 0)
         target = config.QUARK_VOD_ROOT + '/vod_owner/x.mkv'
-        tid = db.complete_transfer(*key, target, 1024, db.now() - 1)
+        tid = history.saved(*key, target, 1024, db.now() - 1)
         path = Path(strm_manager.strm_path_for(*key))
         path.parent.mkdir(parents=True, exist_ok=True)
         original = config.OPENLIST_PUBLIC + '/d' + target
@@ -415,7 +419,7 @@ class IntegrityRepairTests(unittest.TestCase):
         with db._conn() as con:
             con.execute("UPDATE source_audits SET checked_at=rowid")
         work = ("电影", "Upgrade target (2026)", 0, 0)
-        db.upsert_transfer(*work, status="done", share_url="https://pan.quark.cn/s/source500",
+        history.seed(*work, status="done", share_url="https://pan.quark.cn/s/source500",
                            remote_path=config.QUARK_VOD_ROOT + "/vod_upgrade/Upgrade.1080p.mkv",
                            file_size=2 * 1024**3)
         with patch.object(vod_automation, "maintenance_window", side_effect=nullcontext), \

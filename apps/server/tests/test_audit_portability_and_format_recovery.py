@@ -15,11 +15,14 @@ os.environ.update(VOD_BASE_DIR=TMP.name, VOD_DATA_DIR=str(Path(TMP.name) / "data
                   OPENLIST_PUBLIC="https://openlist.example/base")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.engine.matching.identity import Work
+from quark_vod.domain.identity import Work
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
-from quark_vod.engine.transfer.transfer import TransferService, TransferNotReady
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.domain.transfer_errors import TransferNotReady
 
 
 class AuditPortabilityAndRepairTests(unittest.TestCase):
@@ -78,7 +81,7 @@ class AuditPortabilityAndRepairTests(unittest.TestCase):
             "path": repaired, "name": "Fixture.mkv", "size": size, "fid": "saved-id"
         })
         work = Work("电影", "Fixture (2026)", 0, 0)
-        original_id = db.upsert_transfer(*work.args, status="saving", save_started_at=db.now(),
+        original_id = history.seed(*work.args, status="saving", save_started_at=db.now(),
                                          save_target=original, file_size=size)
         tid, remote = transfer._resume_save(work, dict(db.get_transfer_by_id(original_id)))
         self.assertEqual(tid, original_id)
@@ -97,7 +100,7 @@ class AuditPortabilityAndRepairTests(unittest.TestCase):
         work = Work("电影", "Rename (2026)")
         slot = config.QUARK_VOD_ROOT + "/vod_repair"
         size = 1024 ** 3
-        tid = db.upsert_transfer(*work.args, status="saving", save_started_at=db.now(),
+        tid = history.seed(*work.args, status="saving", save_started_at=db.now(),
                                  save_target=slot + "/movie.dat", file_size=size)
         before = dict(db.get_transfer_by_id(tid))
         drive_owners.bind(tid, service)
@@ -138,7 +141,7 @@ class AuditPortabilityAndRepairTests(unittest.TestCase):
         parent = config.QUARK_VOD_ROOT + "/vod_changed"
         item = {"name": "Film.mp3", "size": 80 * 1024**2, "fid": "first", "is_dir": False}
         target = parent + "/" + item["name"]
-        tid = db.upsert_transfer(*work.args, status="saving", save_started_at=db.now(),
+        tid = history.seed(*work.args, status="saving", save_started_at=db.now(),
                                  save_target=target, file_size=item["size"])
         transfer.drive.folder_id = Mock(return_value="original-parent")
         transfer.drive.list_folder = Mock(side_effect=[

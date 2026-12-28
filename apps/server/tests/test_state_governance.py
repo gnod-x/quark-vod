@@ -11,7 +11,10 @@ from unittest.mock import patch
 
 if os.environ.get("QV_TEST_INSTALLED") != "1":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from quark_vod.application.playback import coordinator
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.drives import drive_owners
 from quark_vod.application.automation import season_queue
@@ -24,6 +27,7 @@ from quark_vod.engine.transfer.transfer import TransferService
 
 class GovernanceTests(unittest.TestCase):
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         db.close()
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(config, "DATA_DIR", str(self.root)))
@@ -33,14 +37,14 @@ class GovernanceTests(unittest.TestCase):
         self.con = db.init_db()
         self.addCleanup(db.close)
         self.path = "/夸克网盘/点播/样例/video.mkv"
-        self.tid = db.upsert_transfer(
+        self.tid = history.seed(
             "电影", "样例", 0, 0, status="done", remote_path=self.path, file_size=12345
         )
-        db.enqueue_cleanup(self.tid, self.path, 100)
+        history.expiry(self.tid, self.path, 100)
 
     def test_summary_is_read_only_and_distinguishes_superseded_intents(self):
         for i in (2, 3):
-            db.upsert_transfer("电影", f"old{i}", 0, 0, status="failed", save_started_at=1)
+            history.seed("电影", f"old{i}", 0, 0, status="failed", save_started_at=1)
         with self.con:
             self.con.execute("INSERT INTO replacement_commits VALUES(1,2,1)")
         before = self.con.total_changes
@@ -55,9 +59,9 @@ class GovernanceTests(unittest.TestCase):
         self.assertNotIn("remote_path", str(result))
 
     def test_missing_start_time_never_causes_a_second_submission(self):
-        from quark_vod.engine.transfer.transfer_runtime import TransferNeedsReview
+        from quark_vod.domain.transfer_errors import TransferNeedsReview
 
-        job = db.upsert_transfer("电影", "未确认", 0, 0, status="failed", save_target="/pending/target")
+        job = history.seed("电影", "未确认", 0, 0, status="failed", save_target="/pending/target")
         with self.con:
             self.con.execute("UPDATE transfers SET save_file_fid='verified' WHERE id=?", (self.tid,))
         view = api.admin_lifecycle()
@@ -69,7 +73,7 @@ class GovernanceTests(unittest.TestCase):
         manual = [record for record in records if record["manual_review"]]
         self.assertEqual([record["id"] for record in manual], [job])
         self.assertFalse(manual[0]["recovery_available"])
-        self.assertEqual(api._force_reset(job).status_code, 409)
+        self.assertEqual(api._force_reset(job, playback=self.runtime).status_code, 409)
         drive = TransferService(QuarkDrive())
         with patch.object(drive.drive, 'ensure_ready') as prepare, self.assertRaises(TransferNeedsReview):
             drive._do_transfer("电影", "未确认", 0, 0, "https://pan.quark.cn/s/example")
@@ -96,17 +100,37 @@ class GovernanceTests(unittest.TestCase):
         original.symlink_to(self.root / "not-an-owner")
         self.assertEqual(current(), "unreadable")
 
+    def test_local_status_never_mounts_a_drive_or_writes_cookie_state(self):
+        drive = TransferService(QuarkDrive())
+        drive_owners.bind(self.tid, drive)
+        drive_owners.remember_file(self.tid, drive, self.path, dict(fid="fixture", size=12345))
+        target = self.root / "credentials" / "cookies.json"
+        db.pin_item("电影", "样例", reason="manual")
+        before = self.con.total_changes
+        with patch.object(config, "QUARK_COOKIE_STATE_FILE", str(target)), \
+             patch.object(QuarkDrive, "__init__", side_effect=AssertionError("no adapter")):
+            item = api.admin_lifecycle()["queue"][0]
+            self.assertEqual(item["owner"], "matched")
+            self.assertIn("pinned", item["protections"])
+            self.assertFalse(target.parent.exists())
+            target.parent.mkdir()
+            target.write_bytes(b'{"schema":2,"cookies":{}}')
+            target.chmod(0o600)
+            self.assertEqual(api.admin_lifecycle()["queue"][0]["owner"], "unreadable")
+            self.assertEqual(list(target.parent.iterdir()), [target])
+            self.assertEqual(target.read_bytes(), b'{"schema":2,"cookies":{}}')
+        self.assertEqual(self.con.total_changes, before)
+        self.assertFalse((self.root / "drive-runtime").exists())
+
     def test_legacy_quark_playback_does_not_create_evidence_or_adopt_corruption(self):
-        from quark_vod.infrastructure.database import storage_status
-        from quark_vod.engine.drives.drives import driver_for_row
-        from quark_vod.engine.transfer.transfer_runtime import TransferNotReady
+        from quark_vod.domain.transfer_errors import TransferNotReady
 
         row = db.get_transfer_by_id(self.tid)
-        service = driver_for_row(row, capability="playback")
+        service = TransferService.for_row(row, capability="playback")
         root, name = drive_owners._location(self.tid)
         owner = Path(root, name)
         self.assertTrue(service.playback_url(self.path).startswith(config.OPENLIST_PUBLIC))
-        self.assertEqual(storage_status.owner_status(row, service), "missing")
+        self.assertEqual(drive_owners.local_status(row), "missing")
         with self.assertRaises(TransferNotReady):
             drive_owners.deletion_fid(row, service)
         self.assertFalse(owner.exists())
@@ -116,7 +140,7 @@ class GovernanceTests(unittest.TestCase):
         legacy = json.loads(original)
         self.assertNotIn("destination", legacy)
         self.assertEqual(drive_owners.require(row, service), legacy)
-        self.assertEqual(storage_status.owner_status(row, service), "matched")
+        self.assertEqual(drive_owners.local_status(row), "matched")
         self.assertEqual(owner.read_bytes(), original)
         for corrupt in (dict(legacy, destination="invalid"), dict(legacy, object=None),
                         dict(legacy, object=dict(legacy["object"], size=12345.0)),
@@ -124,8 +148,8 @@ class GovernanceTests(unittest.TestCase):
             with self.subTest(keys=tuple(corrupt)):
                 owner.write_text(json.dumps(corrupt))
                 with self.assertRaises(TransferNotReady):
-                    driver_for_row(row, capability="playback")
-                self.assertNotEqual(storage_status.owner_status(row, service), "matched")
+                    TransferService.for_row(row, capability="playback")
+                self.assertNotEqual(drive_owners.local_status(row), "matched")
                 with self.assertRaises(TransferNotReady):
                     drive_owners.deletion_fid(row, service)
 
@@ -154,11 +178,11 @@ class GovernanceTests(unittest.TestCase):
 
     def test_expiry_remains_unique_and_never_shortens_an_extension(self):
         future = db.now() + 20 * 86400
-        db.enqueue_cleanup(1, self.path, future)
-        db.enqueue_cleanup(1, self.path, 2)
-        db.defer_cleanup(1, 1)
+        history.expiry(1, self.path, future)
+        history.expiry(1, self.path, 2)
+        db.transfers().defer(1, 1)
         with self.assertRaises(ValueError):
-            db.enqueue_cleanup(1, "/another", future + 10)
+            history.expiry(1, "/another", future + 10)
         self.assertEqual(
             [
                 tuple(x)

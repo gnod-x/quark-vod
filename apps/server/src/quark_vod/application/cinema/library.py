@@ -7,6 +7,7 @@ import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
+from quark_vod.domain.identity import normalize
 from quark_vod.infrastructure.http import api_http
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import coordination, db
@@ -14,7 +15,7 @@ from quark_vod.engine.search import search
 from quark_vod.application.automation import season_preferences
 from quark_vod.engine.quality import share_profile
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.engine.drives.drive_plugins import operation
+from quark_vod.infrastructure.drives.runtime import operation
 from quark_vod.integrations.hometheater import tmdb_populate
 from quark_vod.engine.quality.quality import TIERS, video_quality_hint
 
@@ -95,7 +96,6 @@ def _pending_entry_lock(cat, folder, season, *, variant=""):
     # playback can continue, while serializing this work against the resolver
     # and other adds for the same season.
     from quark_vod.infrastructure.database.coordination import work_lock_name
-    from quark_vod.engine.matching.identity import normalize
 
     # Match the transfer's Work identity without changing the filesystem path.
     lock_name = work_lock_name(normalize(cat), normalize(folder), season, variant)
@@ -364,7 +364,7 @@ def _sync_season_entries(
                 }
             )
         filtered = []
-        from quark_vod.engine.search.panshare_matrix import canonical_share
+        from quark_vod.infrastructure.drives.catalogue import canonical_share
 
         for entry in audit_entries:
             existing = db.get_transfer(

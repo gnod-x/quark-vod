@@ -13,13 +13,17 @@ import json
 import os
 import re
 
+from quark_vod.domain.transfer_state import (
+    pending_save, persisted_drive_id, valid_remote_id,
+)
 from quark_vod.workers.cleanup import cleanup
 from quark_vod.infrastructure.database import coordination, db
-from quark_vod.engine.drives import drive_owners, drive_plugins, drives
-from quark_vod.infrastructure.config import runtime_settings as private
+from quark_vod.infrastructure.drives import runtime as drive_runtime
+from quark_vod.engine.drives import drive_protocol, drive_owners
+from quark_vod.engine.drives.sessions import DriveSession
+from quark_vod.infrastructure.storage import private
 from quark_vod.engine.drives.drive_common import safe_name
-from quark_vod.engine.transfer.transfer_confirmation import _valid_id
-from quark_vod.engine.transfer.transfer_runtime import TransferNotReady, pending_save
+from quark_vod.domain.transfer_errors import TransferNotReady
 
 
 _MAX_DEPTH = 4
@@ -45,7 +49,7 @@ def _archive(root):
         return
     directory, _ = drive_owners._location(1)
     target = os.path.join(root, os.path.basename(directory))
-    fd = private._open_dir_readonly(target)
+    fd = private.open_directory(target)
     if fd is None:
         raise ValueError("missing owner namespace")
     try:
@@ -110,18 +114,18 @@ def _inspect(service, row, binding, archive, *, adopt_legacy):
     if not (adopt_legacy and expected is None):
         if not binding and not (saved and "object" in saved):
             raise _Rejected("missing_owner_evidence")
-        if not _valid_id(expected):
+        if not valid_remote_id(expected):
             raise _Rejected("missing_target_evidence")
 
     parent, name = remote.rsplit("/", 1)
     folder = service.drive.folder_id(parent)
-    if not _valid_id(folder):
+    if not valid_remote_id(folder):
         raise _Rejected("invalid_folder")
     identity = drive_owners.folder_identity(service.drive, folder)
-    drive_owners.verify_destination(binding, parent, identity)
-    drive_owners.verify_destination(saved, parent, identity)
+    drive_protocol.verify_destination(binding, parent, identity)
+    drive_protocol.verify_destination(saved, parent, identity)
     entry = cleanup.exact_remote_file(service.list_remote(parent), name, size)
-    if entry is None or not _valid_id(entry.get("fid")):
+    if entry is None or not valid_remote_id(entry.get("fid")):
         raise _Rejected("file_mismatch")
     fid = str(entry["fid"])
     if expected is not None and fid != str(expected):
@@ -150,13 +154,13 @@ class _Claims:
             self.fids[candidate.fid].add(candidate.row["id"])
         quark_ids = set()
         directory, _ = drive_owners._location(1)
-        active = private._open_dir_readonly(directory)
+        active = private.open_directory(directory)
         try:
             if active is None and os.path.lexists(directory):
                 self.errors += 1
             for row in con.execute("SELECT * FROM transfers ORDER BY id"):
                 tid = row["id"]
-                quark = drives.persisted_drive_id(row) == "quark"
+                quark = persisted_drive_id(row) == "quark"
                 # Strict recovery indexes live objects. Adoption also excludes
                 # any target still referenced by an older cleaned row.
                 if not adopt_legacy and row["status"] == "cleaned" and not pending_save(row):
@@ -232,7 +236,7 @@ class _Claims:
 @contextmanager
 def _publication(candidate, scope):
     """SQLite rollback cannot undo sidecar writes. Restore only our exact changes."""
-    parent = dict(scope, destination=drive_owners._destination(candidate.parent, candidate.folder))
+    parent = dict(scope, destination=drive_protocol.destination_digest(candidate.parent, candidate.folder))
     complete = dict(parent, object=drive_owners._object(
         candidate.remote, candidate.fid, candidate.row["file_size"],
     ))
@@ -240,14 +244,13 @@ def _publication(candidate, scope):
         yield
     except BaseException:
         directory, name = drive_owners._location(candidate.row["id"])
-        with private._locked(directory) as fd:
+        with private.locked(directory) as fd:
             current = drive_owners._read(fd, name)
             if current != candidate.binding and current in (scope, parent, complete):
                 if candidate.binding is None:
-                    os.unlink(name, dir_fd=fd)
-                    os.fsync(fd)
+                    private.remove(fd, name)
                 else:
-                    private._write_atomic(fd, name, json.dumps(candidate.binding).encode())
+                    private.write_json(fd, name, candidate.binding, 8192)
         raise
 
 
@@ -442,8 +445,8 @@ def backfill_quark_owners(
     validate_adoption(dry_run=dry_run, adopt_legacy=adopt_legacy, expected_digest=expected_digest)
     lease = coordination.playback_lease() if dry_run else coordination.file_lock("library")
     with lease, db.inspect_state() as con, _archive(owner_backup_dir) as archive:
-        service = drives.driver_for_row({"pan_type": "quark"}, capability="inspect")
-        with drive_plugins.operation(service):
+        service = DriveSession.for_row({"pan_type": "quark"}, capability="inspect")
+        with drive_runtime.operation(service):
             service.drive.ensure_ready()
             return _reconcile(
                 con, service, archive,

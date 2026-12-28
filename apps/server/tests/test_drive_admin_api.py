@@ -23,12 +23,16 @@ os.environ.update(
 sys.path.insert(0, str(ROOT / "src"))
 
 from fastapi.testclient import TestClient
+from quark_vod.application.playback import coordinator
 from quark_vod import main
-from quark_vod.infrastructure.config import config, drive_settings
+from quark_vod.infrastructure.config import config
+from quark_vod.engine.drives import drive_settings
+from quark_vod.infrastructure.config import drive_accounts
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.drives import drive_owners
 from quark_vod.engine.drives.drive_common import MountedDrive, complete_page, safe_name
-from quark_vod.engine.transfer.transfer import TransferNotReady, TransferService
+from quark_vod.domain.transfer_errors import TransferNotReady
+from quark_vod.engine.transfer.transfer import TransferService
 
 AUTH = {"Authorization": "Bearer synthetic-drive-admin-only"}
 SETTINGS = {
@@ -60,9 +64,13 @@ class DriveAdminAPITests(Case):
         super().setUp()
         self.stack.enter_context(patch.object(
             config, "get_admin_token", return_value="synthetic-drive-admin-only"))
-        self.stack.enter_context(patch.object(main.playback, "get_openlist", return_value=Mock()))
-        self.client = TestClient(main.app)
+        # Exercise only the route. Starting the DB would itself create DATA_DIR.
+        app = main.create_app()
+        self.runtime = self.enterContext(coordinator.Playback())
+        app.state.playback = self.runtime
+        self.client = TestClient(app)
         self.addCleanup(self.client.close)
+        self.stack.enter_context(patch.object(self.runtime.backend, "get_openlist", return_value=Mock()))
 
     def save(self, revision=0, values=None, **options):
         return self.client.put(
@@ -76,8 +84,8 @@ class DriveAdminAPITests(Case):
     def test_every_drive_admin_method_authenticates_before_any_io(self):
         with patch.object(drive_settings, "public_view") as read, \
                 patch.object(drive_settings, "update") as update, \
-                patch("quark_vod.engine.drives.drives.driver_for_row") as factory, \
-                patch.object(main.playback, "get_openlist") as openlist:
+                patch("quark_vod.engine.drives.sessions.DriveSession.for_row") as factory, \
+                patch.object(self.runtime.backend, "get_openlist") as openlist:
             for method, path, extra in (
                 ("GET", "/api/admin/drives", {}),
                 ("PUT", "/api/admin/drives/p115", {"content": b"{bad"}),
@@ -117,7 +125,7 @@ class DriveAdminAPITests(Case):
         self.assertEqual(response.status_code, 200, response.text)
         for secret in ("synthetic-access-private", "synthetic-cookie-private"):
             self.assertNotIn(secret, response.text)
-        config_path = self.data / drive_settings.FILE
+        config_path = self.data / drive_accounts.FILE
         self.assertEqual(config_path.stat().st_mode & 0o777, 0o600)
         before = config_path.read_bytes()
         conflict = self.save(0, {"cookie": "synthetic-conflicting-private"})
@@ -152,14 +160,14 @@ class DriveAdminAPITests(Case):
             self.assertNotIn("synthetic-invalid-private", response.text)
         response = self.client.put(
             "/api/admin/drives/p115", headers=AUTH,
-            content=b" " * (drive_settings.MAX_BYTES + 1),
+            content=b" " * (drive_accounts.MAX_BYTES + 1),
         )
         self.assertEqual(response.status_code, 400)
-        self.assertFalse((self.data / drive_settings.FILE).exists())
+        self.assertFalse((self.data / drive_accounts.FILE).exists())
 
     def test_broken_private_file_is_reported_without_path_or_secret(self):
         self.data.mkdir()
-        config_path = self.data / drive_settings.FILE
+        config_path = self.data / drive_accounts.FILE
         config_path.write_text('{"synthetic-broken-private":')
         config_path.chmod(0o600)
         before = config_path.read_bytes()
@@ -177,7 +185,7 @@ class DriveAdminAPITests(Case):
         outside = Path(self.temporary.name) / "outside.json"
         outside.write_text("synthetic-private-outside")
         outside.chmod(0o600)
-        (self.data / drive_settings.FILE).symlink_to(outside)
+        (self.data / drive_accounts.FILE).symlink_to(outside)
         response = self.client.get("/api/admin/drives", headers=AUTH)
         self.assertEqual(response.status_code, 503)
         self.assertEqual(self.save().status_code, 503)
@@ -186,8 +194,8 @@ class DriveAdminAPITests(Case):
 
     def test_connect_test_verifies_account_and_root_without_cloud_file_mutation(self):
         service = Mock()
-        with patch("quark_vod.engine.drives.drives.driver_for_row", return_value=service) as factory, \
-                patch.object(main.playback, "get_openlist", return_value=Mock()):
+        with patch("quark_vod.engine.drives.sessions.DriveSession.for_row", return_value=service) as factory, \
+                patch.object(self.runtime.backend, "get_openlist", return_value=Mock()):
             response = self.client.post("/api/admin/drives/p115/test", headers=AUTH)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(factory.call_args.args[0], {"pan_type": "p115"})
@@ -197,7 +205,7 @@ class DriveAdminAPITests(Case):
             operation.assert_not_called()
 
     def test_connect_test_failure_does_not_return_upstream_credentials(self):
-        with patch("quark_vod.engine.drives.drives.driver_for_row", side_effect=TransferNotReady(
+        with patch("quark_vod.engine.drives.sessions.DriveSession.for_row", side_effect=TransferNotReady(
                 "synthetic-private-upstream /private/credentials")):
             response = self.client.post("/api/admin/drives/p115/test", headers=AUTH)
         self.assertEqual(response.status_code, 503)
@@ -205,7 +213,7 @@ class DriveAdminAPITests(Case):
         self.assertNotIn("/private/credentials", response.text)
 
     def test_admin_authorization_and_routes_work_under_reverse_proxy_prefix(self):
-        with TestClient(main.app, root_path="/services/vod") as client:
+        with TestClient(main.create_app(), root_path="/services/vod") as client:
             self.assertEqual(client.get("/services/vod/api/admin/drives").status_code, 401)
             response = client.get("/services/vod/api/admin/drives", headers=AUTH)
             self.assertEqual(response.status_code, 200)
@@ -291,17 +299,17 @@ class ConfigAndOwnershipTests(Case):
         }
         for revision, (drive_id, values) in enumerate(fields.items()):
             drive_settings.update(drive_id, {"revision": revision, "values": values})
-        before = (self.data / drive_settings.FILE).read_bytes()
+        before = (self.data / drive_accounts.FILE).read_bytes()
         with self.assertRaises(drive_settings.DriveSettingsError):
             drive_settings.update("cloud189", {
                 "revision": 2, "values": {"cookie": "d" * 32768},
             })
-        self.assertEqual((self.data / drive_settings.FILE).read_bytes(), before)
+        self.assertEqual((self.data / drive_accounts.FILE).read_bytes(), before)
         self.assertEqual(drive_settings.public_view()["revision"], 2)
 
     def test_persisted_schema_boolean_is_not_version_one(self):
         self.data.mkdir()
-        path = self.data / drive_settings.FILE
+        path = self.data / drive_accounts.FILE
         path.write_text(json.dumps({"schema": True, "revision": 0, "drives": {}}))
         path.chmod(0o600)
         with self.assertRaises(drive_settings.DriveSettingsError):
@@ -336,7 +344,7 @@ class ConfigAndOwnershipTests(Case):
 
     def test_maximum_revision_cannot_commit_an_unreadable_next_revision(self):
         self.data.mkdir()
-        path = self.data / drive_settings.FILE
+        path = self.data / drive_accounts.FILE
         path.write_text(json.dumps({
             "schema": 1, "revision": 2**53 - 2, "drives": {},
         }))
@@ -377,7 +385,7 @@ class ConfigAndOwnershipTests(Case):
     def test_bad_private_configuration_excludes_native_search_but_preserves_quark(self):
         from quark_vod.engine.search.panshare_matrix import extract_drive_links_and_pwd
         self.data.mkdir()
-        path = self.data / drive_settings.FILE
+        path = self.data / drive_accounts.FILE
         path.write_text('{"synthetic-broken-private":')
         path.chmod(0o600)
         links = extract_drive_links_and_pwd(
@@ -386,9 +394,10 @@ class ConfigAndOwnershipTests(Case):
         self.assertEqual(links, ["https://pan.quark.cn/s/abcd1234"])
 
     def test_quark_link_normalization_does_not_load_native_runtime(self):
-        from quark_vod.engine.drives.drives import DRIVES
-        from quark_vod.engine.search.panshare_matrix import canonical_share, extract_drive_links_and_pwd
-        with patch.object(DRIVES, '_sync', side_effect=AssertionError('native runtime read')):
+        from quark_vod.infrastructure.drives import runtime as drive_runtime
+        from quark_vod.infrastructure.drives.catalogue import canonical_share
+        from quark_vod.engine.search.panshare_matrix import extract_drive_links_and_pwd
+        with patch.object(drive_runtime, 'read', side_effect=AssertionError('native runtime read')):
             self.assertEqual(canonical_share('https://pan.quark.cn/s/abcd1234?pwd=1234'),
                              'https://pan.quark.cn/s/abcd1234')
             self.assertEqual(extract_drive_links_and_pwd('https://pan.quark.cn/s/abcd1234#pwd=1234'),

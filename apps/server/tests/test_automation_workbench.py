@@ -14,6 +14,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from quark_vod.infrastructure.config import config, automation_settings as s
+from quark_vod.infrastructure.storage import job_store
 from quark_vod.workers.scheduler import automation_runner as r
 from quark_vod.application.automation import automation_events as e
 from quark_vod.api.admin.automation_api import create_router
@@ -37,25 +38,75 @@ class WorkbenchQueueTests(unittest.TestCase):
         return r.enqueue_operation('work_audit',{'work_key':key},{'_frozen':{}},0,
                                    preview_id='fixture-preview',idempotency_key=idem,**kw)
 
+    def test_unknown_queue_commit_keeps_published_payload_and_idempotency(self):
+        original = job_store.write_json
+
+        def fail_after_publish(directory, name, value, **options):
+            original(directory, name, value, **options)
+            if name == r.STATE_FILE:
+                raise OSError("directory sync failed after rename")
+
+        with patch.object(job_store, "write_json", side_effect=fail_after_publish):
+            with self.assertRaises(job_store.AutomationError):
+                self.enqueue()
+        state = json.loads((self.root / r.STATE_FILE).read_bytes())
+        self.assertEqual(len(state["runs"]), 1)
+        run_id = state["runs"][0]["id"]
+        payload = json.loads((self.root / r._payload_name(run_id)).read_bytes())
+        self.assertEqual(payload["operation_id"], "work_audit")
+        self.assertEqual(self.enqueue()["run_id"], run_id)
+        self.assertEqual(len(r.runs()["runs"]), 1)
+
+    def test_unpublished_queue_payload_is_removed_only_after_reread(self):
+        with patch.object(r, "_save", side_effect=OSError("before rename")):
+            with self.assertRaises(job_store.AutomationError):
+                self.enqueue()
+        self.assertFalse(list(self.root.glob("automation-payload-*.json")))
+        self.assertFalse((self.root / r.STATE_FILE).exists())
+
+    def test_trusted_queue_identity_never_overwrites_existing_unknown_payload(self):
+        from uuid import UUID
+
+        run_id = "a" * 32
+        target = self.root / r._payload_name(run_id)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b'{"preserve":true}')
+        target.chmod(0o600)
+        with patch.object(r.uuid, "uuid4", return_value=UUID(hex=run_id)):
+            with self.assertRaises(job_store.AutomationError):
+                self.enqueue()
+        self.assertEqual(target.read_bytes(), b'{"preserve":true}')
+        self.assertFalse((self.root / r.STATE_FILE).exists())
+
+    def test_malformed_events_are_never_reset_and_rewritten(self):
+        job = self.enqueue()
+        target = self.root / r.events.filename(job["run_id"])
+        for raw in (b"[]", b"{}", b'{"next":1,"truncated":false,"events":[{"cursor":2}]}'):
+            target.write_bytes(raw)
+            target.chmod(0o600)
+            with self.assertRaises(job_store.AutomationError), job_store.locked() as directory:
+                r.events.append(directory, job["run_id"], {"stage": "done"})
+            self.assertEqual(target.read_bytes(), raw)
+
     def test_manual_paused_and_retired(self):
         before=s.get_settings()
         job=r.enqueue('digest',0,manual_run=True)
         self.assertEqual(r.run_next()['status'],'dry_run')
         self.assertEqual(s.get_settings(),before)
         for manual in (False,True):
-            with self.assertRaises(s.AutomationError) as cm:r.enqueue('auto_sync',0,manual_run=manual)
+            with self.assertRaises(job_store.AutomationError) as cm:r.enqueue('auto_sync',0,manual_run=manual)
             self.assertEqual(cm.exception.code,'automation_task_retired')
         value=s.defaults();value['tasks']['auto_sync']['enabled']=True
-        with self.assertRaises(s.AutomationError):s.update_settings(value)
+        with self.assertRaises(job_store.AutomationError):s.update_settings(value)
 
     def test_idempotency_conflicts_scope_conflicts_and_revision(self):
         first=self.enqueue()
         self.assertEqual(self.enqueue(),first)
-        with self.assertRaises(s.AutomationError) as cm:self.enqueue('work:2')
+        with self.assertRaises(job_store.AutomationError) as cm:self.enqueue('work:2')
         self.assertEqual(cm.exception.code,'automation_idempotency_conflict')
-        with self.assertRaises(s.AutomationError) as cm:self.enqueue(idem='fixture-key-2')
+        with self.assertRaises(job_store.AutomationError) as cm:self.enqueue(idem='fixture-key-2')
         self.assertEqual(cm.exception.code,'automation_task_busy')
-        with self.assertRaises(s.AutomationError) as cm:
+        with self.assertRaises(job_store.AutomationError) as cm:
             r.enqueue_operation('work_audit',{'work_key':'work:2'},{},1,
                                 preview_id='preview',idempotency_key='fixture-key-3')
         self.assertEqual(cm.exception.code,'automation_revision_conflict')
@@ -64,9 +115,9 @@ class WorkbenchQueueTests(unittest.TestCase):
 
     def test_payload_bounds_and_private_permissions(self):
         for scope in ({'path':'/tmp/x'},{'work_key':'../../etc/passwd'},{'work_key':'safe','season':True}):
-            with self.assertRaises(s.AutomationError):
+            with self.assertRaises(job_store.AutomationError):
                 r.enqueue_operation('work_audit',scope,{},0,preview_id='preview',idempotency_key='fixture-key')
-        with self.assertRaises(s.AutomationError):
+        with self.assertRaises(job_store.AutomationError):
             r.enqueue_operation('work_audit',{'work_key':'safe'},{'huge':'x'*40000},0,
                                 preview_id='preview',idempotency_key='fixture-key')
         job=self.enqueue()
@@ -75,7 +126,7 @@ class WorkbenchQueueTests(unittest.TestCase):
 
     def test_queue_full_and_cancelled_release(self):
         jobs=[self.enqueue('work:'+str(i),'fixture-key-'+str(i)) for i in range(r.MAX_QUEUE)]
-        with self.assertRaises(s.AutomationError) as cm:self.enqueue('work:more','fixture-key-more')
+        with self.assertRaises(job_store.AutomationError) as cm:self.enqueue('work:more','fixture-key-more')
         self.assertEqual(cm.exception.code,'automation_queue_full')
         response=r.cancel(jobs[0]['run_id'])
         self.assertEqual(response['status'],'cancelled')
@@ -98,7 +149,7 @@ class WorkbenchQueueTests(unittest.TestCase):
 
     def test_events_bounded_redacted_and_cursor(self):
         job=self.enqueue()
-        with s.locked() as directory:
+        with job_store.locked() as directory:
             for i in range(120):
                 e.append(directory,job['run_id'],{'stage':'audit','count':i,
                          'message':'https://private.invalid/?token=abc /private/media/file token=secret',
@@ -165,9 +216,9 @@ class WorkbenchQueueTests(unittest.TestCase):
 
     def test_running_legacy_cancellation_unsafe(self):
         job=r.enqueue('digest',0,False,manual_run=True)
-        with s.locked() as directory:
+        with job_store.locked() as directory:
             state=r._state(directory);state['runs'][0]['status']='running';r._save(directory,state)
-        with self.assertRaises(s.AutomationError) as cm:r.cancel(job['run_id'])
+        with self.assertRaises(job_store.AutomationError) as cm:r.cancel(job['run_id'])
         self.assertEqual(cm.exception.code,'automation_cancel_unsafe')
 
     def test_running_operation_cancel_cooperates_without_signal(self):
@@ -200,7 +251,7 @@ class WorkbenchQueueTests(unittest.TestCase):
 
     def test_operation_dead_owner_recovery_does_not_repeat(self):
         job=self.enqueue()
-        with s.locked() as directory:
+        with job_store.locked() as directory:
             state=r._state(directory);state['runs'][0].update(**r.execution_context())
             state['runs'][0].update(status='running',owner_pid=99999999,owner_identity='gone')
             r._save(directory,state)
@@ -210,14 +261,14 @@ class WorkbenchQueueTests(unittest.TestCase):
     def test_global_scope_mutual_exclusion_and_fixed_registry(self):
         self.enqueue()
         with patch.object(r,'_operation_spec',return_value={'cancellable':True,'timeout_seconds':10,'scopes':['global']}):
-            with self.assertRaises(s.AutomationError) as cm:
+            with self.assertRaises(job_store.AutomationError) as cm:
                 r.enqueue_operation('global_check',{'kind':'global'},{},0,preview_id='global-preview',idempotency_key='global-idem-1')
             self.assertEqual(cm.exception.code,'automation_task_busy')
             r.cancel(r.runs()['runs'][0]['id'])
             global_job=r.enqueue_operation('global_check',{'kind':'global'},{},0,preview_id='global-preview',idempotency_key='global-idem-1')
-            with self.assertRaises(s.AutomationError):
+            with self.assertRaises(job_store.AutomationError):
                 r.enqueue_operation('global_check',{'work_key':'work:bad'},{},0,preview_id='global-preview',idempotency_key='global-idem-2')
-        with self.assertRaises(s.AutomationError) as cm:self.enqueue('work:2','fixture-key-2')
+        with self.assertRaises(job_store.AutomationError) as cm:self.enqueue('work:2','fixture-key-2')
         self.assertEqual(cm.exception.code,'automation_task_busy')
 
     def test_child_result_status_maps_partial_busy_failed_unknown_cancelled(self):
@@ -232,7 +283,7 @@ class WorkbenchQueueTests(unittest.TestCase):
         for i in range(36):
             job=self.enqueue('work:'+str(i),'fixture-key-'+str(i),dry_run=True)
             r.run_next()
-            with s.locked() as directory:e.append(directory,job['run_id'],{'stage':'done'})
+            with job_store.locked() as directory:e.append(directory,job['run_id'],{'stage':'done'})
         self.assertEqual(len(r.runs()['runs']),32)
         self.assertEqual(len(list(self.root.glob('automation-payload-*'))),32)
         self.assertEqual(len(list(self.root.glob('automation-events-*'))),32)

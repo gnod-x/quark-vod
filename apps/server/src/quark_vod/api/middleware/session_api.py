@@ -4,7 +4,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from quark_vod.infrastructure.security import admin_auth
-from quark_vod.infrastructure.config import config, runtime_settings
+from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.storage import private
 
 router = APIRouter()
 _MAX_BYTES = 8192
@@ -21,15 +22,15 @@ def _error(code: str, status: int) -> JSONResponse:
 async def _body(request: Request) -> dict:
     length = request.headers.get("content-length")
     if length is not None and (not length.isdecimal() or len(length) > 8 or int(length) > _MAX_BYTES):
-        raise runtime_settings.RuntimeSettingsError("invalid_admin_token", 400)
+        raise ValueError()
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
-        raise runtime_settings.RuntimeSettingsError("invalid_admin_token", 400)
+        raise ValueError()
     raw = bytearray()
     async for chunk in request.stream():
         if len(raw) + len(chunk) > _MAX_BYTES:
-            raise runtime_settings.RuntimeSettingsError("invalid_admin_token", 400)
+            raise ValueError()
         raw.extend(chunk)
-    return runtime_settings.parse_json_bytes(bytes(raw), max_bytes=_MAX_BYTES, error_code="invalid_admin_token")
+    return private.parse_json(bytes(raw), _MAX_BYTES)
 
 
 @router.get("/api/session/status", tags=["Session"])
@@ -49,7 +50,7 @@ def session_logout(request: Request):
     try:
         admin_auth.revoke_session(value, config.get_admin_token())
         response = _response({"ok": True})
-    except (runtime_settings.RuntimeSettingsError, OSError):
+    except OSError:
         response = _error("session_store_unavailable", 503)
     return admin_auth.clear_session_cookie(response, request)
 
@@ -61,8 +62,11 @@ async def session_login(request: Request):
         return _error("admin_not_configured", 503)
     try:
         body = await _body(request)
-    except runtime_settings.RuntimeSettingsError as exc:
-        return _error(exc.code, exc.status)
+    except private.InvalidText:
+        # A well-formed object with an unusable credential is still a failed login.
+        body = {}
+    except (private.StateError, ValueError):
+        return _error("invalid_admin_token", 400)
     supplied = body.get("token") if isinstance(body, dict) and set(body) == {"token"} else None
     if not admin_auth.matches_admin_token(supplied, token):
         response = _error("unauthorized", 401)

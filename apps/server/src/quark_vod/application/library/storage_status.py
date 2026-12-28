@@ -1,60 +1,12 @@
 """Read-only local evidence for lifecycle administration. Never authorizes deletion."""
 
 from collections import Counter
-import os
 
-from quark_vod.workers.cleanup import cleanup
-from quark_vod.infrastructure.database import db
+from quark_vod.domain.transfer_state import pending_save
 from quark_vod.engine.drives import drive_owners
-from quark_vod.infrastructure.config import runtime_settings as private
-from quark_vod.engine.drives.drives import persisted_drive_id
-from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
-from quark_vod.engine.transfer.transfer import TransferService
-from quark_vod.engine.transfer.transfer_runtime import TransferNotReady, pending_save
+from quark_vod.infrastructure.database import db
 
 LIMIT = 500
-
-
-def owner_status(row, quark):
-    """Describe only what the local binding can prove, without loading plugins."""
-    try:
-        path, name = drive_owners._location(row["id"])
-        directory = private._open_dir_readonly(path)
-        if directory is None:
-            return "unreadable" if os.path.lexists(path) else "missing"
-        try:
-            binding = drive_owners._read(directory, name)
-        finally:
-            os.close(directory)
-        if binding is None:
-            return "missing"
-        scope = drive_owners._binding_scope(binding)
-        if not scope.get("account") or not scope.get("drive_id"):
-            return "unreadable"
-        if scope["drive_id"] != persisted_drive_id(row):
-            return "mismatch"
-        if scope["drive_id"] != "quark" or not quark.drive.get_cookie():
-            return "unchecked"
-        if scope != drive_owners._scope(quark):
-            return "mismatch"
-        leaf = binding.get("object")
-        if not isinstance(leaf, dict) or not row["remote_path"]:
-            return "incomplete"
-        expected = drive_owners._object(
-            quark.paths.write(row["remote_path"]), leaf.get("fid"), row["file_size"]
-        )
-        if expected != leaf or (row["save_file_fid"] and str(row["save_file_fid"]) != expected["fid"]):
-            return "mismatch"
-        return "matched"
-    except (
-        TransferNotReady,
-        private.RuntimeSettingsError,
-        OSError,
-        ValueError,
-        TypeError,
-        RecursionError,
-    ):
-        return "unreadable"
 
 
 def _pending(connection):
@@ -66,9 +18,7 @@ def _pending(connection):
               (SELECT r.candidate_id FROM replacement_commits r WHERE r.old_transfer_id=t.id
                 ORDER BY committed_at DESC,candidate_id DESC LIMIT 1) AS successor
             FROM transfers t
-            WHERE t.status='saving' OR coalesce(t.save_started_at,0)<>0
-              OR coalesce(t.save_target,'')<>'' OR coalesce(t.save_task_id,'')<>''
-              OR (t.status NOT IN ('done','cleaned') AND coalesce(t.save_file_fid,'')<>'')
+            WHERE qv_pending_save(t.status,t.save_started_at,t.save_target,t.save_task_id,t.save_file_fid)
         )
         SELECT *,count(*) OVER () AS total,count(successor) OVER () AS replaced
         FROM pending ORDER BY successor IS NOT NULL,save_started_at,id LIMIT ?
@@ -100,8 +50,7 @@ def snapshot(connection, now):
         ).fetchone()
     )
     pending, summary["unresolved"], summary["replaced"] = _pending(connection)
-    pins = db.get_all_pinned_titles()
-    quark = TransferService(QuarkDrive())
+    pins = db.protection_snapshot(db.get_all_pinned_titles())
     queue, exceptions = [], []
     owners = Counter()
     protected = 0
@@ -117,14 +66,14 @@ def snapshot(connection, now):
     """,
         (LIMIT,),
     ):
-        owner = owner_status(record, quark)
+        owner = drive_owners.local_status(record)
         owners[owner] += 1
         reasons = []
         if owner != "matched":
             reasons.append(owner)
         if record["status"] != "done" or pending_save(record):
             reasons.append("unresolved")
-        if cleanup.protected_title(record["title"], pins, record["cat"]):
+        if pins.matches(record["title"], record["cat"]):
             reasons.append("pinned")
         if (record["accessed_at"] or 0) > now - db.ACCESS_GRACE_SECONDS:
             reasons.append("recent")

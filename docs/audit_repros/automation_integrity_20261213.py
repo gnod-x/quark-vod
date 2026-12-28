@@ -57,22 +57,24 @@ def forbid_network(*args, **kwargs):
 socket.create_connection = forbid_network
 socket.socket.connect = forbid_network
 socket.socket.connect_ex = forbid_network
+from quark_vod.application.playback import coordinator
 from quark_vod.infrastructure.http import api_http
 from quark_vod.workers.cleanup import cleanup
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps/server/tests"))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.engine.drives import drive_owners
-from quark_vod.application.devices import quark_accounts
+from quark_vod.engine.drives.providers import quark_accounts
 from quark_vod.engine.drives.providers import quark_drive
 from quark_vod.engine.search import search
-from quark_vod.application.playback import server
 from quark_vod.engine.matching import source_identity
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.engine.matching.identity import Work
+from quark_vod.domain.identity import Work
 from quark_vod.engine.drives.providers.quark_official import OfficialQuarkApi
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
 from quark_vod.engine.transfer.transfer import TransferService
-from quark_vod.engine.transfer.transfer_runtime import SaveRejected, TransferNotReady
+from quark_vod.domain.transfer_errors import SaveRejected, TransferNotReady
 from quark_vod.integrations.hometheater import daily_update_and_prune as daily
 from quark_vod.integrations.hometheater import tmdb_populate as tm
 from quark_vod.integrations.hometheater import vod_automation as automation
@@ -139,7 +141,7 @@ def probe_cleanup(mode, with_entry=True, size=100, switch=True):
     storage.remove.return_value = True
     service = TransferService(QuarkDrive(storage))
     with patch.object(config, "get_quark_cookie", return_value="__uid=synthetic-a"):
-        tid = db.complete_transfer(*work.args, target, 100, db.now() - 10)
+        tid = history.saved(*work.args, target, 100, db.now() - 10)
         drive_owners.bind(tid, service)
         drive_owners.remember_file(tid, service, target, {'fid':'other-file', 'size':100})
         original_scope = service.drive.account_scope()
@@ -151,19 +153,20 @@ def probe_cleanup(mode, with_entry=True, size=100, switch=True):
         db.save_strm_map(*work.args, str(path))
     new_leaf = {"name": "video.mkv", "size": size, "is_dir": False, "fid": "other-file"}
     with ExitStack() as stack:
+        runtime = stack.enter_context(coordinator.Playback())
         for obj, key, value in (
             (config, "get_quark_cookie", "__uid=synthetic-b" if switch else "__uid=synthetic-a"),
             (coordination, "ensure_idle", None),
             (cleanup, "get_protected_titles", set()),
             (cleanup, "OpenListClient", storage),
-            (server, "get_openlist", storage),
-            (server, "get_transfer", service),
+            (runtime.backend, "get_openlist", storage),
+            (runtime.backend, "get_transfer", service),
             (quark_drive.QuarkDrive, "list_path", [new_leaf]),
         ):
             stack.enter_context(patch.object(obj, key, return_value=value))
         changed = original_scope != service.drive.account_scope()
         if mode == "force":
-            result = transfer_admin_api.admin_reset_transfer(tid, force=1)
+            result = transfer_admin_api.admin_reset_transfer(tid, force=1, playback=runtime)
             outcome = 200 if isinstance(result, dict) and result.get("ok") else result.status_code
         else:
             outcome = cleanup.run_cleanup(verbose=False)
@@ -216,7 +219,7 @@ def probe_quality_starvation():
     with db._conn() as con:
         con.execute("UPDATE source_audits SET checked_at=id")
     work = Work("movie", "Fixture-50", 0, 0)
-    db.upsert_transfer(*work.args, status="done",
+    history.seed(*work.args, status="done",
                        remote_path=config.QUARK_VOD_ROOT + "/vod_hd/Fixture.1080p.mkv",
                        file_size=2 * 1024**3, share_url="https://pan.quark.cn/s/offlinefixture")
     audit = db.get_source_audit(*work.args)
@@ -248,8 +251,8 @@ def probe_positive_coverage():
     with patch.object(search, "search_report", return_value=report), \
             patch.object(search, "rank_candidates", return_value=report["results"]), \
             patch.object(automation, "OpenListClient", return_value=None), \
-            patch("quark_vod.engine.drives.drives.driver_for_share", return_value=service), \
-            patch("quark_vod.engine.drives.drive_plugins.operation", side_effect=lambda *args: nullcontext()), \
+            patch("quark_vod.engine.transfer.transfer.TransferService.for_share", return_value=service), \
+            patch("quark_vod.infrastructure.drives.runtime.operation", side_effect=lambda *args: nullcontext()), \
             patch.object(strm_manager, "library_work_context", return_value=source_identity.WorkContext("Fixture", 1, 1)):
         result = automation.source_evidence("tv", "Fixture", 1, [1])
     saved = db.get_source_audit("tv", "Fixture", 1, 1)
@@ -273,8 +276,8 @@ def probe_alias_context():
     with patch.object(search, "search_report", return_value=report), \
             patch.object(search, "rank_candidates", return_value=report["results"]), \
             patch.object(automation, "OpenListClient", return_value=None), \
-            patch("quark_vod.engine.drives.drives.driver_for_share", return_value=service), \
-            patch("quark_vod.engine.drives.drive_plugins.operation", side_effect=lambda *args: nullcontext()):
+            patch("quark_vod.engine.transfer.transfer.TransferService.for_share", return_value=service), \
+            patch("quark_vod.infrastructure.drives.runtime.operation", side_effect=lambda *args: nullcontext()):
         automated = automation.source_evidence("movie", context.title, 0, [0], **kwargs)
     return {"trusted_alias_matches_without_work_context": bool(without_context),
             "same_alias_matches_with_work_context": bool(with_context),
@@ -313,7 +316,7 @@ def probe_cinema_job_restart():
     job_id = "syntheticJobIdentifier123"
     job = {"key": ("movie", "Already saved", 0, 0), "stage": "ready", "refresh_ok": True}
     target = config.QUARK_VOD_ROOT + '/vod_receipt/video.mkv'
-    db.complete_transfer(*job['key'], target, 100, db.now() + 86400)
+    history.saved(*job['key'], target, 100, db.now() + 86400)
     entry = Path(strm_manager.strm_path_for(*job['key']))
     entry.parent.mkdir(parents=True, exist_ok=True)
     entry.write_text(config.PENDING_BASE_URL + '/play?' + urlencode({'r': target}))
@@ -359,7 +362,7 @@ def probe_refresh_retry():
         ]))
         refresh = mocks.enter_context(patch.object(
             automation, "refresh_series", side_effect=[coordination.Busy("indexing"), "ready"]))
-        resolve = mocks.enter_context(patch.object(server, "resolve_playback"))
+        resolve = mocks.enter_context(patch.object(coordinator.Playback, "resolve_playback"))
         first = automation.airing_chase()
         second = automation.airing_chase()
     return {"first": first, "second": second,

@@ -183,7 +183,7 @@ def read_tmdb_key():
 
 
 def _remaining_timeout(seconds):
-    from quark_vod.engine.transfer.transfer_runtime import _request_context
+    from quark_vod.infrastructure.http.request_context import request_context as _request_context
     deadline = getattr(_request_context, "deadline", None)
     if deadline is None:
         return seconds
@@ -693,7 +693,7 @@ def save_state(st):
 
 
 def main(argv=None):
-    from quark_vod.engine.transfer.transfer_runtime import _request_context
+    from quark_vod.infrastructure.http.request_context import request_context as _request_context
     original = getattr(_request_context, 'deadline', None)
     try:
         return _discover(argv, _request_context, original)

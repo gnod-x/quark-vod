@@ -4,6 +4,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from quark_vod.infrastructure.security.admin_auth import require_admin as _auth
 from quark_vod.infrastructure.config import automation_settings as settings
+from quark_vod.infrastructure.storage import job_store
 from quark_vod.workers.scheduler import automation_runner as runner
 
 
@@ -35,14 +36,14 @@ def create_router(require_admin=None):
     def get():
         try:
             return settings.get_settings()
-        except settings.AutomationError as exc:
+        except job_store.AutomationError as exc:
             return _error(exc)
 
     @router.put('')
     async def put(request: Request):
         try:
             return await run_in_threadpool(settings.update_settings,await _body(request))
-        except settings.AutomationError as exc:
+        except job_store.AutomationError as exc:
             return _error(exc)
 
     @router.get('/jobs')
@@ -53,25 +54,25 @@ def create_router(require_admin=None):
     def runs():
         try:
             return runner.runs()
-        except settings.AutomationError as exc:
+        except job_store.AutomationError as exc:
             return _error(exc)
 
     @router.get('/runs/{run_id}')
     def detail(run_id: str):
         try: return runner.run_detail(run_id)
-        except settings.AutomationError as exc: return _error(exc)
+        except job_store.AutomationError as exc: return _error(exc)
 
     @router.get('/runs/{run_id}/events')
     def events(run_id: str, after: int = 0):
         try: return runner.run_events(run_id,after)
-        except settings.AutomationError as exc: return _error(exc)
+        except job_store.AutomationError as exc: return _error(exc)
 
     @router.post('/runs/{run_id}/cancel')
     async def cancel(run_id: str, request: Request):
         try:
             if await _body(request): settings.invalid()
             return await run_in_threadpool(runner.cancel,run_id)
-        except settings.AutomationError as exc: return _error(exc)
+        except job_store.AutomationError as exc: return _error(exc)
 
     @router.post('/tasks/{task}/run', status_code=202)
     async def run(task: str, request: Request):
@@ -81,7 +82,7 @@ def create_router(require_admin=None):
                 settings.invalid()
             value = await run_in_threadpool(runner.enqueue,task,body['revision'],body.get('dry_run',True),body.get('manual_run',False))
             return JSONResponse(status_code=202,content=value,headers={'Cache-Control':'no-store'})
-        except settings.AutomationError as exc:
+        except job_store.AutomationError as exc:
             return _error(exc)
 
     return router

@@ -7,7 +7,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from quark_vod.application.playback.playback_jobs import PlaybackJobRegistry
-from quark_vod.application.playback.server import PlaybackUnavailable
+from quark_vod.domain.playback import PlaybackUnavailable
 
 
 class ManualExecutor:

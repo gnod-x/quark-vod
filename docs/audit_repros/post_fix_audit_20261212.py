@@ -68,25 +68,33 @@ network_guard.enter_context(patch.object(socket.socket, "connect_ex", forbid_net
 if args.source:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps/server/src"))
 
+from quark_vod.application.playback import coordinator
+from quark_vod.application.playback import backend as playback_backend
+from quark_vod.application.playback import media as media_links
 from quark_vod.workers.cleanup import cleanup
+import atexit
+runtime = coordinator.Playback()
+atexit.register(runtime.close)
 from quark_vod.engine.drives import drive_owners
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.api.admin import transfer_admin_api
-from quark_vod.workers.cleanup import cleaner
+from quark_vod.infrastructure.http import cleaner
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps/server/tests"))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.infrastructure.cache import media_cache
-from quark_vod.application.devices import quark_accounts
+from quark_vod.engine.drives.providers import quark_accounts
 from quark_vod.engine.drives.providers import quark_drive
 from quark_vod.engine.transfer import replacement
 from quark_vod.workers.maintenance import selfheal
-from quark_vod.application.playback import server
-from quark_vod.engine.matching.identity import Work
+from quark_vod.domain.identity import Work
 from quark_vod.integrations.hometheater import tmdb_populate as tm
 from quark_vod.integrations.hometheater import vod_automation as va
 from quark_vod.integrations.openlist.openlist_client import OpenListClient
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
-from quark_vod.engine.transfer.transfer_runtime import TransferFailed, _request_context
+from quark_vod.domain.transfer_errors import TransferFailed
+from quark_vod.infrastructure.http.request_context import request_context as _request_context
 from quark_vod.engine.transfer.transfer import TransferService
 from quark_vod.application.library import workbench_calendar as calendar
 
@@ -113,7 +121,7 @@ def pending_entry(work):
     path.parent.mkdir(parents=True, exist_ok=True)
     params = {"cat": work.cat, "t": work.title, "s": work.season, "e": work.episode}
     path.write_text(
-        strm_manager.PENDING_PREFIX + "?" + urllib.parse.urlencode(params) + "\n",
+        strm_manager.pending_prefix() + "?" + urllib.parse.urlencode(params) + "\n",
         encoding="utf-8",
     )
     db.save_strm_map(*work.args, str(path))
@@ -191,17 +199,17 @@ def bind_file(service, tid, remote):
 # Force reset must fail closed if the current inventory cannot be read.
 config.set_quark_cookie("__uid=fixture-owner")
 remote = config.QUARK_VOD_ROOT + "/vod_reset/known.mkv"
-tid = db.complete_transfer("movie", "ResetFixture (2026)", 0, 0, remote, 100, db.now() + 86400)
+tid = history.saved("movie", "ResetFixture (2026)", 0, 0, remote, 100, db.now() + 86400)
 bind_file(service, tid, remote)
 service.delete_remote = Mock(return_value=True)
 service.list_remote = Mock(side_effect=AssertionError("inspect the displaced directory first"))
 with (
     patch.object(coordination, "ensure_idle"),
-    patch.object(transfer_admin_api, "driver_for_row", return_value=service),
-    patch.object(server, "get_openlist", return_value=None),
-    patch.object(server, "get_transfer", return_value=service),
+    patch.object(transfer_admin_api.TransferService, "for_row", return_value=service),
+    patch.object(runtime.backend, "get_openlist", return_value=None),
+    patch.object(runtime.backend, "get_transfer", return_value=service),
 ):
-    result = transfer_admin_api.admin_reset_transfer(tid, force=1)
+    result = transfer_admin_api.admin_reset_transfer(tid, force=1, playback=runtime)
 report(
     "force_reset_identity",
     {"accepted": False, "deletes": 0, "listings": 1, "status": "done"},
@@ -214,21 +222,25 @@ report(
 # Replacement retirement rejects a same-named object whose size has changed.
 old_remote = config.QUARK_VOD_ROOT + "/vod_old/known.mkv"
 new_remote = config.QUARK_VOD_ROOT + "/vod_new/new.mkv"
-old = db.complete_transfer(
+old = history.saved(
     "movie", "ReplaceFixture (2026)", 0, 0, old_remote, 100, db.now() + 86400,
 )
-new = db.create_transfer("movie", "ReplaceFixture (2026)", 0, 0)
-db.complete_transfer(
+new = history.insert("movie", "ReplaceFixture (2026)", 0, 0)
+history.saved(
     "movie", "ReplaceFixture (2026)", 0, 0, new_remote, 200, db.now() + 86400,
-    _transfer_id=new,
+    row_id=new,
 )
 bind_file(service, old, old_remote)
 service.list_remote = Mock(return_value=[{
     "name": "known.mkv", "is_dir": False, "size": 999, "fid": "replacement-object",
 }])
 service.delete_remote.reset_mock()
+with db._conn() as con:
+    con.execute("INSERT INTO replacement_commits VALUES (?, ?, ?)", (new, old, db.now()))
 with patch.object(replacement, "_service_for_row", return_value=service):
-    retired = replacement._retire_old({"old_id": old, "candidate_id": new, "strm": []}, service)
+    retired = replacement._retire_old(
+        {"old_id": old, "candidate_id": new, "strm": [], "phase": "committed"}, service)
+service.list_remote.assert_called_once_with(old_remote.rsplit("/", 1)[0])
 report(
     "retire_changed_identity",
     {"retired": False, "deletes": 0, "old_status": "done"},
@@ -243,12 +255,12 @@ for old_status in ("done", "cleaned"):
         work = Work("movie", "MultiSourceFixture " + old_status + " (2026)", 0, 0)
         old_remote = config.QUARK_VOD_ROOT + "/vod_mold_" + old_status + "/old.mkv"
         new_remote = config.QUARK_VOD_ROOT + "/vod_mnew_" + old_status + "/new.mkv"
-        old = db.complete_transfer(*work.args, old_remote, 100, db.now() + 86400)
+        old = history.saved(*work.args, old_remote, 100, db.now() + 86400)
         if old_status == "cleaned":
             with db._conn() as con:
                 con.execute("UPDATE transfers SET status='cleaned',remote_path=NULL WHERE id=?", (old,))
-        new = db.create_transfer(*work.args)
-        db.complete_transfer(*work.args, new_remote, 200, db.now() + 86400, _transfer_id=new)
+        new = history.insert(*work.args)
+        history.saved(*work.args, new_remote, 200, db.now() + 86400, row_id=new)
         path = pending_entry(work)
         params = {"cat": work.cat, "t": work.title, "s": 0, "e": 0, "r": new_remote}
         strm_manager.write_live(
@@ -256,7 +268,7 @@ for old_status in ("done", "cleaned"):
         )
         db.save_source_audit(*work.args, True, True)
         before = path.read_text(encoding="utf-8")
-        result = transfer_admin_api.admin_reset_transfer(old)
+        result = transfer_admin_api.admin_reset_transfer(old, playback=runtime)
         report(
             "reset_old_shared_entry_" + old_status,
             {"accepted": True, "was_live": True, "now_pending": False, "unchanged": True,
@@ -319,7 +331,7 @@ report(
 # Real local self-heal state mutation, with only the cloud protocol simulated.
 work = Work("movie", "HealFixture (2026)", 0, 0)
 remote = config.QUARK_VOD_ROOT + "/vod_heal/video.mkv"
-tid = db.complete_transfer(*work.args, remote, 100, db.now() + 86400)
+tid = history.saved(*work.args, remote, 100, db.now() + 86400)
 path = pending_entry(work)
 strm_manager.write_live(
     str(path), config.OPENLIST_PUBLIC + "/d" + urllib.parse.quote(config.play_path(remote)), force=True,
@@ -344,17 +356,17 @@ report(
 # An explicit pin and recent access must stop force-reset deletion.
 work = Work("movie", "ProtectedFixture (2026)", 0, 0)
 remote = config.QUARK_VOD_ROOT + "/vod_protected/video.mkv"
-tid = db.complete_transfer(*work.args, remote, 100, db.now() + 86400)
+tid = history.saved(*work.args, remote, 100, db.now() + 86400)
 db.pin_item(work.cat, work.title, reason="manual")
 db.record_access(tid)
 service.delete_remote.reset_mock()
 with (
     patch.object(coordination, "ensure_idle"),
-    patch.object(transfer_admin_api, "driver_for_row", return_value=service),
-    patch.object(server, "get_openlist", return_value=None),
-    patch.object(server, "get_transfer", return_value=service),
+    patch.object(transfer_admin_api.TransferService, "for_row", return_value=service),
+    patch.object(runtime.backend, "get_openlist", return_value=None),
+    patch.object(runtime.backend, "get_transfer", return_value=service),
 ):
-    result = transfer_admin_api.admin_reset_transfer(tid, force=1)
+    result = transfer_admin_api.admin_reset_transfer(tid, force=1, playback=runtime)
 report(
     "force_reset_ignores_pin_and_access",
     {"pinned": True, "recent": True, "accepted": False, "deleted": 0},
@@ -464,7 +476,7 @@ def remove_protocol(endpoint, payload, **kwargs):
 
 client._request = Mock(side_effect=remove_protocol)
 real_service = TransferService(QuarkDrive(client))
-tid = db.complete_transfer(
+tid = history.saved(
     "movie", "DirectoryDisplacement (2026)", 0, 0, remote, 100, db.now() + 86400,
 )
 bind_file(real_service, tid, remote)
@@ -473,11 +485,11 @@ real_service.drive.list_path = Mock(return_value=[{
 }])
 with (
     patch.object(coordination, "ensure_idle"),
-    patch.object(transfer_admin_api, "driver_for_row", return_value=real_service),
-    patch.object(server, "get_openlist", return_value=client),
-    patch.object(server, "get_transfer", return_value=real_service),
+    patch.object(transfer_admin_api.TransferService, "for_row", return_value=real_service),
+    patch.object(runtime.backend, "get_openlist", return_value=client),
+    patch.object(runtime.backend, "get_transfer", return_value=real_service),
 ):
-    result = transfer_admin_api.admin_reset_transfer(tid, force=1)
+    result = transfer_admin_api.admin_reset_transfer(tid, force=1, playback=runtime)
 report(
     "force_directory_actual_adapter",
     {"accepted": False, "unknown_children_deleted": 0, "status": "done"},
@@ -499,9 +511,9 @@ class ProbeResponse(io.BytesIO):
 
 started = time.monotonic()
 with patch.object(
-    server.download_http, "urlopen", return_value=ProbeResponse(b"\x1a\x45\xdf\xa3" + b"\0" * 60),
+    playback_backend.download_http, "urlopen", return_value=ProbeResponse(b"\x1a\x45\xdf\xa3" + b"\0" * 60),
 ):
-    ready = server._wait_direct_url_ready(
+    ready = runtime.backend.wait_direct_url_ready(
         "https://synthetic.invalid/d/media", remote_path="/vod/media",
         max_wait=0.02, transfer=transfer, expected_size=1024,
     )
@@ -525,7 +537,7 @@ atexit.register(cache.close)
 fetched = []
 
 
-def source_bytes(url, skip, rng, *, opener=None):
+def source_bytes(url, skip, rng, *, opener=None, on_unavailable=None):
     fetched.append(urllib.parse.urlsplit(url).hostname)
     start, end = map(int, rng[6:].split("-"))
     body = (b"A" if "old.invalid" in url else b"B") * 32
@@ -537,12 +549,12 @@ def source_bytes(url, skip, rng, *, opener=None):
 
 with patch.object(cleaner, "open_clean_stream", side_effect=source_bytes):
     with patch.object(config, "OPENLIST_PUBLIC", "https://old.invalid"):
-        first_version = media_cache.version(row)
+        first_version = media_links.version(row)
         _, _, chunks = cache.open(first_version, "https://old.invalid/d/same.mp4", 0, "bytes=0-3")
         first = b"".join(chunks)
     with patch.object(config, "OPENLIST_PUBLIC", "https://new.invalid"):
-        server.reset_clients()
-        next_version = media_cache.version(row)
+        runtime.reset_clients()
+        next_version = media_links.version(row)
         _, _, chunks = cache.open(next_version, "https://new.invalid/d/same.mp4", 0, "bytes=0-3")
         stale = b"".join(chunks)
         _, _, chunks = cache.open(next_version, "https://new.invalid/d/same.mp4", 0, "bytes=16-19")

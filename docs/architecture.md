@@ -8,15 +8,17 @@ API 负责发现、点播协调、状态与播放入口；独立 worker 执行�
 flowchart LR
     Client[客户端 / 播放器] --> API[FastAPI 单 ASGI worker]
     API --> Search[搜索注册表 / 启用网盘候选]
-    API --> Resolve[播放 / 换源 / 恢复协调]
-    Resolve --> State[SQLite schema 4]
+    API --> Owner[ASGI lifespan 持有 Playback]
+    Owner --> Resolve[播放 / 换源 / 恢复协调]
+    Resolve --> Ledger[TransferLedger / 转存写事务]
+    Ledger --> State[SQLite schema 4]
     Resolve --> Registry[分享或持久 pan_type 分发]
     Registry --> Admission[共享接单状态 / 每盘租约]
     Admission --> Transfer[唯一 TransferService]
     Plugins[管理员本机驱动安装包] --> Admission
     Transfer --> Confirm[SaveConfirmation / 提交与接续]
     Confirm --> Owners[私密 owner / 账号、父目录与目标对象]
-    Confirm --> State
+    Confirm --> Ledger
     Transfer --> Driver[Drive / DrivePaths]
     Driver --> Quark[QuarkDrive]
     Driver --> Native[Alipan / P115 / Cloud189 / Baidu]
@@ -28,6 +30,8 @@ flowchart LR
     Ready --> OpenList
     Resolve --> STRM[可选 STRM 映射]
     Worker[独立追更 worker] --> Library[影院入库与通知]
+    Worker --> Maintenance[清理 / 自愈]
+    Maintenance --> Ledger
     API --> Library
     Library --> STRM
     Library --> Jellyfin[可选 Jellyfin]
@@ -82,7 +86,20 @@ SQLite 与 drive-runtime schema 不变。
 
 非标准后缀大文件的格式探测只信任精确的 `206 bytes 0-63/<持久对象大小>`、64 字节未压缩响应；HTTP 200、HTML/JSON/XML、错误长度与范围均为未知。只有少量明确的非视频签名才进入终态拒绝，未知格式保留文件和 intent；Ogg/ID3 不能据此认定非视频。详见[转存恢复](transfer-recovery.md)。
 
-`server.py` 协调播放和预热。`playback_jobs.py` 按精确 Work 键合并未完成的 Future，等待超时后保留在途任务。`playback_candidates.py` 最多并行预览三个未检查分享，最终候选由 `TransferService` 重新验源。`playback_ready.py` 仅缓存成功结果。等待结果和命中缓存都通过 `_current_result` 在片库共享租约下重新查询已发布的转存 ID、路径和网盘，再在驱动租约下检查 owner、驱动指纹和媒体版本。旧结果不得直接复用。已就绪片源可在获取季锁前读取。
+## 播放生命周期
+
+对外服务使用 `quark-vod serve` 或 `python -m quark_vod serve`。自管 Uvicorn 使用 `uvicorn quark_vod.main:create_app --factory --lifespan on --no-access-log`。命令行先应用环境参数，再导入工厂。工厂每次创建独立的 FastAPI、路由和中间件。单个应用拒绝重叠启动，完整退出后可以重新进入。
+
+1. [main.py](../apps/server/src/quark_vod/main.py) 先检查数据目录、配置和数据库。数据库迁移成功后才处理中断记录、分配播放资源、执行可选写探测和启动后台线程。启动异常和正常退出使用同一套回收流程。
+2. `api/dependencies.py` 从请求所属应用取得 `Playback`，生命周期外的播放请求返回 503。管理鉴权、Cookie 同源校验仍先于接单。独立追更在整次日历处理外层使用 `with Playback()`。两者各自持有连接、登录退避、能力探测、预览池、任务表、就绪缓存、流槽、短读和分块缓存。运行配置、数据库与网盘目录仍有进程级或跨进程共享范围。不要用同一进程承载不同租户。
+3. [coordinator.py](../apps/server/src/quark_vod/application/playback/coordinator.py) 管理接单与结果发布。任务池有 4 个执行线程，最多接收 16 个未完成任务。`playback_jobs.py` 合并同一规范 Work 与配置代次的 Future。旧代次仍在执行时返回 `in_progress`。等待超时保留在途任务。只有新预约使用调用者提供的自动追更授权条件。
+4. [resolution.py](../apps/server/src/quark_vod/application/playback/resolution.py) 接收冻结的单次执行参数，先读已保存结果，再持作品锁复核。未决意图优先接续。只有可进入新选择时才检查同季源、快搜与深搜。`playback_candidates.py` 最多并行预览三个分享。`TransferService` 在保存前核验身份与精确文件。
+5. [backend.py](../apps/server/src/quark_vod/application/playback/backend.py) 核验持久驱动和归属。驱动停止接单时不得复用旧服务。等待者和就绪缓存命中都通过 `_current_result` 取得片库共享租约，核验已发布记录、路径和网盘，再在驱动租约下核对 owner、驱动指纹和媒体版本。只缓存成功结果，最多 64 项，最长 300 秒。
+6. 运行设置、网盘设置、Cookie 和驱动更新成功后，经应用层通知本实例。配置快照在同一把锁下读写，登录和媒体读取在锁外执行。失效使就绪链接、能力探测、预取预约和媒体读缓存过期。已取得的快照在保存前、激活前和最终发布时复核。另一个实例自行比对有效播放配置与持久驱动代次。跨进程仍以持久证明、库锁和每盘租约为准。
+7. `engine/transfer/companions.py` 只选同目录字幕并持久化意图。播放完成检查与自愈循环唤醒本实例的单线程恢复器。恢复持锁重读，未知提交保留原证据。连续唤醒合并，执行中收到新信号会再跑一轮。媒体读取遇到 404、410 或 5xx 时，后台修复只接受可解析的远端路径，最多同时容纳 16 个任务，同一路径 600 秒内合并。
+8. 退出先停自愈并等待启动扫描，关闭接单与预取，随后等待解析任务、预览和字幕恢复，关闭媒体预读和修复，最后清空就绪结果、客户端与配置引用。等待期间不持接单锁。第三方适配器阻塞会延长退出，实际时长受驱动和上游超时影响。进程被强制结束时仍依赖持久意图恢复。
+
+入口迁移、静态守护和回归范围详见 [Round 3](architecture-round-3.md)。
 
 `POST /preheat` 在预约任务前核对坐标。显式 `s=0,e=0` 或电影分类的零坐标只匹配 `strm_map` 中该版本的电影。显式 `s=0,e>0` 表示特典。明确给出分类和完整剧集坐标时直接采用该集，缺分类时在相同坐标中求唯一分类。只传集号时只查正季。省略季集且未限定为电影时，匹配结果按分类、规范片名及电影或剧集分组。只有一组时选电影或最早的匹配分集。缺少匹配、同名跨分类或电影与剧集并存时返回 HTTP 400，不预约预热。
 
@@ -110,17 +127,36 @@ API/Worker 共享插件目录、运行状态、账号配置与 owner 树；`VOD_
 
 备份要保持状态库绝对路径关系，同步保留 WAL 一致快照、完整 owner 和运行树、初始化标记、原插件、私密设置及凭据来源、STRM/NFO。按原状保留 `drive-settings.json` 的存在或缺失状态。
 
+## 私密文件与故障恢复
+
+[私密文件操作](../apps/server/src/quark_vod/infrastructure/storage/private.py)只依赖 Python 标准库。它从根目录逐段打开路径，使用目录描述符、单段文件名和 `O_NOFOLLOW`。只读打开不创建目录。只有路径真正缺失才返回空值。拒绝向所有用户开放写权限的末级目录、非普通文件、非当前有效用户持有的文件、多硬链接和非 `0600` 权限。新建目录为 `0700`，业务要求更严时另验目录属主和权限。凭据输入文件、媒体及其侧车、SQLite、搜索节点配置和外部集成自己的文件格式各有独立协议。
+
+更新方持有独立于数据 inode 的稳定锁，在同一次持锁区间完成读取、验证、决策和提交。通用独占锁默认最多等两秒，取得后再核对目录和锁文件身份。持锁调用方仍需按业务顺序取得片库、作品、驱动或 STRM 锁。驱动控制锁的持久 inode 与 generation 检查继续由驱动运行时负责。
+
+文件读写共用字节预算。严格 JSON 拒绝重复键、非有限数、非法 Unicode 和不合约的顶层类型。更新用同目录排他临时文件，写完同步文件，复核临时文件与原目标，替换后同步目录。首建独占记录用同目录硬链接发布，已有目标不会被覆盖，临时名移除前读者会拒绝双链接。删除同样校验文件并同步目录。运行卷需支持 POSIX 文件锁、硬链接、原子替换和目录同步。新机制不提供跨文件或跨 SQLite、网盘的原子提交。
+
+| 业务数据 | 锁与所有权 | 失败时的决定 |
+| --- | --- | --- |
+| 管理员初始化、会话撤销、运行设置、网盘设置 | 数据目录内的 `runtime-settings.lock`。设置和网盘文档分别限 32、128 KiB，修订号独立 | 旧修订拒绝覆盖。读不到撤销记录时拒绝 Cookie 会话。存在异常初始化文件时禁止重设 |
+| 驱动运行状态与归属 | 每个作用域自己的控制锁。保留 `drive-runtime/runtime-settings.lock`、单盘门锁和原 inode 约束 | 运行状态、归属或实例不符时停止接单或操作。详见[多网盘](multi-drive.md) |
+| 通知、选片快照、目录身份和季偏好 | 通知锁、选片子目录控制锁、`.source-bindings.lock`、`.season_preferences.lock` 分开持有 | 损坏不授予投递、选片或确认资格。季偏好最多 2,000 项、16 MiB |
+| 自动化队列、参数、事件与收据 | [任务存储](../apps/server/src/quark_vod/infrastructure/storage/job_store.py)沿用 `automation.lock` | 状态提交未确认时先重读队列，无法判断就保留参数。旧日更报告权限例外见[自动化](automation.md#状态恢复与限制) |
+| 换源与隔离恢复 | [换源日志](../apps/server/src/quark_vod/engine/transfer/replacement_journal.py)在作品锁内校验候选、原行和阶段。发布凭证仍在 SQLite | 日志不能证明发布。缺行、矛盾、未知提交保留现场，详见[恢复](transfer-recovery.md) |
+| 字幕和跳过片段 | [字幕意图](../apps/server/src/quark_vod/infrastructure/storage/subtitle_intents.py)在字幕锁内推进。[跳过规则](../apps/server/src/quark_vod/application/library/skip_journal.py)使用作品锁再规则锁 | 先提交本地意图再发请求。回复丢失只查目标或任务。侧车交付或插件回读各自核实 |
+
+目录同步报错可能发生在新名字已可见之后。调用方不能据此推断旧文件仍有效，也不能据此撤销关联文件或再次授权远端写入。文件锁防护以同一共享卷上的协作写者为前提。具有相同系统身份的恶意写者或故障存储可破坏文件系统语义，需停写并用同一时点的完整恢复集核验。具体回归与边界见 [Round 2](architecture-round-2.md)。
+
 ## 状态协调与数据库边界
 
 [影院片库与追更](unified-cinema.md#影院片库与追更)复用 SQLite 现有表。片库按 `strm_map` 分组，从同一只读快照查询完成的转存。关闭快照后按需读取作品 NFO，进程只缓存文件元数据。订阅在同一事务写日历及作品置顶，取消以 `BEGIN IMMEDIATE` 核对季身份、递增修订并检查其他在看季。无需新表、常驻索引进程或新增定时任务。
 
 分享目录和画质证据由 `share_profile.py` 生成。影院搜索、原始分享浏览、预览、审计与保存共用身份核验。画质证据均标为 `verified=false`。完整树进入 128 项进程缓存。私密画像库为独立的 `DATA_DIR/share_profile_cache.db`，最多 2000 项。缓存查询不触网，读连接能够看见已提交的 WAL。数据库不存在时不创建，存在时 SQLite 可能建立私有旁文件。处理截断、限流和驱动切换的规则见[分享画像与递归验源](share-profile.md)。
 
-同季偏好由 `season_preferences.py` 独立保存到 `DATA_DIR/season_preferences.json`（0600、跨进程锁、原子替换、最多 2000 项），按分类/片名年份/季/版本隔离，主库 schema 为 4。人工精确文件决定画质与目录轨道；跨源缺集降级不会覆盖仍有效的高清 auto 主源，人工/换源偏好也不被自动播放覆盖。历史审计和已完成转存可作为季锁兜底。严格匹配的已播集可补本地零空间 STRM/NFO 占位，云端只转存播放集，既有文件、单集保护和 save intent 协议保留；详见[同季锁源与零空间占位](season-consistency.md)。
+同季偏好由 `season_preferences.py` 通过共享私密文件接口保存到 `DATA_DIR/season_preferences.json`（0600、跨进程锁、原子替换、最多 2000 项），按分类/片名年份/季/版本隔离，主库 schema 为 4。人工精确文件决定画质与目录轨道；跨源缺集降级不会覆盖仍有效的高清 auto 主源，人工/换源偏好也不被自动播放覆盖。历史审计和已完成转存可作为季锁兜底。严格匹配的已播集可补本地零空间 STRM/NFO 占位，云端只转存播放集，既有文件、单集保护和 save intent 协议保留；详见[同季锁源与零空间占位](season-consistency.md)。
 
 SQLite schema 4 保存转存状态、保存意图恢复字段、STRM 映射、访问计数、有效清理队列，以及规范化的追更尝试/退避/交付状态。历史 `plays` 统计代表访问会话次数（亦暴露为 `playback_access_sessions`），不证明实际观影进度或播完。到期清理结合 Jellyfin 观看进度判定，绝不依据未完结的访问会话淘汰影片。每次播放解析都会刷新保留时间，但同一转存 30 分钟内的连续 Range 请求只记一次访问。自动预热、导入或播放标记不能覆盖用户显式置顶；写库失败向上传播，日志仅记录操作名与异常类型，不泄露片名或凭据。SQLite 启用 WAL 模式；跨进程文件锁置于 `VOD_DATA_DIR/locks`，可选媒体库根目录由 `VOD_CINEMA2_DIR` 独立控制。
 
-`db.py` 管理连接和业务事务，`state_schema.py` 按 `PRAGMA user_version` 逐级迁移并验证结构。
+`db.py` 管理线程连接、查询和其他业务事务。`state_schema.py` 按 `PRAGMA user_version` 逐级迁移并验证结构。转存状态由下述账本写入。
 
 - Schema 2 为已有数据库补充可空恢复字段 `save_file_fid`，不改动 schema 1 迁移 SQL。
 - Schema 3（3.1 及之后版本）增加按版本（variant）隔离的转存、审计、STRM 映射、待上架/追更日历/通知/心愿单状态，以及 `replacement_commits` 换源凭证表。Schema 4 将追更重试与交付标记规范化为受约束列，并为有效清理任务加入每转存唯一约束。
@@ -128,7 +164,28 @@ SQLite schema 4 保存转存状态、保存意图恢复字段、STRM 映射、�
 
 服务拓扑支持单进程、单 ASGI worker；进程内缓存、信号量与解析并发合并均按单进程设计。与服务共享同一数据目录的独立自动化 worker 或运维脚本必须通过 `VOD_DATA_DIR/locks` 中的跨进程锁协调，避免维护任务与播放或其它维护并行冲突。详情见[自动化架构](automation.md)与[统一影院架构](unified-cinema.md)。
 
+### 转存账本
+
+[作品键](../apps/server/src/quark_vod/domain/identity.py)和[转存判定](../apps/server/src/quark_vod/domain/transfer_state.py)只依赖标准库。作品坐标由分类、规范标题、季、集和版本组成。历史记录只有空盘类型按夸克解释。盘是否存在、启用和具备所需能力仍由驱动注册表判断。作品及文件身份通过后才能对合格文件做画质排序，明确选片始终复查原文件 ID 和签名。
+
+[TransferLedger](../apps/server/src/quark_vod/infrastructure/database/transfer_ledger.py) 由 `db.transfers()` 使用当前线程已初始化的连接和时钟创建。调用方先取得原有业务锁和网盘租约，核对账号、父目录、对象、保护集和入口，再提交相应操作。账本只依赖领域和标准库。网盘请求、插件解析、STRM 激活和播放探针均在 SQLite 写事务外完成。
+
+| 操作 | 写事务内的不变量 |
+| --- | --- |
+| 选片与预留 | 普通选片比较所见的最新记录，首次创建也检查原先的空结果。同盘空任务可复用，已清理或换盘的空任务另建 ID。换源和隔离恢复直接预留独立候选，写入本地日志失败会回滚候选。 |
+| 提交与接续 | `start_save` 再查同作品未决意图和目标读写路径，提交意图后才能请求云保存。任务 ID 和目标 FID 分步记录。超时写入失败诊断时保留意图。明确拒绝、明确任务失败或确认移除非视频文件才允许解除对应意图。 |
+| 确认与发布 | 最终枚举生成 `TargetReadback`。有意图时核对精确目标 ID、大小、父目录和文件名，格式修复只接受相同主文件名。完成与精确到期队列同事务。换源先写 `found`，激活回读后再核对新旧行，同事务发布、记收据、更新审计和按条件封禁旧分享。 |
+| 重置与退役 | 清理和自愈按核验时的完整行集合更新。任一行失配则整批回滚，包括退役触发器对活动队列的修改。自愈还比较事务外核验过的未决引用集合。管理员延长保留期和自动退避均不能缩短已有期限。 |
+
+每条命令自行开启 `BEGIN IMMEDIATE`，拒绝嵌套接管现有事务。按 ID 修改时比较所有持久列，只有查询附加的 `identity_strm_path` 不参与比较。同一秒发生的字段变化也能阻止迟到写回。启动中断清理和无路径记录修复只处理无保存痕迹的行。完整行比较无法识别原值变化后又完全恢复的情况，仍须遵守业务锁及驱动代次约束。
+
+SQLite 只保证库内原子性。私密 owner、换源日志、STRM 和网盘各有自己的持久化边界。恢复时如日志已落盘而候选行缺失，或已发布日志缺少匹配收据，保留原状态并停止处理。禁止删掉日志或用新任务占用原候选来解锁。故障处理见[转存恢复](transfer-recovery.md#保存确认流程)。
+
+[结构守护](../apps/server/tests/test_transfer_architecture.py)检查领域和账本依赖、运行时写 SQL 的归属及旧通用接口。[事务回归](../apps/server/tests/test_transfer_ledger.py)使用两个真实 SQLite 连接，覆盖同秒竞争、未知提交、提交失败和整批退役。结构检查覆盖源码中的 SQL 字面量，动态生成的任意 SQL 和外部脚本仍需单独审查。
+
 ## 安全换源
+
+SQLite 发布事务提交后，协调方在释放入口锁前将内存阶段置为 `committed`。异常处理还会核对发布收据，覆盖事务已提交但发布调用未正常返回的窗口。确认已提交时只尝试补写日志并向调用方报告原异常，禁止标记候选失败、恢复旧 STRM 或退回 `preparing`。日志写入失败时，后续重试按[恢复流程](transfer-recovery.md#默认重试行为)核验收据。
 
 换源在独占维护租约及精确作品/版本锁下执行：先验证选中分享与文件身份、建立独立候选记录并持久化旧 STRM 快照与换源意图；在确认新源转存就绪、全部关联 STRM 激活成功并回读验证前，原有有效转存与审计继续作为权威版本；随后以单个 SQLite 事务提交切换、写入审计、封禁失效旧分享并记录唯一的 `replacement_commits` 凭证。提交前任何故障均回滚并恢复原 STRM 与保留旧文件；提交后仅当明确可确认旧文件不再被任何活跃映射引用时，才精确删除该旧文件。详情见[转存与多版本说明](transfer-evolution.md)。
 
@@ -139,7 +196,9 @@ SQLite schema 4 保存转存状态、保存意图恢复字段、STRM 映射、�
 
 MP4、M4V、MOV、MP41 走版本化 `/media/{id}`。默认保留 MKV 的原播放路径。OpenList 挂载支持精确字节范围时，可通过进程环境 `VOD_MKV_RANGE_CACHE=1` 让 MKV 也走分块代理。已绑定转存 ID、版本及播放路径的旧 MKV `/clean` 链接在启用时共享分块，限跳过 0 或 8 字节。独立清洗链接仍走原流式读取。网页试播始终使用同源路径。
 
-每块 2 MiB，进程缓存上限 24 MiB，有效期 5 分钟。已知文件大小时，以扣除前导字节后的长度直接定位后缀范围。首块和后续块都核对净长度，后台读取也在进入缓存前核验。首块冲突返回 502，正常越界返回 416，中途发现长度变化立即终止。相同的代次、对象、地址、偏移与块号共用一次加载。五个上游读取槽中至少两个留给前台，最多同时预读三块。开放末端的 Range 需先消费 512 KiB 或当前块的剩余部分。HEAD 和单块请求不预读。两个路由共用 32 个 HTTP 流槽，断开、异常和 HEAD 都会归还。
+每块 2 MiB，每个播放实例的缓存上限 24 MiB，有效期 5 分钟。已知文件大小时，以扣除前导字节后的长度直接定位后缀范围。首块和后续块都核对净长度，后台读取也在进入缓存前核验。首块冲突返回 502，正常越界返回 416，中途发现长度变化立即终止。相同的代次、对象、地址、偏移与块号共用一次加载。五个上游读取槽中至少两个留给前台，最多同时预读三块。开放末端的 Range 需先消费 512 KiB 或当前块的剩余部分。HEAD 和单块请求不预读。两个路由共用本实例的 32 个 HTTP 流槽，断开、异常和 HEAD 都会归还。等待流槽以及打开上游响应前后检查媒体代次，过期响应关闭并归还流槽。关闭后的分块缓存不可重新启动。
+
+`application/playback/media.py` 负责播放链接、持久媒体版本、访问限频和资源调度。`infrastructure/cache/media_cache.py` 只管理字节范围、合并读取和预读。`infrastructure/http/cleaner.py` 负责前缀识别及范围转换。下载校验、内部地址转换、重定向和 DNS 处理共用一份不含凭据的路由快照。
 
 Readiness 的同一绝对 deadline 传到客户端锁等待、OpenList 登录、刷新、分页、Quark 请求和短读；
 到期不再发探针，也不另开无界后台刷新。媒体版本加入 OpenList 端点、账号与映射的摘要，
@@ -157,12 +216,11 @@ OpenList 按名称删除，无法跨系统原子比较并删除。`OpenListClien
 
 搜索配置采用版本化 JSON：管理接口读取同时返回快照 fingerprint 作为 `revision`；WebUI 保存携带该 `revision`，在进程内 `RLock` 和配置旁 `search.json.lock` 的跨进程 `flock` 内重读、执行 CAS 与原子替换，冲突返回 `409`。旧客户端省略 `revision` 仍保持兼容，磁盘文档始终为 `{version,nodes}`。新部署可通过 `VOD_DEFAULT_PANSOU_URL` 在首次启动缺失配置文件时自动写入默认 PanSou 节点。每个搜索请求固定使用同一不可变快照；无效配置文件不会破坏当前内存中的上一有效快照。内置 Spider 以 `init/searchContent/detailContent` 为必需搜索生命周期，并提供可选首页、分类、播放候选、动作和本地搜索接口；仅选择仓库中白名单 Python 适配器，配置不携带代码，也不加载站点 Jar/脚本。独立 DSL 仅解析受限声明式规则，不执行站点代码。另允许管理员接入可信 Python 搜索插件（`quark_vod.search` + `VOD_SEARCH_PLUGINS` 白名单）。协议细节见[搜索插件与存储边界](plugins.md)。
 
-在 WebUI「配置与集成」与 `/api/setup/admin-token`、`/api/admin/runtime-settings` 中提供了**首次部署向导与运行时配置热更新**（`apps/server/src/quark_vod/infrastructure/config/runtime_settings.py`）：
-- 未设管理员令牌时允许通过 `/api/setup/admin-token` 完成一次性初始化并写入 `0600` 文件 `DATA_DIR/admin-token`，之后永久锁定返回 `409`；首启只接受 16–256 个可见 ASCII 字符（0x21–0x7e），前后端一致，非法输入不会写文件或锁住向导。已有环境令牌保留原长度兼容；若已在环境中配置令牌则跳过该向导。
-- 核心连接（OpenList 地址/账号/密码、夸克读写挂载、对外播放基址）与可选影院设置（TMDB API Key、Jellyfin 启用/地址/API Key）均可在认证后通过 WebUI 原子保存至 `DATA_DIR/runtime-settings.json`（`0600`），并立即刷新内存配置、清理旧客户端缓存及更新 `strm_manager.PENDING_PREFIX`。TMDB 也支持宿主显式配置的 `TMDB_API_KEY[_FILE]` 或 `VOD_HOST_TMDB_XML`；WebUI 的配置状态复用 TMDB 请求的凭据解析器，只公开是否可用，不回显密钥。所有密码/Key 保持只写，公开视图绝不回显。
+首次部署可用 `/api/setup/admin-token` 初始化管理令牌。环境已有令牌或已存在初始化文件时拒绝再次设置。管理接口对已配置实例返回 409，保留已有环境令牌的长度约定。仅接受 16–256 个可见 ASCII 字符，校验通过后独占发布。运行设置由 `runtime_document.py` 校验持久格式和更新载荷，`runtime_settings.py` 在锁内复核 revision、合并只写字段并应用配置。缺失时使用环境默认值。文件存在但不可信、过大或不合法时，启动和显式重载失败，运行设置管理读取返回受控错误。
 
+`application/connections.py` 管理 `/api/admin/runtime-settings` 的公开投影、显式连通性检查和客户端刷新。PUT 返回本次提交的修订及公开字段，之后的并发写不会改变该响应对应的设置。OpenList、TMDB、Jellyfin、AI 和 OAuth 凭据只写。TMDB 配置检测仍支持显式 `TMDB_API_KEY[_FILE]` 和 `VOD_HOST_TMDB_XML`。STRM 在调用 `pending_prefix()` 时取当前基址。进程仍持有可变配置和播放客户端，跨请求读取多项配置没有快照隔离。
 
-四个新增网盘由独立 `drive_settings.py` 管理，通过「配置与集成 → 其他网盘」及 `/api/admin/drives` 的 GET、带 revision 的单盘 PUT 和只读 test 配置。`DATA_DIR/drive-settings.json` 使用 schema 1、0600、跨进程锁与原子 CAS，冲突返回 409，凭据只写、留空保留、移除需显式声明；损坏/权限异常停止执行。每盘当前一个账号，默认 disabled；字符串字段支持 `VOD_DRIVE_<ID>_<FIELD>[_FILE]`，保存值优先于环境回退，API 和 worker 共享配置。
+四个新增网盘通过 `/api/admin/drives` 读取、按修订单盘更新和只读检测。一次账号操作固定一份提供方目录。`engine/drives/drive_settings.py` 负责注册、有效配置和路径冲突，`infrastructure/config/drive_accounts.py` 负责 schema 1、默认值和文件 CAS。默认关闭，每盘一个账号。环境字段使用 `VOD_DRIVE_<ID>_<FIELD>[_FILE]`，保存值优先。凭据留空保留，显式清除才移除。修订冲突返回 409，损坏或权限异常停止执行。
 
 阿里使用消费级原生 refresh token 和设备签名，不混用 Open OAuth。真实账号核验后，只有私密配置仍保存同一旧 refresh token 时才 CAS 写入轮换值，不增加公开 revision、不覆盖管理员新值；存活进程可接续同一稳定配置的轮换值。环境或外部 `_FILE` 只读来源不会自动写回或创建私密配置，运维须更新来源并协调重启；上游多进程同时换旧 token 的许可不能由本地 CAS 保证。115 自有文件使用官方 Open API，分享使用同账号网页 Cookie；天翼和百度使用显式网页 Cookie。协议和授权限制见各 [provider 文档](multi-drive.md#当前适配范围)。
 

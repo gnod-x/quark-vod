@@ -18,14 +18,16 @@ from collections import Counter, OrderedDict
 from contextlib import ExitStack, closing, contextmanager, suppress
 
 from quark_vod.infrastructure.config import config
-from quark_vod.engine.drives.drive_plugins import protect_service
-from quark_vod.engine.drives.drives import DriveError, parse_share as parse_drive_share
+from quark_vod.infrastructure.drives.runtime import protect_service
+from quark_vod.domain.shares import DriveError
+from quark_vod.infrastructure.drives.catalogue import parse_share as parse_drive_share
 from quark_vod.engine.matching.episode_rules import air_date_markers, variety_episode_label
 from quark_vod.engine.quality.quality import TIERS, _positive, matches_variant, parse_media_tags, quality_hint, video_quality_hint
 from quark_vod.engine.search.search import _extract_season_coverage, _extract_season_from_name
 from quark_vod.engine.matching.source_identity import file_key
 from quark_vod.engine.transfer.transfer import TransferService
-from quark_vod.engine.transfer.transfer_runtime import _EXTRAS_RE, _request_context, is_candidate_video
+from quark_vod.engine.transfer.transfer_runtime import _EXTRAS_RE, is_candidate_video
+from quark_vod.infrastructure.http.request_context import request_context as _request_context
 
 _CACHE_LOCK = threading.RLock()
 _ERROR_COOLDOWN = OrderedDict()
@@ -42,8 +44,8 @@ def _key(share_url):
         ref = parse_drive_share(share_url)
     except DriveError as exc:
         raise ValueError('invalid supported drive share URL') from exc
-    from quark_vod.infrastructure.config.drive_settings import account_key
-    from quark_vod.engine.drives.drive_plugins import fingerprint
+    from quark_vod.engine.drives.drive_settings import account_key
+    from quark_vod.infrastructure.drives.runtime import fingerprint
     scope = ref.scope_key + account_key(ref.drive_id) + fingerprint(ref.drive_id)
     return ref.share_id, hashlib.sha256(scope.encode()).hexdigest()
 

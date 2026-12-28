@@ -4,9 +4,15 @@ Failure is unknown/transient; this module never authorizes deletion or claims
 that an entire file can be decoded or played by a device.
 """
 import re
+from types import MappingProxyType
+
+from quark_vod.engine.transfer.transfer_runtime import (
+    detect_video_magic,
+    is_poisoned_fake_header,
+)
 
 PROBE_BYTES = 64
-HEADERS = {'Range': 'bytes=0-63', 'Accept-Encoding': 'identity', 'User-Agent': 'curl/8.5.0'}
+HEADERS = MappingProxyType({'Range': 'bytes=0-63', 'Accept-Encoding': 'identity', 'User-Agent': 'curl/8.5.0'})
 
 
 def read_response(response, expected_size=None):
@@ -36,7 +42,6 @@ def read_response(response, expected_size=None):
     if head.startswith(non_media):
         # Preserve the repository's explicit poisoned-PNG compatibility case:
         # the actual Matroska/MP4 signature follows the 8-byte fake prefix.
-        from quark_vod.engine.transfer.transfer_runtime import detect_video_magic, is_poisoned_fake_header
         if not (is_poisoned_fake_header(head) and detect_video_magic(head[8:])):
             return None
     # Unknown binary containers may be readable. Printable error messages are

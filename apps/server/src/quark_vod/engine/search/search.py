@@ -8,6 +8,7 @@ import time
 from concurrent.futures import wait, FIRST_COMPLETED
 import unicodedata
 
+from quark_vod.domain.identity import split_title
 from quark_vod.engine.matching.text_normalization import is_low_information_alias, normalize_title_text
 
 
@@ -309,7 +310,7 @@ def search_report(title, *, aliases=(), season=0, episode=0, use_cache=True, cat
             if query not in recorded:
                 failure(query, "SearchDeadline")
     items = merge_items([row for report in reports for row in report["items"]])
-    from quark_vod.engine.drives.drives import parse_share
+    from quark_vod.infrastructure.drives.catalogue import parse_share
     results = [SearchResult(engine="panshare", source=row["source"], name=row["name"], year="", poster="", episodes=[],
                share_url=row["share_url"], pan_type=parse_share(row["share_url"]).drive_id, names=row["names"], sources=row["sources"]) for row in items]
     return {"results": results, "queries": executed, "planned_queries": queries,
@@ -378,7 +379,7 @@ def search_report_with_deep(title, *, aliases=(), season=0, episode=0, category=
         retry_round=retry_round, skip_queries=completed, prefer_aliases=True,
     )
     from quark_vod.engine.search.panshare_matrix import merge_items
-    from quark_vod.engine.drives.drives import parse_share
+    from quark_vod.infrastructure.drives.catalogue import parse_share
 
     rows = merge_items([
         *[{
@@ -760,7 +761,6 @@ def _strip_season_phrases(rn, core="", req_season=0):
 
 def score_search_result(r, title, year=None, season=0, episode=0, *, aliases=()):
     import copy
-    from quark_vod.engine.matching.identity import split_title
     year = year or split_title(title)[1]
     primary_key = _clean_title_text(sanitize_title(title))
     distinct_aliases = [

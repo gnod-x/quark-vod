@@ -11,88 +11,48 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from quark_vod.domain.identity import Work
+from quark_vod.domain.transfer_state import (
+    VIDEO_EXTS, TransferConflict, incomplete_save, persisted_drive_id, require_work,
+)
+from quark_vod.engine.transfer import companions, replacement_journal
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.infrastructure.http import download_http
 from quark_vod.engine.matching import name_parser
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.engine.drives.drive_protocol import Drive, LeasedOperations
+from quark_vod.engine.drives.sessions import DriveSession
 from quark_vod.engine.transfer.transfer_confirmation import SaveConfirmation, guard_other_intents, source_identity
-from quark_vod.engine.drives.drives import DriveError, parse_share as parse_drive_share, persisted_drive_id, require_drive
+from quark_vod.domain.shares import DriveError
+from quark_vod.infrastructure.drives.catalogue import parse_share as parse_drive_share, same_share
+from quark_vod.engine.drives.admission import require_drive
 from quark_vod.engine.transfer.transfer_runtime import (
-    VIDEO_EXTS, SUBTITLE_EXTS,
-    is_candidate_video, is_poisoned_fake_header, detect_video_magic,
-    TransferNotReady, TransferNeedsReview, TransferFailed,
-    ConfirmedNonVideo, _request_context, _transfer_semaphore,
-    _SHARE_TREE_CACHE, _SHARE_TREE_CACHE_LOCK, _SHARE_TREE_CACHE_LIMIT,
+    SUBTITLE_EXTS,
+    is_candidate_video,
+    is_poisoned_fake_header,
+    detect_video_magic,
+    _transfer_semaphore,
+    _SHARE_TREE_CACHE,
+    _SHARE_TREE_CACHE_LOCK,
+    _SHARE_TREE_CACHE_LIMIT,
     _EXTRAS_RE,
 )
+from quark_vod.domain.transfer_errors import TransferNotReady, TransferNeedsReview, TransferFailed, ConfirmedNonVideo
+from quark_vod.infrastructure.http.request_context import request_context as _request_context
 
 
-class TransferService(LeasedOperations):
+class TransferService(DriveSession):
     """Provider-neutral inspection, selection, durable save and recovery."""
-
-    def __init__(self, drive: Drive):
-        self.drive = drive
-
-    @property
-    def drive_id(self):
-        return self.drive.drive_id
-
-    @property
-    def paths(self):
-        return self.drive.paths
-
-    @property
-    def ol(self):
-        return self.drive.ol
-
-    def is_ready(self):
-        return self.drive.is_ready() is True
-
-    def resolve_share(self, share_url, *, account="scout"):
-        if account == "scout":
-            return self.drive.resolve_share(share_url)
-        return self.drive.resolve_share(share_url, account=account)
 
     def source_slot(self, work, share_ref, selected_fid, transfer_id=None):
         # Keep existing Quark deterministic slots readable after upgrade.
         identity = repr((*work.args, work.variant, share_ref.share_id, selected_fid)).encode()
         if self.drive.drive_id != "quark":
             identity += repr((self.drive.drive_id, self.drive.account_scope())).encode()
-            from quark_vod.engine.drives.drive_plugins import implementation
+            from quark_vod.infrastructure.drives.runtime import implementation
             identity += implementation(self.drive.drive_id).encode()
-        from quark_vod.engine.transfer.transfer_recovery import isolated_identity
-        identity = isolated_identity(work, transfer_id, identity)
+        identity = replacement_journal.isolated_identity(work, transfer_id, identity)
         return self.drive.paths.root.rstrip("/") + "/vod_" + hashlib.sha256(identity).hexdigest()[:24]
-
-    def list_remote(self, path):
-        if self.drive.paths.write(path) != self.drive.paths.root and not self.drive.paths.contains(path):
-            raise TransferFailed("远端目录超出所属网盘点播根目录")
-        return self.drive.list_path(path)
-
-    def playback_url(self, path):
-        if not self.drive.paths.contains(path):
-            raise TransferFailed("播放路径超出所属网盘点播根目录")
-        return self.drive.media_url(path)
-
-    def remote_exists(self, path):
-        if not self.drive.paths.contains(path):
-            raise TransferFailed("文件路径超出所属网盘点播根目录")
-        result = self.drive.exists(path)
-        if type(result) is not bool:
-            raise TransferNotReady("远端文件存在性尚未确认")
-        return result
-
-    def delete_remote(self, path, *, expected_fid=None, expected_size=None, destination=None):
-        if not self.drive.paths.contains(path):
-            raise TransferFailed("删除路径超出所属网盘点播根目录")
-        options = {}
-        if expected_fid is not None:
-            options.update(expected_fid=expected_fid, expected_size=expected_size, destination=destination)
-        if self.drive.remove(path, **options) is not True:
-            raise TransferNotReady("所属网盘未确认删除，保存状态已保留")
-        return True
 
     def inspect_share_video(self, share_url, title, season=0, episode=0, timeout=60, *,
                             aliases=(), variant="", selected_fid="", preferred_dir="",
@@ -289,7 +249,6 @@ class TransferService(LeasedOperations):
                  preferred_dir="", preferred_tier="", share_title="", selection_ref="", expected_file=""):
         """Select, save and confirm a single target under the shared work lock."""
         from quark_vod.infrastructure.database.coordination import playback_lease, file_lock
-        from quark_vod.engine.matching.identity import Work
         work = Work(cat, title, season, episode, variant)
         _request_context.last_selected_video = None
         name = coordination.work_lock_name(work.cat, work.title, work.season, work.variant)
@@ -301,6 +260,8 @@ class TransferService(LeasedOperations):
                                          _transfer_id=transfer_id, preferred_dir=preferred_dir,
                                          preferred_tier=preferred_tier, share_title=share_title,
                                          selection_ref=selection_ref, expected_file=expected_file)
+            except TransferConflict as exc:
+                raise TransferNotReady(str(exc)) from exc
             finally:
                 _request_context.deadline = prior_deadline
 
@@ -487,6 +448,9 @@ class TransferService(LeasedOperations):
                 and any(d.code == "multiple_unproven_features" for d in result.decisions.values())):
             from quark_vod.engine.matching.selection_snapshot import SelectionError
             raise SelectionError("multiple_unproven_features")
+        if selected_fid:
+            exact = [match for match in matches if str(match["share"].get("fid")) == str(selected_fid)]
+            return exact[0] if len(exact) == 1 else None
         return matches[0] if matches else None
 
 
@@ -538,7 +502,6 @@ class TransferService(LeasedOperations):
         No whole-package copying, filename prefix guesses or speculative sibling
         activation. Repeated requests reuse the saved leaf before any write.
         """
-        from quark_vod.engine.matching.identity import Work
         work = Work(cat, title, season, episode, variant)
         try:
             share_ref = parse_drive_share(share_url)
@@ -550,7 +513,7 @@ class TransferService(LeasedOperations):
         if season > 0 and not selected_fid and not (preferred_dir or preferred_tier):
             try:
                 from quark_vod.application.automation import season_preferences
-                from quark_vod.engine.search.panshare_matrix import canonical_share
+                from quark_vod.infrastructure.drives.catalogue import canonical_share
                 pref = season_preferences.get_season_preference(cat, title, season, variant=variant)
                 if pref and not db.is_dead_source(pref.get('share_url', '')):
                     preferred_tier = pref.get('preferred_tier') or ''
@@ -562,28 +525,29 @@ class TransferService(LeasedOperations):
                     else db.get_transfer(*work.args, **work.options))
         if _transfer_id is not None and not previous:
             raise TransferNeedsReview("候选转存记录不存在")
-        if previous and (previous["cat"],previous["title"],previous["season"],previous["episode"],previous["variant"]) != (*work.args,work.variant):
-            raise ValueError("transfer id does not match the requested work")
+        if previous:
+            require_work(work, previous)
+        observed = previous
         previous = dict(previous) if previous else {}
-        if previous and _transfer_id is None:
-            from quark_vod.engine.transfer import replacement
-            journal = replacement.read_journal(work)
-            if (journal and journal["candidate_id"] == previous["id"]
-                    and journal["phase"] != "committed"):
-                if not replacement._same_share(previous["share_url"], share_url):
-                    raise TransferNeedsReview("未发布候选只能接续原分享")
-                # Automatic replacement may have resolved a file after the
-                # original share-only request. A regular playback retry must
-                # recheck that same leaf, including isolated recovery retries.
-                original_fid = journal.get("resolved_fid") or journal["selected_fid"]
-                if selected_fid and selected_fid != original_fid:
-                    raise TransferNeedsReview("未发布候选只能接续原文件")
-                selected_fid = original_fid
-                expected_file = journal.get("source_signature") or expected_file
-                # A normal playback retry may reconcile an unknown submission,
-                # but only replacement can activate and publish the candidate.
-                _transfer_id = previous["id"]
-        from quark_vod.engine.transfer.transfer_runtime import incomplete_save
+        journal = replacement_journal.read(work)
+        if journal and not replacement_journal.publication_receipt(journal):
+            # A journal rename can survive a rolled-back SQLite reservation.
+            # Never recreate its missing candidate or reuse its numeric ID.
+            if not previous or journal["candidate_id"] != previous["id"]:
+                raise TransferNeedsReview("候选记录与换源日志不一致，停止保存")
+            if not same_share(previous["share_url"], share_url):
+                raise TransferNeedsReview("未发布候选只能接续原分享")
+            # Automatic replacement may have resolved a file after the
+            # original share-only request. A regular playback retry must
+            # recheck that same leaf, including isolated recovery retries.
+            original_fid = journal.get("resolved_fid") or journal["selected_fid"]
+            if selected_fid and selected_fid != original_fid:
+                raise TransferNeedsReview("未发布候选只能接续原文件")
+            selected_fid = original_fid
+            expected_file = journal.get("source_signature") or expected_file
+            # A normal playback retry may reconcile an unknown submission,
+            # but only replacement can activate and publish the candidate.
+            _transfer_id = previous["id"]
         if incomplete_save(previous):
             raise TransferNeedsReview("历史保存记录不完整，已保留原任务，请先核验网盘结果")
         if not previous.get("save_started_at") and not previous.get("remote_path"):
@@ -621,18 +585,15 @@ class TransferService(LeasedOperations):
                     and previous["share_url"] == share_url and not selected_fid):
                 return previous["id"], previous["remote_path"]
             raise TransferNeedsReview("已有保存对象，请通过换源流程处理")
-        if previous:
-            tid = db.upsert_transfer(*work.args, **work.options, _transfer_id=previous["id"], _expected=previous,
-                                     status="searching", share_url=share_url, share_pwd=share_pwd,
-                                     pan_type=share_ref.drive_id, error=None)
-        else:
-            tid = db.create_transfer(*work.args, **work.options, share_url=share_url,
-                                     share_pwd=share_pwd, status="searching", pan_type=share_ref.drive_id)
-        attempt = SaveConfirmation(self, work, db.get_transfer_by_id(tid), staged=_transfer_id is not None)
+        searching = db.transfers().begin_search(
+            work, observed, drive_id=share_ref.drive_id, share_url=share_url,
+            share_pwd=share_pwd, candidate=_transfer_id is not None,
+        )
+        tid = searching["id"]
+        attempt = SaveConfirmation(self, work, searching, staged=_transfer_id is not None)
         try:
             drive_owners.bind(tid, self)
-            from quark_vod.engine.transfer.transfer_recovery import recovery_selection
-            selected_fid = recovery_selection(work, tid, selected_fid)
+            selected_fid = replacement_journal.recovery_selection(work, tid, selected_fid)
             from quark_vod.engine.matching import selection_snapshot
 
             context = strm_manager.library_work_context(*work.args, **work.options)
@@ -687,9 +648,8 @@ class TransferService(LeasedOperations):
             tid, target = attempt.confirm(slot + "/" + selected["file_name"], best["size"],
                                           prepared=prepared)
             try:
-                from quark_vod.application.playback.subtitles import queue_companions
                 if self.drive.drive_id == 'quark':
-                    queue_companions(self,work,tid,files,selected,share_url,slot)
+                    companions.queue_companions(self, work, tid, files, selected, share_url, slot)
             except Exception as subtitle_error:
                 print(f'[{config.SERVICE_NAME}] 外挂字幕暂缓: {type(subtitle_error).__name__}',flush=True)
             return tid, target
@@ -700,7 +660,6 @@ class TransferService(LeasedOperations):
     def _discard_confirmed_nonvideo(self, work, previous, item, slot):
         """Terminal invalid media may fall back only after exact cleanup succeeds."""
         from quark_vod.workers.cleanup import cleanup
-        state_options = dict(work.options, _transfer_id=previous["id"], _expected=previous)
         expected=self.drive.paths.root+'/vod_'
         if not slot.startswith(expected) or '/' in slot[len(self.drive.paths.root)+1:]:
             raise TransferNotReady('伪装文件槽位边界无法确认')
@@ -733,8 +692,6 @@ class TransferService(LeasedOperations):
             raise TransferNotReady('非视频文件身份已变化，已保留原记录')
         if not cleanup.delete_verified(self, target, [previous]):
             raise TransferNotReady("非视频删除未确认")
-        db.upsert_transfer(*work.args,**state_options,save_started_at=None,save_target=None,
-                           save_task_id=None,save_file_fid=None,remote_path=None,status='failed',
-                           error='分享内为非视频伪装文件')
+        db.transfers().reject_save(work, previous, removed_fid=str(item["fid"]))
         if previous.get('share_url'):
             db.mark_dead_source(previous['share_url'],'panshare','分享内为非视频伪装文件')

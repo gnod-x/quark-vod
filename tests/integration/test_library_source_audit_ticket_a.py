@@ -16,8 +16,8 @@ import library_source_audit as audit_tool
 from quark_vod.engine.search import search
 from quark_vod.engine.matching import source_selection
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.engine.search.panshare_matrix import canonical_share
-from quark_vod.engine.drives.drives import parse_share
+from quark_vod.infrastructure.drives.catalogue import canonical_share
+from quark_vod.infrastructure.drives.catalogue import parse_share
 from quark_vod.engine.matching.source_identity import WorkContext
 
 

@@ -15,9 +15,10 @@ os.environ.update(VOD_BASE_DIR=TMP.name, VOD_SEARCH_CONFIG=str(SEARCH),
                   VOD_MAINTENANCE_ENABLED="0", VOD_JELLYFIN_ENABLED="0", AI_PARSE_ENABLED="0")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from fastapi.testclient import TestClient
+from quark_vod.application.playback import coordinator
+from quark_vod.application.playback import backend as playback_backend
 from quark_vod import main
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
-from quark_vod.engine.transfer.transfer import TransferService
 
 AUTH = {"Authorization": "Bearer synthetic-api-test-only"}
 
@@ -27,13 +28,13 @@ class PublicAPI(unittest.TestCase):
         self.auth = patch.object(main.config, "get_admin_token", return_value="synthetic-api-test-only")
         self.auth.start()
         self.addCleanup(self.auth.stop)
-        self.client = TestClient(main.app)
-        self.addCleanup(self.client.close)
+        self.client = self.enterContext(TestClient(main.create_app()))
+        self.runtime = self.client.app.state.playback
 
     def test_cold_start_and_status_do_not_probe_external_services(self):
-        with patch.object(main.playback, "get_openlist", side_effect=AssertionError("external probe")), \
+        with patch.object(playback_backend.PlaybackBackend, "get_openlist", side_effect=AssertionError("external probe")), \
              patch.object(QuarkDrive, "check_cookie_alive", side_effect=AssertionError("cloud request")):
-            with TestClient(main.app) as client:
+            with TestClient(main.create_app()) as client:
                 self.assertEqual(client.get("/health").status_code, 200)
                 self.assertEqual(client.get("/admin").status_code, 200)
                 self.assertEqual(client.get("/capability", headers=AUTH).status_code, 200)
@@ -45,7 +46,7 @@ class PublicAPI(unittest.TestCase):
         self.assertIsNone(response.headers.get("set-cookie"))
 
     def test_preheat_bearer_get_and_bounded_post(self):
-        with patch.object(main.playback, "trigger_preheat_task", return_value=(True, "started")) as trigger:
+        with patch.object(self.runtime, "trigger_preheat_task", return_value=(True, "started")) as trigger:
             result = self.client.get("/preheat?t=Fixture", headers=AUTH)
             self.assertEqual(result.status_code, 202)
             trigger.assert_called_once_with(
@@ -64,11 +65,10 @@ class PublicAPI(unittest.TestCase):
             trigger.assert_not_called()
 
     def test_preheat_distinguishes_specials_from_omitted_seasons(self):
-        server = main.playback
         title = "特别篇测试 (2026)"
         for season in (0, 1):
-            server.db.save_strm_map("日本动漫", title, season, 2, f"/test/{season}/2.strm")
-        with patch.object(server, "_submit", return_value=(None, False)) as submit:
+            coordinator.db.save_strm_map("日本动漫", title, season, 2, f"/test/{season}/2.strm")
+        with patch.object(self.runtime, "_submit", return_value=(None, False)) as submit:
             for params, body, expected in (
                 ({}, {"cat": "日本动漫", "s": 0, "e": 2}, ("日本动漫", 0)),
                 ({}, {"season": 0, "episode": 2}, ("日本动漫", 0)),
@@ -84,7 +84,7 @@ class PublicAPI(unittest.TestCase):
                     work = submit.call_args.args[0]
                     self.assertEqual(work.args, (expected[0], title, expected[1], 2))
             submit.reset_mock()
-            server.db.save_strm_map("国产剧集", title, 0, 2, "/test/other/2.strm")
+            coordinator.db.save_strm_map("国产剧集", title, 0, 2, "/test/other/2.strm")
             for cat in ("", "国产电影"):
                 response = self.client.post("/preheat", json={"cat": cat, "t": title, "s": 0, "e": 2},
                                             headers=AUTH)
@@ -124,7 +124,7 @@ class PublicAPI(unittest.TestCase):
         )
         self.assertNotEqual(same_origin.status_code, 403)
 
-        with patch.object(main.playback, "trigger_preheat_task", return_value=(True, "started")) as preheat:
+        with patch.object(self.runtime, "trigger_preheat_task", return_value=(True, "started")) as preheat:
             denied_preheat = self.client.get("/preheat", params={"t": "synthetic-title"})
             self.assertEqual(denied_preheat.status_code, 403)
             self.assertEqual(denied_preheat.json()["code"], "csrf_rejected")
@@ -221,8 +221,8 @@ class PublicAPI(unittest.TestCase):
         store.check_write_capable.return_value = (True, "synthetic ready")
         transfer = Mock()
         transfer.drive.check_cookie_alive.return_value = (True, "synthetic ready")
-        with patch.object(main.playback, "get_openlist", return_value=store), \
-             patch.object(main.playback, "get_transfer", return_value=transfer):
+        with patch.object(self.runtime.backend, "get_openlist", return_value=store), \
+             patch.object(self.runtime.backend, "get_transfer", return_value=transfer):
             response = self.client.post("/api/admin/capability/probe", headers=AUTH)
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()["panshare_ready"])
@@ -230,12 +230,11 @@ class PublicAPI(unittest.TestCase):
         self.assertFalse(self.client.get("/capability", headers=AUTH).json()["ready"])
 
     def test_preheat_pin_uses_the_resolved_library_title(self):
-        server = main.playback
-        with patch.object(server, "_resolve_strm_row", return_value=("电影", 0, 0, True)), \
-             patch.object(server.db, "library_title", return_value="Fixture (2026)"), \
-             patch.object(server, "_submit", return_value=(Mock(), True)), \
-             patch.object(server.db, "pin_item") as pin:
-            self.assertEqual(server.trigger_preheat_task("电影", "Fixture"), (True, "started"))
+        with patch.object(coordinator, "_resolve_strm_row", return_value=("电影", 0, 0, True)), \
+             patch.object(coordinator.db, "library_title", return_value="Fixture (2026)"), \
+             patch.object(self.runtime, "_submit", return_value=(Mock(), True)), \
+             patch.object(coordinator.db, "pin_item") as pin:
+            self.assertEqual(self.runtime.trigger_preheat_task("电影", "Fixture"), (True, "started"))
         pin.assert_called_once_with("电影", "Fixture (2026)", reason="preheated")
 
     def test_rejected_cookie_does_not_disclose_value_or_probe_account(self):

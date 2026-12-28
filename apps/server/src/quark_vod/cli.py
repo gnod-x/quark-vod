@@ -154,5 +154,5 @@ def main(argv=None):
     import uvicorn
     from quark_vod.infrastructure.config import config
 
-    uvicorn.run("quark_vod.api:create_app", factory=True, host=config.HOST,
+    uvicorn.run("quark_vod.main:create_app", factory=True, host=config.HOST,
                 port=config.PORT, workers=1, log_config=None, access_log=False)

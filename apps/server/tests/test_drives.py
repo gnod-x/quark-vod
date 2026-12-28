@@ -9,14 +9,16 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from quark_vod.engine.drives.drives import (DRIVES, DriveCapabilities, DriveDescriptor, DriveError,
-                              DriveRegistry, UnsupportedDriveError, driver_for_row,
-                              driver_for_share, parse_share, share_scope)
+from quark_vod.domain.shares import DriveDescriptor, DriveError, UnsupportedDriveError
+from quark_vod.infrastructure.drives.runtime import Handle
+from quark_vod.infrastructure.drives.catalogue import Catalogue, Registration, parse_share
+from quark_vod.engine.drives.admission import require_drive, require_drive_id, share_scope
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
-from quark_vod.engine.transfer.transfer import TransferService, TransferFailed
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.domain.transfer_errors import TransferFailed
 
 
-class DriveRegistryTests(unittest.TestCase):
+class DriveCatalogueTests(unittest.TestCase):
     def test_same_id_on_different_drives_has_different_identity(self):
         quark = parse_share("https://pan.quark.cn/s/shared-id?pwd=1234")
         alipan = parse_share("https://www.alipan.com/s/shared-id?pwd=1234")
@@ -34,27 +36,27 @@ class DriveRegistryTests(unittest.TestCase):
         ref = parse_share("https://www.aliyundrive.com/s/abc123")
         self.assertEqual(ref.drive_id, "alipan")
         with self.assertRaises(UnsupportedDriveError):
-            DRIVES.require(ref, "inspect")
+            require_drive(ref, "inspect")
         with self.assertRaises(UnsupportedDriveError):
-            DRIVES.require_id("alipan", "save")
+            require_drive_id("alipan", "save")
         with self.assertRaises(TransferFailed):
             QuarkDrive.parse_share(ref.canonical_url)
 
     def test_driver_factory_selects_quark_and_rejects_alipan(self):
-        self.assertIsInstance(driver_for_share("https://pan.quark.cn/s/abc123"), TransferService)
+        self.assertIsInstance(TransferService.for_share("https://pan.quark.cn/s/abc123"), TransferService)
         with self.assertRaises(UnsupportedDriveError):
-            driver_for_share("https://www.alipan.com/s/abc123")
+            TransferService.for_share("https://www.alipan.com/s/abc123")
         with self.assertRaises(UnsupportedDriveError):
-            driver_for_row({"pan_type": "alipan"})
+            TransferService.for_row({"pan_type": "alipan"})
 
     def test_driver_factory_uses_persisted_type_without_default_fallback(self):
         with self.assertRaises(UnsupportedDriveError):
-            driver_for_row({"pan_type": "future-drive"})
+            TransferService.for_row({"pan_type": "future-drive"})
 
     def test_quark_transfer_rejects_unsupported_share_before_creating_intent(self):
         transfer = TransferService(QuarkDrive(Mock()))
         with patch.object(transfer.drive, 'ensure_ready') as ready, \
-                patch("quark_vod.infrastructure.database.db.upsert_transfer") as upsert:
+                patch("quark_vod.infrastructure.database.transfer_ledger.TransferLedger.begin_search") as upsert:
             with self.assertRaises(TransferFailed):
                 transfer._do_transfer("电影", "阿里测试 (2026)", 0, 0,
                                       "https://www.alipan.com/s/abc123")
@@ -88,11 +90,11 @@ class DriveRegistryTests(unittest.TestCase):
                 parse_share("https://pan.quark.cn/s/same" + suffix)
 
     def test_registry_rejects_duplicate_drive_ids(self):
-        registry = DriveRegistry()
-        descriptor = DriveDescriptor("demo", "Demo", ("demo.example",), DriveCapabilities())
-        registry.register(descriptor)
+        descriptor = DriveDescriptor("demo", "Demo", ("demo.example",), frozenset())
+        registration = Registration(descriptor, Handle("path", "demo", "generation", frozenset()), "active")
+        self.assertIs(Catalogue((registration,)).lookup("demo"), registration)
         with self.assertRaises(DriveError):
-            registry.register(descriptor)
+            Catalogue((registration, registration))
 
 
 if __name__ == "__main__":

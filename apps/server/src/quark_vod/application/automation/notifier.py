@@ -65,3 +65,13 @@ def notify(event, title, message, level="P1", fingerprint="", dedupe_seconds=216
         else:
             con.execute("DELETE FROM notification_events WHERE fingerprint=?",(fp,))
     return {"configured":True,"delivered":delivered,"failed_channels":failures}
+
+
+def send_test(revision):
+    tg = notification_settings.reserve_test(revision)
+    try:
+        _post('https://api.telegram.org/bot' + tg['bot_token'] + '/sendMessage',
+                       {'chat_id': tg['chat_id'], 'text': '家庭影院通知测试：Telegram API 接收验证。'})
+    except Exception:
+        raise notification_settings.SettingsError('notification_delivery_failed', 502) from None
+    return {'accepted': True, 'channel': 'telegram'}

@@ -84,7 +84,7 @@
 
 影响是故障响应能够触发持久状态变更，可能迫使下一次播放重新查源或恢复。
 没有实际删除云对象的收据，也不能断言一定会重复云保存。
-[播放解析路径](../apps/server/src/quark_vod/application/playback/server.py#L310)同样依赖权威存在性，具有相同入口风险。
+[播放解析路径，原 server.py 第 310 行](architecture-round-3.md#旧入口对照)同样依赖权威存在性，具有相同入口风险。
 
 修复方向：严格验证响应结构、合法 total、分页总数一致性、对象字段及去重，
 只有完整快照才能证明缺失。损坏、截断、重复或身份不明一律保留为 unknown，
@@ -229,7 +229,7 @@ pin=true、recent=true 的记录仍接受强制重置并调用删除一次。
 
 ## N09：13 秒就绪预算不约束慢刷新
 
-位置：[server.py:137](../apps/server/src/quark_vod/application/playback/server.py#L137)、
+位置：[server.py:137](architecture-round-3.md#旧入口对照)、
 [openlist_client.py:179](../apps/server/src/quark_vod/integrations/openlist/openlist_client.py#L179)。
 
 `_wait_direct_url_ready()` 创建 deadline，但先同步调用 `refresh_playback()` / `refresh_path_tree()`，
@@ -247,7 +247,7 @@ pin=true、recent=true 的记录仍接受强制重置并调用删除一次。
 
 位置：[media_cache.py:24](../apps/server/src/quark_vod/infrastructure/cache/media_cache.py#L24)、
 [media_cache.py:94](../apps/server/src/quark_vod/infrastructure/cache/media_cache.py#L94)、
-[server.py:102](../apps/server/src/quark_vod/application/playback/server.py#L102)、
+[server.py:102](architecture-round-3.md#旧入口对照)、
 [runtime_settings.py:732](../apps/server/src/quark_vod/infrastructure/config/runtime_settings.py#L732)。
 
 缓存版本包含 pan_type、transfer ID、remote_path、file_size 和 drive fingerprint，

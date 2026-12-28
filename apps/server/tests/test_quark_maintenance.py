@@ -13,10 +13,12 @@ import test_continuous_round1_track_a as fixtures
 
 from quark_vod.workers.cleanup import cleanup
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.engine.drives import drive_owners
 from quark_vod.workers.maintenance import quark_owner_backfill as backfill
-from quark_vod.engine.transfer.transfer_runtime import TransferNotReady
+from quark_vod.domain.transfer_errors import TransferNotReady
 
 
 class OwnerEvidenceTests(fixtures.QuarkFixture):
@@ -36,7 +38,7 @@ class OwnerEvidenceTests(fixtures.QuarkFixture):
         fid_only = self.transfer("仅编号", self.file("vod_id", "c"), save_file_fid="c")
         before = self.owner_path(scoped).read_bytes()
         for row in (missing, scoped, fid_only):
-            db.enqueue_cleanup(row["id"], row["remote_path"], 1)
+            history.expiry(row["id"], row["remote_path"], 1)
         for dry in (True, False):
             result = backfill.backfill_quark_owners(dry_run=dry)
             self.assertEqual((result["eligible"], result["rejected"]), (0, 3))
@@ -48,7 +50,7 @@ class OwnerEvidenceTests(fixtures.QuarkFixture):
         self.mock(coordination, "ensure_idle")
         self.mock(cleanup, "get_protected_titles", set())
         self.mock(cleanup, "OpenListClient")
-        self.mock(cleanup, "driver_for_row", self.service)
+        self.mock(cleanup.DriveSession, "for_row", self.service)
         result = cleanup.run_cleanup(verbose=False)
         self.assertEqual(result.reasons, {"identity": 3})
 
@@ -94,7 +96,7 @@ class OwnerEvidenceTests(fixtures.QuarkFixture):
         verify = drive_owners.deletion_fid
 
         def during_verification(*args):
-            db.upsert_transfer("电影", "已保存", 0, 0, status="failed")
+            history.seed("电影", "已保存", 0, 0, status="failed")
             return verify(*args)
 
         with patch.object(drive_owners, "deletion_fid", side_effect=during_verification):
@@ -168,7 +170,7 @@ class OwnerEvidenceTests(fixtures.QuarkFixture):
                 self.tree[self.remote + "/vod_fid"][0]["fid"] = "substituted"
             elif label == "path":
                 target = self.file("vod_elsewhere", label)
-                db.upsert_transfer("电影", label, 0, 0, remote_path=target)
+                history.seed("电影", label, 0, 0, remote_path=target)
             elif label == "mode":
                 archived.chmod(0o644)
             elif label == "symlink":

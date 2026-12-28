@@ -9,11 +9,12 @@ from pathlib import Path
 import secrets
 import time
 
-from quark_vod.infrastructure.config import config, runtime_settings as private
+from quark_vod.domain.identity import Work, normalize, split_title
+from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.storage import private
 from quark_vod.engine.matching import source_bindings
-from quark_vod.engine.matching.identity import Work, normalize, split_title
 from quark_vod.engine.matching.source_identity import PARSER_VERSION, REASONS, fingerprint
-from quark_vod.engine.transfer.transfer_runtime import TransferFailed
+from quark_vod.domain.transfer_errors import TransferFailed
 
 _LIMIT = 1024 * 1024
 _TTL = 300
@@ -61,15 +62,14 @@ def capture(work, context, candidate, item):
 def _store(ref, *, new=None, claim=False):
     try:
         return _store_locked(ref, new=new, claim=claim)
-    except (private.RuntimeSettingsError, OSError, UnicodeError, RecursionError):
+    except (OSError, UnicodeError, RecursionError):
         raise SelectionError("selection_busy") from None
 
 
 def _store_locked(ref, *, new, claim):
     now = int(time.time())
-    with private._locked(str(Path(config.DATA_DIR) / "source-selection")) as directory:
-        raw = private._read_regular_bytes(directory, _NAME, _LIMIT)
-        rows = {} if raw is private._MISSING else private.parse_json_bytes(raw, max_bytes=_LIMIT)
+    with private.locked(str(Path(config.DATA_DIR) / "source-selection")) as directory:
+        rows = private.read_json(directory, _NAME, _LIMIT) or {}
         if not isinstance(rows, dict) or any(
             not isinstance(row, dict) or type(row.get("expires")) is not int
             or type(row.get("tmdb_id")) is not int or not isinstance(row.get("aliases"), list)
@@ -91,10 +91,7 @@ def _store_locked(ref, *, new, claim):
             return rows[key]
         else:
             claimed = rows.pop(key)
-        data = json.dumps(rows, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
-        if len(data) > _LIMIT:
-            raise SelectionError("selection_busy")
-        private._write_atomic(directory, _NAME, data)
+        private.write_json(directory, _NAME, rows, _LIMIT)
         return claimed if new is None else ref
 
 

@@ -260,7 +260,7 @@ class RotationTests(unittest.TestCase):
             self.enterContext(patch.object(tm, method))
         self.enterContext(patch.object(jobs, "notify"))
         self.enterContext(patch.object(jobs, "refresh_series"))
-        self.enterContext(patch("quark_vod.application.playback.server.resolve_playback"))
+        self.enterContext(patch("quark_vod.application.playback.coordinator.Playback.resolve_playback"))
         self.enterContext(patch.object(jobs, "OpenListClient", return_value=None))
         rows = [
             search.SearchResult(
@@ -287,13 +287,13 @@ class RotationTests(unittest.TestCase):
         )
         self.enterContext(
             patch(
-                "quark_vod.engine.drives.drive_plugins.operation",
+                "quark_vod.infrastructure.drives.runtime.operation",
                 side_effect=lambda *_: nullcontext(),
             )
         )
         service = TransferService(QuarkDrive(None))
         self.enterContext(
-            patch("quark_vod.engine.drives.drives.driver_for_share", return_value=service)
+            patch("quark_vod.engine.transfer.transfer.TransferService.for_share", return_value=service)
         )
         calls = []
         service.drive.resolve_share = lambda url: (url, "", [])

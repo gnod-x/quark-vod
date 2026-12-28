@@ -1,7 +1,6 @@
 """Durable bounded task queue and independent, fixed-command task execution."""
 from contextlib import contextmanager
 from datetime import datetime
-import fcntl
 import hashlib
 import json
 import re
@@ -14,7 +13,8 @@ import time
 import uuid
 from zoneinfo import ZoneInfo
 
-from quark_vod.infrastructure.config import automation_settings as settings
+from quark_vod.infrastructure.config import automation_settings as settings, config
+from quark_vod.infrastructure.storage import job_store, private
 from quark_vod.application.automation import automation_events as events
 
 STATE_FILE = 'automation-runs.json'
@@ -33,20 +33,23 @@ def now():
 
 
 def _state(directory):
-    value = settings.read_json(directory, STATE_FILE)
+    value = job_store.read_json(directory, STATE_FILE)
     if value is None:
         return {'version':1, 'runs':[], 'slots':{}, 'worker':{}}
     if (type(value) is not dict or set(value) != {'version','runs','slots','worker'}
-            or value['version'] != 1 or type(value['runs']) is not list
+            or type(value["version"]) is not int or value['version'] != 1 or type(value['runs']) is not list
             or len(value['runs']) > MAX_RUNS or type(value['slots']) is not dict
             or set(value['slots']) - set(settings.TASKS) or type(value['worker']) is not dict):
-        raise settings.AutomationError('automation_state_invalid')
+        raise job_store.AutomationError('automation_state_invalid')
+    identifiers = set()
     for row in value['runs']:
-        if (type(row) is not dict or row.get('task') not in {*settings.TASKS, OPERATION_TASK}
+        if (type(row) is not dict or type(row.get("task")) is not str or type(row.get("status")) is not str
+                or row.get('task') not in {*settings.TASKS, OPERATION_TASK}
                 or row.get('status') not in FINAL | {'queued','running'}
                 or type(row.get('id')) is not str or len(row['id']) != 32
-                or any(c not in '0123456789abcdef' for c in row['id'])):
-            raise settings.AutomationError('automation_state_invalid')
+                or row['id'] in identifiers or any(c not in '0123456789abcdef' for c in row['id'])):
+            raise job_store.AutomationError('automation_state_invalid')
+        identifiers.add(row['id'])
     return value
 
 
@@ -56,15 +59,15 @@ def _save(directory, state):
     while len(state['runs']) > MAX_RUNS:
         index = next((i for i,r in enumerate(state['runs']) if r['status'] in FINAL), None)
         if index is None:
-            raise settings.AutomationError('automation_queue_full', 409)
+            raise job_store.AutomationError('automation_queue_full', 409)
         old = state['runs'].pop(index)
         evicted.append(old['id'])
-    settings.write_json(directory, STATE_FILE, state)
+    job_store.write_json(directory, STATE_FILE, state)
     # Clean sidecars only after the state commit succeeded. Cleanup failure must
     # not make callers delete a new payload whose queued row is now durable.
     for identifier in evicted:
         for name in (events.filename(identifier), _payload_name(identifier)):
-            try: os.unlink(name, dir_fd=directory)
+            try: private.remove(directory, name, missing_ok=True)
             except OSError: pass
 
 
@@ -141,7 +144,7 @@ def _public_run(row, work_titles=None):
 
 
 def runs():
-    with settings.locked() as directory:
+    with job_store.locked() as directory:
         value = _state(directory)
     titles = _work_titles()
     return {'runs': [_public_run(row, titles) for row in reversed(value['runs'])],
@@ -150,15 +153,15 @@ def runs():
 
 def _enqueue(state, task, config, source, dry_run, slot='', manual_run=False):
     if task not in settings.TASKS:
-        raise settings.AutomationError('automation_unknown_task', 404)
+        raise job_store.AutomationError('automation_unknown_task', 404)
     if task in RETIRED:
-        raise settings.AutomationError('automation_task_retired', 409)
+        raise job_store.AutomationError('automation_task_retired', 409)
     if not config['tasks'][task]['enabled'] and not manual_run:
-        raise settings.AutomationError('automation_task_disabled', 409)
+        raise job_store.AutomationError('automation_task_disabled', 409)
     if any(r['task'] == task and r['status'] in {'queued','running'} for r in state['runs']):
-        raise settings.AutomationError('automation_task_busy', 409)
+        raise job_store.AutomationError('automation_task_busy', 409)
     if sum(r['status'] == 'queued' for r in state['runs']) >= MAX_QUEUE:
-        raise settings.AutomationError('automation_queue_full', 409)
+        raise job_store.AutomationError('automation_queue_full', 409)
     row = {'id':uuid.uuid4().hex, 'task':task, 'status':'queued', 'source':source, 'manual_run':manual_run,
            'dry_run':dry_run, 'queued_at':now(), 'started_at':None, 'finished_at':None,
            'exit_code':None, 'error':None,
@@ -170,12 +173,12 @@ def _enqueue(state, task, config, source, dry_run, slot='', manual_run=False):
 
 
 def enqueue(task, revision, dry_run=True, manual_run=False):
-    if not settings.revision_valid(revision) or type(dry_run) is not bool or type(manual_run) is not bool:
+    if not private.revision_valid(revision) or type(dry_run) is not bool or type(manual_run) is not bool:
         settings.invalid()
-    with settings.locked() as directory:
+    with job_store.locked() as directory:
         config = settings.load_locked(directory)
         if revision != config['revision']:
-            raise settings.AutomationError('automation_revision_conflict', 409)
+            raise job_store.AutomationError('automation_revision_conflict', 409)
         state = _state(directory)
         row = _enqueue(state, task, config, 'manual', dry_run, manual_run=manual_run)
         _save(directory, state)
@@ -189,17 +192,17 @@ def _payload_name(run_id):
 
 def _operation_spec(operation_id):
     if type(operation_id) is not str or not re.fullmatch(r'[a-z][a-z0-9_]{0,63}',operation_id):
-        raise settings.AutomationError('automation_unknown_operation',404)
+        raise job_store.AutomationError('automation_unknown_operation',404)
     from quark_vod.application.library.workbench_operations import operation_spec
     from quark_vod.application.library.workbench_library import WorkbenchError
     try: spec = operation_spec(operation_id)
     except WorkbenchError as exc:
-        raise settings.AutomationError(exc.code,exc.status) from None
+        raise job_store.AutomationError(exc.code,exc.status) from None
     if type(spec) is not dict or type(spec.get('cancellable')) is not bool:
-        raise settings.AutomationError('automation_operation_invalid')
+        raise job_store.AutomationError('automation_operation_invalid')
     timeout = spec.get('timeout_seconds',300)
     if type(timeout) is not int or not 10 <= timeout <= 21600:
-        raise settings.AutomationError('automation_operation_invalid')
+        raise job_store.AutomationError('automation_operation_invalid')
     return {**spec,'timeout_seconds':timeout}
 
 
@@ -210,7 +213,7 @@ def enqueue_operation(operation_id, scope, parameters, revision, *, preview_id='
                   and type(scope.get('work_key')) is str and re.fullmatch(r'[A-Za-z0-9_:-]{1,160}',scope['work_key'])
                   and all(type(scope[k]) is int and 0 <= scope[k] <= 99999 for k in ('season','episode') if k in scope)
                   and 'global' not in spec.get('scopes',[]))
-    if (not settings.revision_valid(revision) or type(dry_run) is not bool
+    if (not private.revision_valid(revision) or type(dry_run) is not bool
             or not (global_scope or work_scope)
             or type(parameters) is not dict or type(preview_id) is not str
             or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',preview_id)
@@ -223,21 +226,21 @@ def enqueue_operation(operation_id, scope, parameters, revision, *, preview_id='
         settings.invalid()
     digest = hashlib.sha256(raw.encode()).hexdigest()
     key = hashlib.sha256(idempotency_key.encode()).hexdigest()
-    with settings.locked() as directory:
+    with job_store.locked() as directory:
         config = settings.load_locked(directory)
         state = _state(directory)
         previous = next((r for r in state['runs'] if r.get('idempotency_hash') == key),None)
         if previous:
             if previous.get('request_hash') != digest:
-                raise settings.AutomationError('automation_idempotency_conflict',409)
+                raise job_store.AutomationError('automation_idempotency_conflict',409)
             return {'run_id':previous['id'],'status':previous['status'],'dry_run':previous['dry_run']}
         if config['revision'] != revision:
-            raise settings.AutomationError('automation_revision_conflict',409)
+            raise job_store.AutomationError('automation_revision_conflict',409)
         if any(r['status'] in {'queued','running'} and r.get('task') == OPERATION_TASK
                and (global_scope or r.get('work_key') == '__global__' or r.get('work_key') == scope['work_key']) for r in state['runs']):
-            raise settings.AutomationError('automation_task_busy',409)
+            raise job_store.AutomationError('automation_task_busy',409)
         if sum(r['status']=='queued' for r in state['runs']) >= MAX_QUEUE:
-            raise settings.AutomationError('automation_queue_full',409)
+            raise job_store.AutomationError('automation_queue_full',409)
         row = {'id':uuid.uuid4().hex,'task':OPERATION_TASK,'operation_id':operation_id,
                'work_key':('__global__' if global_scope else scope['work_key']),
                'scope_label':_scope_label(scope),'status':'queued','source':'manual','manual_run':True,
@@ -246,11 +249,21 @@ def enqueue_operation(operation_id, scope, parameters, revision, *, preview_id='
                'timeout_seconds':spec['timeout_seconds'],'cancellable':spec['cancellable'],
                'preview_id':preview_id,'idempotency_hash':key,'request_hash':digest}
         payload = {'operation_id':operation_id,'scope':scope,'parameters':parameters,'config':config}
-        settings.write_json(directory,_payload_name(row['id']),payload)
+        if any(item["id"] == row["id"] for item in state["runs"]):
+            raise job_store.AutomationError("automation_state_invalid")
+        job_store.write_json(directory, _payload_name(row["id"]), payload, create_only=True)
         state['runs'].append(row)
-        try: _save(directory,state)
+        try:
+            _save(directory, state)
         except Exception:
-            os.unlink(_payload_name(row['id']),dir_fd=directory)
+            # A failed directory fsync can follow a successful rename. Only
+            # discard the new payload if a trusted reread disproves publication.
+            try:
+                current = _state(directory)
+                if all(item['id'] != row['id'] for item in current['runs']):
+                    private.remove(directory, _payload_name(row['id']))
+            except (job_store.AutomationError, OSError):
+                pass
             raise
         return {'run_id':row['id'],'status':'queued','dry_run':dry_run}
 
@@ -258,12 +271,12 @@ def enqueue_operation(operation_id, scope, parameters, revision, *, preview_id='
 def _find(state, run_id):
     events.filename(run_id)
     row = next((r for r in state['runs'] if r['id'] == run_id),None)
-    if row is None: raise settings.AutomationError('automation_unknown_run',404)
+    if row is None: raise job_store.AutomationError('automation_unknown_run',404)
     return row
 
 
 def run_detail(run_id):
-    with settings.locked() as directory:
+    with job_store.locked() as directory:
         original = _find(_state(directory), run_id)
         telemetry = events.read(directory, run_id)
     row = _public_run(original)
@@ -276,27 +289,27 @@ def run_detail(run_id):
 
 
 def run_events(run_id, after=0):
-    with settings.locked() as directory:
+    with job_store.locked() as directory:
         _find(_state(directory),run_id)
         return events.read(directory,run_id,after)
 
 
 def cancel(run_id):
-    with settings.locked() as directory:
+    with job_store.locked() as directory:
         state = _state(directory)
         row = _find(state,run_id)
         if row['status'] == 'queued':
             row.update(status='cancelled',finished_at=now(),cancel_requested=True)
         elif row['status'] == 'running':
             if row['task'] != OPERATION_TASK or not row.get('cancellable'):
-                raise settings.AutomationError('automation_cancel_unsafe',409)
+                raise job_store.AutomationError('automation_cancel_unsafe',409)
             row['cancel_requested'] = True
         _save(directory,state)
         return {'run_id':run_id,'status':row['status'],'cancel_requested':row.get('cancel_requested',False)}
 
 
 def _accept_event(run_id, event):
-    with settings.locked() as directory:
+    with job_store.locked() as directory:
         row = _find(_state(directory),run_id)
         if row['status'] == 'running': events.append(directory,run_id,event)
 
@@ -315,13 +328,13 @@ def due(expression, stamp):
 def tick(stamp=None, dry_run=True):
     if type(dry_run) is not bool:
         settings.invalid()
-    with settings.locked() as directory:
+    with job_store.locked() as directory:
         config = settings.load_locked(directory)
         if not config['enabled']:
             return {'queued':[], 'scheduler_enabled':False}
         stamp = stamp or datetime.now(ZoneInfo(config['timezone']))
         if stamp.tzinfo is None:
-            raise settings.AutomationError('automation_timezone_required', 400)
+            raise job_store.AutomationError('automation_timezone_required', 400)
         stamp = stamp.astimezone(ZoneInfo(config['timezone']))
         slot = stamp.strftime('%Y-%m-%dT%H:%M')
         state = _state(directory)
@@ -333,7 +346,7 @@ def tick(stamp=None, dry_run=True):
             try:
                 row = _enqueue(state, task, config, 'schedule', dry_run, slot)
                 queued.append(row['id'])
-            except settings.AutomationError as exc:
+            except job_store.AutomationError as exc:
                 if exc.code not in {'automation_task_busy','automation_queue_full'}:
                     raise
         _save(directory, state)
@@ -341,7 +354,7 @@ def tick(stamp=None, dry_run=True):
 
 
 def _finish(run_id, status, exit_code=None, error=None, output_bytes=0):
-    with settings.locked() as directory:
+    with job_store.locked() as directory:
         if error is None and status not in ('complete','dry_run','cancelled'):
             telemetry = events.read(directory,run_id)['events']
             reported = next((event['error_code'] for event in reversed(telemetry)
@@ -379,7 +392,7 @@ def _group_writers(pgid):
             except (FileNotFoundError,ProcessLookupError):
                 continue
             except PermissionError:
-                raise settings.AutomationError('automation_recovery_uncertain') from None
+                raise job_store.AutomationError('automation_recovery_uncertain') from None
     return writers
 
 
@@ -407,7 +420,7 @@ def _stop_group(pgid):
     deadline = time.monotonic() + 2
     while _group_writers(pgid):
         if time.monotonic() >= deadline:
-            raise settings.AutomationError('automation_processes_survived')
+            raise job_store.AutomationError('automation_processes_survived')
         time.sleep(.02)
 
 
@@ -434,7 +447,7 @@ def _owned_processes(row):
         return []
     current = _identity(pgid)
     if current is not None and current != row.get('child_identity'):
-        raise settings.AutomationError('automation_recovery_uncertain')
+        raise job_store.AutomationError('automation_recovery_uncertain')
     result = []
     with os.scandir('/proc') as entries:
         for entry in entries:
@@ -446,12 +459,12 @@ def _owned_processes(row):
                 fields = text[text.rfind(')')+2:].split()
                 if fields[0] != 'Z' and int(fields[2]) == pgid:
                     if int(fields[3]) != pgid:
-                        raise settings.AutomationError('automation_recovery_uncertain')
+                        raise job_store.AutomationError('automation_recovery_uncertain')
                     result.append(int(entry.name))
             except (FileNotFoundError, ProcessLookupError):
                 continue
             except PermissionError:
-                raise settings.AutomationError('automation_recovery_uncertain') from None
+                raise job_store.AutomationError('automation_recovery_uncertain') from None
     return result
 
 
@@ -460,20 +473,20 @@ def recover(terminate=False):
         settings.invalid()
     recovered, pending = [], []
     # Serialize with claims and completions so no new owner can replace this record.
-    with settings.locked() as directory:
+    with job_store.locked() as directory:
         state = _state(directory)
         for row in state['runs']:
             if row['status'] != 'running':
                 continue
             context = execution_context()
             if not row.get('execution_boot_id') or not row.get('execution_namespace'):
-                raise settings.AutomationError('automation_recovery_uncertain')
+                raise job_store.AutomationError('automation_recovery_uncertain')
             if row['execution_boot_id'] != context['execution_boot_id']:
                 row.update(status='interrupted',finished_at=now(),error='previous_boot')
                 recovered.append(row['id'])
                 continue
             if row['execution_namespace'] != context['execution_namespace']:
-                raise settings.AutomationError('automation_recovery_namespace_mismatch',409)
+                raise job_store.AutomationError('automation_recovery_namespace_mismatch',409)
             owner = row.get('owner_pid')
             if owner and _identity(owner) == row.get('owner_identity'):
                 continue
@@ -483,7 +496,7 @@ def recover(terminate=False):
                 for group in groups:
                     # start_new_session creates a dedicated group whose ID is saved at launch.
                     if group != row.get('child_pid'):
-                        raise settings.AutomationError('automation_recovery_uncertain')
+                        raise job_store.AutomationError('automation_recovery_uncertain')
                     _stop_group(group)
                 processes = _owned_processes(row)
             if processes:
@@ -512,7 +525,7 @@ def _daily_resume_window(config, slot, stamp):
 
 def _resume_interrupted_daily(stamp=None):
     """Claim at most one restart for the latest real scheduled daily run."""
-    with settings.locked() as directory:
+    with job_store.locked() as directory:
         config = settings.load_locked(directory)
         if not config['enabled'] or not config['tasks'][DAILY_TASK]['enabled']:
             return
@@ -542,14 +555,14 @@ def _resume_interrupted_daily(stamp=None):
             slot = state['slots'].get(DAILY_TASK, queued.strftime('%Y-%m-%dT%H:%M'))
             if queued.date() != stamp.date() or not _daily_resume_window(config, slot, stamp):
                 return
-            report = settings.read_daily_report(directory)
+            report = job_store.read_daily_report(directory)
             if (report.get('run_id') == row['id'] and report.get('status') == 'complete'
                     and not report.get('prune_only')):
                 # The child committed its final report before the worker lost ownership.
                 return
             try:
                 resumed = _enqueue(state, DAILY_TASK, config, 'schedule', False, slot)
-            except settings.AutomationError as exc:
+            except job_store.AutomationError as exc:
                 if exc.code in ('automation_task_busy', 'automation_queue_full'):
                     return
                 raise
@@ -560,7 +573,7 @@ def _resume_interrupted_daily(stamp=None):
 
 
 def run_next(stop_event=None, run_id=None):
-    with settings.locked() as directory:
+    with job_store.locked() as directory:
         state = _state(directory)
         if sum(r['status'] == 'running' for r in state['runs']) >= MAX_ACTIVE:
             return None
@@ -569,9 +582,9 @@ def run_next(stop_event=None, run_id=None):
             return None
         config = settings.load_locked(directory)
         if row['task'] == OPERATION_TASK:
-            payload = settings.read_json(directory,_payload_name(row['id']))
+            payload = job_store.read_json(directory,_payload_name(row['id']))
             if type(payload) is not dict:
-                raise settings.AutomationError('automation_payload_missing')
+                raise job_store.AutomationError('automation_payload_missing')
             config = payload['config']
         # Changes to task enablement apply before execution; never run disabled queued work.
         if row['task'] in RETIRED or (row['task'] != OPERATION_TASK and not row.get('manual_run') and not config['tasks'][row['task']]['enabled']):
@@ -608,7 +621,7 @@ def run_next(stop_event=None, run_id=None):
                  'VOD_AUTOMATION_SETTINGS_REVISION':str(config['revision']),
                  'TZ':config['timezone'],
                  'VOD_AUTOMATION_TIMEOUT_SECONDS':str(row['timeout_seconds'])})
-        with settings.locked() as directory:
+        with job_store.locked() as directory:
             state = _state(directory)
             for current in state['runs']:
                 if current['id'] == row['id']:
@@ -635,7 +648,7 @@ def run_next(stop_event=None, run_id=None):
                             try:
                                 event = settings.parse_request(pending[len(events.PREFIX):])
                                 _accept_event(row['id'],event)
-                            except (settings.AutomationError,ValueError): pass
+                            except (job_store.AutomationError,ValueError): pass
                         pending = b''
                         oversized = False
         reader = threading.Thread(target=drain, daemon=True)
@@ -668,7 +681,7 @@ def run_next(stop_event=None, run_id=None):
                 _stop(process)
             except Exception:
                 # A surviving writer is never released for a duplicate run.
-                with settings.locked() as directory:
+                with job_store.locked() as directory:
                     state = _state(directory)
                     for current in state['runs']:
                         if current['id'] == row['id']:
@@ -681,28 +694,17 @@ def run_next(stop_event=None, run_id=None):
 
 @contextmanager
 def worker_lock():
-    directory = descriptor = None
     try:
-        directory = settings.private._directory()
-        descriptor = os.open('automation-worker.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
-                             0o600, dir_fd=directory)
-        settings.private._private_file(descriptor)
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise settings.AutomationError('automation_worker_busy', 409) from None
-        yield
-    except (OSError, settings.private.SettingsError):
-        raise settings.AutomationError() from None
-    finally:
-        if descriptor is not None:
-            os.close(descriptor)
-        if directory is not None:
-            os.close(directory)
+        with private.locked(config.DATA_DIR, "automation-worker.lock", timeout=0):
+            yield
+    except private.LockBusy:
+        raise job_store.AutomationError('automation_worker_busy', 409) from None
+    except OSError:
+        raise job_store.AutomationError() from None
 
 
 def _heartbeat(status):
-    with settings.locked() as directory:
+    with job_store.locked() as directory:
         state = _state(directory)
         state['worker'] = {'status':status, 'pid':os.getpid(), 'updated_at':now()}
         _save(directory, state)
@@ -725,7 +727,7 @@ def worker(*, stop_event=None, dry_run=True, poll_seconds=1):
                 try:
                     if run_next(stop_event) is None:
                         stop_event.wait(poll_seconds)
-                except settings.AutomationError:
+                except job_store.AutomationError:
                     stop_event.wait(poll_seconds)
         executors = [threading.Thread(target=execute_queue, name=f'automation-executor-{index}', daemon=True)
                      for index in range(MAX_ACTIVE)]
@@ -796,6 +798,6 @@ def cli_main(argv=None):
         if isinstance(result,dict) and result.get('status') == 'busy':
             return 75
         return 0
-    except settings.AutomationError as exc:
+    except job_store.AutomationError as exc:
         print(json.dumps({'error':exc.code},ensure_ascii=False))
         return 75 if exc.code.endswith('_busy') else 1

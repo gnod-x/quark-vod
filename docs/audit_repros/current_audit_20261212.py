@@ -42,15 +42,18 @@ socket.socket.connect = socket.socket.connect_ex = socket.create_connection = fo
 if args.source:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps/server/src"))
 
+from quark_vod.application.playback import coordinator
 from quark_vod.workers.scheduler import automation_runner as runner
 from quark_vod.infrastructure.config import automation_settings as settings
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps/server/tests"))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.integrations.hometheater import tmdb_populate as tm
 from quark_vod.integrations.hometheater import vod_automation as va
 from quark_vod.integrations.openlist.openlist_client import OpenListClient
-from quark_vod.engine.matching.identity import Work
+from quark_vod.domain.identity import Work
 
 
 def report(name, value):
@@ -197,7 +200,7 @@ def quota_unknown_sibling():
 
     gib = 1024**3
     slot = config.QUARK_VOD_ROOT + "/vod_synthetic"
-    tid = db.upsert_transfer("movie", "QuotaFixture (2026)", 0, 0, status="done",
+    tid = history.seed("movie", "QuotaFixture (2026)", 0, 0, status="done",
                              remote_path=slot + "/known.mkv", file_size=80 * gib)
     local_path = Path(config.CINEMA2_DIR) / "movie" / "QuotaFixture (2026)" / "QuotaFixture (2026).strm"
     local_path.parent.mkdir(parents=True, exist_ok=True)
@@ -228,7 +231,7 @@ def quota_unknown_sibling():
         stack.enter_context(patch.object(cleanup, "resolve_quotas", return_value=(
             1700 * gib, 1400 * gib, 2000 * gib, 1900 * gib)))
         stack.enter_context(patch.object(cleanup, "get_protected_titles", return_value=set()))
-        stack.enter_context(patch.object(cleanup, "driver_for_row", return_value=service))
+        stack.enter_context(patch.object(cleanup.DriveSession, "for_row", return_value=service))
         stack.enter_context(patch("quark_vod.infrastructure.logging.operational_events.emit"))
         stack.enter_context(redirect_stdout(StringIO()))
         result = cleanup.enforce_vod_quota(ol=ol, verbose=False)
@@ -246,17 +249,32 @@ def quota_unknown_sibling():
 def cleanup_failed_summary():
     from quark_vod.workers.cleanup import cleanup
     from quark_vod.integrations.hometheater import daily_update_and_prune as daily
-    with patch.object(cleanup, "clean_mismatched_short_dramas", return_value=0), \
-         patch.object(cleanup, "enforce_vod_quota", return_value=(0, 0, 0)), \
-         patch.object(cleanup, "run_cleanup", return_value=(0, 2, 0)), \
-         patch("quark_vod.integrations.openlist.openlist_client.OpenListClient"):
-        result = daily.run_inline_cleanup()
+    with (
+        patch.object(cleanup, "clean_mismatched_short_dramas", return_value=0) as mismatch,
+        patch.object(cleanup, "enforce_vod_quota", return_value=(0, 0, 0)) as quota,
+        patch.object(cleanup, "run_cleanup", return_value=(0, 2, 0)) as expiry,
+        patch("quark_vod.integrations.openlist.openlist_client.OpenListClient"),
+    ):
+        try:
+            daily.run_inline_cleanup()
+        except coordination.Busy:
+            mismatch.assert_not_called()
+            quota.assert_not_called()
+            expiry.assert_not_called()
+        else:
+            raise AssertionError("Disabled maintenance must stop before cleanup")
+
+        # Model an idle fixture after testing the real disabled-maintenance gate.
+        with patch.object(coordination, "ensure_idle"), patch.object(daily, "get_protected_titles", return_value=set()):
+            result = daily.run_inline_cleanup()
+        expiry.assert_called_once_with()
+        if result["complete"] or result["status"] != "partial" or result["errors"] != 2:
+            raise AssertionError("Both failed deletions must reach the daily result")
     report("daily_cleanup_two_failed_deletions", result)
 
 
 def error_page_readiness():
     from quark_vod.infrastructure.http import download_http
-    from quark_vod.application.playback import server
     from quark_vod.integrations.hometheater import daily_update_and_prune as daily
 
     response = Mock()
@@ -266,7 +284,8 @@ def error_page_readiness():
     response.headers = {"Content-Type": "text/plain"}
     response.read.return_value = b"<html>upstream unavailable</html>"
     with patch.object(download_http, "urlopen", return_value=response):
-        ready = server._wait_direct_url_ready("https://fixture.invalid/d/video", max_wait=0.1)
+        with coordinator.Playback() as runtime:
+            ready = runtime.backend.wait_direct_url_ready("https://fixture.invalid/d/video", max_wait=0.1)
 
     service = Mock()
     service.remote_exists.return_value = True
@@ -275,7 +294,7 @@ def error_page_readiness():
     con.execute.return_value.fetchall.return_value = [{"remote_path": "/synthetic/video.mkv"}]
     response.headers = {"Content-Type": "text/html"}
     with patch.object(daily.vod_db, "_conn", return_value=con), \
-         patch("quark_vod.engine.drives.drives.driver_for_row", return_value=service), \
+         patch("quark_vod.engine.drives.sessions.DriveSession.for_row", return_value=service), \
          patch.object(download_http, "urlopen", return_value=response), \
          redirect_stdout(StringIO()):
         canary = daily.run_vod_canary_test(1)

@@ -29,7 +29,7 @@ def fresh_service():
         }
         if os.environ.get("PYTHONPATH"):
             env["PYTHONPATH"] = os.environ["PYTHONPATH"]
-        command = [sys.executable, "-B", "-m", "uvicorn", "quark_vod.main:app", "--host", "127.0.0.1",
+        command = [sys.executable, "-B", "-m", "uvicorn", "quark_vod.main:create_app", "--factory", "--host", "127.0.0.1",
                    "--port", str(port), "--no-access-log", "--log-level", "warning"]
         with subprocess.Popen(command, env=env, cwd=Path(__file__).resolve().parents[2] / "apps/server/src") as server:
             try:

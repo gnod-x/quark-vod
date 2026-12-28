@@ -10,7 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
-from quark_vod.infrastructure.config import config, automation_settings as settings
+from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.storage import job_store
 from quark_vod.application.library import workbench_legacy as l
 from quark_vod.application.library.workbench_library import WorkbenchError
 from quark_vod.integrations.hometheater import ai_night_worker as night, tmdb_populate
@@ -239,7 +240,7 @@ class LegacyWorkbenchTests(unittest.TestCase):
         self.assertEqual(result['status'],'unknown');self.assertTrue(l._pending())
 
     def test_corrupt_receipt_never_falls_back_to_empty(self):
-        with settings.locked() as directory:settings.write_json(directory,l.RECEIPTS,{})
+        with job_store.locked() as directory:job_store.write_json(directory,l.RECEIPTS,{})
         with self.assertRaises(WorkbenchError):l._pending()
 
     def test_reconcile_orphan_404_confirms_without_delete(self):

@@ -36,13 +36,15 @@
 
 `GET /api/admin/workbench/features`、`GET /works`、`GET /works/{key}` 无业务写、外部写探针或AI。作品列表最多返回200项；映射查询有20000条预算，单次范围最多500映射/2000相关文件；文本单文件8MiB。只操作映射STRM和同stem侧车，不扫描实际视频库。无法确定身份、缺库、坏XML、软链接、未知保护结果均返回明确错误。
 
-`POST /preview` 接收 operation_id/scope/parameters，保存0600、随机ID、15分钟TTL、单条至多4MiB的服务端冻结记录，目录0700、至多256条未过期记录；预检给出summary/changes/warnings/executable，文件绝对路径和媒体URL不返回。预检前后核对文件集合/内容与属性，拒绝预检中的并发变化。
+`POST /preview` 接收 operation_id、scope 和 parameters。在 `workbench-previews/` 目录（0700）内持有 `.previews.lock`，独占发布随机 48 位十六进制 ID 命名的冻结记录。文件为 0600，单条至多 4 MiB，15 分钟过期。至多保留 256 条符合命名格式的记录。清理仅处理最后修改已超过一小时、已过期、结构合法且文件身份未变的本服务记录。异常同名项占用名额并保留，无关文件不动。预检前后核对文件集合、内容和属性，响应只给出摘要、变更、警告及可执行状态。
 
 `POST /run` 仅接收 preview_id、revision、idempotency_key，将服务端冻结参数交给共享automation队列。业务执行再次检查TTL、作品身份、文件快照及配置。写操作进入共享维护窗口和作品锁，核对播放会话、收藏/置顶/未完播及未决保存intent。NFO/字幕复用现有原子替换，保留owner/group/mode及ACL/xattr；新侧车无覆盖发布。取消在文件原子提交边界响应，已经完成的部分写入不会伪装回滚。
 
 图片清理不调用会重新扩大候选的全库apply，而复用原有plan/references并只处理冻结清单；每次删除采用目录描述符和NOFOLLOW，避免目录软链替换逃逸。预检后新出现的孤儿不会被本次执行删除。扫描或引用改变立即停止，部分已删数量如实报告。
 
 ## 跳过规则revision与未知写结果
+
+`application/library/skip_journal.py` 负责版本化规则和单作品写入意图，各限 1 MiB。执行与核实统一先取作品锁，再取规则锁。执行仍先取维护窗口。意图落盘前不会联系插件写入，缺少有效作品键、分集证据或规则版本时停止。核实时只读取插件片段，全部相符后才提交规则并移除意图。若规则已发布且同一条规则完全匹配，核实只整理意图，不递增第二次。
 
 `GET /api/admin/workbench/skip-rules` 返回 `{revision,rules,intents}`。全局规则revision防止并发旧表单覆盖；插件写入前持久化intent，成功确认并保存规则revision后才删除intent。超时、确认失败等返回unknown，intent阻止自动或人工原请求盲目重试。
 
@@ -59,8 +61,7 @@
 .venv/bin/python -BI apps/server/tests/test_workbench_calendar.py
 ```
 
-核心14个测试；media测试继承核心14个并新增12个，涵盖真实合成EBML/Cues文件生成中文字幕、插件API只读预览/真实结构写入与确认、AniSkip冻结片段、未知写结果持久化和无重写核实恢复；metadata新增8个真实SQLite/图片文件测试，涵盖100引用样本、People外部映射、Completed+Idle、引用/候选变化、取消和不扩围删除。未使用真实账号、真实媒体挂载、真实AI或真实Jellyfin写入。calendar另新增10个测试（继承14个核心合计脚本24项）：官方数据只读预检、SQLite真实新增、已有watching/metadata保留、并发CAS拒覆写、身份变化、未配置零请求、独立失败partial和canonical年份目录身份。所有新测试优先导入当前解压source/app，避免sdist误用editable安装。生产/真实设备验证状态仍为未执行，目录last_verified保持null。
-
+当前离线回归覆盖冻结记录的权限、硬链接、过期与保留、实际合成 EBML/Cues 中文字幕、插件片段模拟写入和回读、AniSkip 冻结区间、提交结果未知后的核实、元数据引用保护和日历 CAS。测试只使用临时文件和合成数据，真实设备状态不变。见 [Round 2 验收](architecture-round-2.md)。
 
 ## 独立复审发现与修复（2026-11-27）
 

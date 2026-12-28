@@ -4,7 +4,7 @@ import json
 import os
 import sys
 from quark_vod.workers.scheduler import automation_runner as runner
-from quark_vod.infrastructure.config import automation_settings as settings
+from quark_vod.infrastructure.storage import job_store
 from quark_vod.application.automation import automation_events as events
 from quark_vod.workers.scheduler.automation_child import launch_gate
 from quark_vod.infrastructure.database.coordination import Busy
@@ -17,8 +17,8 @@ def main():
     code = launch_gate()
     if code: return code
     run_id = os.environ['VOD_AUTOMATION_RUN_ID']
-    with settings.locked() as directory:
-        payload = settings.read_json(directory,runner._payload_name(run_id))
+    with job_store.locked() as directory:
+        payload = job_store.read_json(directory,runner._payload_name(run_id))
     if type(payload) is not dict: return 74
     runner._operation_spec(payload['operation_id'])
     def emit(event):
@@ -26,7 +26,7 @@ def main():
         if len(raw) <= events.MAX_LINE:
             os.write(1,raw)
     def cancelled():
-        with settings.locked() as directory:
+        with job_store.locked() as directory:
             row = runner._find(runner._state(directory),run_id)
             return bool(row.get('cancel_requested'))
     try:

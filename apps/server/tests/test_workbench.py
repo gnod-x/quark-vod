@@ -47,6 +47,43 @@ class WorkbenchTests(unittest.TestCase):
         self.execute('nfo_identity',self.preview('nfo_identity'));text=self.nfo.read_text();self.assertIn('<season>1</season>',text);self.assertIn('<episode>1</episode>',text);self.assertIn('保留剧情',text)
     def test_ass_conversion_real_sidecar(self):
         ass=self.path.with_suffix('.chs.ass');ass.write_text('[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.20,0:00:02.30,Default,,0,0,0,,{\\i1}你好\\N世界\n');self.execute('subtitle_convert',self.preview('subtitle_convert'));self.assertIn('00:00:01,200 --> 00:00:02,300',ass.with_suffix('.srt').read_text());self.assertIn('你好\n世界',ass.with_suffix('.srt').read_text())
+    def test_preview_pruning_preserves_unknown_and_linked_documents(self):
+        preview = self.preview("nfo_identity")
+        root = self.data / "workbench-previews"
+        expired = root / (preview["preview_id"] + ".json")
+        value = json.loads(expired.read_bytes())
+        expired.write_text(json.dumps({**value, "expires": 0}))
+        invalid = root / ("d" * 48 + ".json")
+        invalid.write_text("{}")
+        invalid.chmod(0o600)
+        unknown = root / "unknown.json"
+        unknown.write_text("keep")
+        outside = self.root / "outside.json"
+        outside.write_text("protected")
+        link = root / ("e" * 48 + ".json")
+        link.symlink_to(outside)
+        for path in (expired, invalid, unknown, link):
+            os.utime(path, (1, 1), follow_symlinks=False)
+        self.preview("nfo_identity")
+        self.assertFalse(expired.exists())
+        self.assertEqual(invalid.read_bytes(), b"{}")
+        self.assertEqual(unknown.read_bytes(), b"keep")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(outside.read_text(), "protected")
+
+    def test_ambiguous_or_multiply_linked_preview_never_authorizes_execution(self):
+        preview = self.preview("nfo_identity")
+        ident = preview["preview_id"]
+        target = self.data / "workbench-previews" / (ident + ".json")
+        alias = self.data / "alias"
+        alias.hardlink_to(target)
+        with self.assertRaises(lib.WorkbenchError):
+            ops.queued_payload(ident)
+        alias.unlink()
+        target.write_bytes(b'{"version":1,' + target.read_bytes()[1:])
+        with self.assertRaises(lib.WorkbenchError):
+            ops.queued_payload(ident)
+
     def test_changed_file_and_expired_preview_rejected(self):
         p=self.preview('nfo_identity');self.nfo.write_text('<changed/>')
         with self.assertRaises(lib.WorkbenchError) as caught:ops.queued_payload(p['preview_id'])

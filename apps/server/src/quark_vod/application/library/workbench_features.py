@@ -1,7 +1,6 @@
 """Exhaustive capability inventory with explicit scope and verification boundaries."""
-import json
-from pathlib import Path
-from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.config import automation_settings, config
+from quark_vod.infrastructure.storage import job_store
 from quark_vod.application.library.workbench_operations import all_specs
 
 DEPENDENCY_TITLES={
@@ -119,13 +118,11 @@ def _dependencies(ids):
     return [{'id':key,'title':DEPENDENCY_TITLES.get(key,key)} for key in ids]
 
 def _settings():
-    # Pure read: unlike get_settings(), never mkdir/lock/migrate on capability GET.
-    path=Path(config.DATA_DIR)/'automation-settings.json'
     try:
-        if path.is_symlink() or path.stat().st_size>65536:return {}
-        value=json.loads(path.read_text())
-        return value if isinstance(value,dict) else {}
-    except (OSError,ValueError):return {}
+        return automation_settings.get_settings()
+    except job_store.AutomationError:
+        return {}
+
 
 def catalog():
     SPECS=all_specs()

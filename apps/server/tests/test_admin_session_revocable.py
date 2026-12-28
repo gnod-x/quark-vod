@@ -29,7 +29,8 @@ os.environ.update(
 )
 from quark_vod import main
 from quark_vod.infrastructure.security import admin_auth as auth
-from quark_vod.infrastructure.config import config, runtime_settings
+from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.storage import private
 
 
 def revoke_in_process(directory, value, secret):
@@ -68,8 +69,8 @@ class RevocationTests(SessionFixture):
 
     def test_invalid_expired_and_wrong_secret_do_no_storage_io(self):
         value, expiry = auth.issue_session(self.secret, 100)
-        with patch.object(runtime_settings, "_open_dir_readonly") as reader, \
-                patch.object(runtime_settings, "_locked") as writer:
+        with patch.object(private, "open_directory") as reader, \
+                patch.object(private, "locked") as writer:
             for candidate in (None, "", "NaN.x.y", "1.中文.!", "９" + value, value + "x",
                               "1" + value, value[:-1] + "!", "0" * 600):
                 self.assertFalse(auth.valid_session(candidate, self.secret, 100))
@@ -153,7 +154,7 @@ class RevocationTests(SessionFixture):
                 self.ledger.write_bytes(raw)
                 self.ledger.chmod(0o600)
                 self.assertFalse(auth.valid_session(value, self.secret, 11))
-                with self.assertRaises(runtime_settings.RuntimeSettingsError):
+                with self.assertRaises(private.StateError):
                     auth.revoke_session(value, self.secret, 11)
                 self.assertEqual(self.ledger.read_bytes(), raw)
 
@@ -165,22 +166,22 @@ class RevocationTests(SessionFixture):
         for link in (self.ledger.symlink_to, self.ledger.hardlink_to):
             link(target)
             self.assertFalse(auth.valid_session(value, self.secret, 101))
-            with self.assertRaises(runtime_settings.RuntimeSettingsError):
+            with self.assertRaises(private.StateError):
                 auth.revoke_session(value, self.secret, 101)
             self.ledger.unlink()
         target.rename(self.ledger)
         self.ledger.chmod(0o644)
         self.assertFalse(auth.valid_session(value, self.secret, 101))
         self.ledger.chmod(0o600)
-        with patch.object(runtime_settings, "_read_regular_bytes", side_effect=OSError):
+        with patch.object(private, "read_bytes", side_effect=OSError):
             self.assertFalse(auth.valid_session(value, self.secret, 101))
-        with patch.object(runtime_settings, "_open_dir_readonly", return_value=None):
+        with patch.object(private, "open_directory", return_value=None):
             self.assertFalse(auth.valid_session(value, self.secret, 101))
 
 
 class BrowserSessionTests(SessionFixture):
     def client(self, **options):
-        client = TestClient(main.app, **options)
+        client = TestClient(main.create_app(), **options)
         self.addCleanup(client.close)
         return client
 
@@ -191,7 +192,7 @@ class BrowserSessionTests(SessionFixture):
 
     def test_bad_login_never_opens_the_ledger_or_issues_a_cookie(self):
         client = self.client()
-        with patch.object(runtime_settings, "_open_dir_readonly") as reader:
+        with patch.object(private, "open_directory") as reader:
             for payload in (b'{"token":"\\ud800"}', b'{"token":"\\u4e2d"}', b'{"token":false}', b'{}'):
                 response = client.post(
                     "/api/session/login", content=payload, headers={"Content-Type": "application/json"}
@@ -302,7 +303,7 @@ class BrowserSessionTests(SessionFixture):
     def test_failed_atomic_write_is_reported_and_never_claims_success(self):
         browser = self.client()
         self.login(browser)
-        with patch.object(runtime_settings, "_write_atomic", side_effect=OSError):
+        with patch.object(private, "write_bytes", side_effect=OSError):
             logout = browser.post("/api/session/logout", headers={"Origin": "http://testserver"})
         self.assertEqual(logout.status_code, 503)
         self.assertFalse(logout.json().get("ok"))

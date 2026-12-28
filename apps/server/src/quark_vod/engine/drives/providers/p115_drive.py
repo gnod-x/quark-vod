@@ -10,8 +10,9 @@ import re
 from urllib.parse import urlencode
 
 from quark_vod.engine.drives.drive_common import MountedDrive, complete_page, safe_name
-from quark_vod.engine.drives.drives import DriveError, parse_share
-from quark_vod.engine.transfer.transfer_runtime import TransferFailed, TransferNotReady
+from quark_vod.domain.shares import DriveError
+from quark_vod.infrastructure.drives.catalogue import parse_share
+from quark_vod.domain.transfer_errors import TransferFailed, TransferNotReady
 
 
 _OPEN = "https://proapi.115.com"

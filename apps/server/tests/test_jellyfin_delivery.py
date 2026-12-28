@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 if os.environ.get("QV_TEST_INSTALLED") != "1":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from quark_vod.application.playback import coordinator
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.application.cinema import library
@@ -19,6 +20,7 @@ from quark_vod.integrations.hometheater import vod_automation as automation
 
 class SeriesDelivery(unittest.TestCase):
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(library, "CINEMA2", self.base))
         self.enterContext(patch.object(config, "JELLYFIN_LIBRARY_ROOT", "/mounted"))
@@ -127,10 +129,10 @@ class SeriesDelivery(unittest.TestCase):
         db.update_airing_delivery(self.tmdb, 1, attempted_at=attempt, revision=0, refresh_pending=True)
         self.request.side_effect = [{"Items": [self.match], "TotalRecordCount": 1}, TimeoutError()]
         with self.assertRaises(TimeoutError):
-            automation._deliver_airing(db.list_airing_calendar()[0], attempt)
+            automation._deliver_airing(db.list_airing_calendar()[0], attempt, resolve_playback=self.runtime.resolve_playback)
         self.assertTrue(db.list_airing_calendar()[0]["refresh_pending"])
         self.respond([self.match])
-        automation._deliver_airing(db.list_airing_calendar()[0], attempt)
+        automation._deliver_airing(db.list_airing_calendar()[0], attempt, resolve_playback=self.runtime.resolve_playback)
         self.assertFalse(db.list_airing_calendar()[0]["refresh_pending"])
 
 

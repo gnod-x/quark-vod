@@ -20,7 +20,7 @@ from verify_ui_style_fixes import artwork, settle
 @contextmanager
 def service():
     server = uvicorn.Server(uvicorn.Config(
-        main.app, host="127.0.0.1", port=8099, lifespan="off", log_level="error", access_log=False,
+        main.create_app(), host="127.0.0.1", port=8099, log_level="error", access_log=False,
     ))
     thread = Thread(target=server.run, daemon=True)
     thread.start()

@@ -19,10 +19,13 @@ from contextlib import closing, contextmanager
 from itertools import groupby
 from pathlib import Path
 
+from quark_vod.domain.identity import (
+    matches_protection, media_kind, normalize, protection_key, same_title, split_title,
+)
+from quark_vod.domain.transfer_state import has_save_intent
 from quark_vod.infrastructure.config import config
-from quark_vod.engine.matching.identity import matches_protection, media_kind, normalize, protection_key, same_title, split_title
-
 from quark_vod.infrastructure.database import state_schema
+from quark_vod.infrastructure.database.transfer_ledger import TransferLedger
 from quark_vod.infrastructure.database.state_schema import SCHEMA_VERSION as SCHEMA_VERSION, DatabaseUpgradeError
 _BUSY_TIMEOUT = 30
 _local = threading.local()
@@ -45,6 +48,7 @@ def _raw_conn():
         os.makedirs(os.path.dirname(config.STATE_DB), exist_ok=True)
         con = sqlite3.connect(config.STATE_DB, timeout=_BUSY_TIMEOUT)
         con.row_factory = sqlite3.Row
+        con.create_function("qv_pending_save", 5, has_save_intent, deterministic=True)
         con.create_function("qv_title_core", 1, _title_core, deterministic=True)
         con.create_function("qv_pin_matches", 2, _pin_matches, deterministic=True)
         con.create_function("qv_same_subscription", 4, _same_subscription, deterministic=True)
@@ -171,7 +175,6 @@ def get_locked_4k_share(cat, title, season=0, episode=0, *, variant=""):
 
 
 def _season_title_matches(cat, stored_title, season, variant, title):
-    from quark_vod.engine.matching.identity import same_title, split_title
     if same_title(title, stored_title):
         return True
     query_core, query_year = split_title(title)
@@ -240,7 +243,7 @@ def get_season_sticky_shares(cat, title, season, *, variant="", limit=4):
             and not is_dead_source(row['share_url'])]
     selected = [row for row in evidence if str(row['status'] or '').lower() == 'selected_file']
     others = [row for row in evidence if str(row['status'] or '').lower() != 'selected_file']
-    from quark_vod.engine.search.panshare_matrix import canonical_share
+    from quark_vod.infrastructure.drives.catalogue import canonical_share
     def coverage(url):
         return len({int(item['episode']) for item in evidence
                     if canonical_share(item.get('share_url') or '') == url})
@@ -311,7 +314,7 @@ def save_source_audit_batch(cat, title, season, entries, *, variant="", preserve
                     (cat, title, season, episode, variant)).fetchone()
                 if (old and old['has_quark_source'] and old['check_status'] == 'selected_file'
                         and old['best_share_url'] and not is_dead_source(old['best_share_url'])):
-                    from quark_vod.engine.search.panshare_matrix import canonical_share
+                    from quark_vod.infrastructure.drives.catalogue import canonical_share
                     if status == 'not_found':
                         pass
                     elif has_source and canonical_share(url) == canonical_share(old['best_share_url']):
@@ -439,85 +442,9 @@ def now():
 
 
 # ── transfers ─────────────────────────────────────────
-def upsert_transfer(cat, title, season, episode, *, _cleanup_due_at=None, _transfer_id=None,
-                    _expected=None, _snapshot=False, variant="", **fields):
-    """Pin a save transition to the observed row under the SQLite write lock."""
-    from quark_vod.engine.search.search import strip_invisible
-    cat = strip_invisible(cat) or cat
-    title = strip_invisible(title) or title
-    variant = validate_variant(variant)
-    con = _conn()
-    allowed = {'status', 'share_url', 'share_pwd', 'pan_type', 'error', 'remote_path', 'file_size', 'save_task_id', 'save_target', 'save_started_at', 'save_file_fid'}
-    if not fields.keys() <= allowed:
-        raise ValueError('invalid transfer fields')
-    if _cleanup_due_at is not None and ((fields.get("status") != "done" and not (_transfer_id is not None and fields.get("status") == "found")) or not fields.get("remote_path")):
-        raise ValueError("cleanup scheduling requires a completed transfer and exact path")
-    # Serialize SELECT+INSERT across threads and host cron processes.
-    # Historical duplicates keep their queue/play references.
-    con.execute("BEGIN IMMEDIATE")
-    try:
-        if _transfer_id is not None:
-            row = con.execute(
-                "SELECT * FROM transfers WHERE id=? AND cat=? AND title=? AND season=? AND episode=? AND variant=?",
-                (_transfer_id, cat, title, season, episode, variant)).fetchone()
-            if row is None:
-                raise ValueError("transfer id does not match the requested work")
-        else:
-            row = con.execute(
-                "SELECT * FROM transfers WHERE cat=? AND title=? AND season=? AND episode=? AND variant=? "
-                "ORDER BY updated_at DESC,id DESC LIMIT 1",
-                (cat, title, season, episode, variant)).fetchone()
-        if _expected is not None and (dict(row) if row else {}) != dict(_expected):
-            from quark_vod.engine.transfer.transfer_runtime import TransferNotReady
-            raise TransferNotReady("转存记录已变化，停止写回并保留原提交")
-        if row:
-            sets = [f"{k}=?" for k in fields] + ['updated_at=?']
-            con.execute(f"UPDATE transfers SET {', '.join(sets)} WHERE id=?",
-                        (*fields.values(), now(), row['id']))
-            tid = row['id']
-        else:
-            cols = ['cat', 'title', 'season', 'episode', 'variant', 'created_at', 'updated_at', *fields.keys()]
-            vals = [cat, title, season, episode, variant, now(), now(), *fields.values()]
-            cur = con.execute(f"INSERT INTO transfers ({','.join(cols)}) VALUES ({','.join('?' for _ in vals)})", vals)
-            tid = cur.lastrowid
-        if _cleanup_due_at is not None:
-            _enqueue_cleanup_tx(con, tid, fields["remote_path"], _cleanup_due_at)
-        result = dict(get_transfer_by_id(tid)) if _snapshot else tid
-        con.commit()
-        return result
-    except BaseException:
-        con.rollback()
-        raise
-
-
-def create_transfer(cat, title, season, episode, *, variant="", share_url="", share_pwd="", status="pending", pan_type="quark"):
-    """Create a distinct transfer row for a staged operation such as source replacement."""
-    from quark_vod.engine.search.search import strip_invisible
-    cat = strip_invisible(cat) or cat
-    title = strip_invisible(title) or title
-    variant = validate_variant(variant)
-    if status not in ("pending", "searching", "saving"):
-        raise ValueError("invalid initial transfer status")
-    timestamp = now()
-    from quark_vod.engine.drives.drives import require_drive_id
-    require_drive_id(pan_type, "save")
-    con = _conn()
-    with con:
-        cur = con.execute(
-            "INSERT INTO transfers (cat,title,season,episode,variant,share_url,share_pwd,pan_type,status,created_at,updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (cat,title,season,episode,variant,share_url,share_pwd,pan_type,status,timestamp,timestamp))
-    return cur.lastrowid
-
-
-def complete_transfer(cat, title, season, episode, remote_path, file_size, due_at, *, variant="", _transfer_id=None, _staged=False, _expected=None):
-    """Atomically finish a confirmed save and record its expiry work."""
-    return upsert_transfer(
-        cat, title, season, episode, status="found" if _staged else "done", remote_path=remote_path,
-        file_size=file_size, error=None, save_target=None, save_task_id=None,
-        save_started_at=None, save_file_fid=None, _cleanup_due_at=due_at,
-        _transfer_id=_transfer_id, variant=variant, _expected=_expected,
-    )
+def transfers() -> TransferLedger:
+    """Each caller uses the current thread's initialized state connection and clock."""
+    return TransferLedger(_conn(), now)
 
 
 def get_transfer(cat, title, season, episode, *, variant=""):
@@ -551,6 +478,12 @@ def saved_library_rows(*, offset, limit):
             "ORDER BY t.id DESC LIMIT ? OFFSET ?",
             (limit, offset),
         ).fetchall()
+
+
+def replacement_receipt(candidate_id):
+    return _conn().execute(
+        "SELECT old_transfer_id FROM replacement_commits WHERE candidate_id=?", (candidate_id,)
+    ).fetchone()
 
 
 def get_transfer_by_id(tid, *, connection=None):
@@ -720,36 +653,6 @@ ACCESS_GRACE_SECONDS = 6*3600
 def recently_accessed(transfer_id, grace_seconds=ACCESS_GRACE_SECONDS):
     return bool(_conn().execute('SELECT 1 FROM playback_access WHERE transfer_id=? AND accessed_at>?',
                                (transfer_id,now()-grace_seconds)).fetchone())
-
-
-# ── cleanup_queue ─────────────────────────────────────
-def enqueue_cleanup(transfer_id, remote_path, due_at):
-    con = _conn()
-    with con:
-        _enqueue_cleanup_tx(con, transfer_id, remote_path, due_at)
-
-
-def _enqueue_cleanup_tx(connection, transfer_id, remote_path, due_at):
-    """Maintain one exact active expiry per transfer, never swap its target."""
-    result = connection.execute("""
-        INSERT INTO cleanup_queue (transfer_id,remote_path,due_at) VALUES (?,?,?)
-        ON CONFLICT(transfer_id) WHERE cleaned=0 DO UPDATE
-        SET due_at=MAX(cleanup_queue.due_at,excluded.due_at)
-        WHERE cleanup_queue.remote_path=excluded.remote_path
-    """, (transfer_id, remote_path, due_at))
-    if result.rowcount != 1:
-        raise ValueError("active cleanup target differs from the transfer target")
-
-
-def due_cleanups(limit=50):
-    return _conn().execute(
-        "SELECT * FROM cleanup_queue WHERE cleaned=0 AND due_at<=? ORDER BY due_at,id LIMIT ?",
-        (now(), limit)).fetchall()
-
-
-def defer_cleanup(queue_id, seconds=86400):
-    with _conn() as con:
-        con.execute('UPDATE cleanup_queue SET due_at=MAX(due_at,?) WHERE id=? AND cleaned=0',(now()+seconds,queue_id))
 
 
 def stats():
@@ -961,7 +864,7 @@ def validate_variant(variant):
 
 
 def _canonical_source(url):
-    from quark_vod.engine.search.panshare_matrix import canonical_share
+    from quark_vod.infrastructure.drives.catalogue import canonical_share
     return canonical_share(str(url)) or str(url).strip()
 
 

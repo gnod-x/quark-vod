@@ -33,14 +33,14 @@
 
 | 环节 | 已有实现 | 对新产品意味着什么 |
 | --- | --- | --- |
-| 作品与版本 | [Web 详情页](apps/admin/src/pages/cinema/CinemaPage.tsx)预设标准、SDR、国语、HDR、REMUX；[Work](apps/server/src/quark_vod/engine/matching/identity.py) 把 `variant` 纳入作品键 | 这五个值是兼容旧入口和记录的标识，不是视频全部规格。不能直接把任意规格拼回旧键 |
+| 作品与版本 | [Web 详情页](apps/admin/src/pages/cinema/CinemaPage.tsx)预设标准、SDR、国语、HDR、REMUX；[Work](apps/server/src/quark_vod/domain/identity.py) 把 `variant` 纳入作品键 | 这五个值是兼容旧入口和记录的标识，不是视频全部规格。不能直接把任意规格拼回旧键 |
 | 搜索与预检 | [影院资源服务](apps/server/src/quark_vod/application/cinema/sources.py) 的 `source_search` 返回分享候选；`inspect_batch` 检查分享；`list_source_files` 返回匹配文件 | 分享不是文件。当前可按文件选择，但接口只取前 100 个匹配项，客户端要能区分“只有一个”和“只看见一个” |
 | 具体文件 | 同一模块给文件签发短期候选句柄，内部保存 `selected_fid` 与预览签名；[选片快照](apps/server/src/quark_vod/engine/matching/selection_snapshot.py) 再签发一次性内部引用 | 复用“预览 → 精确选择 → 重验”的语义，不让客户端提交任意网盘文件 ID。内部快照不是跨设备播放凭证 |
 | 识别与排序 | [画质解析](apps/server/src/quark_vod/engine/quality/quality.py) 从名称、尺寸与目录提取部分信息；[身份判定](apps/server/src/quark_vod/engine/matching/source_identity.py) 和 [转存服务](apps/server/src/quark_vod/engine/transfer/transfer.py) 决定合格集并排序 | 当前 HDR 过滤要求至少 2160p，SDR 规则可能接受未标注文件；目录清晰度提示不等于识别了目录内的 HDR。自动路径会取首项 |
 | 已保存与换源 | [影院任务](apps/server/src/quark_vod/application/cinema/jobs.py) 区分复用、入库、换源；[换源流程](apps/server/src/quark_vod/engine/transfer/replacement.py) 单独处理提交和清理 | 选了另一文件，不等于有权覆盖已保存文件。不能返回旧视频却让界面声称切换成功 |
 | 网盘与播放 | [夸克驱动](apps/server/src/quark_vod/engine/drives/providers/quark_drive.py) 仍调用 OpenList 创建目录、获取直链、刷新及删除；[官方接口](apps/server/src/quark_vod/engine/drives/providers/quark_official.py) 已有授权、保存和任务查询相关实现 | 官方保存可用不等于授权、完整枚举、建目录、读取与续期能完全独立工作。要逐项实测 |
 | 服务与权限 | [应用入口](apps/server/src/quark_vod/main.py) 装配路由；[影院 API](apps/server/src/quark_vod/api/admin/cinema_api.py) 挂在 `/api/admin/cinema`；[媒体 API](apps/server/src/quark_vod/api/media/media_api.py) 包含 `/play`、`/pending`、`/media` 等 | 可以复用业务服务，不能把管理员凭据分发给手机或电视，也不能只保护选片而让媒体读取绕过设备权限 |
-| 状态与定时任务 | [状态结构](apps/server/src/quark_vod/infrastructure/database/state_schema.py)、[数据库](apps/server/src/quark_vod/infrastructure/database/db.py)、[自动化执行器](apps/server/src/quark_vod/workers/scheduler/automation_runner.py) 已有持久化、任务队列和独立 worker | 继续让现有服务托管历史数据与调度。客户端不复制服务端数据库，不把 Linux 进程锁和子进程模型移植到手机 |
+| 状态与定时任务 | [状态结构](apps/server/src/quark_vod/infrastructure/database/state_schema.py)、[数据库](apps/server/src/quark_vod/infrastructure/database/db.py)、[转存账本](apps/server/src/quark_vod/infrastructure/database/transfer_ledger.py)、[自动化执行器](apps/server/src/quark_vod/workers/scheduler/automation_runner.py) 已有持久化、任务队列和独立 worker | 继续让现有服务托管历史数据与调度。客户端不复制服务端数据库，不把 Linux 进程锁和子进程模型移植到手机 |
 
 基线资料：[系统架构](docs/architecture.md) · [影院集成](docs/unified-cinema.md) · [资源身份](docs/source-identity.md) · [多网盘边界](docs/multi-drive.md) · [转存恢复](docs/transfer-recovery.md) · [同季偏好](docs/season-consistency.md)。
 
@@ -99,6 +99,7 @@ quark-vod/
 │   │       ├── main.py、cli.py  服务和命令行入口
 │   │       ├── api/             admin、client、media、middleware
 │   │       ├── application/     cinema、library、playback、automation、devices
+│   │       ├── domain/          作品键、转存状态和目标回读证据
 │   │       ├── engine/          search、matching、quality、drives、transfer
 │   │       ├── infrastructure/  database、config、http、security、cache、logging
 │   │       ├── integrations/    hometheater、jellyfin、openlist、tmdb、strm
@@ -253,7 +254,7 @@ quark-vod/
 | `listChoices({ source_ref, cursor })` | 文件、规格、身份状态、分页与短期引用；只读 | `inspect_batch`、`list_source_files`、[分享画像](apps/server/src/quark_vod/engine/quality/share_profile.py) |
 | `preparePlayback({ choice_ref, operation_id })` | 首次转存、复用或返回需换源；可能云写，需明确点播意图 | `add_to_library`、[保存确认](apps/server/src/quark_vod/engine/transfer/transfer_confirmation.py) |
 | `switchEdition(choice, expectedRevision, scope, operationId)` | 明确确认、仅当前项、无故障切换；按能力开放 | 新增中性操作，复用同盘核验与发布，不能直调 `replace_to_library` 的默认行为 |
-| `getOperation(operationId)` / `openPlayback({ job_id, media_revision })` | 查原任务；打开指定修订的媒体会话，不重选文件 | 新增持久映射；复用[播放协调](apps/server/src/quark_vod/application/playback/server.py)的核验能力，不能只读旧 `job_status` |
+| `getOperation(operationId)` / `openPlayback({ job_id, media_revision })` | 查原任务；打开指定修订的媒体会话，不重选文件 | 新增持久映射；复用[播放协调](apps/server/src/quark_vod/application/playback/coordinator.py)的核验能力，不能只读旧 `job_status` |
 | `saveProgress(event)` / `subscribe(season)` | 分别写进度、变更订阅，按权限处理 | 已有订阅业务；播放进度事件与冲突解决是新增能力 |
 
 **最小用例如何运行**：宿主为一次用户确认分配并复用同一个操作号。`preview` 只读取能力与候选；`confirm` 核对本次预览中的文件引用，先记录意图再请求受理。仅当预览失效且日志明确记录尚未调用引擎时，用户可在新预览中用同号同项重新确认提交。其余重复确认只查原任务，换项冲突。`recover` 只查原号，查不到是 `unconfirmed`，不是重新转存的许可。只有 `ready` 结果才提供申请会话的 `open`；会话不等于已经播放。切模式或退出时关闭旧用例，丢弃迟到响应，不能撤销已发出的写入。
@@ -409,7 +410,7 @@ quark-vod/
 
 ### 6.4 故障注入与恢复表
 
-[保存确认](apps/server/src/quark_vod/engine/transfer/transfer_confirmation.py)在准备目标时可能先建目录，随后才在提交文件前记录 `save_target` 等字段。[未决判断](apps/server/src/quark_vod/engine/transfer/transfer_runtime.py)还会检查开始时间、任务号和文件证据。**任务显示失败，不等于可以再保存一次。** 目标是在外部网盘无法提供全局“恰好一次”保证时，不因本地状态丢失而盲目重发。
+[保存确认](apps/server/src/quark_vod/engine/transfer/transfer_confirmation.py)在准备目标时可能先建目录，随后才在提交文件前记录 `save_target` 等字段。[未决判断](apps/server/src/quark_vod/domain/transfer_state.py)还会检查开始时间、任务号和文件证据。**任务显示失败，不等于可以再保存一次。** 目标是在外部网盘无法提供全局“恰好一次”保证时，不因本地状态丢失而盲目重发。
 
 | 中断位置 | 重启后可依赖的事实 | 允许的下一步 / 禁止动作 |
 | --- | --- | --- |
@@ -461,7 +462,7 @@ quark-vod/
 **首期只测 Android Media3 的原生数据源**。优先让播放请求都经过同一受控数据源，在原生层附加受限的媒体会话，不能在每次拖动时重新通过 JS 获取整段视频。后续平台若无法逐次附加会话，再评估原生桥接或限定目标的回环适配。不能为兼容播放器放宽服务端授权。
 
 - **本地**：由网盘驱动为已验证对象提供读取能力，敏感请求信息不传入通用页面、外部播放器启动参数或诊断日志。
-- **远程**：新设备只访问受限媒体会话。现有[媒体缓存](apps/server/src/quark_vod/infrastructure/cache/media_cache.py)按容器选择不同路径，版本值不单独证明对象未变化。MP4 与 MKV 都需单测，不能由其中一个的结果推断另一个。
+- **远程**：新设备只访问受限媒体会话。现有[播放链接](apps/server/src/quark_vod/application/playback/media.py)按容器选择不同路径，版本值不单独证明对象未变化。MP4 与 MKV 都需单测，不能由其中一个的结果推断另一个。
 - **字节读取**：核对区间响应、总长度与真实偏移；覆盖首段、中段、末段、越界、取消和重复拖动。不能把响应完整文件的 `200` 当作非零偏移的 `206`。不支持随机读取时，明确禁用拖动或报告不兼容。
 - **续期**：同一媒体的并发续期合并；仅在设备仍获授权且目标对象与媒体修订相同的情况下，从最后已确认的偏移续读。否则停止、清空该会话缓冲并要求刷新。已解码的数据无法撤回，不承诺撤销后画面立即消失。
 

@@ -31,7 +31,7 @@ def _response(value,status=200):
 def _error(exc):
     if isinstance(exc,WorkbenchError):return _response({'error':exc.code},exc.status)
     from quark_vod.infrastructure.database.coordination import Busy
-    from quark_vod.infrastructure.config.automation_settings import AutomationError
+    from quark_vod.infrastructure.storage.job_store import AutomationError
     if isinstance(exc,AutomationError):return _response({'error':exc.code},exc.status)
     if isinstance(exc,Busy):return _response({'error':'workbench_busy'},409)
     return _response({'error':'workbench_unavailable'},503)
@@ -45,8 +45,8 @@ def create_router(require_admin=None):
     @router.get('/skip-rules')
     def skip_rules():
         try:
-            from quark_vod.application.library.workbench_media import rules, intent_status
-            return _response(dict(rules(),intents=intent_status()))
+            from quark_vod.application.library import skip_journal
+            return _response(dict(skip_journal.rules(), intents=skip_journal.status()))
         except Exception as exc:return _error(exc)
     @router.post('/skip-rules/reconcile')
     async def reconcile(request:Request):

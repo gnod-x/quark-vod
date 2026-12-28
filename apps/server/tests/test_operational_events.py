@@ -12,13 +12,14 @@ import urllib.error
 TMP=tempfile.TemporaryDirectory(prefix='vod-ops-events-')
 os.environ.update(VOD_BASE_DIR=TMP.name,VOD_DATA_DIR=TMP.name+'/data',VOD_JELLYFIN_ENABLED='0')
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
+from quark_vod.application.playback import coordinator
 from quark_vod.infrastructure.logging import operational_events
-from quark_vod.application.playback import server
 from quark_vod.infrastructure.database import db
 from quark_vod.workers.cleanup import cleanup
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
-from quark_vod.engine.transfer.transfer import TransferService,TransferFailed
-from quark_vod.application.devices.quark_accounts import bucket
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.domain.transfer_errors import TransferFailed
+from quark_vod.engine.drives.providers.quark_accounts import bucket
 
 class Response:
     headers={}
@@ -27,6 +28,9 @@ class Response:
     def read(self,n):return json.dumps({'code':14018,'message':'secret-cookie https://private.invalid/token'}).encode()
 
 class OperationalEventTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
+
     def test_all_events_only_deliver_fixed_text_and_exception_class(self):
         with patch.object(operational_events._executor,'submit',side_effect=lambda fn:fn()),patch.object(
                 operational_events.notifier,'notify',return_value={}) as notify:
@@ -61,7 +65,7 @@ class OperationalEventTests(unittest.TestCase):
             self.assertEqual(tr.drive.check_capacity(2048),(False,0))
             emit.assert_called_once_with('quark_quota_exhausted')
             emit.reset_mock()
-            self.assertFalse(server._wait_direct_url_ready('https://private.invalid/token',max_wait=0))
+            self.assertFalse(self.runtime.backend.wait_direct_url_ready('https://private.invalid/token',max_wait=0))
             emit.assert_called_once_with('playback_backend_failed')
 
 

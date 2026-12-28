@@ -113,7 +113,7 @@ R10 是日更调用链仍缺少任务事件，不能推断新版独立追更包�
 
 ## R03：锁名不一致允许 pending 覆盖刚激活的播放入口
 
-位置：[server.py:302](../apps/server/src/quark_vod/application/playback/server.py#L302)、
+位置：[server.py:302](architecture-round-3.md#旧入口对照)、
 [transfer.py:336](../apps/server/src/quark_vod/engine/transfer/transfer.py#L336)、
 [tmdb_populate.py:605](../apps/server/src/quark_vod/integrations/hometheater/tmdb_populate.py#L605)。
 
@@ -218,7 +218,7 @@ total=2 而 content 只有一条也返回正常列表。
 
 ## R09：媒体就绪和 canary 对错误响应的判断不一致
 
-位置：[server.py:137](../apps/server/src/quark_vod/application/playback/server.py#L137)、
+位置：[server.py:137](architecture-round-3.md#旧入口对照)、
 [daily_update_and_prune.py:765](../apps/server/src/quark_vod/integrations/hometheater/daily_update_and_prune.py#L765)。
 
 播放探针接受 200/206 加任意非空 body，仅排除两种 Content-Type，

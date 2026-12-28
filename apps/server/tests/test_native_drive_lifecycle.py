@@ -17,18 +17,18 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from quark_vod.application.playback import coordinator
 from quark_vod.engine.drives.providers import alipan_drive
-from quark_vod.infrastructure.config import config, drive_settings
+from quark_vod.infrastructure.config import config
+from quark_vod.engine.drives import drive_settings
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.drives import drive_owners
-from quark_vod.application.playback import server
 from quark_vod.engine.drives.drive_common import DriveHttp
-from quark_vod.engine.drives.drives import driver_for_row, driver_for_share
-from quark_vod.engine.matching.identity import Work
+
+from quark_vod.domain.identity import Work
 from quark_vod.engine.transfer.transfer import TransferService
-from quark_vod.engine.transfer.transfer_runtime import (
-    TransferNotReady, _SHARE_TREE_CACHE, _SHARE_TREE_CACHE_LOCK,
-)
+from quark_vod.domain.transfer_errors import TransferNotReady
+from quark_vod.engine.transfer.transfer_runtime import _SHARE_TREE_CACHE, _SHARE_TREE_CACHE_LOCK
 from test_alipan_drive import NativeFixture, SETTINGS as ALIPAN_SETTINGS
 from test_cloud189_baidu_drives import (
     ScriptTransport, baidu_item, cloud_item, cloud_page,
@@ -210,6 +210,7 @@ class SyntheticOpenList:
 
 class NativeDriveLifecycleTests(unittest.TestCase):
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         db.close()
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
@@ -237,7 +238,7 @@ class NativeDriveLifecycleTests(unittest.TestCase):
         db.init_db()
         self.work = Work("电影", TITLE, 0, 0)
         self.openlist = SyntheticOpenList()
-        self.stack.enter_context(patch.object(server, "get_openlist", return_value=self.openlist))
+        self.stack.enter_context(patch.object(self.runtime.backend, "get_openlist", return_value=self.openlist))
 
     @staticmethod
     def clear_caches():
@@ -273,7 +274,7 @@ class NativeDriveLifecycleTests(unittest.TestCase):
             original_init(client, hosts, transport)
 
         self.stack.enter_context(patch.object(DriveHttp, "__init__", fixture_http))
-        service = driver_for_share(url, self.openlist, capability="save")
+        service = TransferService.for_share(url, self.openlist, capability="save")
         self.assertIs(type(service), TransferService)
         self.assertEqual(service.drive_id, provider)
         return service, transport, url
@@ -294,7 +295,7 @@ class NativeDriveLifecycleTests(unittest.TestCase):
                 transport.share = []
             else:
                 transport.source = []
-            service = driver_for_row(previous, self.openlist, capability="resume")
+            service = TransferService.for_row(previous, self.openlist, capability="resume")
         tid, remote = service.transfer(*self.work.args, url)
         row = dict(db.get_transfer_by_id(tid))
         self.assertEqual(row["status"], "done")
@@ -316,17 +317,18 @@ class NativeDriveLifecycleTests(unittest.TestCase):
         self.assertNotIn("synthetic", owner_path.read_text())
         revision = drive_settings.public_view()["revision"]
         self.assertEqual(revision, 1)  # Native token rotation is private CAS.
-        restored = driver_for_row(row, self.openlist, capability="playback")
+        restored = TransferService.for_row(row, self.openlist, capability="playback")
         self.assertIsNot(restored, service)
         self.assertEqual(restored.drive_id, provider)
         self.assertTrue(restored.remote_exists(remote))
         expected = config.OPENLIST_PUBLIC + "/d" + quote(restored.paths.play(remote))
-        self.assertEqual(server.saved_url(row), expected)
+        with self.runtime.backend.admitted_url(row) as saved:
+            self.assertEqual(saved, expected)
         self.assertEqual(restored.drive.direct_url(restored.paths.play(remote)),
                          "https://fixture-media.invalid" + quote(restored.paths.play(remote)))
         self.assertEqual(self.openlist.reads[-1], restored.paths.play(remote))
         self.assertIn(restored.paths.play(remote), self.openlist.refreshes)
-        cleaner = driver_for_row(row, self.openlist, capability="remove")
+        cleaner = TransferService.for_row(row, self.openlist, capability="remove")
         self.assertTrue(cleaner.delete_remote(remote))
         self.assertFalse(cleaner.remote_exists(remote))
         self.assertEqual(transport.save_count, 1)
@@ -356,7 +358,7 @@ class NativeDriveLifecycleTests(unittest.TestCase):
                 calls_before = len(transport.calls)
                 for capability in ("resume", "playback", "remove"):
                     with self.assertRaises(TransferNotReady):
-                        driver_for_row(row, self.openlist, capability=capability)
+                        TransferService.for_row(row, self.openlist, capability=capability)
                 with self.assertRaises(TransferNotReady):
                     service.transfer(*self.work.args, url)
                 self.assertEqual(len(transport.calls), calls_before)
@@ -377,7 +379,7 @@ class NativeDriveLifecycleTests(unittest.TestCase):
                 calls_before = len(transport.calls)
                 for capability in ("resume", "playback", "remove"):
                     with self.assertRaises(TransferNotReady):
-                        driver_for_row(row, self.openlist, capability=capability)
+                        TransferService.for_row(row, self.openlist, capability=capability)
                 with self.assertRaises(TransferNotReady):
                     service.transfer(*self.work.args, url)
                 self.assertEqual(len(transport.calls), calls_before)
@@ -385,7 +387,7 @@ class NativeDriveLifecycleTests(unittest.TestCase):
                 self.assertEqual(owner_path.read_bytes() if owner_path.exists() else None, damage)
                 owner_path.write_bytes(owner_bytes)
                 owner_path.chmod(0o600)
-        restored = driver_for_row(row, self.openlist, capability="playback")
+        restored = TransferService.for_row(row, self.openlist, capability="playback")
         self.assertTrue(restored.remote_exists(remote))
         self.assertEqual(transport.save_count, 1)
 

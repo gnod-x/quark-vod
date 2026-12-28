@@ -22,10 +22,15 @@ os.environ.update(
 )
 sys.path.insert(0, str(ROOT / "src"))
 
-from quark_vod.infrastructure.config import config, drive_settings
+from quark_vod.infrastructure.config import config
+from quark_vod.engine.drives import drive_settings
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
 from quark_vod.infrastructure.http import download_http
-from quark_vod.engine.drives import drive_owners, drive_plugins, drives
+from quark_vod.infrastructure.drives import runtime as drive_runtime
+from quark_vod.engine.drives import drive_owners, drive_plugins
+from quark_vod.engine.drives.sessions import DriveSession
 from quark_vod.engine.drives.drive_common import MountedDrive
 from quark_vod.integrations.hometheater import daily_update_and_prune as daily
 from quark_vod.engine.transfer.transfer import TransferService
@@ -48,7 +53,7 @@ class CanaryDrive(MountedDrive):
         self._on_exists = None
 
     def exists(self, path):
-        if not drive_plugins._held():
+        if not drive_runtime._held():
             raise AssertionError("existence check escaped the canary lease")
         self.calls.append(("exists", path))
         if self._on_exists:
@@ -56,7 +61,7 @@ class CanaryDrive(MountedDrive):
         return True
 
     def media_url(self, path):
-        if not drive_plugins._held():
+        if not drive_runtime._held():
             raise AssertionError("playback resolution escaped the canary lease")
         self.calls.append(("playback", path))
         return config.OPENLIST_PUBLIC + "/d" + quote(self.paths.play(path))
@@ -82,9 +87,13 @@ class CanaryTests(unittest.TestCase):
         self.drive = CanaryDrive()
         self.service = TransferService(self.drive)
         self.factory = Mock(return_value=self.service)
+
+        def create_session(entry, client):
+            self.assertEqual(entry.descriptor.drive_id, "p115")
+            return self.factory(client)
+
         self.stack.enter_context(patch.object(
-            drives.DRIVES, "_driver_factories",
-            dict(drives.DRIVES._driver_factories, p115=self.factory)))
+            DriveSession, "_create", side_effect=create_session))
         self.quark = self.stack.enter_context(patch(
             "quark_vod.engine.drives.providers.quark_drive.QuarkDrive.__init__",
             side_effect=AssertionError("the default Quark service must not be used"),
@@ -101,7 +110,7 @@ class CanaryTests(unittest.TestCase):
         self.remote = SETTINGS["write_root"] + "/vod_canary/合成影片.mkv"
 
     def add_row(self, title="采样合成影片", pan_type="p115", bind=True):
-        tid = db.upsert_transfer(
+        tid = history.seed(
             "电影", title, 0, 0, status="done", pan_type=pan_type,
             remote_path=self.remote, file_size=1000,
         )
@@ -110,7 +119,7 @@ class CanaryTests(unittest.TestCase):
         return tid
 
     def read_range(self, request, timeout):
-        self.assertTrue(drive_plugins._held())
+        self.assertTrue(drive_runtime._held())
         self.assertEqual(request.get_header("Range"), "bytes=0-63")
         self.assertEqual(timeout, 10)
         expected = config.OPENLIST_PUBLIC + "/d" + quote(self.drive.paths.play(self.remote))
@@ -124,14 +133,14 @@ class CanaryTests(unittest.TestCase):
         return self.response
 
     def read_bytes(self, count):
-        self.assertTrue(drive_plugins._held())
+        self.assertTrue(drive_runtime._held())
         self.range_reads.append(count)
         return b"\x1aE\xdf\xa3synthetic-media".ljust(64, b"\0")
 
     def change_in_other_process(self, *actions, drive_id="quark"):
         code = (
             "import json, sys\n"
-            "from quark_vod.infrastructure.config import config; from quark_vod.engine.drives import drive_plugins\n"
+            "from quark_vod.infrastructure.config import config; from quark_vod.engine.drives import drive_plugins; from quark_vod.infrastructure.drives import runtime as drive_runtime\n"
             "config.DATA_DIR = sys.argv[1]\n"
             "result = []\n"
             "for action in sys.argv[3:]:\n"
@@ -139,7 +148,7 @@ class CanaryTests(unittest.TestCase):
             "        revision = drive_plugins.public_view()['revision']\n"
             "        drive_plugins.update(sys.argv[2], {'revision': revision, 'action': action})\n"
             "        result.append(200)\n"
-            "    except drive_plugins.DrivePluginError as exc:\n"
+            "    except drive_runtime.DrivePluginError as exc:\n"
             "        result.append(exc.status)\n"
             "print(json.dumps(result))\n"
         )

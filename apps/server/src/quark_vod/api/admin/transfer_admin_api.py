@@ -7,20 +7,21 @@ from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
+from quark_vod.application.library import storage_status
+from quark_vod.domain.identity import Work
+from quark_vod.domain.transfer_state import (
+    TransferConflict, can_verify_reset, incomplete_save, pending_save, persisted_drive_id,
+)
 from quark_vod.workers.cleanup import cleanup
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.application.playback import server as playback
-from quark_vod.engine.drives.drives import (
-    DriveError,
-    driver_for_row,
-    driver_for_share,
-    parse_share,
-    persisted_drive_id,
-    require_drive_id,
-)
-from quark_vod.engine.transfer.transfer_runtime import TransferNotReady, incomplete_save, pending_save
+from quark_vod.api.dependencies import PlaybackDep
+from quark_vod.domain.shares import DriveError
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.infrastructure.drives.catalogue import parse_share
+from quark_vod.engine.drives.admission import require_drive_id
+from quark_vod.domain.transfer_errors import TransferNotReady
 from quark_vod.engine.matching.selection_snapshot import SelectionError
 
 
@@ -39,7 +40,7 @@ router = APIRouter()
 
 @router.delete("/api/admin/transfer/{transfer_id}", tags=["Whitebox Admin"])
 @coordination.maintenance
-def admin_reset_transfer(transfer_id: int, force: int = 0):
+def admin_reset_transfer(transfer_id: int, force: int = 0, *, playback: PlaybackDep):
     """重置可确认的记录；未决保存意图必须先核对，避免重复提交。"""
     row = db.get_transfer_by_id(transfer_id)
     if row is None:
@@ -50,7 +51,7 @@ def admin_reset_transfer(transfer_id: int, force: int = 0):
         coordination.work_lock_name(row["cat"], row["title"], row["season"], row["variant"] or ""),
         timeout=2,
     ):
-        return _reset_transfer_locked(transfer_id, force)
+        return _reset_transfer_locked(transfer_id, force, playback)
 
 
 def _reset_protection(row):
@@ -119,27 +120,9 @@ def _reset_entry(row, transfer=None):
     return False, owns_audit
 
 
-def _commit_reset(row, clear_audit, reason):
-    with db._conn() as con:
-        con.execute("BEGIN IMMEDIATE")
-        if dict(db.get_transfer_by_id(row["id"]) or {}) != dict(row):
-            return False
-        con.execute(
-            "UPDATE transfers SET status='cleaned',remote_path=NULL,save_target=NULL,save_task_id=NULL,"
-            "save_started_at=NULL,save_file_fid=NULL,error=?,updated_at=? WHERE id=?",
-            (reason, db.now(), row["id"]),
-        )
-        if clear_audit:
-            con.execute("DELETE FROM source_audits WHERE cat=? AND title=? AND season=? AND episode=? "
-                        "AND variant=? AND best_share_url=?",
-                        (row["cat"], row["title"], row["season"], row["episode"],
-                         row["variant"] or "", row["share_url"]))
-    return True
-
-
-def _reset_transfer_locked(transfer_id, force=0):
+def _reset_transfer_locked(transfer_id, force, playback):
     if force:
-        return _force_reset(transfer_id)
+        return _force_reset(transfer_id, playback)
     con = db._conn()
     row = con.execute("SELECT * FROM transfers WHERE id=?", (transfer_id,)).fetchone()
     if not row:
@@ -164,13 +147,15 @@ def _reset_transfer_locked(transfer_id, force=0):
             status_code=409,
             content={"error": "无法确认或还原本任务入口，数据库未修改", "code": "strm_restore_failed"},
         )
-    if not _commit_reset(row, clear_audit, "[管理台手动重置]"):
+    try:
+        db.transfers().reset(row, clear_audit=clear_audit)
+    except TransferConflict:
         return JSONResponse(status_code=409, content={"code": "recovery_conflict", "error": "记录已变化"})
     playback.invalidate_transfer_cache(transfer_id)
     return {"ok": True, "id": transfer_id, "strm_restored": restored}
 
 
-def _force_reset(transfer_id):
+def _force_reset(transfer_id, playback):
     row = db.get_transfer_by_id(transfer_id)
     if not row:
         return JSONResponse(
@@ -179,7 +164,7 @@ def _force_reset(transfer_id):
     row = dict(row)
     # Without a task identity, neither an empty target nor elapsed time proves
     # that a submitted save cannot create an object after this reset returns.
-    if incomplete_save(row) or (row.get("save_started_at") and not row.get("save_task_id")):
+    if not can_verify_reset(row):
         return JSONResponse(
             status_code=409,
             content={
@@ -195,11 +180,11 @@ def _force_reset(transfer_id):
         require_drive_id(drive_id, "remove")
         if row.get("save_task_id"):
             require_drive_id(drive_id, "resume")
-        transfer = driver_for_row(
+        transfer = TransferService.for_row(
             row,
-            playback.get_openlist(),
+            playback.backend.get_openlist(),
             "remove",
-            preferred=playback.get_transfer() if drive_id == "quark" else None,
+            preferred=playback.backend.get_transfer() if drive_id == "quark" else None,
         )
     except TransferNotReady:
         return JSONResponse(
@@ -211,13 +196,13 @@ def _force_reset(transfer_id):
             status_code=422,
             content={"error": "原记录所属网盘当前不支持清理", "code": "unsupported_drive"},
         )
-    from quark_vod.engine.drives.drive_plugins import operation
+    from quark_vod.infrastructure.drives.runtime import operation
 
     with operation(transfer):
-        return _force_reset_owned(transfer_id, row, transfer)
+        return _force_reset_owned(transfer_id, row, transfer, playback)
 
 
-def _force_reset_owned(transfer_id, row, transfer):
+def _force_reset_owned(transfer_id, row, transfer, playback):
     # A running remote task may create an object after deletion; prove terminal first.
     if row.get("save_task_id"):
         try:
@@ -282,7 +267,12 @@ def _force_reset_owned(transfer_id, row, transfer):
                     "code": "transfer_delete_unconfirmed",
                 },
             )
-    if not _commit_reset(row, clear_audit, "管理员确认清理"):
+    try:
+        db.transfers().reset(
+            row, clear_audit=clear_audit, removed_path=row["remote_path"] or row["save_target"],
+            terminal_task=row["save_task_id"],
+        )
+    except TransferConflict:
         return JSONResponse(status_code=409, content={"code": "recovery_conflict", "error": "记录已变化"})
     playback.invalidate_transfer_cache(transfer_id)
     return {"ok": True, "id": transfer_id, "strm_restored": restored}
@@ -313,18 +303,17 @@ class ResolveRequest(BaseModel):
 
 
 @router.post("/api/admin/resolve")
-def admin_resolve(req: ResolveRequest):
-    from quark_vod.engine.matching.identity import Work
+def admin_resolve(req: ResolveRequest, *, playback: PlaybackDep):
 
     work = Work(req.cat, req.title, req.season, req.episode, req.variant)
     try:
         ref = parse_share(req.share_url)
         require_drive_id(ref.drive_id, "save")
-        transfer = driver_for_share(
+        transfer = TransferService.for_share(
             ref,
-            playback.get_openlist(),
+            playback.backend.get_openlist(),
             "save",
-            preferred=playback.get_transfer() if ref.drive_id == "quark" else None,
+            preferred=playback.backend.get_transfer() if ref.drive_id == "quark" else None,
         )
     except DriveError:
         return JSONResponse(
@@ -339,14 +328,14 @@ def admin_resolve(req: ResolveRequest):
     if req.selection_ref:
         options["selection_ref"] = req.selection_ref
     try:
-        from quark_vod.engine.drives.drive_plugins import operation
+        from quark_vod.infrastructure.drives.runtime import operation
 
         with operation(transfer):
             tid, remote = transfer.transfer(*work.args, req.share_url, **options)
             saved = db.get_transfer_by_id(tid)
             if not saved or saved["status"] != "done":
                 raise TransferNotReady("候选尚未发布，请接续原恢复任务")
-            playback._finish(work, tid, remote)
+            playback.finish(work, tid, remote)
         return {"ok": True, "transfer_id": tid, "state": "ready"}
     except SelectionError as exc:
         return _selection_error(exc)
@@ -363,12 +352,13 @@ def admin_resolve(req: ResolveRequest):
 
 @router.post("/api/admin/replace")
 @coordination.maintenance
-def admin_replace(req: ResolveRequest):
-    from quark_vod.engine.transfer.replacement import ReplacementUnavailable, replace
+def admin_replace(req: ResolveRequest, *, playback: PlaybackDep):
+    from quark_vod.engine.transfer.replacement import replace
+    from quark_vod.engine.transfer.replacement_journal import ReplacementUnavailable
 
-    transfer = playback.get_transfer()
+    transfer = playback.backend.get_transfer()
     try:
-        return replace(req, transfer, playback._finish, playback.invalidate_transfer_cache)
+        return replace(req, transfer, playback.finish, playback.invalidate_transfer_cache)
     except SelectionError as exc:
         return _selection_error(exc)
     except ReplacementUnavailable as exc:
@@ -392,15 +382,14 @@ class RecoveryRequest(BaseModel):
 
 
 def _recovery_call(callback):
-    from quark_vod.engine.transfer.replacement import ReplacementUnavailable
-    from quark_vod.engine.transfer.transfer_runtime import _request_context
-    from quark_vod.engine.transfer.transfer_recovery import RecoveryUnavailable
+    from quark_vod.engine.transfer.replacement_journal import ReplacementUnavailable
+    from quark_vod.infrastructure.http.request_context import request_context as _request_context
 
     prior = getattr(_request_context, "deadline", None)
     _request_context.deadline = time.monotonic() + config.TRANSFER_TIMEOUT
     try:
         return callback()
-    except (RecoveryUnavailable, ReplacementUnavailable) as exc:
+    except ReplacementUnavailable as exc:
         return JSONResponse(status_code=exc.status, content={"error": str(exc), "code": exc.code})
     except coordination.Busy:
         raise
@@ -418,22 +407,22 @@ def _recovery_call(callback):
 
 
 @router.get("/api/admin/transfer/{transfer_id}/recovery")
-def admin_recovery_preview(transfer_id: int):
+def admin_recovery_preview(transfer_id: int, *, playback: PlaybackDep):
     from quark_vod.engine.transfer.transfer_recovery import preview
 
-    transfer = playback.get_transfer()
+    transfer = playback.backend.get_transfer()
     return _recovery_call(lambda: preview(transfer_id, transfer))
 
 
 @router.post("/api/admin/transfer/{transfer_id}/recovery")
 @coordination.maintenance
-def admin_recovery_execute(transfer_id: int, req: RecoveryRequest):
+def admin_recovery_execute(transfer_id: int, req: RecoveryRequest, *, playback: PlaybackDep):
     from quark_vod.engine.transfer.transfer_recovery import execute
 
-    transfer = playback.get_transfer()
+    transfer = playback.backend.get_transfer()
     return _recovery_call(
         lambda: execute(
-            transfer_id, req, transfer, playback._finish, playback.invalidate_transfer_cache
+            transfer_id, req, transfer, playback.finish, playback.invalidate_transfer_cache
         )
     )
 
@@ -488,7 +477,7 @@ def admin_transfers(
         )
         item = {field: row[field] for field in public}
         item["manual_review"] = incomplete_save(row)
-        item["recovery_available"] = bool(row["save_started_at"])
+        item["recovery_available"] = bool(row["save_started_at"]) and not item["manual_review"]
         item["audit"] = latest(item["id"])
         origin = recovery_origin(item)
         if origin is not None:
@@ -500,13 +489,11 @@ def admin_transfers(
 
 @router.get("/api/admin/lifecycle")
 def admin_lifecycle():
-    from quark_vod.infrastructure.database.storage_status import snapshot
-
     con = db._conn()
     now = db.now()
     with con:
         con.execute("BEGIN")
-        result = snapshot(con, now)
+        result = storage_status.snapshot(con, now)
         result["pins"] = db.explicit_pins(con)
         result["bans"] = [
             dict(row)
@@ -551,18 +538,15 @@ def _change_lifecycle(req):
         db.unpin_item(req.cat, req.title, pin_id=req.id)
     elif req.action == "ban":
         db.mark_dead_source(req.source_url, reason="manual")
+    elif req.action == "extend":
+        if not db.transfers().extend(req.id, 7 * 86400):
+            return "lifecycle_changed"
     else:
         with db._conn() as con:
-            if req.action == "extend":
-                change = con.execute("""
-                    UPDATE cleanup_queue SET due_at=MAX(due_at,?)+?
-                    WHERE id=? AND cleaned=0
-                """, (db.now(), 7 * 86400, req.id))
-            else:
-                change = con.execute(
-                    "DELETE FROM dead_sources WHERE source_url=?",
-                    (db._canonical_source(req.source_url),),
-                )
+            change = con.execute(
+                "DELETE FROM dead_sources WHERE source_url=?",
+                (db._canonical_source(req.source_url),),
+            )
             if not change.rowcount:
                 return "lifecycle_changed"
 

@@ -515,7 +515,7 @@ class SearchStatusTests(unittest.TestCase):
                 encoding="utf-8",
             )
             reg = search_plugins.SearchRegistry(cfg_path)
-            client = TestClient(main.app)
+            client = TestClient(main.create_app())
             self.addCleanup(client.close)
             with patch.object(main.config, "get_admin_token", return_value="synthetic-token"), \
                     patch.object(main.search_plugins, "get_registry", return_value=reg), \

@@ -11,10 +11,15 @@ import urllib.error
 import urllib.parse
 import xml.etree.ElementTree as ET
 
+from quark_vod.domain.identity import Work, aliases_from_detail, protection_key
+from quark_vod.domain.playback import PlaybackUnavailable, SUBSCRIPTION_CHANGED
+from quark_vod.domain.transfer_state import pending_save
 from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.storage import job_store, private
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.search import search
 from quark_vod.integrations.strm import strm_manager
+from quark_vod.engine.matching import programme_labels
 from quark_vod.engine.matching import source_selection
 from quark_vod.application.automation import season_queue
 from quark_vod.engine.matching import variety
@@ -23,8 +28,7 @@ from quark_vod.infrastructure.database.coordination import (
     AUTOMATION_TASKS, Busy, file_lock, maintenance_window, playback_lease, work_lock_name,
 )
 from quark_vod.integrations.openlist.openlist_client import OpenListClient
-from quark_vod.engine.matching.identity import Work, aliases_from_detail, protection_key
-from quark_vod.engine.transfer.transfer_runtime import _request_context
+from quark_vod.infrastructure.http.request_context import request_context as _request_context
 
 BASE = Path(paths.BASE_DIR)
 STAGING_BUDGET_SECONDS = 900
@@ -465,7 +469,7 @@ def publish_staged(row, *, max_episodes=500, only_season=None):
         targets[number] = sorted(maps[number])
         if programme:
             targets[number] = [n for n in targets[number] if variety.follows(
-                variety.segment(maps[number][n].get('name'), number)['kind'], scope)]
+                programme_labels.segment(maps[number][n].get('name'), number)['kind'], scope)]
         if declared and len(targets[number]) < declared:
             filtered_gaps.add(number)
         if numbers and declared == len(maps[number]):
@@ -859,8 +863,12 @@ def retire_ghosts(limit=20):
                 stats['protected'] += 1
                 continue
             con = db._conn()
-            if con.execute("SELECT 1 FROM transfers WHERE cat=? AND title=? AND (status='done' OR save_started_at IS NOT NULL OR save_file_fid IS NOT NULL) LIMIT 1",
-                           (folder.parent.name, folder.name)).fetchone():
+            if con.execute("""
+                SELECT 1 FROM transfers WHERE cat=? AND title=? AND (
+                    status IN ('done','pending','searching','found') OR save_file_fid IS NOT NULL
+                    OR qv_pending_save(status,save_started_at,save_target,save_task_id,save_file_fid)
+                ) LIMIT 1
+            """, (folder.parent.name, folder.name)).fetchone():
                 stats['protected'] += 1
                 continue
             # Recheck STRM contents while no playback/add writer can change the directory.
@@ -907,15 +915,13 @@ def _refresh_airing(row, attempted_at):
     _set_delivery(row, attempted_at, refresh_pending=None)
 
 
-def _deliver_airing(row, attempted_at):
+def _deliver_airing(row, attempted_at, *, resolve_playback):
     """Notify the published directory, then check live consent just before preheating."""
     if row.get('refresh_pending'):
         _refresh_airing(row, attempted_at)
     episode = row.get('preheat_episode')
     if episode is None:
         return
-
-    from quark_vod.application.playback.server import SUBSCRIPTION_CHANGED, PlaybackUnavailable, resolve_playback
 
     # A queued worker may outlive the caller. Capture immutable coordinates
     # and always query through the executing thread's own connection.
@@ -984,6 +990,13 @@ def chase_incomplete(result):
 
 
 def airing_chase(limit=20):
+    from quark_vod.application.playback.coordinator import Playback
+
+    with Playback() as playback:
+        return _chase(limit, playback.resolve_playback)
+
+
+def _chase(limit, resolve_playback):
     from quark_vod.integrations.hometheater import tmdb_populate as tm
     from quark_vod.application.cinema.library import LibraryMediaMissing
 
@@ -1046,7 +1059,7 @@ def airing_chase(limit=20):
                 episode = max(row.get('preheat_episode') or 0, max(preheat_targets))
                 _set_delivery(row, attempted_at, preheat_episode=episode)
             if row.get('refresh_pending') or row.get('preheat_episode'):
-                _deliver_airing(row, attempted_at)
+                _deliver_airing(row, attempted_at, resolve_playback=resolve_playback)
             if result.get('partial'):
                 reason = _record_issue(stats, result)
                 season_queue.defer_source(db._conn(), row, reason, attempted_at, db.now(),
@@ -1109,12 +1122,12 @@ def _upgrade_file_quality(name, size, media_type, *, meta=None):
 
 def _old_upgrade_quality(row):
     """Only the completed exact file, tied to this audit source, proves old HD."""
-    from quark_vod.engine.search.panshare_matrix import canonical_share
+    from quark_vod.infrastructure.drives.catalogue import canonical_share
     if row['check_status'] not in ('valid_hd', 'selected_file'):
         return None
     variant = dict(row).get('variant', '')
     current = db.find_done_transfer(row['cat'], row['title'], row['season'], row['episode'], variant=variant)
-    if not current or any(current[key] for key in ('save_started_at', 'save_task_id', 'save_target')):
+    if not current or pending_save(current):
         return None
     source = canonical_share(current['share_url'] or '')
     if not source or source != canonical_share(row['best_share_url'] or ''):
@@ -1126,24 +1139,23 @@ def _old_upgrade_quality(row):
 
 def quality_upgrade(limit=10):
     """Replace protected, proven HD only with a higher-scored compatible 4K file."""
-    from quark_vod.engine.drives.drives import driver_for_share
-    from quark_vod.engine.drives.drive_plugins import operation
+    from quark_vod.engine.transfer.transfer import TransferService
+    from quark_vod.infrastructure.drives.runtime import operation
     from quark_vod.integrations.hometheater import daily_update_and_prune as daily
     from quark_vod.application.cinema.gateway import replace_source
     from quark_vod.engine.quality.quality import matches_variant
-    from quark_vod.infrastructure.config import automation_settings as settings
     stats = {'checked': 0, 'upgraded': 0, 'deferred': 0}
     with maintenance_window():
         protected = daily.get_protected_titles()
     if limit <= 0:
         return stats
     try:
-        with settings.locked() as directory:
-            state = settings.read_json(directory, 'quality-upgrade-cursor.json') or {}
+        with job_store.locked() as directory:
+            state = job_store.read_json(directory, 'quality-upgrade-cursor.json') or {}
             cursor = state.get('after_id', 0)
             if type(cursor) is not int or not 0 <= cursor < 2**63:
                 raise ValueError('invalid upgrade cursor')
-    except (settings.AutomationError, AttributeError, ValueError):
+    except (job_store.AutomationError, AttributeError, ValueError):
         return {**stats, 'errors': 1, 'partial': True}
     rows = db.upgrade_candidates(cursor, max(500, limit))
     for row in rows:
@@ -1194,7 +1206,7 @@ def quality_upgrade(limit=10):
                         continue
                     attempted.add(proposed.share_url)
                     try:
-                        service = driver_for_share(proposed.share_url, OpenListClient(),
+                        service = TransferService.for_share(proposed.share_url, OpenListClient(),
                                                    capability='inspect')
                         with operation(service):
                             token, pwd, roots = service.resolve_share(proposed.share_url)
@@ -1254,10 +1266,10 @@ def quality_upgrade(limit=10):
             stats['deferred'] += 1
     if rows:
         try:
-            with settings.locked() as directory:
-                settings.write_json(directory, 'quality-upgrade-cursor.json',
+            with job_store.locked() as directory:
+                job_store.write_json(directory, 'quality-upgrade-cursor.json',
                                     {'after_id': cursor})
-        except settings.AutomationError:
+        except job_store.AutomationError:
             stats.update(errors=1, partial=True)
     return stats
 
@@ -1270,8 +1282,9 @@ def main():
     try:
         with file_lock('automation:' + args.task):
             if args.task == 'digest':
-                path = Path(config.DATA_DIR) / 'daily_update_status.json'
-                text = json.dumps(json.loads(path.read_text()) if path.exists() else {'status': 'no_report'}, ensure_ascii=False)
+                with private.directory(config.DATA_DIR) as directory:
+                    report = job_store.read_daily_report(directory) if directory is not None else {}
+                text = json.dumps(report or {"status": "no_report"}, ensure_ascii=False)
                 result = notify('daily_digest', '影院调度日报', text[:1500])
             else:
                 result = {'staging': run_staging, 'ghosts': retire_ghosts,

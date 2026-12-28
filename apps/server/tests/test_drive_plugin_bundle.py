@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from quark_vod.infrastructure.config import config
 from quark_vod.engine.drives import drive_plugin_bundle as plugins
 from quark_vod.engine.drives.drive_common import MountedDrive
-from quark_vod.engine.drives.drive_plugin_bundle import PluginBundleError
+from quark_vod.infrastructure.drives.manifest import PluginBundleError
 
 MANIFEST = {
     "schema": 1, "api_version": 1, "id": "fixture_pan", "name": "合成网盘",

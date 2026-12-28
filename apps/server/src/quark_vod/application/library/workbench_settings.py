@@ -3,11 +3,10 @@ import copy
 import ipaddress
 import json
 import os
-from pathlib import Path
 import re
-import stat
 from urllib.parse import urlsplit
-from quark_vod.infrastructure.config import config, automation_settings as store
+from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.storage import job_store, private
 from quark_vod.application.library.workbench_library import WorkbenchError
 
 FILENAME = "workbench-settings.json"
@@ -63,7 +62,7 @@ def _rss(value):
 
 
 def validate(value):
-    if type(value) is not dict or set(value) != FIELDS or not store.revision_valid(value["revision"]):
+    if type(value) is not dict or set(value) != FIELDS or not private.revision_valid(value["revision"]):
         _invalid()
     result = copy.deepcopy(value)
     result["rss_url"] = _rss(value["rss_url"])
@@ -104,32 +103,21 @@ def _environment_defaults():
             "integrations": {key: config._value("VOD_WEB_" + key.upper(), "") for key in LINKS}}
 
 
-def _read_saved():
-    target = Path(config.DATA_DIR) / FILENAME
+def _read_saved(directory):
     try:
-        if any(p.is_symlink() for p in (target, *target.parents)):
-            _invalid("workbench_settings_unavailable", 503)
-        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except FileNotFoundError:
-        return None
-    except OSError:
-        _invalid("workbench_settings_unavailable", 503)
-    try:
-        with os.fdopen(fd, "rb") as stream:
-            s = os.fstat(stream.fileno())
-            if not stat.S_ISREG(s.st_mode) or s.st_uid != os.geteuid() or stat.S_IMODE(s.st_mode) != 0o600 or s.st_nlink != 1:
-                _invalid("workbench_settings_unavailable", 503)
-            raw = stream.read(32769)
-        if len(raw) > 32768:
-            raise ValueError()
-        value = json.loads(raw)
-        return validate(value)
-    except (ValueError, TypeError, UnicodeError, KeyError):
+        value = private.read_json(directory, FILENAME, job_store.SETTINGS_LIMIT)
+        return None if value is None else validate(value)
+    except (private.StateError, ValueError, TypeError, KeyError, WorkbenchError):
         _invalid("workbench_settings_unavailable", 503)
 
 
 def execution_snapshot():
-    return copy.deepcopy(_read_saved() or _environment_defaults())
+    try:
+        with private.directory(config.DATA_DIR) as directory:
+            saved = None if directory is None else _read_saved(directory)
+            return copy.deepcopy(saved or _environment_defaults())
+    except private.StateError:
+        _invalid("workbench_settings_unavailable", 503)
 
 
 def effective_value(name, default=""):
@@ -196,10 +184,12 @@ def public():
 
 def update(value):
     checked = validate(value)
-    with store.locked() as directory:
-        current = _read_saved() or _environment_defaults()
+    with job_store.locked() as directory:
+        current = _read_saved(directory) or _environment_defaults()
         if current["revision"] != checked["revision"]:
             _invalid("workbench_settings_conflict", 409)
         checked["revision"] += 1
-        store.write_json(directory, FILENAME, checked)
+        if not private.revision_valid(checked["revision"]):
+            _invalid("workbench_settings_unavailable", 503)
+        job_store.write_json(directory, FILENAME, checked)
     return public()

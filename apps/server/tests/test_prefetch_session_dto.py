@@ -1,5 +1,4 @@
 """Actual Jellyfin Sessions omit MediaSources for a selected STRM item."""
-import copy
 import json
 import os
 from pathlib import Path
@@ -16,7 +15,7 @@ from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.application.playback import prefetch
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.engine.matching.identity import Work
+from quark_vod.domain.identity import Work
 
 
 class Response:
@@ -44,7 +43,7 @@ class RealSessionsDtoTests(unittest.TestCase):
                       patch('quark_vod.infrastructure.http.api_http.urlopen',side_effect=lambda *a,**k:Response(self.sessions))]
         for item in self.patches:item.start();self.addCleanup(item.stop)
 
-    def watching(self):return prefetch.SmartPrefetcher()._watching(self.work)
+    def watching(self):return prefetch.SmartPrefetcher(self.fail)._watching(self.work)
 
     def test_actual_session_without_media_sources_accepts_45_percent(self):
         self.assertTrue(self.watching())

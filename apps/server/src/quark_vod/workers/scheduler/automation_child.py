@@ -4,6 +4,7 @@ import sys
 import time
 from quark_vod.workers.scheduler import automation_runner as runner
 from quark_vod.infrastructure.config import automation_settings as settings
+from quark_vod.infrastructure.storage import job_store
 
 
 def registered_run(task=None):
@@ -11,7 +12,7 @@ def registered_run(task=None):
     run_id = os.environ.get('VOD_AUTOMATION_RUN_ID','')
     if len(run_id) != 32 or any(c not in '0123456789abcdef' for c in run_id):
         return None
-    with settings.locked() as directory:
+    with job_store.locked() as directory:
         row = next((r for r in runner._state(directory)['runs'] if r['id'] == run_id),None)
     if not row or row['status'] != 'running' or (task is not None and row['task'] != task):
         return None

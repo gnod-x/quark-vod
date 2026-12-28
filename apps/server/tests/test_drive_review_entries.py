@@ -2,9 +2,7 @@
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
-import json
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,12 +10,15 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from quark_vod.infrastructure.config import config, runtime_settings
+from quark_vod.application.playback import coordinator
+from quark_vod.application import connections
+from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
+from quark_vod.infrastructure.drives import runtime as drive_runtime
+from quark_vod.domain.shares import UnsupportedDriveError
 from quark_vod.engine.drives import drive_plugins
 from quark_vod.workers.maintenance import auditor
 from quark_vod.engine.search import search_plugins
-from quark_vod.application.playback import server
 from quark_vod.application.cinema import wishlist as portal
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
 from quark_vod import main
@@ -25,6 +26,7 @@ from quark_vod import main
 
 class ReviewedEntryTests(unittest.TestCase):
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         self.temporary = tempfile.TemporaryDirectory(prefix="vod-review-entry-")
         self.addCleanup(self.temporary.cleanup)
         root = Path(self.temporary.name)
@@ -39,14 +41,13 @@ class ReviewedEntryTests(unittest.TestCase):
         self.stack.enter_context(patch.dict(os.environ, {"VOD_DRIVE_PLUGIN_DIR": str(root / "plugins")}))
         self.registry = self.stack.enter_context(patch.object(search_plugins, "get_registry"))
         self.registry.return_value.status.return_value = {"enabled_count": 1}
-        self.openlist = self.stack.enter_context(patch.object(server, "get_openlist"))
+        self.openlist = self.stack.enter_context(patch.object(self.runtime.backend, "get_openlist"))
         self.openlist.return_value.check_write_capable.return_value = True, "synthetic write probe"
         self.readonly_client = self.stack.enter_context(patch("quark_vod.integrations.openlist.openlist_client.OpenListClient"))
         self.readonly_client.return_value.list.return_value = []
         self.request = self.stack.enter_context(patch.object(QuarkDrive, "_request", return_value={"code": 0}))
         self.stack.enter_context(patch("httpx.Client", side_effect=AssertionError("network forbidden")))
         self.stack.enter_context(patch("urllib.request.urlopen", side_effect=AssertionError("network forbidden")))
-        self.addCleanup(server.reset_clients)
         self.addCleanup(db.close)
 
     def change(self, action):
@@ -64,13 +65,13 @@ class ReviewedEntryTests(unittest.TestCase):
                 self.request.reset_mock()
                 self.openlist.reset_mock()
                 self.readonly_client.reset_mock()
-                result = main.operations_api.probe_capability(main.app)
+                result = self.runtime.probe_capability(main.operations_api.probe_capability)
                 self.assertFalse(result["ready"])
                 self.assertFalse(result["cookie_alive"])
                 self.assertFalse(result["openlist_write"])
                 self.assertIn("未接单", result["cookie_status"])
-                self.assertFalse(runtime_settings.check_quark_cookie()[0])
-                checked = runtime_settings.test_connections()
+                self.assertFalse(connections.check_quark_cookie()[0])
+                checked = connections.test_connections()
                 self.assertFalse(checked["quark"]["ok"])
                 self.assertFalse(checked["openlist"]["ok"])
                 self.request.assert_not_called()
@@ -80,19 +81,19 @@ class ReviewedEntryTests(unittest.TestCase):
     def test_stopped_cookie_update_persists_configuration_without_cloud_check(self):
         self.change("drain")
         with patch.object(config, "set_quark_cookie") as persist:
-            result = main.operations_api.admin_update_cookie(main.operations_api.CookieUpdateReq(cookie="synthetic-new-cookie"))
+            result = main.operations_api.admin_update_cookie(main.operations_api.CookieUpdateReq(cookie="synthetic-new-cookie"), playback=self.runtime)
         persist.assert_called_once_with("synthetic-new-cookie")
         self.assertFalse(result["cookie_alive"])
         self.request.assert_not_called()
         self.openlist.assert_not_called()
 
     def test_active_quark_diagnostics_keep_existing_checks(self):
-        result = main.operations_api.probe_capability(main.app)
+        result = self.runtime.probe_capability(main.operations_api.probe_capability)
         self.assertTrue(result["cookie_alive"])
         self.assertTrue(result["openlist_write"])
         self.assertEqual(self.request.call_count, 1)
         self.openlist.return_value.check_write_capable.assert_called_once()
-        checked = runtime_settings.test_connections()
+        checked = connections.test_connections()
         self.assertTrue(checked["quark"]["ok"])
         self.assertTrue(checked["openlist"]["ok"])
         self.assertEqual(self.request.call_count, 2)
@@ -101,12 +102,12 @@ class ReviewedEntryTests(unittest.TestCase):
     def test_capability_probe_holds_lease_across_openlist_and_cookie_checks(self):
         def probe():
             self.change("drain")
-            with self.assertRaises(drive_plugins.DrivePluginError) as caught:
+            with self.assertRaises(drive_runtime.DrivePluginError) as caught:
                 self.change("unload")
             self.assertEqual(caught.exception.status, 409)
             return True, "synthetic"
         self.openlist.return_value.check_write_capable.side_effect = probe
-        result = main.operations_api.probe_capability(main.app)
+        result = self.runtime.probe_capability(main.operations_api.probe_capability)
         self.assertTrue(result["cookie_alive"])
         self.request.assert_called_once()
         self.change("unload")
@@ -131,9 +132,9 @@ class ReviewedEntryTests(unittest.TestCase):
                 patch("quark_vod.application.automation.season_preferences.get_season_preference", return_value=None), \
                 patch.object(auditor.search_mod, "search_report", return_value={"results": [candidate], "configured": True}), \
                 patch.object(auditor.search_mod, "rank_candidates", return_value=[candidate]), \
-                patch("quark_vod.infrastructure.config.drive_settings.effective", return_value={"enabled": True}), \
-                patch("quark_vod.engine.drives.drives.driver_for_share", side_effect=[
-                    __import__("quark_vod.engine.drives.drives", fromlist=["UnsupportedDriveError"]).UnsupportedDriveError("stopped"),
+                patch("quark_vod.engine.drives.drive_settings.effective", return_value={"enabled": True}), \
+                patch("quark_vod.engine.transfer.transfer.TransferService.for_share", side_effect=[
+                    UnsupportedDriveError("stopped"),
                     service,
                 ]) as factory, \
                 patch.object(auditor.db, "save_source_audit_batch") as save:
@@ -152,7 +153,7 @@ class ReviewedEntryTests(unittest.TestCase):
             ('<a href="https://pan.baidu.com/s/1bd?pwd=ab12&amp;">分享</a>', None),
         )
         item = {"id": 42, "cat": "电影", "title": "Sample", "year": "2026", "media_type": "movie"}
-        with patch("quark_vod.infrastructure.config.drive_settings.effective", return_value={"enabled": True}), \
+        with patch("quark_vod.engine.drives.drive_settings.effective", return_value={"enabled": True}), \
                 patch.object(portal, "search_all", return_value=[item]) as search, \
                 patch.object(portal.db, "upsert_staging_media"), \
                 patch.object(portal, "_work", return_value={"folder": "Sample (2026)"}), \
@@ -188,11 +189,12 @@ class ReviewedEntryTests(unittest.TestCase):
         service.share_files.return_value = [{"fid": "synthetic-file"}]
         service.select_share_video.return_value = {"name": "Sample.1080p.mkv", "share": {}, "size": 1024}
         engine = auditor.VodAuditor(Mock(ol=None))
-        from quark_vod.engine.drives.drives import driver_for_share
+        from quark_vod.engine.transfer.transfer import TransferService
+        select = TransferService.for_share
 
         def factory(url, *_args, **_kwargs):
             if url == cached["best_share_url"]:
-                return driver_for_share(url)
+                return select(url)
             return service
 
         with patch.object(auditor.db, "get_source_audit", return_value=cached), \
@@ -203,8 +205,8 @@ class ReviewedEntryTests(unittest.TestCase):
                 patch.object(auditor.search_mod, "search_report",
                              return_value={"results": [candidate], "configured": True}) as search, \
                 patch.object(auditor.search_mod, "rank_candidates", return_value=[candidate]), \
-                patch("quark_vod.infrastructure.config.drive_settings.effective", return_value={"enabled": True}), \
-                patch("quark_vod.engine.drives.drives.driver_for_share", side_effect=factory), \
+                patch("quark_vod.engine.drives.drive_settings.effective", return_value={"enabled": True}), \
+                patch("quark_vod.engine.transfer.transfer.TransferService.for_share", side_effect=factory), \
                 patch.object(auditor.db, "save_source_audit_batch") as save:
             complete, _is4k, _url, status = engine._audit_targets("电影", "Sample", 0, [0], False)
         self.assertTrue(complete)
@@ -225,7 +227,7 @@ class ReviewedEntryTests(unittest.TestCase):
         engine = auditor.VodAuditor(Mock(ol=None))
         with patch.object(auditor.db, "get_source_audit", return_value=active), \
                 patch.object(auditor.db, "is_dead_source", return_value=False), \
-                patch("quark_vod.infrastructure.config.drive_settings.effective", return_value={"enabled": True}), \
+                patch("quark_vod.engine.drives.drive_settings.effective", return_value={"enabled": True}), \
                 patch.object(auditor.search_mod, "search_report") as search:
             self.assertEqual(engine._audit_targets("剧集", "Sample", 1, [2], False),
                              (True, True, "", "cached hints"))
@@ -235,10 +237,11 @@ class ReviewedEntryTests(unittest.TestCase):
         service.share_files.return_value = [{"fid": "synthetic-file"}]
         service.select_share_video.side_effect = lambda _files, _title, _season, episode, **_kwargs: (
             {"name": "Sample.2160p.mkv", "share": {}, "size": 1024} if episode == 2 else None)
-        from quark_vod.engine.drives.drives import driver_for_share
+        from quark_vod.engine.transfer.transfer import TransferService
+        select = TransferService.for_share
 
         def factory(url, *_args, **_kwargs):
-            return driver_for_share(url) if url == stopped["best_share_url"] else service
+            return select(url) if url == stopped["best_share_url"] else service
 
         with patch.object(auditor.db, "get_source_audit", side_effect=[stopped, active]), \
                 patch.object(auditor.db, "is_dead_source", return_value=False), \
@@ -248,8 +251,8 @@ class ReviewedEntryTests(unittest.TestCase):
                 patch.object(auditor.search_mod, "search_report",
                              return_value={"results": [], "configured": True}), \
                 patch.object(auditor.search_mod, "rank_candidates", return_value=[]), \
-                patch("quark_vod.infrastructure.config.drive_settings.effective", return_value={"enabled": True}), \
-                patch("quark_vod.engine.drives.drives.driver_for_share", side_effect=factory), \
+                patch("quark_vod.engine.drives.drive_settings.effective", return_value={"enabled": True}), \
+                patch("quark_vod.engine.transfer.transfer.TransferService.for_share", side_effect=factory), \
                 patch.object(auditor.db, "save_source_audit_batch") as save:
             complete, _is4k, _url, _status = engine._audit_targets("剧集", "Sample", 1, [1, 2], False)
         self.assertFalse(complete)

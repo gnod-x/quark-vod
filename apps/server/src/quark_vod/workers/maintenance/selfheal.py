@@ -5,16 +5,16 @@ is checked again under an exclusive lease immediately before restoration. New
 playback and maintenance therefore cannot overwrite each other's source state.
 """
 import os
-import time
 import urllib.parse
+from quark_vod.domain.transfer_state import persisted_drive_id
 from quark_vod.workers.cleanup import cleanup
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.drives import drive_owners
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.infrastructure.database.coordination import maintenance_window, strm_write_lock, Busy
-from quark_vod.engine.drives.drives import driver_for_row, persisted_drive_id
-from quark_vod.engine.drives.drive_plugins import protect_service, DrivePluginError
+from quark_vod.engine.drives.sessions import DriveSession
+from quark_vod.infrastructure.drives.runtime import protect_service, DrivePluginError
 
 
 def _iter_live_strms():
@@ -68,45 +68,7 @@ def _pending_from_map(strm_path):
     row = rows[0]
     cat, title = (parts[0],parts[1]) if len(parts)>=3 and '..' not in parts else (row['cat'],row['title'])
     query=urllib.parse.urlencode({'cat':cat,'t':title,'s':row['season'],'e':row['episode'],**({'variant':row['variant']} if row['variant'] else {})})
-    return strm_manager.PENDING_PREFIX+'?'+query
-
-
-def _invalidate_db_by_remote(remote, drive_id, *, transfer_ids, service, expected=None):
-    """Only the verified drive and registration set may be reconciled."""
-    if drive_id != service.drive_id or not transfer_ids:
-        return
-    paths = (service.paths.write(remote), service.paths.play(remote))
-    query = ("UPDATE transfers SET status='cleaned',remote_path=NULL,"
-             "error='remote file missing',updated_at=? WHERE status='done' "
-             "AND remote_path IN (?,?)")
-    args = [db.now(), *paths]
-    if drive_id == "quark":
-        query += " AND (pan_type IS NULL OR pan_type='' OR pan_type='quark')"
-    else:
-        query += " AND pan_type=?"
-        args.append(drive_id)
-    ids = sorted(set(transfer_ids))
-    query += " AND id IN (" + ",".join("?" for _ in ids) + ")"
-    args.extend(ids)
-    with db._conn() as con:
-        if expected is not None:
-            con.execute("BEGIN IMMEDIATE")
-            for row in expected:
-                current = db.get_transfer_by_id(row["id"])
-                if not current or any(current[k] != row[k] for k in current.keys()):
-                    return False
-            if cleanup._has_unresolved_overlap(remote, cleanup._unresolved_cloud_references(con), service):
-                return False
-        return con.execute(query, args).rowcount == len(ids)
-
-
-def _same_parent(service, rows):
-    try:
-        for row in rows:
-            drive_owners.verify_parent(row, service, drive_owners.require(row, service))
-        return True
-    except Exception:
-        return False
+    return strm_manager.pending_prefix()+'?'+query
 
 
 def _restore_missing_entry(service, path, expected):
@@ -135,7 +97,7 @@ def _services(rows, initial=None):
         drive_id = persisted_drive_id(row)
         if drive_id not in services:
             try:
-                services[drive_id] = driver_for_row(row, capability="playback")
+                services[drive_id] = DriveSession.for_row(row, capability="playback")
             except Exception:
                 continue
     return services
@@ -163,7 +125,7 @@ def _restore_missing_batch(tr, groups, *, rows_by_remote):
         # ownership is not permission to enumerate the current account's cloud.
         exists = _remote_exists_batch(tr, list(eligible)) if eligible else {}
         for remote, paths in groups.items():
-            if remote not in eligible or not _same_parent(tr, rows_by_remote[remote]):
+            if remote not in eligible or not drive_owners.same_parent(tr, rows_by_remote[remote]):
                 failed += max(1, len(paths))
                 continue
             if exists.get(remote, True):
@@ -180,10 +142,8 @@ def _restore_missing_batch(tr, groups, *, rows_by_remote):
                     local_failed += 1
             if not local_failed:
                 rows = rows_by_remote[remote]
-                if (any(_row_path(tr, row) != remote for row in rows) or not _same_parent(tr, rows)
-                        or not _invalidate_db_by_remote(
-                            remote, drive_id, transfer_ids=[row["id"] for row in rows],
-                            service=tr, expected=rows)):
+                if (any(_row_path(tr, row) != remote for row in rows)
+                        or not cleanup.retire_missing(tr, remote, rows)):
                     local_failed += 1
             failed += local_failed
     return restored, failed
@@ -290,10 +250,8 @@ def scan_and_heal(dry_run=False, verbose=True):
         # Preserve history and the library source while correcting this row.
         if db._conn().execute(
                 "SELECT 1 FROM transfers WHERE status='done' AND (remote_path IS NULL OR remote_path='') LIMIT 1").fetchone():
-            with maintenance_window(), db._conn() as con:
-                con.execute(
-                    "UPDATE transfers SET status='failed',error='done record has no saved path',updated_at=? "
-                    "WHERE status='done' AND (remote_path IS NULL OR remote_path='')", (db.now(),))
+            with maintenance_window():
+                db.transfers().fail_pathless()
 
     all_done = db._conn().execute(
         "SELECT * FROM transfers WHERE status='done' AND remote_path IS NOT NULL AND remote_path<>''"
@@ -371,19 +329,13 @@ def heal_remote(remote):
         return 0
 
 
-def heal_loop(stop_event=None, verbose=True):
-    def wait(seconds):
-        if stop_event is not None:
-            return stop_event.wait(seconds)
-        time.sleep(seconds)
-        return False
-    if wait(config.SELFHEAL_INITIAL_DELAY):
+def heal_loop(*, schedule_pending, stop_event, verbose=True):
+    if stop_event.wait(config.SELFHEAL_INITIAL_DELAY):
         return
-    while stop_event is None or not stop_event.is_set():
+    while not stop_event.is_set():
         interval=config.SELFHEAL_INTERVAL
         try:
             if config.VOD_MAINTENANCE_ENABLED:
-                from quark_vod.application.playback.subtitles import schedule_pending
                 schedule_pending()
                 _,_,_,skipped=scan_and_heal(verbose=verbose)
                 if skipped:
@@ -393,7 +345,7 @@ def heal_loop(stop_event=None, verbose=True):
             print(f'[selfheal] 检查失败: {type(exc).__name__}',flush=True)
         finally:
             db.close()
-        if wait(interval):
+        if stop_event.wait(interval):
             return
 
 

@@ -19,11 +19,13 @@ if os.environ.get("QV_TEST_INSTALLED") != "1":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from fastapi.testclient import TestClient
+from quark_vod.application.playback import coordinator
 from quark_vod import main
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
 from quark_vod.infrastructure.config import config
 from quark_vod.engine.search import search
-from quark_vod.application.playback import server
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.application.automation import season_queue
 from quark_vod.integrations.hometheater import vod_automation as jobs, tmdb_populate as tm
@@ -31,6 +33,7 @@ from quark_vod.application.cinema import sources as portal
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
 from quark_vod.engine.transfer.transfer import TransferService
 from quark_vod.api.admin import cinema_api
+from quark_vod.engine.matching import programme_labels
 from quark_vod.engine.matching import variety
 from quark_vod.engine.quality import share_profile
 from quark_vod.application.automation import season_preferences
@@ -73,8 +76,8 @@ class WorkflowTests(unittest.TestCase):
         service = TransferService(QuarkDrive(None))
         service.drive.resolve_share = lambda url: ('fixture', 'share', [])
         service.share_files = lambda *_args: files
-        self.enterContext(patch('quark_vod.engine.drives.drives.driver_for_share', return_value=service))
-        self.enterContext(patch('quark_vod.engine.drives.drive_plugins.operation', side_effect=lambda *_: nullcontext()))
+        self.enterContext(patch('quark_vod.engine.transfer.transfer.TransferService.for_share', return_value=service))
+        self.enterContext(patch('quark_vod.infrastructure.drives.runtime.operation', side_effect=lambda *_: nullcontext()))
         self.enterContext(patch.object(jobs, 'OpenListClient', return_value=None))
         candidate = search.SearchResult('panshare', 'fixture', TITLE, '', '', [], share_url=URL)
         self.enterContext(patch.object(search, 'search_report', return_value={
@@ -150,7 +153,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(set(map(variety.programme_key, result))), 5)
         self.assertEqual(variety.discoveries(dict(profile, truncated=True), context, TITLE), [])
         self.assertEqual(variety.discoveries(dict(profile, files=rows[1:]), context, TITLE), [])
-        self.assertEqual(variety.segment('第6期上：特别篇幕后故事', 2)['kind'], 'main')
+        self.assertEqual(programme_labels.segment('第6期上：特别篇幕后故事', 2)['kind'], 'main')
         self.assertTrue(all('fid' not in r and 'relative_path' not in r for r in result))
         self.assertEqual([sum(variety.follows(r['kind'], k) for r in result)
                           for k in ('main', 'bonus', 'all')], [1, 2, 5])
@@ -322,7 +325,7 @@ class WorkflowTests(unittest.TestCase):
         with patch.object(tm, 'tmdb_object', side_effect=tmdb_response), \
              patch.object(share_profile, 'inspect_share_profile', return_value=cached) as inspect, \
              patch.object(jobs, 'refresh_series') as refresh, \
-             patch.object(server, 'resolve_playback') as playback, \
+             patch.object(coordinator.Playback, 'resolve_playback') as playback, \
              patch.object(tm, 'gen_episode_nfo', wraps=tm.gen_episode_nfo) as generate:
             stats = jobs.airing_chase()
             self.assertEqual((stats['added'], stats['errors']), (1, 0))
@@ -394,7 +397,7 @@ class WorkflowTests(unittest.TestCase):
         remote = '/夸克网盘/manual/episode.mkv'
         existing.write_text(config.OPENLIST_PUBLIC + '/d' + config.play_path(remote))
         db.save_strm_map('综艺', TITLE, 2, 11, str(existing))
-        db.upsert_transfer('综艺', TITLE, 2, 11, status='done',
+        history.seed('综艺', TITLE, 2, 11, status='done',
                            share_url=URL, remote_path=remote, file_size=100)
         item = {'id': 1, 'name': '偏爱样例', 'first_air_date': '2025-11-01'}
         detail = {**item, 'seasons': [{'season_number': 2, 'episode_count': 1}],
@@ -478,7 +481,7 @@ class WorkflowTests(unittest.TestCase):
     def test_staging_endpoint_exposes_safe_scheduler_summary(self):
         self.seed()
         with patch.object(config, 'get_admin_token', return_value='fixture-only'):
-            client = TestClient(main.app)
+            client = TestClient(main.create_app())
             self.addCleanup(client.close)
             response = client.get('/api/admin/staging', headers={
                 'Authorization': 'Bearer fixture-only'})
@@ -490,10 +493,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('share_url', row)
 
     def test_preheat_keeps_variant_to_reservation(self):
+        client = self.enterContext(TestClient(main.create_app()))
         with patch.object(config, 'get_admin_token', return_value='fixture-only'), \
-             patch.object(server, '_submit', return_value=(None, False)) as submit:
-            client = TestClient(main.app)
-            self.addCleanup(client.close)
+             patch.object(client.app.state.playback, '_submit', return_value=(None, False)) as submit:
             params = dict(cat='剧集', t='Example', s=1, e=1, variant='hdr')
             headers = {'Authorization': 'Bearer ' + 'fixture-only'}
             self.assertEqual(client.get('/preheat', params=params, headers=headers).status_code, 202)

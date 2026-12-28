@@ -22,9 +22,10 @@ Quark-VOD 使用一套 `TransferService`，由各网盘适配器提供底层授�
 
 | 层 | 文件 | 职责 |
 | --- | --- | --- |
-| 公共协调 | `server.py`、`replacement.py`、`transfer_recovery.py` | 按分享或持久记录选服务、播放并发合并、人工恢复、换源 journal 与发布 receipt |
+| 公共协调 | `application/playback/backend.py`、`coordinator.py`、`resolution.py`、`replacement.py`、`transfer_recovery.py` | 按分享或持久记录选服务、播放并发合并、人工恢复、换源 journal 与发布 receipt |
 | 公共转存 | `transfer.py:TransferService` | 作品锁、完整枚举、作品/季集/版本选择、准备源文件与恢复分发 |
-| 保存确认 | `transfer_confirmation.py:SaveConfirmation` | 检查其他意图，确认父目录，提交单文件，查询任务，核对目标并原子提交状态和清理队列 |
+| 保存确认 | `transfer_confirmation.py:SaveConfirmation` | 检查其他意图，确认父目录，提交单文件，查询任务并回读目标，向账本提交精确文件证据 |
+| 持久状态 | `domain/transfer_state.py`、`infrastructure/database/transfer_ledger.py` | 解释持久盘类型，[统一写入](architecture.md#转存账本)意图、接续证据、发布收据和清理队列 |
 | 公共运行状态 | `transfer_runtime.py` | 异常类型、请求预算、媒体识别与受限目录缓存 |
 | 操作租约 | `drive_protocol.py:LeasedOperations` | 公开方法调用时核验同代租约，包括预先绑定的方法 |
 | 底层协议 | `drive_protocol.py:Drive`、`DrivePaths` | 账号范围、分享 session、原生对象、提交/查询、路径转换、播放与删除 |
@@ -32,7 +33,7 @@ Quark-VOD 使用一套 `TransferService`，由各网盘适配器提供底层授�
 | 网盘适配 | `quark_drive.py`、`alipan_drive.py`、`p115_drive.py`、`cloud189_drive.py`、`baidu_drive.py` | 各网盘的真实授权、账号核验、分页和原生文件/任务协议 |
 | 注册与门禁 | `drives.py` | 严格分享解析、`ShareRef`、能力声明、工厂、启用检查与按持久类型分发 |
 | 插件与接单 | `drive_plugin_bundle.py`、`drive_plugins.py` | 本机可信安装包、只读发现、摘要加载、共享运行状态与排空租约 |
-| 私密配置与绑定 | `drive_settings.py`、`drive_owners.py` | CAS 配置、只写凭据、账号、根目录、父目录和目标对象证据 |
+| 私密配置与绑定 | `engine/drives/drive_settings.py`、`infrastructure/config/drive_accounts.py`、`drive_owners.py` | CAS 配置、只写凭据、账号、根目录、父目录和目标对象证据 |
 | 挂载客户端 | `openlist_client.py:OpenListClient` | 由调用方注入适配器，夸克使用写路径创建和删除，用播放路径获取直链与刷新 |
 
 `drives.py` 按分享调用 `driver_for_share`，按持久任务调用 `driver_for_row`。两者都先校验能力、驱动状态和账号是否启用，再组合 `TransferService(drive)`。仅复用明确声明相同 `drive_id` 的首选服务，持久记录另查 owner。纯本地归属报告不会执行外部驱动。
@@ -67,6 +68,8 @@ WebUI「配置与集成」中的「其他网盘」分别编辑四个新增网盘
 | `GET /api/admin/drives` | 返回 revision、非秘密值、字段定义和凭据是否已配置；不返回凭据 |
 | `PUT /api/admin/drives/{drive_id}` | 携带当前 revision，保存该网盘的 `values`、布尔 `enabled` 和可选 `clear_secrets` |
 | `POST /api/admin/drives/{drive_id}/test` | 对已启用的配置执行账号与原生目录核验 |
+
+账号策略每次读取、更新或轮换凭据时取一份驱动目录，传入私密文档读写与字段验证，同一次操作不反复发现插件。保存前在数据目录控制锁内重读当前账号和修订，保存后按同一目录生成只读投影。搜索缓存的账号范围也从单次读取取得，凭据轮换不影响该范围，切换账号或挂载会改变它。驱动接单仍须独立验证实时 generation。账号文件与运行树使用不同目录中的锁，不能互相替代。详见[私密文件](architecture.md#私密文件与故障恢复)。
 
 这些接口统一使用管理 Bearer 鉴权。配置存入 `DATA_DIR/drive-settings.json`，文件 schema 为 1，使用跨进程锁、`0600` 权限、原子替换和 CAS；它不迁移 SQLite schema 4。revision 不匹配返回 409，浏览器保留非秘密草稿。凭据留空保留旧值，移除必须显式提交 `clear_secrets`；新凭据提交即清空输入，成功或失败都不从响应回填秘密。损坏、权限异常或不合法配置停止执行，不回退成已启用旧状态。
 

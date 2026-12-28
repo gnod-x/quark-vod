@@ -30,7 +30,7 @@
 | --- | --- |
 | 查包 | [catalog._aliases](../apps/server/src/quark_vod/application/cinema/catalog.py#L446) 与 [sources._source_context](../apps/server/src/quark_vod/application/cinema/sources.py#L78) 能从 TMDB 详情提供原名 `Resident Evil`、年份、ID 和别名 |
 | 提交 | [jobs._do_add](../apps/server/src/quark_vod/application/cinema/jobs.py#L218) 先记录 `selected_file`，再将文件 ID 交给 [gateway._core_resolve](../apps/server/src/quark_vod/application/cinema/gateway.py#L60)。请求含作品目录名、分享标题、季集、版本与文件选择，未传递做出判断的作品资料。`selected_file` 只能证明检查阶段选过文件 |
-| 目录定位 | [admin_resolve](../apps/server/src/quark_vod/api/admin/transfer_admin_api.py#L312) 构造 [Work](../apps/server/src/quark_vod/engine/matching/identity.py#L75)，NFKC 将 `：` 变为 `:`。转存记录的标题和真实目录名出现差异。按半角标题查找 `movie.nfo` 失败，后台重建出 TMDB ID 0 和空别名集 |
+| 目录定位 | [admin_resolve](../apps/server/src/quark_vod/api/admin/transfer_admin_api.py#L308) 构造 [Work](../apps/server/src/quark_vod/domain/identity.py#L85)，NFKC 将 `：` 变为 `:`。转存记录的标题和真实目录名出现差异。按半角标题查找 `movie.nfo` 失败，后台重建出 TMDB ID 0 和空别名集 |
 | 第二处差异 | 即使用实际目录，[library_search_identity](../apps/server/src/quark_vod/integrations/strm/strm_manager.py#L138) 也先把 NFO 片名做 NFKC，再单边清理半角冒号。比较两端变成 `生化危机:爆发夜` 和 `生化危机 爆发夜`，仍返回空别名。建库时的 [sanitize](../apps/server/src/quark_vod/integrations/hometheater/tmdb_populate.py#L218) 在原始字符串上操作 |
 | 复核与反馈 | [TransferService._do_transfer](../apps/server/src/quark_vod/engine/transfer/transfer.py#L652) 重新从本机读取作品资料，选不到指定文件。空结果与电影体积不足共用一个错误。[管理接口](../apps/server/src/quark_vod/api/admin/transfer_admin_api.py#L350) 又将异常统一为 `503 transfer_not_ready`。同一时段文件名模型也有 503，关闭 AI 后仍能复现身份丢失 |
 
@@ -100,7 +100,7 @@ flowchart TD
 
 | 层次 | 复用与改动 | 输出边界 |
 | --- | --- | --- |
-| 作品资料 | [identity.py](../apps/server/src/quark_vod/engine/matching/identity.py)、[strm_manager.py](../apps/server/src/quark_vod/integrations/strm/strm_manager.py#L579)、[source_selection.work_context](../apps/server/src/quark_vod/engine/matching/source_selection.py#L36)。建议新增 `work_metadata.py` 收拢真实路径、NFO 与 TMDB 核验 | `Work` 继续用于协调与既有键。`WorkContext` 保存语义信息，另外保留已验证的真实位置 |
+| 作品资料 | [identity.py](../apps/server/src/quark_vod/domain/identity.py)、[strm_manager.py](../apps/server/src/quark_vod/integrations/strm/strm_manager.py#L579)、[source_selection.work_context](../apps/server/src/quark_vod/engine/matching/source_selection.py#L36)。建议新增 `work_metadata.py` 收拢真实路径、NFO 与 TMDB 核验 | `Work` 继续用于协调与既有键。`WorkContext` 保存语义信息，另外保留已验证的真实位置 |
 | 分享召回 | [search.py](../apps/server/src/quark_vod/engine/search/search.py#L444)、[cinema/sources.py](../apps/server/src/quark_vod/application/cinema/sources.py#L187)、[playback_candidates.py](../apps/server/src/quark_vod/application/playback/playback_candidates.py#L39) | 候选及来源、查询覆盖和检查优先级。搜索分不进入文件身份判断 |
 | 文件清单 | [transfer.walk_share_tree](../apps/server/src/quark_vod/engine/transfer/transfer.py#L304)、[share_profile.py](../apps/server/src/quark_vod/engine/quality/share_profile.py#L215) | 文件、目录、遍历范围、完整性、截断原因及快照版本。原始驱动对象留在当前调用内 |
 | 文件解析 | [source_identity.py](../apps/server/src/quark_vod/engine/matching/source_identity.py#L799)、[episode_rules.py](../apps/server/src/quark_vod/engine/matching/episode_rules.py)、[quality.py](../apps/server/src/quark_vod/engine/quality/quality.py)。建议新增纯函数模块 `release_tokens.py` | 逐文件 `MatchDecision` 与聚合 `Resolution`。分词可复用，最终身份由 `source_identity` 决定 |
@@ -295,14 +295,14 @@ def evaluate(context, inventory, bindings, selection=None, preference=None):
 3. 明确区分**完整**和**新鲜**。[共享树缓存](../apps/server/src/quark_vod/engine/transfer/transfer.py#L310) 可复用 600 秒，`share_files` 的严格枚举仍可能命中旧树。为提交路径增加显式新鲜度参数。依赖父目录、同级唯一性或绑定快照时，绕开旧树，按目标范围重新完整枚举。首版新提交统一做一次严格新枚举，单次操作中换源预检与转存用同一份受租约保护的当前清单。超限、超时或分页不完整就停止。
 4. 用统一入口重算全包。比较作品、分享、所选文件签名、冲突、版本和实际依赖的证据。无关目录新增文件仅触发重判，不凭整包摘要变化拒绝所有追更。依赖人工确认时仍须满足原有整目录快照要求。精确目标必须唯一，禁止换成下一名。自动点播可在未产生保存意图前按原预算继续检查其他候选。
 5. 复用 [QuarkDrive.prepare_save](../apps/server/src/quark_vod/engine/drives/providers/quark_drive.py#L543) 等驱动的原父目录复读和主账号核对，比较精确对象与最新禁用状态。复核通过之前不能调用 `ensure_root`、`mkdir` 或 `submit_save`。由 [SaveConfirmation](../apps/server/src/quark_vod/engine/transfer/transfer_confirmation.py#L120) 按原顺序绑定目标、持久化意图、单文件提交、核对任务和目标，保留事务比较和清理队列。
-6. 转存成功与入口就绪分别报告。保留 [server._finish_owned](../apps/server/src/quark_vod/application/playback/server.py#L324) 对可读性与 STRM 的检查。`selected_file` 仍是检查阶段的来源提示，不能当作已转存或绑定精确文件的凭据。`ready`、`preserved`、播放访问、解码和终端实播分开验收。
+6. 转存成功与入口就绪分别报告。保留 [Playback._finish_owned](../apps/server/src/quark_vod/application/playback/coordinator.py#L232) 对可读性与 STRM 的检查。`selected_file` 仍是检查阶段的来源提示，不能当作已转存或绑定精确文件的凭据。`ready`、`preserved`、播放访问、解码和终端实播分开验收。
 
 ### 5.3 各入口的改动清单
 
 | 入口 | 具体接入要求 |
 | --- | --- |
 | [影院查包与入库](../apps/server/src/quark_vod/application/cinema/sources.py#L546) | `_inspect` 的 600 秒检查缓存只用于预览。`list_source_files` 固定文件签名。`jobs._do_add` 和 `gateway` 交接选择依据。心愿单复用同一入库流程 |
-| [播放与预热](../apps/server/src/quark_vod/application/playback/server.py#L356) | 查已保存、未决任务、单集锁、最多 4 个同季粘性源，再进入快搜和深搜。`last_match_resolution` 是线程本地兼容信息，正式结果随调用显式返回。区分待确认与无媒体 |
+| [播放与预热](../apps/server/src/quark_vod/application/playback/resolution.py#L133) | 查已保存、未决任务、单集锁、最多 4 个同季粘性源，再进入快搜和深搜。`last_match_resolution` 是线程本地兼容信息，正式结果随调用显式返回。区分待确认与无媒体 |
 | [审计](../apps/server/src/quark_vod/workers/maintenance/auditor.py#L140) 与 [追更](../apps/server/src/quark_vod/engine/matching/source_selection.py#L357) | 整季共用目录索引，每集单独判定。仅在完整搜索、完整检查、没有未决证据时写 `no_source`。`not_found` 只用于已完整证实的目标缺失。身份未决、冲突、超时均不能据此撤销人工锁或拉黑分享 |
 | [季占位](../apps/server/src/quark_vod/application/cinema/library.py#L205) 与 [综艺](../apps/server/src/quark_vod/integrations/hometheater/programme_updates.py#L261) | 分离判断与偏好排序，复用已通过的逐集文件集合，保持目录轨道。临时综艺仅按原有历史、日期和分段验证建立本地占位，无云写 |
 | [画质升级](../apps/server/src/quark_vod/integrations/hometheater/vod_automation.py#L879) | 预选补齐 `share_title` 和同一组版本、尺寸证据，避免预选和换源复核输入不同。继续保护用户指定版本与设备兼容性 |

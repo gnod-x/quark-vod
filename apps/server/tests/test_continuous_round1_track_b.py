@@ -32,11 +32,16 @@ os.environ.update(
 )
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from quark_vod.application.playback import coordinator
+from quark_vod.application.playback import media as media_links
 from quark_vod.api.admin import cinema_api
-from quark_vod.workers.cleanup import cleaner
+from quark_vod.infrastructure.http import cleaner
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
-from quark_vod.engine.drives import drive_plugins, drives
+from quark_vod.infrastructure.drives import runtime as drive_runtime
+from quark_vod.engine.drives import drive_plugins
 from quark_vod.api.media import media_api
 from quark_vod.infrastructure.cache import media_cache
 from quark_vod.engine.quality import share_profile
@@ -45,7 +50,7 @@ from quark_vod.integrations.strm import strm_manager
 from quark_vod.application.cinema import catalog, jobs, sources, state
 from quark_vod.engine.matching.source_identity import WorkContext
 from quark_vod.engine.transfer.transfer import TransferService
-from quark_vod.engine.transfer.transfer_runtime import TransferFailed
+from quark_vod.domain.transfer_errors import TransferFailed
 
 URL = "https://pan.quark.cn/s/trackbfixture"
 MEDIA = "https://media.invalid/sample"
@@ -67,12 +72,13 @@ class IsolatedTest(unittest.TestCase):
 
 class RangeTests(IsolatedTest):
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         super().setUp()
         self.body = bytes(range(256)) * 64
         self.reads = []
         self.enterContext(patch.object(cleaner, "open_clean_stream", side_effect=self.upstream))
 
-    def upstream(self, url, skip, header, *, opener):
+    def upstream(self, url, skip, header, *, opener, on_unavailable=None):
         start, end = cleaner.parse_range_header(header)
         self.reads.append((skip, start))
         if start >= len(self.body):
@@ -148,9 +154,12 @@ class RangeTests(IsolatedTest):
         cache = self.cache()
         for method in ("HEAD", "GET"):
             for header in ("", "bytes=0-5", "bytes=10-", "bytes=2048-2050"):
-                with self.subTest(method=method, header=header), patch.object(media_cache, "cache", cache):
+                with self.subTest(method=method, header=header), patch.object(self.runtime.media, "cache", cache):
                     request = SimpleNamespace(method=method, headers={"range": header})
-                    result = media_api._cached_media_owned(request, "v", 8, row, service)
+                    result = media_api._cached_media_owned(
+                        self.runtime.media, request, "v", 8, row, service,
+                        generation=self.runtime.media.generation(),
+                    )
                     self.assertEqual(result.status_code, 502)
                     self.assertEqual(cache._bytes, 0)
         cache.block("v", MEDIA, 8, 0)
@@ -162,7 +171,7 @@ class RangeTests(IsolatedTest):
         cache = self.cache(prefetch_workers=2, prefetch_blocks=2)
         started, release = threading.Event(), threading.Event()
 
-        def changed(url, skip, index):
+        def changed(url, skip, index, on_unavailable):
             if index == 2:
                 started.set()
                 self.assertTrue(release.wait(3))
@@ -192,9 +201,12 @@ class RangeTests(IsolatedTest):
         row = {"id": 42, "remote_path": "test.mp4", "file_size": len(self.body)}
         slots = threading.BoundedSemaphore(1)
         cache = self.cache()
-        with patch.multiple(media_cache, cache=cache, stream_slots=slots), \
+        with patch.multiple(self.runtime.media, cache=cache, stream_slots=slots), \
                 patch.object(cache, "_fetch", side_effect=OSError("fixture-private-upstream")):
-            response = media_api._cached_media_owned(request, "video", 0, row, service)
+            response = media_api._cached_media_owned(
+                self.runtime.media, request, "video", 0, row, service,
+                generation=self.runtime.media.generation(),
+            )
         self.assertEqual(response.status_code, 502)
         self.assertNotIn(b"fixture-private", response.body)
         self.assertTrue(slots.acquire(blocking=False))
@@ -205,21 +217,27 @@ class RangeTests(IsolatedTest):
         service = SimpleNamespace(playback_url=lambda path: MEDIA)
         request = SimpleNamespace(method="HEAD", headers={"range": "bytes=-32"})
         cache = self.cache()
-        with patch.object(media_cache, "cache", cache):
+        with patch.object(self.runtime.media, "cache", cache):
             for extension, mime in (
                 ("mov", "video/quicktime"), ("MKV", "video/x-matroska"),
                 ("webm", "video/webm"), ("mp4", "video/mp4"), ("other", "video/mp4"),
             ):
                 with self.subTest(extension=extension):
                     row = {"id": 42, "remote_path": "test." + extension, "file_size": len(self.body) + 8}
-                    response = media_api._cached_media_owned(request, extension, 8, row, service)
+                    response = media_api._cached_media_owned(
+                        self.runtime.media, request, extension, 8, row, service,
+                        generation=self.runtime.media.generation(),
+                    )
                     self.assertEqual(response.status_code, 206)
                     self.assertEqual(response.headers["content-type"], mime)
                     self.assertEqual(response.headers["content-length"], "32")
             self.assertEqual(self.reads, [(8, 15360)] * 5)
             for size in (True, None, 7, 8, "16392"):
                 row["file_size"] = size
-                response = media_api._cached_media_owned(request, repr(size), 8, row, service)
+                response = media_api._cached_media_owned(
+                    self.runtime.media, request, repr(size), 8, row, service,
+                    generation=self.runtime.media.generation(),
+                )
                 self.assertEqual(response.status_code, 206)
                 self.assertEqual(self.reads[-1], (8, 0))
         self.assertIsNone(cache._prefetch_pool)
@@ -230,6 +248,7 @@ class RangeTests(IsolatedTest):
 import json
 import sys
 
+from quark_vod.infrastructure.drives import runtime as drive_runtime
 from quark_vod.engine.drives import drive_plugins
 
 statuses = []
@@ -238,7 +257,7 @@ for action in sys.argv[1:]:
     try:
         drive_plugins.update("quark", {"revision": revision, "action": action})
         statuses.append(200)
-    except drive_plugins.DrivePluginError as exc:
+    except drive_runtime.DrivePluginError as exc:
         statuses.append(exc.status)
 print(json.dumps(statuses))
 """
@@ -263,48 +282,48 @@ print(json.dumps(statuses))
     def test_registered_suffix_checks_version_and_opens_tail_inside_the_drive_lease(self):
         db.init_db()
         remote = config.QUARK_VOD_ROOT.rstrip("/") + "/vod_example/fixture.mov"
-        ident = db.upsert_transfer(
+        ident = history.seed(
             "电影", TITLE, 0, 0, status="done", pan_type="quark",
             remote_path=remote, file_size=len(self.body) + 8,
         )
-        version = media_cache.version
+        version = media_links.version
         expected = version(db.get_transfer_by_id(ident))
         held = []
 
         def check_version(row):
             value = version(row)
-            held.append(dict(drive_plugins._held()))
+            held.append(dict(drive_runtime._held()))
             self.assertEqual(self.drive_actions("drain", "unload"), [200, 409])
             return value
 
         def open_tail(*args, **kwargs):
-            held.append(dict(drive_plugins._held()))
+            held.append(dict(drive_runtime._held()))
             return self.upstream(*args, **kwargs)
 
         request = SimpleNamespace(method="HEAD", headers={"range": "bytes=-32"})
-        with patch.object(media_cache, "cache", self.cache()), \
-                patch.object(media_cache, "version", side_effect=check_version), \
+        with patch.object(self.runtime.media, "cache", self.cache()), \
+                patch.object(media_links, "version", side_effect=check_version), \
                 patch.object(cleaner, "open_clean_stream", side_effect=open_tail):
-            response = media_api.cached_media(request, ident, expected, 8)
+            response = media_api.cached_media(request, ident, expected, 8, playback=self.runtime)
         self.assertEqual(response.status_code, 206)
         self.assertEqual(response.headers["content-type"], "video/quicktime")
         self.assertEqual(self.reads, [(8, 15360)])
         self.assertTrue(held[0])
         self.assertEqual(held, [held[0], held[0]])
-        self.assertFalse(drive_plugins._held())
+        self.assertFalse(drive_runtime._held())
         self.assertEqual(self.drive_actions("unload"), [200])
 
     def test_player_container_routing_preserves_skip_and_original_mkv(self):
         cleaned = MEDIA + "/clean?skip=8"
-        with patch.object(media_cache, "version", return_value="version"):
+        with patch.object(media_links, "version", return_value="version"):
             for extension in ("mp4", "M4V", "mov", "mp41"):
                 row = {"id": 42, "remote_path": "/test." + extension}
-                target = urlsplit(media_cache.player_url(row, cleaned))
+                target = urlsplit(media_links.player_url(row, cleaned))
                 self.assertEqual(target.path, "/media/42")
                 self.assertEqual(parse_qs(target.query), {"skip": ["8"], "v": ["version"]})
             row["remote_path"] = "test.mkv"
-            self.assertEqual(media_cache.player_url(row, MEDIA), MEDIA)
-            self.assertEqual(media_cache.player_url(row, cleaned), cleaned)
+            self.assertEqual(media_links.player_url(row, MEDIA), MEDIA)
+            self.assertEqual(media_links.player_url(row, cleaned), cleaned)
 
     def test_open_probes_do_not_start_prefetch_until_consumed(self):
         self.body = bytes(range(256)) * 16384
@@ -353,7 +372,7 @@ print(json.dumps(statuses))
         background = [threading.Event() for _ in range(3)]
         interactive = [threading.Event() for _ in range(2)]
 
-        def fetch(url, skip, index):
+        def fetch(url, skip, index, on_unavailable):
             if index in (0, 1, 2):
                 background[index].set()
             elif index in (10, 11):
@@ -391,7 +410,7 @@ print(json.dumps(statuses))
         cache = self.cache(prefetch_workers=1)
         entered, release = threading.Event(), threading.Event()
 
-        def delayed(url, skip, index):
+        def delayed(url, skip, index, on_unavailable):
             entered.set()
             if not release.wait(5):
                 raise TimeoutError("fixture blocked")
@@ -403,15 +422,32 @@ print(json.dumps(statuses))
             try:
                 self.assertTrue(entered.wait(2))
                 cache.invalidate()
-                cache.close()
+                with ThreadPoolExecutor(max_workers=1) as shutdown:
+                    entered_shutdown = threading.Event()
+                    original = pool.shutdown
+
+                    def drain(**options):
+                        entered_shutdown.set()
+                        return original(**options)
+
+                    with patch.object(pool, "shutdown", side_effect=drain):
+                        stopped = shutdown.submit(cache.close)
+                        try:
+                            self.assertTrue(entered_shutdown.wait(2))
+                            self.assertFalse(stopped.done())
+                        finally:
+                            release.set()
+                        stopped.result(timeout=3)
             finally:
                 release.set()
                 pool.shutdown(wait=True)
         self.assertFalse(cache._prefetching)
         self.assertFalse(cache._flights)
         self.assertEqual(cache._bytes, 0)
-        cache.start()
-        self.assertEqual(cache.block("v", MEDIA, 0, 1)[0], self.body[1024:2048])
+        with self.assertRaises(cleaner.CleanStreamError):
+            cache.block("v", MEDIA, 0, 1)
+        fresh = self.cache(prefetch_workers=1)
+        self.assertEqual(fresh.block("v", MEDIA, 0, 1)[0], self.body[1024:2048])
 
     def test_small_slot_counts_and_shared_flights_do_not_duplicate_reads(self):
         for count in (1, 2):
@@ -501,22 +537,22 @@ class CinemaTests(IsolatedTest):
             self.assertIn("file", selected["selection"])
 
     def test_reloaded_drive_invalidates_both_parent_and_child(self):
-        with patch.object(drive_plugins, "fingerprint", return_value="one"):
+        with patch.object(drive_runtime, "fingerprint", return_value="one"):
             parent = self.parent()
             with patch.object(sources, "_inspect_profile", return_value=self.profile()):
                 page = sources.list_source_files(dict(token=parent))
         child = page["files"][0]["token"]
-        with patch.object(drive_plugins, "fingerprint", return_value="two"):
+        with patch.object(drive_runtime, "fingerprint", return_value="two"):
             for handle in (parent, child):
                 with self.assertRaises(state.CandidatesExpired):
                     sources._resolve_choice_token(handle)
 
     def test_raw_search_handle_also_expires_after_drive_reload(self):
         report = {"items": [{"name": "Sample", "share_url": URL}]}
-        with patch.object(drive_plugins, "fingerprint", return_value="one"), \
+        with patch.object(drive_runtime, "fingerprint", return_value="one"), \
                 patch.object(sources.PanshareMatrix, "search_report", return_value=report):
             raw = sources.raw_pan_search("Sample")["items"][0]["token"]
-        with patch.object(drive_plugins, "fingerprint", return_value="two"), \
+        with patch.object(drive_runtime, "fingerprint", return_value="two"), \
                 patch.object(sources, "_share_service") as driver:
             with self.assertRaises(state.CandidatesExpired):
                 sources.inspect_raw_share(dict(token=raw))
@@ -540,7 +576,7 @@ class CinemaTests(IsolatedTest):
             current = "second"
             return service
 
-        with patch.object(drive_plugins, "fingerprint", side_effect=lambda ident: current), \
+        with patch.object(drive_runtime, "fingerprint", side_effect=lambda ident: current), \
                 patch.object(sources, "_share_service", side_effect=after_reload), \
                 patch.object(share_profile, "inspect_share_profile") as inspect:
             choices = sources._resolve_choice_token(self.parent())
@@ -691,7 +727,7 @@ class ProfileTests(IsolatedTest):
     def inspect(self):
         candidate = SimpleNamespace(share_url=URL, name="Sample")
         pool = source_selection.InspectionPool(None, [], [candidate])
-        with patch.object(drives, "driver_for_share", return_value=self.service), \
+        with patch.object(TransferService, "for_share", return_value=self.service), \
                 patch.object(strm_manager, "library_work_context", return_value=WorkContext(TITLE)), \
                 patch.object(db, "is_dead_source", return_value=False):
             return source_selection.inspect_candidates(

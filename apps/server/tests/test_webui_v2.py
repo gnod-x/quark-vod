@@ -17,6 +17,7 @@ for name in tuple(os.environ):
 _BASE = tempfile.TemporaryDirectory(prefix="vod-webui-v2-")
 os.environ.update(VOD_BASE_DIR=_BASE.name, VOD_STARTUP_SCAN='0', VOD_STARTUP_WRITE_PROBE='0', SELFHEAL_ENABLED='0')
 
+from quark_vod.application.playback import coordinator
 from quark_vod.workers.scheduler import automation_runner as runner
 from quark_vod.infrastructure.config import automation_settings as settings
 from quark_vod.infrastructure.config import config
@@ -173,6 +174,9 @@ class SearchConfigurationRevision(unittest.TestCase):
 
 
 class LegacyErrorCodes(unittest.TestCase):
+    def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
+
     @classmethod
     def setUpClass(cls):
         from quark_vod.api.admin import operations_api
@@ -186,10 +190,10 @@ class LegacyErrorCodes(unittest.TestCase):
 
     def test_legacy_errors_keep_text_and_add_machine_code(self):
         api = self.api
-        with patch.object(api.playback, 'get_openlist', return_value=None):
-            self.check_response(api.admin_check_quota(), 503, 'OpenList 未就绪', 'openlist_not_ready')
+        with patch.object(self.runtime.backend, 'get_openlist', return_value=None):
+            self.check_response(api.admin_check_quota(playback=self.runtime), 503, 'OpenList 未就绪', 'openlist_not_ready')
         with patch.object(api.db, 'get_transfer_by_id', return_value=None):
-            self.check_response(self.transfer_api._force_reset(42), 404, '记录不存在', 'transfer_not_found')
+            self.check_response(self.transfer_api._force_reset(42, playback=self.runtime), 404, '记录不存在', 'transfer_not_found')
         with patch.object(api.db, '_conn', return_value=MagicMock()):
             self.check_response(self.transfer_api.admin_lifecycle_update(self.transfer_api.LifecycleRequest(action='invalid')), 422, '未知操作', 'invalid_lifecycle_action')
         registry = MagicMock()

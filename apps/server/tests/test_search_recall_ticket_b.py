@@ -15,21 +15,25 @@ os.environ.update(VOD_BASE_DIR=ROOT.name, VOD_DATA_DIR=ROOT.name + "/data",
                   VOD_CINEMA2_DIR=ROOT.name + "/library", AI_PARSE_ENABLED="false")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from pydantic import ValidationError
+from quark_vod.application.playback import coordinator
+from quark_vod.domain import playback as playback_outcome
+from quark_vod.application.playback import backend as playback_backend
+from quark_vod.application.playback import resolution as playback_resolution
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.search import search
-from quark_vod.application.playback import server, playback_candidates
+from quark_vod.application.playback import playback_candidates
 from quark_vod.engine.matching import source_selection, source_identity
 from quark_vod.engine.quality import share_profile
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.application.automation import season_preferences
 from quark_vod.api.admin import cinema_api, transfer_admin_api
-from quark_vod.engine.matching.identity import Work
-from quark_vod.engine.drives.drives import parse_share
+from quark_vod.domain.identity import Work
+from quark_vod.infrastructure.drives.catalogue import parse_share
 from quark_vod.workers.maintenance.auditor import VodAuditor
 from quark_vod.application.cinema import sources, gateway
 from quark_vod.engine.matching.text_normalization import strip_neutral_decorations
-from quark_vod.engine.transfer.transfer_runtime import TransferFailed
+from quark_vod.domain.transfer_errors import TransferFailed
 from quark_vod.engine.matching.source_identity import WorkContext
 
 
@@ -45,6 +49,7 @@ def report(*rows, partial=False):
 
 class TicketBTests(unittest.TestCase):
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.work = Work("国产剧集", "样例 (2025)", 2, 1)
@@ -53,22 +58,22 @@ class TicketBTests(unittest.TestCase):
         return self.stack.enter_context(patch.object(obj, name, **kwargs))
 
     def playback(self, first, second, outcome=None, timeout=120):
-        self.mock(server, "_saved_playback", return_value=None)
-        self.mock(server.coordination, "playback_lease", side_effect=lambda: nullcontext())
-        self.mock(server.coordination, "file_lock", side_effect=lambda *a, **k: nullcontext())
+        self.mock(playback_resolution, "_saved_playback", return_value=None)
+        self.mock(playback_resolution.coordination, "playback_lease", side_effect=lambda: nullcontext())
+        self.mock(playback_resolution.coordination, "file_lock", side_effect=lambda *a, **k: nullcontext())
         self.mock(config, "TRANSFER_TIMEOUT", new=timeout)
         tr = Mock(drive_id="quark")
         tr.transfer.side_effect = outcome or (lambda *a, **k: (1, "/video.mkv"))
-        self.mock(server, "get_transfer", return_value=tr)
-        self.mock(server, "get_openlist", return_value=Mock())
-        self.mock(server, "driver_for_share", return_value=tr)
-        self.mock(server, "_supported_candidate", side_effect=lambda c, *_: parse_share(c.share_url))
-        self.stack.enter_context(patch("quark_vod.engine.drives.drive_plugins.operation", side_effect=lambda *a: nullcontext()))
+        self.mock(self.runtime.backend, "get_transfer", return_value=tr)
+        self.mock(self.runtime.backend, "get_openlist", return_value=Mock())
+        self.mock(playback_resolution.TransferService, "for_share", return_value=tr)
+        self.mock(playback_resolution, "_supported_candidate", side_effect=lambda c, *_: parse_share(c.share_url))
+        self.stack.enter_context(patch("quark_vod.infrastructure.drives.runtime.operation", side_effect=lambda *a: nullcontext()))
         self.mock(db, "get_transfer", return_value=None)
         self.mock(db, "get_transfer_by_id", return_value={"status": "done"})
         self.mock(db, "get_locked_4k_share", return_value=("", False, ""))
         self.mock(db, "is_dead_source", return_value=False)
-        self.mock(server, "_mark_dead_source_if_unavailable", return_value=False)
+        self.mock(playback_resolution, "_mark_dead_source_if_unavailable", return_value=False)
         self.mock(source_selection, "preference", return_value=None)
         self.mock(source_selection, "season_candidates", return_value=[])
         self.mock(source_selection, "ranked", side_effect=lambda r, *a: r["results"])
@@ -76,16 +81,44 @@ class TicketBTests(unittest.TestCase):
         self.mock(strm_manager, "episode_metadata", return_value={})
         self.mock(strm_manager, "library_work_context", return_value=WorkContext(self.work.title, 2, 1))
         self.mock(share_profile, "get_cached_profile", return_value=None)
-        self.mock(server, "_inspection_slots", new=Mock(acquire=Mock(return_value=False)))
+        self.mock(self.runtime, "inspection_slots", new=Mock(acquire=Mock(return_value=False)))
         self.mock(playback_candidates, "remember_selection")
-        self.mock(server, "_finish", return_value=SimpleNamespace(remote_path="/video.mkv"))
+        self.mock(self.runtime, "finish", return_value=SimpleNamespace(remote_path="/video.mkv"))
         quick = self.mock(search, "search_report", return_value=first)
         deep = self.mock(search, "search_report_with_deep", return_value=second)
         return tr, quick, deep
 
+    def test_backend_changes_during_admission_stop_before_any_save(self):
+        service, quick, deep = self.playback(report(candidate()), report(candidate("deep")))
+
+        def admitted():
+            self.runtime.reset_clients()
+            return True
+
+        service.is_ready.side_effect = admitted
+        with self.assertRaises(playback_outcome.PlaybackUnavailable) as error:
+            playback_resolution.resolve_once(self.runtime._plan(), self.work)
+        self.assertEqual(error.exception.code, "transfer_result_changed")
+        service.transfer.assert_not_called()
+        quick.assert_called_once()
+        deep.assert_not_called()
+
+    def test_successful_save_with_a_late_reset_does_not_fall_back_or_activate(self):
+        def save(*args, **kwargs):
+            self.runtime.reset_clients()
+            return 1, "/complete.mkv"
+
+        service, _, deep = self.playback(report(candidate(), candidate("other")), report(), save)
+        with self.assertRaises(playback_outcome.PlaybackUnavailable) as error:
+            playback_resolution.resolve_once(self.runtime._plan(), self.work)
+        self.assertEqual(error.exception.code, "transfer_result_changed")
+        service.transfer.assert_called_once()
+        self.runtime.finish.assert_not_called()
+        deep.assert_not_called()
+
     def test_fast_hit_has_no_deep_search(self):
         tr, quick, deep = self.playback(report(candidate()), report(candidate("deep")))
-        server._resolve_once(self.work)
+        playback_resolution.resolve_once(self.runtime._plan(), self.work)
         self.assertEqual(tr.transfer.call_count, 1)
         quick.assert_called_once()
         deep.assert_not_called()
@@ -98,7 +131,7 @@ class TicketBTests(unittest.TestCase):
                 raise TransferFailed("no match")
             return 1, "/video.mkv"
         tr, quick, deep = self.playback(report(first), report(equivalent, second), save)
-        server._resolve_once(self.work)
+        playback_resolution.resolve_once(self.runtime._plan(), self.work)
         self.assertEqual([c.args[-1] for c in tr.transfer.call_args_list],
                          [first.share_url, second.share_url])
         self.assertEqual(deep.call_args.kwargs["first_report"]["results"], [first])
@@ -108,25 +141,25 @@ class TicketBTests(unittest.TestCase):
 
     def test_empty_fast_search_deep_rescues(self):
         tr, _, deep = self.playback(report(), report(candidate("deep")))
-        server._resolve_once(self.work)
+        playback_resolution.resolve_once(self.runtime._plan(), self.work)
         deep.assert_called_once()
         self.assertEqual(tr.transfer.call_count, 1)
 
     def test_less_than_fifteen_seconds_does_not_deep_search(self):
         _, _, deep = self.playback(report(), report(candidate()), timeout=14)
-        with self.assertRaises(server.PlaybackUnavailable):
-            server._resolve_once(self.work)
+        with self.assertRaises(playback_outcome.PlaybackUnavailable):
+            playback_resolution.resolve_once(self.runtime._plan(), self.work)
         deep.assert_not_called()
 
     def test_exhausted_deadline_does_not_attempt_deep_candidates(self):
         tr, _, deep = self.playback(report(), report(candidate()), timeout=15)
-        clock = self.mock(server.time, "monotonic", return_value=0)
+        clock = self.mock(playback_backend.time, "monotonic", return_value=0)
         def expired(*args, **kwargs):
             clock.return_value = 30
             return report(candidate())
         deep.side_effect = expired
-        with self.assertRaises(server.PlaybackUnavailable):
-            server._resolve_once(self.work)
+        with self.assertRaises(playback_outcome.PlaybackUnavailable):
+            playback_resolution.resolve_once(self.runtime._plan(), self.work)
         deep.assert_called_once()
         tr.transfer.assert_not_called()
 
@@ -135,8 +168,8 @@ class TicketBTests(unittest.TestCase):
         second = [candidate(f"deep{i}") for i in range(15)]
         tr, _, deep = self.playback(report(*first), report(*second),
                                    lambda *a, **k: (_ for _ in ()).throw(TransferFailed("failure")))
-        with self.assertRaises(server.PlaybackUnavailable):
-            server._resolve_once(self.work)
+        with self.assertRaises(playback_outcome.PlaybackUnavailable):
+            playback_resolution.resolve_once(self.runtime._plan(), self.work)
         self.assertEqual(tr.transfer.call_count, 14)
         deep.assert_called_once()
 
@@ -145,8 +178,8 @@ class TicketBTests(unittest.TestCase):
             with self.subTest(partial=partial):
                 self.stack.close()
                 self.playback(report(), report(partial=partial))
-                with self.assertRaises(server.PlaybackUnavailable) as failed:
-                    server._resolve_once(self.work)
+                with self.assertRaises(playback_outcome.PlaybackUnavailable) as failed:
+                    playback_resolution.resolve_once(self.runtime._plan(), self.work)
                 self.assertEqual(failed.exception.code, code)
 
     def test_season_level_year_and_share_title(self):
@@ -197,13 +230,13 @@ class TicketBTests(unittest.TestCase):
         work["variant"] = "hdr"
         saved = {"remote_path": "/fixture.mkv"}
         db.find_done_transfer.return_value = saved
-        check = self.mock(server, "_remote_still_exists", return_value=True)
+        check = self.mock(self.runtime.backend, "remote_still_exists", return_value=True)
         deep = self.mock(search, "search_report_with_deep")
         payload = {"id": 42, "media_type": "tv", "prefer_saved": True}
         self.assertTrue(cinema_api._valid_payload("sources", payload))
         for value in (1, "true", None):
             self.assertFalse(cinema_api._valid_payload("sources", dict(payload, prefer_saved=value)))
-        result = sources.source_search(payload)
+        result = sources.source_search(payload, remote_exists=self.runtime.backend.remote_still_exists)
         db.find_done_transfer.assert_called_once_with("国产剧集", work["folder"], 2, 1, variant="hdr")
         check.assert_called_once_with(saved)
         search.search_report.assert_not_called()
@@ -220,9 +253,9 @@ class TicketBTests(unittest.TestCase):
     def test_missing_and_unconfirmed_saved_files_fall_back_without_reselecting_them(self):
         self.portal(report(candidate()))
         db.find_done_transfer.return_value = {"remote_path": "/fixture.mkv"}
-        self.mock(server, "_remote_still_exists", side_effect=[False, None, RuntimeError()])
+        self.mock(self.runtime.backend, "remote_still_exists", side_effect=[False, None, RuntimeError()])
         for _ in range(3):
-            result = sources.source_search({"prefer_saved": True})
+            result = sources.source_search({"prefer_saved": True}, remote_exists=self.runtime.backend.remote_still_exists)
             self.assertFalse(result["saved"])
             self.assertTrue(result["saved_unconfirmed"])
             self.assertEqual(result["candidates"][0]["share_url"], candidate().share_url)
@@ -231,14 +264,14 @@ class TicketBTests(unittest.TestCase):
     def test_manual_search_preserves_saved_and_only_deepens_on_request(self):
         self.portal(report())
         db.find_done_transfer.return_value = {"remote_path": "/fixture.mkv"}
-        check = self.mock(server, "_remote_still_exists")
+        check = self.mock(self.runtime.backend, "remote_still_exists")
         deep = self.mock(search, "search_report_with_deep", return_value=report(candidate()))
         result = sources.source_search({})
         self.assertTrue(result["can_deep_search"])
         self.assertTrue(result["candidates"][0]["reuse_saved"])
         self.assertEqual(search.search_report.call_args.kwargs["deadline_seconds"], 7.5)
         deep.assert_not_called()
-        result = sources.source_search({"deep": True, "prefer_saved": True})
+        result = sources.source_search({"deep": True, "prefer_saved": True}, remote_exists=self.runtime.backend.remote_still_exists)
         self.assertEqual(len(result["candidates"]), 2)
         check.assert_not_called()
         deep.assert_called_once()
@@ -291,7 +324,7 @@ class TicketBTests(unittest.TestCase):
         tr.resolve_share.return_value = ("token", "id", [])
         self.mock(sources, "_share_service", return_value=tr)
         self.mock(sources, "_source_context", return_value=WorkContext(self.work.title, 2, 1))
-        self.stack.enter_context(patch("quark_vod.engine.drives.drive_plugins.require_active"))
+        self.stack.enter_context(patch("quark_vod.infrastructure.drives.runtime.require_active"))
         sources._inspect(dict(work=work, candidate=candidate(), selected_fid="one"))
         for method in (tr.inspect_share_video, tr.select_share_video):
             self.assertEqual(method.call_args.kwargs["share_title"], candidate().name)
@@ -320,13 +353,13 @@ class TicketBTests(unittest.TestCase):
         tr = Mock()
         tr.transfer.return_value = (1, "/video")
         self.mock(transfer_admin_api, "require_drive_id")
-        self.mock(transfer_admin_api, "driver_for_share", return_value=tr)
-        self.mock(server, "get_openlist", return_value=Mock())
-        self.mock(server, "get_transfer", return_value=tr)
-        self.mock(server, "_finish")
+        self.mock(transfer_admin_api.TransferService, "for_share", return_value=tr)
+        self.mock(self.runtime.backend, "get_openlist", return_value=Mock())
+        self.mock(self.runtime.backend, "get_transfer", return_value=tr)
+        self.mock(self.runtime, "finish")
         self.mock(db, "get_transfer_by_id", return_value={"status": "done"})
-        self.stack.enter_context(patch("quark_vod.engine.drives.drive_plugins.operation", side_effect=lambda *a: nullcontext()))
-        self.assertTrue(transfer_admin_api.admin_resolve(request)["ok"])
+        self.stack.enter_context(patch("quark_vod.infrastructure.drives.runtime.operation", side_effect=lambda *a: nullcontext()))
+        self.assertTrue(transfer_admin_api.admin_resolve(request, playback=self.runtime)["ok"])
         self.assertEqual(tr.transfer.call_args.kwargs["share_title"], candidate().name)
 
     def test_deep_search_accepts_remaining_budget_without_changing_default(self):
@@ -407,8 +440,8 @@ class TicketBTests(unittest.TestCase):
         self.mock(strm_manager, "library_work_context",
                   side_effect=lambda cat, title, season, ep, **k: WorkContext(title, season, ep))
         self.mock(source_selection, "share_inventory", side_effect=lambda tr, url, season: files[url])
-        self.stack.enter_context(patch("quark_vod.engine.drives.drives.driver_for_share", return_value=tr))
-        self.stack.enter_context(patch("quark_vod.engine.drives.drive_plugins.operation", side_effect=lambda *a: nullcontext()))
+        self.stack.enter_context(patch("quark_vod.engine.transfer.transfer.TransferService.for_share", return_value=tr))
+        self.stack.enter_context(patch("quark_vod.infrastructure.drives.runtime.operation", side_effect=lambda *a: nullcontext()))
         self.mock(search, "search_report", return_value=report(second))
         self.mock(source_selection, "ranked", return_value=[second])
         deep = self.mock(search, "search_report_with_deep")
@@ -442,7 +475,7 @@ class TicketBTests(unittest.TestCase):
                     "resolution_state": "matched" if profile["url"] == (
                         first.share_url if ep <= 2 else second.share_url) else "missing"})
                 self.mock(db, "save_source_audit")
-                server._resolve_once(self.work)
+                playback_resolution.resolve_once(self.runtime._plan(), self.work)
                 self.assertEqual(tr.transfer.call_args.args[-1],
                                  first.share_url if ep <= 2 else second.share_url)
                 tr.transfer.assert_called_once()
@@ -458,13 +491,13 @@ class TicketBTests(unittest.TestCase):
         tr, quick, deep = self.playback(report(), report(), save)
         self.mock(source_selection, "season_candidates", return_value=rows)
         self.mock(db, "save_source_audit")
-        server._resolve_once(self.work)
+        playback_resolution.resolve_once(self.runtime._plan(), self.work)
         self.assertEqual(tr.transfer.call_count, 4)
         quick.assert_not_called()
         deep.assert_not_called()
 
     def test_remember_low_quality_fill_preserves_high_quality_primary(self):
-        from quark_vod.engine.transfer.transfer_runtime import _request_context
+        from quark_vod.infrastructure.http.request_context import request_context as _request_context
         self.mock(config, "DATA_DIR", new=ROOT.name + "/quality")
         self.mock(db, "is_dead_source", return_value=False)
         primary, fill = candidate("primary"), candidate("fill")

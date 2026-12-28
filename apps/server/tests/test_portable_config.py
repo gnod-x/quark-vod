@@ -36,7 +36,8 @@ class PortableSettingsTests(unittest.TestCase):
                 self.assertEqual(cfg.HOST, "127.0.0.1")
                 self.assertEqual(cfg.PORT, 8099)
                 self.assertEqual(cfg.OPENLIST_DB_PATH, "")
-                self.assertFalse(cfg.COOKIE_READY)
+                self.assertFalse(cfg.get_quark_cookie())
+                self.assertFalse(hasattr(cfg, "QUARK_COOKIE"))
                 for name in ("VOD_JELLYFIN_ENABLED", "VOD_MAINTENANCE_ENABLED", "VOD_STARTUP_SCAN",
                              "VOD_STARTUP_WRITE_PROBE", "SELFHEAL_ENABLED", "AI_PARSE_ENABLED"):
                     self.assertFalse(getattr(cfg, name), name)
@@ -172,7 +173,8 @@ class PortableSettingsTests(unittest.TestCase):
                                ("/夸克网盘", json.dumps({"cookie": None})))
             with self.settings({"OPENLIST_DB_PATH": str(p)}) as cfg:
                 self.assertEqual(cfg.get_quark_cookie(), "")
-                self.assertFalse(cfg.COOKIE_READY)
+                self.assertFalse(cfg.get_quark_cookie())
+                self.assertFalse(hasattr(cfg, "QUARK_COOKIE"))
 
     def test_no_cookie_retained_after_source_removed(self):
         with self.settings({"QUARK_COOKIE": "synthetic-environment"}) as cfg:

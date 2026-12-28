@@ -3,7 +3,6 @@
 from contextlib import ExitStack
 import email.message
 import io
-import json
 import os
 from pathlib import Path
 import sys
@@ -21,30 +20,38 @@ INSTALLED = os.environ.get('QV_TEST_INSTALLED') == '1'
 if not INSTALLED:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
+from quark_vod.application.playback import coordinator
+from quark_vod.application.playback import backend as playback_backend
+from quark_vod.application.playback import media as media_links
 from quark_vod.infrastructure.http import api_http
-from quark_vod.workers.cleanup import cleaner, cleanup
+from quark_vod.workers.cleanup import cleanup
+from quark_vod.infrastructure.http import cleaner
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import coordination, db
+from quark_vod.infrastructure.storage import private
 from quark_vod.infrastructure.cache import media_cache
-from quark_vod.application.devices import quark_accounts
+from quark_vod.engine.drives.providers import quark_accounts
 from quark_vod.engine.drives.providers import quark_drive
 from quark_vod.engine.transfer import replacement
 from quark_vod.workers.maintenance import selfheal
-from quark_vod.application.playback import server
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.application.library import workbench_calendar as calendar
-from quark_vod.engine.matching.identity import Work
+from quark_vod.domain.identity import Work
 from quark_vod.integrations.hometheater import tmdb_populate as tm
 from quark_vod.integrations.hometheater import vod_automation as va
-from quark_vod.integrations.openlist.openlist_client import OpenListClient, OpenListError
+from quark_vod.integrations.openlist.openlist_client import OpenListClient
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
-from quark_vod.engine.transfer.transfer import TransferService, TransferFailed, TransferNotReady, _request_context
-from quark_vod import main
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.domain.transfer_errors import TransferFailed, TransferNotReady
+from quark_vod.infrastructure.http.request_context import request_context as _request_context
 from quark_vod.api.admin import transfer_admin_api
 
 
 class PostFixAuditTests(unittest.TestCase):
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.temp = self.stack.enter_context(tempfile.TemporaryDirectory(prefix='vod-post-fix-'))
@@ -59,7 +66,7 @@ class PostFixAuditTests(unittest.TestCase):
         for key, value in values.items():
             self.stack.enter_context(patch.object(config, key, value))
         self.stack.enter_context(patch.object(config, 'get_quark_cookie', return_value='main=synthetic'))
-        self.stack.enter_context(patch.object(config, '_saved_runtime_doc', return_value=None))
+        self.stack.enter_context(patch.object(config, 'saved_runtime', return_value=None))
         self.stack.enter_context(patch.object(coordination, 'ensure_idle'))
         self.stack.enter_context(patch.object(cleanup, 'get_protected_titles', return_value=set()))
         self.stack.enter_context(patch.object(va, 'notify'))
@@ -74,7 +81,7 @@ class PostFixAuditTests(unittest.TestCase):
     def saved(self, title='Fixture (2026)', slot='fixture', size=100):
         from quark_vod.engine.drives import drive_owners
         remote = config.QUARK_VOD_ROOT + '/vod_' + slot + '/video.mkv'
-        tid = db.complete_transfer('movie', title, 0, 0, remote, size, db.now() + 86400)
+        tid = history.saved('movie', title, 0, 0, remote, size, db.now() + 86400)
         service = TransferService(QuarkDrive())
         drive_owners.bind(tid, service)
         drive_owners.remember_file(tid, service, remote, {'fid': 'original-target', 'size': size})
@@ -90,9 +97,9 @@ class PostFixAuditTests(unittest.TestCase):
         transfer = TransferService(QuarkDrive(Mock()))
         transfer.list_remote = Mock(return_value=[{'fid': 'original-target', **entry} for entry in entries])
         transfer.delete_remote = Mock(return_value=True)
-        self.stack.enter_context(patch.object(transfer_admin_api, 'driver_for_row', return_value=transfer))
-        self.stack.enter_context(patch.object(server, 'get_transfer', return_value=transfer))
-        self.stack.enter_context(patch.object(server, 'get_openlist', return_value=None))
+        self.stack.enter_context(patch.object(transfer_admin_api.TransferService, 'for_row', return_value=transfer))
+        self.stack.enter_context(patch.object(self.runtime.backend, 'get_transfer', return_value=transfer))
+        self.stack.enter_context(patch.object(self.runtime.backend, 'get_openlist', return_value=None))
         return transfer
 
     def test_native_invalid_inventory_preserves_live_state(self):
@@ -161,7 +168,7 @@ class PostFixAuditTests(unittest.TestCase):
                       {'name': 'video.mkv', 'is_dir': False, 'size': 999}):
             with self.subTest(entry=entry):
                 service = self.backend([entry])
-                result = transfer_admin_api.admin_reset_transfer(tid, force=1)
+                result = transfer_admin_api.admin_reset_transfer(tid, force=1, playback=self.runtime)
                 self.assertEqual(result.status_code, 409)
                 service.delete_remote.assert_not_called()
                 self.assertEqual(path.read_bytes(), before)
@@ -170,7 +177,7 @@ class PostFixAuditTests(unittest.TestCase):
     def test_force_exact_unprotected_file_can_be_deleted(self):
         tid, remote, path = self.saved()
         service = self.backend([{'name': 'video.mkv', 'is_dir': False, 'size': 100}])
-        self.assertTrue(transfer_admin_api.admin_reset_transfer(tid, force=1)['ok'])
+        self.assertTrue(transfer_admin_api.admin_reset_transfer(tid, force=1, playback=self.runtime)['ok'])
         service.delete_remote.assert_called_once_with(remote)
         self.assertEqual(db.get_transfer_by_id(tid)['status'], 'cleaned')
         self.assertTrue(strm_manager.is_pending(path.read_text()))
@@ -182,7 +189,7 @@ class PostFixAuditTests(unittest.TestCase):
             [{'name': 'video.mkv', 'is_dir': False, 'size': 100, 'fid': 'original-target'}],
             [{'name': 'video.mkv', 'is_dir': True, 'size': 100}],
         ]
-        self.assertEqual(transfer_admin_api.admin_reset_transfer(tid, force=1).status_code, 503)
+        self.assertEqual(transfer_admin_api.admin_reset_transfer(tid, force=1, playback=self.runtime).status_code, 503)
         service.delete_remote.assert_not_called()
         self.assertEqual(db.get_transfer_by_id(tid)['status'], 'done')
 
@@ -192,19 +199,25 @@ class PostFixAuditTests(unittest.TestCase):
             con.execute('UPDATE transfers SET save_file_fid=? WHERE id=?', ('original-target',tid))
         service = self.backend([{'name':'video.mkv', 'is_dir':False, 'size':100, 'fid':'replacement'}])
         before = path.read_bytes()
-        self.assertEqual(transfer_admin_api.admin_reset_transfer(tid, force=1).status_code,409)
+        self.assertEqual(transfer_admin_api.admin_reset_transfer(tid, force=1, playback=self.runtime).status_code,409)
         service.delete_remote.assert_not_called()
         self.assertEqual(path.read_bytes(),before)
 
     def test_replacement_changed_size_is_not_retired(self):
         old, remote, path = self.saved()
-        new = db.create_transfer('movie', 'Fixture (2026)', 0, 0)
-        db.complete_transfer('movie', 'Fixture (2026)', 0, 0,
-            config.QUARK_VOD_ROOT + '/vod_new/video.mkv', 200, db.now() + 86400, _transfer_id=new)
+        new = history.insert('movie', 'Fixture (2026)', 0, 0)
+        history.saved('movie', 'Fixture (2026)', 0, 0,
+            config.QUARK_VOD_ROOT + '/vod_new/video.mkv', 200, db.now() + 86400, row_id=new)
         service = self.backend([{'name': 'video.mkv', 'is_dir': False, 'size': 999}])
         with patch.object(config, 'VOD_JELLYFIN_ENABLED', False), patch.object(
                 replacement, '_service_for_row', return_value=service):
-            self.assertFalse(replacement._retire_old({'old_id': old, 'candidate_id': new, 'strm': []}, service))
+            state = {"old_id": old, "candidate_id": new, "strm": [], "phase": "activating"}
+            self.assertFalse(replacement._retire_old(state, service))
+            with db._conn() as con:
+                con.execute("INSERT INTO replacement_commits VALUES (?, ?, ?)", (new, old, db.now()))
+            state["phase"] = "committed"
+            self.assertFalse(replacement._retire_old(state, service))
+            service.list_remote.assert_called_once_with(remote.rsplit("/", 1)[0])
         service.delete_remote.assert_not_called()
         self.assertEqual(db.get_transfer_by_id(old)['status'], 'done')
 
@@ -216,47 +229,47 @@ class PostFixAuditTests(unittest.TestCase):
                 if status == 'cleaned':
                     with db._conn() as con:
                         con.execute("UPDATE transfers SET status='cleaned',remote_path=NULL WHERE id=?", (old,))
-                new = db.create_transfer('movie', title, 0, 0)
+                new = history.insert('movie', title, 0, 0)
                 new_remote = config.QUARK_VOD_ROOT + '/vod_new_' + status + '/video.mkv'
-                db.complete_transfer('movie', title, 0, 0, new_remote, 200, db.now() + 86400, _transfer_id=new)
+                history.saved('movie', title, 0, 0, new_remote, 200, db.now() + 86400, row_id=new)
                 strm_manager.write_live(str(path), config.OPENLIST_PUBLIC + '/d' + config.play_path(new_remote), force=True)
                 db.save_source_audit('movie', title, 0, 0, True, True)
                 before = path.read_bytes()
-                self.assertTrue(transfer_admin_api.admin_reset_transfer(old)['ok'])
+                self.assertTrue(transfer_admin_api.admin_reset_transfer(old, playback=self.runtime)['ok'])
                 self.assertEqual(path.read_bytes(), before)
                 self.assertEqual(db.get_transfer_by_id(new)['status'], 'done')
                 self.assertIsNotNone(db.get_source_audit('movie', title))
 
     def test_force_history_reset_only_deletes_old_object(self):
         old, remote, path = self.saved()
-        new = db.create_transfer('movie', 'Fixture (2026)', 0, 0)
+        new = history.insert('movie', 'Fixture (2026)', 0, 0)
         new_remote = config.QUARK_VOD_ROOT + '/vod_new/video.mkv'
-        db.complete_transfer('movie', 'Fixture (2026)', 0, 0, new_remote, 200, db.now() + 86400, _transfer_id=new)
+        history.saved('movie', 'Fixture (2026)', 0, 0, new_remote, 200, db.now() + 86400, row_id=new)
         strm_manager.write_live(str(path), config.OPENLIST_PUBLIC + '/d' + config.play_path(new_remote), force=True)
         db.save_source_audit('movie', 'Fixture (2026)', 0, 0, True, True)
         before = path.read_bytes()
         service = self.backend([{'name': 'video.mkv', 'is_dir': False, 'size': 100}])
-        self.assertTrue(transfer_admin_api.admin_reset_transfer(old, force=1)['ok'])
+        self.assertTrue(transfer_admin_api.admin_reset_transfer(old, force=1, playback=self.runtime)['ok'])
         service.delete_remote.assert_called_once_with(remote)
         self.assertEqual(path.read_bytes(), before)
         self.assertIsNotNone(db.get_source_audit('movie', 'Fixture (2026)'))
 
     def test_history_without_done_successor_keeps_pending_entry_and_audit(self):
         old, remote, path = self.saved()
-        new = db.create_transfer('movie','Fixture (2026)',0,0)
+        new = history.insert('movie','Fixture (2026)',0,0)
         strm_manager.restore_pending(str(path),'movie','Fixture (2026)',0,0)
         db.save_source_audit('movie','Fixture (2026)',0,0,True,True)
         before = path.read_bytes()
-        self.assertTrue(transfer_admin_api.admin_reset_transfer(old)['ok'])
+        self.assertTrue(transfer_admin_api.admin_reset_transfer(old, playback=self.runtime)['ok'])
         self.assertEqual(path.read_bytes(),before)
         self.assertEqual(db.get_transfer_by_id(new)['status'],'pending')
         self.assertIsNotNone(db.get_source_audit('movie','Fixture (2026)'))
 
     def test_pending_successor_does_not_leave_deleted_old_object_in_live_entry(self):
         old,remote,path=self.saved()
-        candidate=db.create_transfer('movie','Fixture (2026)',0,0)
+        candidate=history.insert('movie','Fixture (2026)',0,0)
         service=self.backend([{'name':'video.mkv','is_dir':False,'size':100}])
-        self.assertTrue(transfer_admin_api.admin_reset_transfer(old,force=1)['ok'])
+        self.assertTrue(transfer_admin_api.admin_reset_transfer(old,force=1, playback=self.runtime)['ok'])
         service.delete_remote.assert_called_once_with(remote)
         self.assertTrue(strm_manager.is_pending(path.read_text()))
         self.assertEqual(db.get_transfer_by_id(candidate)['status'],'pending')
@@ -266,12 +279,12 @@ class PostFixAuditTests(unittest.TestCase):
         path.unlink()
         with patch.object(config,'VOD_JELLYFIN_ENABLED',False), patch.object(
                 cleanup,'get_protected_titles',side_effect=AssertionError('not configured')):
-            self.assertTrue(transfer_admin_api.admin_reset_transfer(tid)['ok'])
+            self.assertTrue(transfer_admin_api.admin_reset_transfer(tid, playback=self.runtime)['ok'])
 
     def test_missing_integrated_entry_preserves_state(self):
         tid, remote, path = self.saved()
         path.unlink()
-        self.assertEqual(transfer_admin_api.admin_reset_transfer(tid).status_code,409)
+        self.assertEqual(transfer_admin_api.admin_reset_transfer(tid, playback=self.runtime).status_code,409)
         self.assertEqual(db.get_transfer_by_id(tid)['status'],'done')
 
     def test_current_reset_preserves_audit_for_a_different_share(self):
@@ -279,7 +292,7 @@ class PostFixAuditTests(unittest.TestCase):
         with db._conn() as con:
             con.execute('UPDATE transfers SET share_url=? WHERE id=?',('https://pan.quark.cn/s/old',tid))
         db.save_source_audit('movie','Fixture (2026)',0,0,True,True,'https://pan.quark.cn/s/new')
-        self.assertTrue(transfer_admin_api.admin_reset_transfer(tid)['ok'])
+        self.assertTrue(transfer_admin_api.admin_reset_transfer(tid, playback=self.runtime)['ok'])
         self.assertEqual(db.get_source_audit('movie','Fixture (2026)')['best_share_url'],
                          'https://pan.quark.cn/s/new')
 
@@ -289,11 +302,11 @@ class PostFixAuditTests(unittest.TestCase):
         before = path.read_bytes()
         for key, target in (('pin', 'is_pinned'), ('recent', 'recently_accessed')):
             with self.subTest(key=key), patch.object(db, target, return_value=True):
-                self.assertEqual(transfer_admin_api.admin_reset_transfer(tid, force=1).status_code, 409)
+                self.assertEqual(transfer_admin_api.admin_reset_transfer(tid, force=1, playback=self.runtime).status_code, 409)
         with patch.object(cleanup, 'get_protected_titles', side_effect=RuntimeError('unavailable')):
-            self.assertEqual(transfer_admin_api.admin_reset_transfer(tid, force=1).status_code, 409)
+            self.assertEqual(transfer_admin_api.admin_reset_transfer(tid, force=1, playback=self.runtime).status_code, 409)
         with patch.object(cleanup, 'get_protected_titles', return_value={'Fixture'}):
-            self.assertEqual(transfer_admin_api.admin_reset_transfer(tid, force=1).status_code, 409)
+            self.assertEqual(transfer_admin_api.admin_reset_transfer(tid, force=1, playback=self.runtime).status_code, 409)
         service.delete_remote.assert_not_called()
         self.assertEqual(path.read_bytes(), before)
 
@@ -312,15 +325,48 @@ class PostFixAuditTests(unittest.TestCase):
     def test_persistent_rolling_state_is_bound_to_explicit_source(self):
         state = str(Path(self.temp) / 'cookie-state.json')
         with patch.object(config, 'QUARK_COOKIE_STATE_FILE', state):
+            config.get_quark_cookie.return_value = 'session=old'
             pool = quark_accounts.AccountPool()
             pool.main('session=old')
             pool.rolling('session=old', ['session=rolled'], 'session=old')
             restored = quark_accounts.AccountPool()
             self.assertEqual(restored.main('session=old'), 'session=rolled')
+            config.get_quark_cookie.return_value = 'session=new'
             self.assertEqual(restored.main('session=new'), 'session=new')
+            config.get_quark_cookie.return_value = ''
             self.assertEqual(quark_accounts.AccountPool().main(''), '')
+            config.get_quark_cookie.return_value = 'session=old'
             self.assertEqual(quark_accounts.AccountPool().main('session=old'),'session=old')
             self.assertEqual(Path(state).stat().st_mode & 0o777, 0o600)
+
+    def test_first_cookie_sync_cannot_replace_a_newer_source_with_a_stale_request(self):
+        target = Path(self.temp) / "cookie-state.json"
+        with patch.object(config, "QUARK_COOKIE_STATE_FILE", str(target)):
+            stale = quark_accounts.AccountPool()
+            current = quark_accounts.AccountPool()
+            source = config.get_quark_cookie()
+            current.main(source)
+            current.rolling(source, ["main=rotated"], source)
+            before = target.read_bytes()
+            with self.assertRaises(private.StateError):
+                stale.main("main=old")
+            self.assertEqual(target.read_bytes(), before)
+            self.assertEqual(stale.main(source), "main=rotated")
+
+    def test_late_rolling_cookie_does_not_overwrite_another_process_or_corrupt_state(self):
+        target = Path(self.temp) / "cookie-state.json"
+        with patch.object(config, "QUARK_COOKIE_STATE_FILE", str(target)):
+            first, second = quark_accounts.AccountPool(), quark_accounts.AccountPool()
+            source = "session=initial"
+            first.main(source)
+            second.main(source)
+            first.rolling(source, ["session=current"], source)
+            self.assertEqual(second.rolling(source, ["session=late"], source), "session=current")
+            self.assertEqual(quark_accounts.AccountPool().main(source), "session=current")
+            target.write_bytes(b'{"schema":2,"schema":1}')
+            with self.assertRaises(ValueError):
+                first.rolling("session=current", ["session=ignored"], source)
+            self.assertEqual(target.read_bytes(), b'{"schema":2,"schema":1}')
 
     def test_cookie_change_invalidates_cached_directory_before_lookup(self):
         transfer = TransferService(QuarkDrive())
@@ -454,8 +500,8 @@ class PostFixAuditTests(unittest.TestCase):
         _request_context.deadline = time.monotonic() + 0.01
         parent = _request_context.deadline
         with patch('quark_vod.integrations.openlist.openlist_client._api_urlopen', side_effect=timeout), patch.object(
-                server, 'get_openlist', return_value=client), patch.object(server.download_http, 'urlopen') as probe:
-            server._wait_direct_url_ready('https://synthetic.invalid/video', '/one/two/video.mkv', max_wait=10)
+                self.runtime.backend, 'get_openlist', return_value=client), patch.object(playback_backend.download_http, 'urlopen') as probe:
+            self.runtime.backend.wait_direct_url_ready('https://synthetic.invalid/video', '/one/two/video.mkv', max_wait=10)
         self.assertTrue(timeouts)
         self.assertTrue(all(0 < value <= 0.01 for value in timeouts))
         self.assertEqual(_request_context.deadline, parent)
@@ -466,15 +512,15 @@ class PostFixAuditTests(unittest.TestCase):
             paths=SimpleNamespace(play=lambda path: path),
             refresh_playback=lambda path: clock.__setitem__(0, 101.0),
         ))
-        with patch.object(server.time, 'monotonic', side_effect=lambda: clock[0]), patch.object(
-                server.download_http, 'urlopen') as probe:
-            self.assertFalse(server._wait_direct_url_ready('https://synthetic.invalid/video', '/one', .1, transfer))
+        with patch.object(playback_backend.time, 'monotonic', side_effect=lambda: clock[0]), patch.object(
+                playback_backend.download_http, 'urlopen') as probe:
+            self.assertFalse(self.runtime.backend.wait_direct_url_ready('https://synthetic.invalid/video', '/one', .1, transfer))
         probe.assert_not_called()
 
     def test_readiness_budget_also_bounds_wait_for_cached_client_lock(self):
         entered,release=threading.Event(),threading.Event()
         def hold():
-            with server._client_lock:
+            with self.runtime.backend._lock:
                 entered.set()
                 release.wait(2)
         thread=threading.Thread(target=hold)
@@ -482,8 +528,8 @@ class PostFixAuditTests(unittest.TestCase):
         try:
             self.assertTrue(entered.wait(1))
             started=time.monotonic()
-            with patch.object(server.download_http,'urlopen') as probe:
-                self.assertFalse(server._wait_direct_url_ready('https://synthetic.invalid/video',
+            with patch.object(playback_backend.download_http,'urlopen') as probe:
+                self.assertFalse(self.runtime.backend.wait_direct_url_ready('https://synthetic.invalid/video',
                     '/one/two/video.mkv',max_wait=.02))
                 probe.assert_not_called()
             self.assertLess(time.monotonic()-started,.2)
@@ -493,15 +539,15 @@ class PostFixAuditTests(unittest.TestCase):
 
     def test_backend_configuration_changes_media_version(self):
         row = {'id': 99, 'pan_type': 'quark', 'remote_path': '/fixture/video.mp4', 'file_size': 32}
-        old = media_cache.version(row)
+        old = media_links.version(row)
         with patch.object(config, 'OPENLIST_PUBLIC', 'https://other.invalid'):
-            self.assertNotEqual(media_cache.version(row), old)
-        with patch.object(config, '_saved_runtime_doc', return_value={'openlist_admin_user':'other-account'}):
-            self.assertNotEqual(media_cache.version(row), old)
-        with patch.object(config,'_saved_runtime_doc',return_value={'revision':2}):
-            before=media_cache.version(row)
-        with patch.object(config,'_saved_runtime_doc',return_value={'revision':3}):
-            self.assertEqual(media_cache.version(row),before)
+            self.assertNotEqual(media_links.version(row), old)
+        with patch.object(config, 'saved_runtime', return_value={'openlist_admin_user':'other-account'}):
+            self.assertNotEqual(media_links.version(row), old)
+        with patch.object(config,'saved_runtime',return_value={'revision':2}):
+            before=media_links.version(row)
+        with patch.object(config,'saved_runtime',return_value={'revision':3}):
+            self.assertEqual(media_links.version(row),before)
 
     def test_cached_blocks_do_not_mix_source_urls(self):
         cache = media_cache.RangeCache(block_size=16, max_bytes=64, prefetch_blocks=0)
@@ -526,7 +572,15 @@ class PostFixAuditTests(unittest.TestCase):
                 raise TimeoutError('fixture not released')
             return cleaner.CleanStream(io.BytesIO(b'A' * 16), 206, {'Content-Range': 'bytes 0-15/32'}, 0, 16)
         with patch.object(cleaner, 'open_clean_stream', side_effect=upstream):
-            thread = threading.Thread(target=lambda: cache.block('same', 'https://old.invalid/video', 0, 0))
+            errors = []
+
+            def fetch():
+                try:
+                    cache.block('same', 'https://old.invalid/video', 0, 0)
+                except cleaner.CleanStreamError as exc:
+                    errors.append(exc.status)
+
+            thread = threading.Thread(target=fetch)
             thread.start()
             try:
                 self.assertTrue(entered.wait(1))
@@ -535,6 +589,7 @@ class PostFixAuditTests(unittest.TestCase):
                 release.set()
                 thread.join(2)
             self.assertFalse(thread.is_alive())
+            self.assertEqual(errors, [409])
             self.assertEqual(cache._bytes, 0)
             self.assertEqual(cache._entries, {})
 

@@ -12,7 +12,7 @@ from unittest.mock import patch
 TMP = tempfile.TemporaryDirectory(prefix="vod-cleaner-security-")
 os.environ.update(VOD_BASE_DIR=TMP.name, VOD_ENV_FILE="", AI_PARSE_ENABLED="0")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from quark_vod.workers.cleanup import cleaner
+from quark_vod.infrastructure.http import cleaner
 from quark_vod.infrastructure.http import download_http
 
 
@@ -24,6 +24,9 @@ class Response(io.BytesIO):
 
 
 class CleanerSecurityTests(unittest.TestCase):
+    def setUp(self):
+        self.probes = cleaner.StreamProbes()
+
     def test_stream_open_uses_configured_download_transport_by_default(self):
         public = "https://media.example.invalid/list"
         response = Response(b"video", 206, {
@@ -42,22 +45,22 @@ class CleanerSecurityTests(unittest.TestCase):
         response = Response(body, 206, {"Content-Range": f"bytes 0-{len(body)-1}/{len(body)}"})
         with patch.object(cleaner.config, "OPENLIST_PUBLIC", public), \
              patch.object(download_http, "urlopen", return_value=response) as opened:
-            self.assertEqual(cleaner.detect_stream_obfuscation(public + "/d/video.mkv"),
+            self.assertEqual(self.probes.detect_stream_obfuscation(public + "/d/video.mkv"),
                              (False, 0, "matroska"))
         opened.assert_called_once()
 
     def test_obfuscation_probe_does_not_fall_back_to_unrestricted_urlopen(self):
         with patch("urllib.request.urlopen") as raw:
-            self.assertEqual(cleaner.detect_stream_obfuscation("http://127.0.0.1:9/d/video"),
+            self.assertEqual(self.probes.detect_stream_obfuscation("http://127.0.0.1:9/d/video"),
                              (False, 0, ""))
         raw.assert_not_called()
 
     def test_obfuscated_direct_url_is_not_written_to_logs(self):
         direct_url = "https://media.example.invalid/d/video.mkv?sign=synthetic-secret"
         output = io.StringIO()
-        with patch.object(cleaner, "detect_stream_obfuscation", return_value=(True, 8, "png")), \
+        with patch.object(self.probes, "detect_stream_obfuscation", return_value=(True, 8, "png")), \
              contextlib.redirect_stdout(output):
-            result = cleaner.clean_url_if_obfuscated(direct_url)
+            result = self.probes.clean_url_if_obfuscated(direct_url)
 
         self.assertIn("/clean?", result)
         self.assertNotIn(direct_url, output.getvalue())

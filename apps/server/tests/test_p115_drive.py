@@ -15,10 +15,9 @@ from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.drives.providers import p115_drive
 from quark_vod.engine.drives.providers.p115_drive import P115Drive, P115ShareSession
-from quark_vod.engine.transfer.transfer import (
-    TransferFailed, TransferNeedsReview, TransferNotReady, TransferService,
-    _SHARE_TREE_CACHE, _SHARE_TREE_CACHE_LOCK,
-)
+from quark_vod.domain.transfer_errors import TransferFailed, TransferNeedsReview, TransferNotReady
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.engine.transfer.transfer_runtime import _SHARE_TREE_CACHE, _SHARE_TREE_CACHE_LOCK
 
 SETTINGS = {
     "enabled": True, "account_id": "123", "root_id": "7",
@@ -303,7 +302,7 @@ class P115ProtocolTests(unittest.TestCase):
                 CINEMA2_DIR=str(root / "cinema"), LOG_DIR=str(root / "logs"),
                 VOD_JELLYFIN_ENABLED=False, SELFHEAL_ENABLED=False,
             ))
-            stack.enter_context(patch("quark_vod.infrastructure.config.drive_settings.effective", return_value=SETTINGS))
+            stack.enter_context(patch("quark_vod.engine.drives.drive_settings.effective", return_value=SETTINGS))
             config.ensure_dirs()
             db.init_db()
             self.transport.mode = "unknown_empty"

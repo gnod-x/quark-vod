@@ -20,6 +20,8 @@ import httpx
 from concurrent.futures import Future, wait, FIRST_COMPLETED
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
+from quark_vod.domain.shares import canonical_quark_share
+from quark_vod.infrastructure.drives.catalogue import canonical_share
 from quark_vod.engine.search import search_plugins
 
 UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -228,52 +230,6 @@ atexit.register(_close_clients)
 
 
 
-def canonical_share(url):
-    from quark_vod.engine.drives.drives import DriveError, parse_share
-    quark = _canonical_quark_share(url)
-    if quark:
-        return quark
-    try:
-        ref = parse_share(html.unescape(url or "").strip())
-    except (DriveError, ValueError):
-        return ""
-    if ref.drive_id != "quark":
-        return ref.canonical_url
-    return _canonical_quark_share(url)
-
-
-def _canonical_quark_share(url):
-    raw = html.unescape(url or '').strip()
-    try:
-        parsed = urllib.parse.urlsplit(raw)
-        if (parsed.scheme.lower() not in {'http', 'https'} or
-                parsed.hostname is None or parsed.hostname.casefold() != 'pan.quark.cn' or
-                parsed.username is not None or parsed.password is not None or
-                parsed.port is not None):
-            return ''
-    except ValueError:
-        return ''
-    match = re.fullmatch(r'/s/([a-zA-Z0-9]+)', parsed.path)
-    if not match:
-        return ''
-
-    query_password = ''
-    if parsed.query:
-        query_match = re.fullmatch(r'pwd=([a-zA-Z0-9]{4})', parsed.query)
-        if not query_match:
-            return ''
-        query_password = query_match.group(1)
-    fragment_password = ''
-    if parsed.fragment:
-        fragment_match = re.fullmatch(r'pwd=([a-zA-Z0-9]{4})', parsed.fragment)
-        if not fragment_match:
-            return ''
-        fragment_password = fragment_match.group(1)
-    if query_password and fragment_password and query_password != fragment_password:
-        return ''
-    return 'https://pan.quark.cn/s/' + match.group(1)
-
-
 ERROR_CLASSES = frozenset(("challenge", "rate_limited", "redirect", "http_404", "http_403", "http_5xx",
                            "tls_error", "dns_error", "connect_error", "timeout", "parse_error", "unknown"))
 
@@ -330,7 +286,8 @@ def extract_quark_links_and_pwd(text):
 
 
 def extract_drive_links_and_pwd(text):
-    from quark_vod.engine.drives.drives import DriveError, parse_share
+    from quark_vod.domain.shares import DriveError
+    from quark_vod.infrastructure.drives.catalogue import parse_share
     text = html.unescape(text or "").replace("\\/", "/")
     found = list(extract_quark_links_and_pwd(text))
     matches = list(re.finditer(r"""https?://[^\s"'<>，；】》」』]+""", text, re.I))
@@ -338,7 +295,7 @@ def extract_drive_links_and_pwd(text):
         raw = match.group().rstrip(".,。;；,，:：)）]}\\\"'\\\\】》」』"+chr(96))
         # The strict Quark parser above already handled these links. Loading
         # native accounts for every Quark URL can exhaust the search budget.
-        if _canonical_quark_share(raw):
+        if canonical_quark_share(raw):
             continue
         try:
             ref = parse_share(raw)
@@ -346,7 +303,7 @@ def extract_drive_links_and_pwd(text):
             continue
         if ref.drive_id == "quark":
             continue
-        from quark_vod.engine.drives.drives import require_drive
+        from quark_vod.engine.drives.admission import require_drive
         try:
             require_drive(ref,"inspect")
         except DriveError:
@@ -409,29 +366,12 @@ def source_snapshot():
     return snapshot, error
 
 
-def _drive_cache_scope():
-    """Only hashed nonsecret account/configuration identity enters cache keys."""
-    from quark_vod.infrastructure.config.drive_settings import DriveSettingsError, providers, effective
-    from quark_vod.infrastructure.config.runtime_settings import RuntimeSettingsError
-    scopes = []
-    for ident in providers():
-        try:
-            item = effective(ident)
-        except (DriveSettingsError, RuntimeSettingsError):
-            scopes.append((ident, "unavailable"))
-            continue
-        scopes.append((ident, bool(item.get("enabled")),
-                       *(str(item.get(key) or "") for key in (
-                           "account_id", "drive_id", "root_id", "write_mount",
-                           "write_root", "play_mount", "play_root"))))
-    return hashlib.sha256(repr(scopes).encode()).hexdigest()
-
-
 def _cache_key(keyword, pages=3, limit=24, fingerprint=None):
     if fingerprint is None:
         fingerprint = source_snapshot()[0].fingerprint
-    from quark_vod.engine.drives.drive_plugins import fingerprint_value
-    raw=f'{keyword.strip()}|{pages}|{limit}|{fingerprint}|{_drive_cache_scope()}|{fingerprint_value()}'
+    from quark_vod.infrastructure.drives.runtime import fingerprint_value
+    from quark_vod.engine.drives.drive_settings import search_scope
+    raw=f'{keyword.strip()}|{pages}|{limit}|{fingerprint}|{search_scope()}|{fingerprint_value()}'
     return 'ps4_'+hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 

@@ -15,22 +15,27 @@ os.environ.update(VOD_BASE_DIR=BOOT.name, VOD_DATA_DIR=BOOT.name + '/data',
                   VOD_MAINTENANCE_ENABLED='1', AI_PARSE_ENABLED='0', SELFHEAL_ENABLED='0',
                   VOD_STARTUP_SCAN='0', VOD_STARTUP_WRITE_PROBE='0')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from quark_vod.application.playback import coordinator
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.engine.transfer import replacement
-from quark_vod.application.playback import server
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.engine.transfer import transfer_recovery as recovery
-from quark_vod.engine.matching.identity import Work
+from quark_vod.engine.transfer.replacement_journal import RecoveryUnavailable
+from quark_vod.domain.identity import Work
 from quark_vod.engine.drives.providers.quark_official import OfficialQuarkError
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
-from quark_vod.engine.transfer.transfer import TransferService, TransferNotReady
-from quark_vod.engine.transfer.transfer_runtime import SaveRejected
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.domain.transfer_errors import TransferNotReady
+from quark_vod.domain.transfer_errors import SaveRejected
 from quark_vod.engine.matching.selection_snapshot import SelectionError
 
 
 class RecoveryTests(unittest.TestCase):
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         # Other test modules may import config before this module's environment
         # setup when a runner reuses one interpreter. Restore the fixture's
         # declared Jellyfin-enabled state explicitly for every recovery case.
@@ -50,13 +55,13 @@ class RecoveryTests(unittest.TestCase):
         self.size = 2 * 1024**3
         self.share = 'https://pan.quark.cn/s/synthetic'
         self.old_target = config.QUARK_VOD_ROOT + '/vod_original/' + self.name
-        self.old_id = db.upsert_transfer(*self.work.args, status='failed', share_url=self.share,
+        self.old_id = history.seed(*self.work.args, status='failed', share_url=self.share,
                                          save_started_at=1, save_target=self.old_target,
                                          file_size=self.size, error='TransferFailed: upstream HTTP 403')
         self.old = dict(db.get_transfer_by_id(self.old_id))
         self.path = Path(strm_manager.strm_path_for(*self.work.args))
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(strm_manager.PENDING_PREFIX + '?cat=欧美剧集&t=恢复剧+(2026)&s=1&e=1')
+        self.path.write_text(strm_manager.pending_prefix() + '?cat=欧美剧集&t=恢复剧+(2026)&s=1&e=1')
         self.old_strm = self.path.read_text()
         db.save_strm_map(*self.work.args, str(self.path))
         self.file = {'file_name': self.name, 'relative_path': '恢复剧 (2026)/' + self.name,
@@ -83,11 +88,11 @@ class RecoveryTests(unittest.TestCase):
         self.mode = 'success'
         self.invalidate = Mock()
         for target, kwargs in (
-            ('quark_vod.application.playback.subtitles.queue_companions', {}),
-            ('quark_vod.application.playback.subtitles.schedule_pending', {}),
+            ('quark_vod.engine.transfer.companions.queue_companions', {}),
+            ('quark_vod.application.playback.subtitles.SubtitleRecovery.schedule', {}),
             ('quark_vod.integrations.strm.strm_manager.trigger_jellyfin_refresh_item', {}),
-            ('quark_vod.application.playback.server._wait_direct_url_ready', {'return_value': True}),
-            ('quark_vod.application.playback.server.cleaner.clean_url_if_obfuscated', {'side_effect': lambda url: url}),
+            ('quark_vod.application.playback.backend.PlaybackBackend.wait_direct_url_ready', {'return_value': True}),
+            ('quark_vod.infrastructure.http.cleaner.StreamProbes.clean_url_if_obfuscated', {'side_effect': lambda url: url}),
         ):
             item = patch(target, **kwargs)
             item.start()
@@ -118,7 +123,7 @@ class RecoveryTests(unittest.TestCase):
 
     def execute(self, req):
         with coordination.playback_lease():
-            return recovery.execute(self.old_id, req, self.tr, server._finish, self.invalidate)
+            return recovery.execute(self.old_id, req, self.tr, self.runtime.finish, self.invalidate)
 
     def test_recovery_preview_reuses_formal_variety_episode_context_without_writing(self):
         name = '2026.11.24_第6期上_4K.mp4'
@@ -152,10 +157,33 @@ class RecoveryTests(unittest.TestCase):
         self.official.save_as.assert_not_called()
         self.assert_old_untouched()
 
+    def test_journal_create_failure_returns_conflict_and_rolls_back_isolated_candidate(self):
+        from quark_vod.api.admin import transfer_admin_api
+        from quark_vod.engine.transfer import replacement_journal
+
+        request = self.request()
+        path = replacement_journal.path_for(self.work)
+        with (
+            patch.object(coordination, "ensure_idle"),
+            patch.object(self.runtime.backend, "get_transfer", return_value=self.tr),
+            patch.object(os, "link", side_effect=OSError(f"synthetic publish failure at {path}")) as publish,
+        ):
+            response = transfer_admin_api.admin_recovery_execute(self.old_id, request, playback=self.runtime)
+        self.assertEqual(publish.call_args.args[1], path.name)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(json.loads(response.body)["code"], "replacement_unavailable")
+        self.assertNotIn(str(path.parent).encode(), response.body)
+        self.assertFalse(db._conn().in_transaction)
+        self.assertEqual(db._conn().execute("SELECT COUNT(*) FROM transfers").fetchone()[0], 1)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.path.read_text(), self.old_strm)
+        self.official.save_as.assert_not_called()
+        self.assert_old_untouched()
+
     def test_same_id_changed_parent_after_preview_does_not_start_recovery(self):
         req = self.request()
         self.file["parent_fid"] = "another-directory"
-        with self.assertRaises(recovery.RecoveryUnavailable):
+        with self.assertRaises(RecoveryUnavailable):
             self.execute(req)
         self.official.save_as.assert_not_called()
         self.assert_old_untouched()
@@ -163,15 +191,15 @@ class RecoveryTests(unittest.TestCase):
     def test_expired_missing_consent_and_changed_directory_never_submit(self):
         req = self.request()
         req.accept_duplicate_risk = False
-        with self.assertRaises(recovery.RecoveryUnavailable):
+        with self.assertRaises(RecoveryUnavailable):
             self.execute(req)
         req.accept_duplicate_risk = True
         recovery._previews[req.preview_id]['expires_at'] = 0
-        with self.assertRaises(recovery.RecoveryUnavailable):
+        with self.assertRaises(RecoveryUnavailable):
             self.execute(req)
         req = self.request()
         self.folders['original'] = [self.saved()]
-        with self.assertRaises(recovery.RecoveryUnavailable):
+        with self.assertRaises(RecoveryUnavailable):
             self.execute(req)
         self.official.save_as.assert_not_called()
         self.assert_old_untouched()
@@ -184,7 +212,7 @@ class RecoveryTests(unittest.TestCase):
         self.list_folder.side_effect = lambda fid: list(self.folders.get(fid, []))
         req = self.request()
         self.path.write_text(self.old_strm + '&changed=1')
-        with self.assertRaises(recovery.RecoveryUnavailable):
+        with self.assertRaises(RecoveryUnavailable):
             self.execute(req)
         self.assert_old_untouched()
 
@@ -210,7 +238,7 @@ class RecoveryTests(unittest.TestCase):
         request = self.request()
         original = self.old_target.rsplit("/", 1)[0]
         self.tr.drive.folder_id = Mock(side_effect=lambda path: "replacement-parent" if path == original else path)
-        with self.assertRaises(recovery.RecoveryUnavailable) as caught:
+        with self.assertRaises(RecoveryUnavailable) as caught:
             self.execute(request)
         self.assertEqual(caught.exception.code, "recovery_conflict")
         self.official.save_as.assert_not_called()
@@ -222,7 +250,7 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(TransferNotReady):
             self.execute(self.request())
         candidate = dict(db.get_transfer(*self.work.args))
-        db.upsert_transfer(*self.work.args, _transfer_id=candidate["id"], save_file_fid="previous-fid")
+        history.seed(*self.work.args, row_id=candidate["id"], save_file_fid="previous-fid")
         with self.assertRaises(TransferNotReady):
             self.execute(self.request())
         current = dict(db.get_transfer_by_id(candidate["id"]))
@@ -247,6 +275,29 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(result['transfer_id'], new_preview['candidate_id'])
         self.official.save_as.assert_called_once()
         self.assert_old_untouched()
+
+    def test_clock_rollback_keeps_the_exact_pending_candidate_current(self):
+        self.mode = "unknown_empty"
+        earlier = self.old["updated_at"] - 60
+        with patch.object(db, "now", return_value=earlier):
+            with self.assertRaises(TransferNotReady):
+                self.execute(self.request())
+            with self.assertRaises(TransferNotReady):
+                self.execute(self.request())
+            current = dict(db.get_transfer(*self.work.args))
+            self.assertNotEqual(current["id"], self.old_id)
+            self.assertEqual(current["save_started_at"], earlier)
+            self.assertGreaterEqual(current["updated_at"], self.old["updated_at"])
+            self.assertEqual(db._conn().execute("SELECT COUNT(*) FROM transfers").fetchone()[0], 2)
+            self.official.save_as.assert_called_once()
+            self.assert_old_untouched()
+        # A different registration is still a conflict, even after a clock change.
+        with patch.object(db, "now", return_value=self.old["updated_at"] + 1):
+            history.insert(*self.work.args, status="failed", share_url=self.share)
+        with self.assertRaises(RecoveryUnavailable) as caught:
+            self.request()
+        self.assertEqual(caught.exception.code, "recovery_conflict")
+        self.official.save_as.assert_called_once()
 
     def test_unknown_empty_candidate_does_not_spawn_another_candidate(self):
         self.mode = 'unknown_empty'
@@ -324,7 +375,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(db._conn().execute('SELECT COUNT(*) FROM transfers').fetchone()[0], 1)
 
     def test_known_task_never_opens_a_new_submission(self):
-        db.upsert_transfer(*self.work.args, save_task_id='official:original-task')
+        history.seed(*self.work.args, save_task_id='official:original-task')
         preview = recovery.preview(self.old_id, self.tr)
         self.assertEqual(preview['action'], 'resume')
         self.assertFalse(preview['duplicate_risk'])
@@ -350,7 +401,7 @@ class RecoveryTests(unittest.TestCase):
                               variant='', share_url='https://pan.quark.cn/s/otherfixture',
                               selected_fid=self.file['fid'], reason='manual source replacement')
         with coordination.playback_lease():
-            result = replacement.replace(req, self.tr, server._finish, self.invalidate)
+            result = replacement.replace(req, self.tr, self.runtime.finish, self.invalidate)
         self.assertNotEqual(first['transfer_id'], result['transfer_id'])
         self.assertEqual(dict(db.get_transfer_by_id(self.old_id)), self.old)
         self.assertTrue(list((Path(config.DATA_DIR) / 'replacement_intents').glob('*.preserved-*.json')))
@@ -359,7 +410,7 @@ class RecoveryTests(unittest.TestCase):
     def test_authentication_and_maintenance_guard_precede_execution(self):
         from fastapi.testclient import TestClient
         from quark_vod import main
-        with TestClient(main.app) as client, patch.object(config, 'get_admin_token', return_value='synthetic-admin'):
+        with TestClient(main.create_app()) as client, patch.object(config, 'get_admin_token', return_value='synthetic-admin'):
             for method in ('get', 'post'):
                 self.assertEqual(getattr(client, method)('/api/admin/transfer/1/recovery', **({'json': {}} if method == 'post' else {})).status_code, 401)
             with patch.object(coordination, 'ensure_idle', side_effect=coordination.Busy('synthetic active session')):

@@ -13,19 +13,26 @@ os.environ.update(VOD_BASE_DIR=TMP.name,VOD_DATA_DIR=TMP.name+'/data',
                   VOD_CINEMA2_DIR=TMP.name+'/cinema',AI_PARSE_ENABLED='0',VOD_JELLYFIN_ENABLED='0',
                   SELFHEAL_ENABLED='0')
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
+from quark_vod.application.playback import coordinator
+from quark_vod.application.playback import resolution as playback_resolution
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.application.playback import server
-from quark_vod.workers.cleanup import cleaner, cleanup
+from quark_vod.workers.cleanup import cleanup
 from quark_vod.workers.maintenance import selfheal
-from quark_vod.engine.matching.identity import Work
+from quark_vod.domain.identity import Work
 from quark_vod.engine.matching.source_identity import WorkContext
 from quark_vod.engine.quality.quality import parse_media_tags
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
-from quark_vod.engine.transfer.transfer import TransferService,TransferFailed,TransferNotReady,ConfirmedNonVideo,is_candidate_video
-from quark_vod.application.playback.subtitles import matching_subtitles
-from quark_vod.application.devices.quark_accounts import AccountPool
+from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.domain.transfer_errors import TransferFailed, TransferNotReady, ConfirmedNonVideo
+from quark_vod.engine.transfer.transfer_runtime import is_candidate_video
+from quark_vod.engine.drives.sessions import DriveSession
+from quark_vod.engine.transfer import companions
+from quark_vod.engine.transfer.companions import matching_subtitles
+from quark_vod.engine.drives.providers.quark_accounts import AccountPool
 
 class Response:
     status=206
@@ -45,6 +52,7 @@ class Response:
 
 class EvolutionTests(unittest.TestCase):
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         db.close()
         config.ensure_dirs()
         db.init_db()
@@ -159,15 +167,15 @@ class EvolutionTests(unittest.TestCase):
         for episode in range(1, 102):
             title = f'清理队列样例{episode:03d} (2026)'
             remote = f'{config.QUARK_VOD_ROOT}/queue/{episode:03d}.mkv'
-            ids.append(db.complete_transfer('剧集', title, 1, 1, remote, 1024, db.now() - 1))
+            ids.append(history.saved('剧集', title, 1, 1, remote, 1024, db.now() - 1))
         with db._conn() as con:
             con.execute('UPDATE cleanup_queue SET due_at=?', (db.now() - 1,))
         with patch.object(cleanup, 'OpenListClient', return_value=Mock()), \
                 patch.object(cleanup, 'get_protected_titles', return_value=set()), \
-                patch.object(cleanup, 'driver_for_row', side_effect=RuntimeError('synthetic drive unavailable')):
+                patch.object(cleanup.DriveSession, 'for_row', side_effect=RuntimeError('synthetic drive unavailable')):
             result = cleanup.run_cleanup.__wrapped__(dry_run=False, verbose=False)
         self.assertEqual(result[2], 100)
-        remaining = db.due_cleanups(limit=200)
+        remaining = db.transfers().due(limit=200)
         self.assertEqual([row['transfer_id'] for row in remaining], [ids[-1]])
 
     def test_retired_cleanup_rows_do_not_starve_due_queue(self):
@@ -175,7 +183,7 @@ class EvolutionTests(unittest.TestCase):
         for episode in range(1, 102):
             title = f'清理队列退休样例{episode:03d} (2026)'
             remote = f'{config.QUARK_VOD_ROOT}/retired/{episode:03d}.mkv'
-            ids.append(db.complete_transfer('剧集', title, 1, 1, remote, 1024, db.now() - 1))
+            ids.append(history.saved('剧集', title, 1, 1, remote, 1024, db.now() - 1))
         with db._conn() as con:
             con.execute('UPDATE cleanup_queue SET due_at=?', (db.now() - 1,))
             con.executemany("UPDATE transfers SET status='failed' WHERE id=?", [(tid,) for tid in ids[:100]])
@@ -183,7 +191,7 @@ class EvolutionTests(unittest.TestCase):
                 patch.object(cleanup, 'get_protected_titles', return_value=set()):
             result = cleanup.run_cleanup.__wrapped__(dry_run=False, verbose=False)
         self.assertEqual(result[2], 100)
-        remaining = db.due_cleanups(limit=200)
+        remaining = db.transfers().due(limit=200)
         self.assertEqual([row['transfer_id'] for row in remaining], [ids[-1]])
 
     def test_share_tree_prunes_other_seasons_and_lru_reuses_complete_snapshot(self):
@@ -226,7 +234,7 @@ class EvolutionTests(unittest.TestCase):
     def test_confirmed_nonvideo_only_clears_after_exact_slot_deletion(self):
         work=Work('电影','样例 (2026)')
         slot=config.QUARK_VOD_ROOT+'/vod_test'
-        tid=db.upsert_transfer(*work.args,status='saving',share_url='https://pan.quark.cn/s/fixture',
+        tid=history.seed(*work.args,status='saving',share_url='https://pan.quark.cn/s/fixture',
                                save_started_at=db.now(),save_target=slot+'/masked.dat',save_file_fid='f',file_size=1024**3)
         item={'fid':'f','name':'masked.dat','size':1024**3,'is_dir':False}
         tr=TransferService(QuarkDrive(Mock()))
@@ -251,7 +259,7 @@ class EvolutionTests(unittest.TestCase):
         slot = config.QUARK_VOD_ROOT + '/vod_http_error'
         item = {'fid': 'synthetic-error-file', 'name': 'Synthetic.dat',
                 'size': 1024**3, 'is_dir': False}
-        transfer_id = db.upsert_transfer(
+        transfer_id = history.seed(
             *work.args, status='saving', share_url='https://pan.quark.cn/s/http-error-fixture',
             save_started_at=db.now(), save_target=slot + '/' + item['name'],
             save_file_fid=item['fid'], file_size=item['size'],
@@ -288,10 +296,10 @@ class EvolutionTests(unittest.TestCase):
 
     def test_readiness_head_is_reused_for_obfuscation(self):
         url='http://fixture.invalid/d/probe'
-        cleaner._probe_cache.clear()
-        with patch.object(server,'get_openlist',return_value=None),patch('quark_vod.infrastructure.http.download_http.urlopen',return_value=Response(b'\x89PNG\r\n\x1a\n\x1aE\xdf\xa3'+b'0'*52)) as fetch:
-            self.assertTrue(server._wait_direct_url_ready(url,max_wait=1))
-            self.assertEqual(cleaner.detect_stream_obfuscation(url),(True,8,'matroska'))
+        self.runtime.backend.probes.clear()
+        with patch.object(self.runtime.backend,'get_openlist',return_value=None),patch('quark_vod.infrastructure.http.download_http.urlopen',return_value=Response(b'\x89PNG\r\n\x1a\n\x1aE\xdf\xa3'+b'0'*52)) as fetch:
+            self.assertTrue(self.runtime.backend.wait_direct_url_ready(url,max_wait=1))
+            self.assertEqual(self.runtime.backend.probes.detect_stream_obfuscation(url),(True,8,'matroska'))
         self.assertEqual(fetch.call_count,1)
 
     def test_scout_rotation_and_rolling_main_cookie_stays_in_memory_by_default(self):
@@ -345,7 +353,7 @@ class EvolutionTests(unittest.TestCase):
                 patch.object(strm_manager, 'episode_metadata', return_value={}), \
                 patch.object(strm_manager, 'episode_context', return_value=(0, '')), \
                 patch('quark_vod.engine.transfer.transfer.SaveConfirmation.confirm', return_value=(99, '/fixture/E01.mkv')), \
-                patch('quark_vod.application.playback.subtitles.queue_companions'):
+                patch('quark_vod.engine.transfer.companions.queue_companions'):
             result = tr.transfer('剧集', context.title, 1, 1, 'https://pan.quark.cn/s/fixture',
                                  share_title='【4K】样例 (2026)【完结】')
         self.assertEqual(result, (99, '/fixture/E01.mkv'))
@@ -405,7 +413,7 @@ class EvolutionTests(unittest.TestCase):
         candidates=[search.SearchResult(engine='fixture',source='fixture',name=work.title,year='2026',
                        poster='',episodes=[],share_url='https://pan.quark.cn/s/'+str(i),pan_type='quark') for i in range(3)]
         barrier=threading.Barrier(3)
-        tr = Mock(drive_id="quark", is_ready=Mock(return_value=True))
+        tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark", is_ready=Mock(return_value=True))
         def preview(url,*args,**kwargs):
             barrier.wait(timeout=2)
             index=int(url.rsplit('/',1)[1])
@@ -414,27 +422,65 @@ class EvolutionTests(unittest.TestCase):
             self.assertIs(service, tr)
             return {"matched_files": [preview(url, **kwargs)]}
         tr.transfer.return_value=(123,config.QUARK_VOD_ROOT+'/vod_preview/file.mkv')
-        with patch.object(server.share_profile, 'inspect_share_profile', side_effect=profile) as inspect, \
-             patch.object(server.share_profile, 'summarize_profile', side_effect=lambda value, **kwargs: value), \
-             patch.object(server,'get_transfer',return_value=tr),patch.object(server,'_finish',return_value='ready'),patch.object(
+        with patch.object(playback_resolution.share_profile, 'inspect_share_profile', side_effect=profile) as inspect, \
+             patch.object(playback_resolution.share_profile, 'summarize_profile', side_effect=lambda value, **kwargs: value), \
+             patch.object(self.runtime.backend,'get_transfer',return_value=tr),patch.object(self.runtime,'finish',return_value='ready'),patch.object(
                 strm_manager,'library_search_identity',return_value=(work.title,[])),patch.object(
                 search,'search_report',return_value={'results':candidates,'partial':False}),patch.object(
                 search,'rank_candidates',return_value=candidates):
-            self.assertEqual(server._resolve_once(work),'ready')
+            self.assertEqual(playback_resolution.resolve_once(self.runtime._plan(), work),'ready')
         self.assertEqual(inspect.call_count, 3)
         self.assertEqual({call.args[1] for call in inspect.call_args_list}, {c.share_url for c in candidates})
         self.assertEqual(tr.transfer.call_args.args[-1],candidates[2].share_url)
+
+    def test_subtitle_recovery_cannot_rewind_another_writers_submission(self):
+        from contextlib import contextmanager
+        from quark_vod.application.playback import subtitles
+
+        work = Work('剧集', '并发字幕 (2026)', 1, 1)
+        slot = config.QUARK_VOD_ROOT + '/vod_race'
+        tid = history.saved(*work.args, slot + '/video.mkv', 1024, db.now() + 86400)
+        tr = TransferService(QuarkDrive(Mock()))
+        self.enterContext(patch.object(DriveSession, "_create", return_value=tr))
+        source = dict(self.item('并发字幕.S01E01.chs.ass', fid='sub-race'), size=1024)
+        video = self.item('并发字幕.S01E01.mkv')
+        companions.queue_companions(tr, work, tid, [source], video, 'https://pan.quark.cn/s/race', slot)
+        journal = Path(config.DATA_DIR) / 'subtitle_intents' / f'{tid}-sub-race.json'
+        self.addCleanup(journal.unlink, missing_ok=True)
+        tr.drive.folder_id = Mock(return_value='folder')
+        tr.drive.list_folder = Mock(return_value=[])
+        resolve = tr.drive.resolve_share = Mock(return_value=('token', 'share', []))
+        tr.drive.list_share_children = Mock(return_value=[source])
+        submit = tr.drive.submit_save = Mock(side_effect=TimeoutError())
+        acquire = subtitles.file_lock
+
+        @contextmanager
+        def interleaved(name, **kwargs):
+            # A peer lost its reply between directory enumeration and our lock.
+            if kwargs['timeout'] == 0:
+                with acquire(name):
+                    row = json.loads(journal.read_text())
+                    row.update(phase='submitting', name=source['file_name'])
+                    journal.write_text(json.dumps(row))
+            with acquire(name, **kwargs):
+                yield
+
+        with patch.object(subtitles, 'file_lock', interleaved):
+            self.assertEqual(subtitles.recover_pending(lambda: tr.ol), 1)
+        self.assertEqual(submit.call_count, 0)
+        resolve.assert_not_called()
+        self.assertEqual(json.loads(journal.read_text())['phase'], 'submitting')
 
     def test_durable_subtitle_recovery_never_reposts_an_unknown_submission(self):
         from quark_vod.application.playback import subtitles
         work=Work('剧集','字幕片 (2026)',1,1)
         slot=config.QUARK_VOD_ROOT+'/vod_subtitle'
-        tid=db.complete_transfer(*work.args,slot+'/video.mkv',1024,db.now()+86400)
+        tid=history.saved(*work.args,slot+'/video.mkv',1024,db.now()+86400)
         tr=TransferService(QuarkDrive(Mock()))
+        self.enterContext(patch.object(DriveSession, "_create", return_value=tr))
         source=dict(self.item('字幕片.S01E01.chs.ass',parent='字幕片 (2026)',fid='sub-recovery'),size=1024)
         selected=self.item('字幕片.S01E01.mkv',parent='字幕片 (2026)')
-        with patch.object(subtitles,'schedule_pending'):
-            subtitles.queue_companions(tr,work,tid,[source],selected,'https://pan.quark.cn/s/fixture',slot)
+        companions.queue_companions(tr,work,tid,[source],selected,'https://pan.quark.cn/s/fixture',slot)
         journal=Path(config.DATA_DIR)/'subtitle_intents'/f'{tid}-sub-recovery.json'
         self.assertNotIn('share_fid_token',journal.read_text())
         tr.drive.folder_id=Mock(return_value='folder')
@@ -443,18 +489,18 @@ class EvolutionTests(unittest.TestCase):
         tr.drive.resolve_share=Mock(return_value=('token','share',[]))
         tr.drive.list_share_children=Mock(return_value=[source])
         tr.drive._request=Mock(side_effect=TimeoutError())
-        self.assertEqual(subtitles.recover_pending(tr),1)
+        self.assertEqual(subtitles.recover_pending(lambda: tr.ol),1)
         self.assertEqual(tr.drive._request.call_count,1)
         state=json.loads(journal.read_text())
         self.assertEqual(state['phase'],'submitting')
         state['retry_after']=0
         journal.write_text(json.dumps(state))
-        self.assertEqual(subtitles.recover_pending(tr),1)
+        self.assertEqual(subtitles.recover_pending(lambda: tr.ol),1)
         self.assertEqual(tr.drive._request.call_count,1)
         state=json.loads(journal.read_text());state['retry_after']=0
         journal.write_text(json.dumps(state))
         listing.return_value=[{'fid':'saved','name':source['file_name'],'size':1024,'is_dir':False}]
-        self.assertEqual(subtitles.recover_pending(tr),1)
+        self.assertEqual(subtitles.recover_pending(lambda: tr.ol),1)
         self.assertFalse(journal.exists())
         self.assertEqual(tr.drive._request.call_count,1)
 
@@ -462,20 +508,20 @@ class EvolutionTests(unittest.TestCase):
         work=Work('欧美剧集','独立版本剧 (2026)',1,1)
         default=Path(strm_manager.strm_path_for(*work.args))
         default.parent.mkdir(parents=True,exist_ok=True)
-        default.write_text(strm_manager.PENDING_PREFIX+'?cat=欧美剧集&t=独立版本剧+(2026)&s=1&e=1')
+        default.write_text(strm_manager.pending_prefix()+'?cat=欧美剧集&t=独立版本剧+(2026)&s=1&e=1')
         db.save_strm_map(*work.args,str(default))
         paths={'':default,**{variant:Path(strm_manager.ensure_variant(*work.args,variant))
                              for variant in ('hdr','dubbed')}}
         remotes={variant:config.QUARK_VOD_ROOT+'/vod_episode_'+(variant or 'default')+'/episode.mkv'
                  for variant in paths}
-        ids={'hdr':db.complete_transfer(*work.args,remotes['hdr'],1024,db.now()+86400,variant='hdr')}
+        ids={'hdr':history.saved(*work.args,remotes['hdr'],1024,db.now()+86400,variant='hdr')}
         # The default or dubbed request must never adopt another version's done row.
         self.assertEqual(db.find_done_transfer(*work.args,variant='hdr')['id'],ids['hdr'])
         self.assertIsNone(db.find_done_transfer(*work.args))
         self.assertIsNone(db.find_done_transfer(*work.args,variant='dubbed'))
         self.assertIsNone(db.get_transfer(*work.args))
         for variant in ('','dubbed'):
-            ids[variant]=db.complete_transfer(*work.args,remotes[variant],2048,db.now()+86400,
+            ids[variant]=history.saved(*work.args,remotes[variant],2048,db.now()+86400,
                                               variant=variant)
         self.assertEqual(len(set(ids.values())),3)
         db.close()
@@ -492,7 +538,7 @@ class EvolutionTests(unittest.TestCase):
         untouched_text={variant:paths[variant].read_text() for variant in ('','dubbed')}
         untouched_rows={variant:dict(db.get_transfer_by_id(ids[variant])) for variant in ('','dubbed')}
         # Activation repairs only this exact episode/version, even with siblings present.
-        db.upsert_transfer(*work.args,variant='hdr',status='failed',error='activation retry')
+        history.seed(*work.args,variant='hdr',status='failed',error='activation retry')
         with patch.object(strm_manager,'trigger_jellyfin_refresh_item'):
             strm_manager.activate(*work.args,config.OPENLIST_PUBLIC+'/d'+config.play_path(remotes['hdr']),
                                   variant='hdr')
@@ -511,7 +557,7 @@ class EvolutionTests(unittest.TestCase):
         base=Path(config.CINEMA2_DIR)/work.cat/work.title
         base.mkdir(parents=True,exist_ok=True)
         default=base/(work.title+'.strm')
-        default.write_text(strm_manager.PENDING_PREFIX+'?cat=电影&t=版本片+(2026)')
+        default.write_text(strm_manager.pending_prefix()+'?cat=电影&t=版本片+(2026)')
         db.save_strm_map(*work.args,str(default))
         hdr=Path(strm_manager.ensure_variant(*work.args,'hdr'))
         dubbed=Path(strm_manager.ensure_variant(*work.args,'dubbed'))
@@ -520,9 +566,9 @@ class EvolutionTests(unittest.TestCase):
         default_before=default.read_text()
         dubbed_before=dubbed.read_text()
         remote=config.QUARK_VOD_ROOT+'/vod_hdr/file.mkv'
-        tid=db.upsert_transfer(*work.args,variant='hdr',status='done',remote_path=remote)
-        default_tid=db.upsert_transfer(*work.args,status='failed',remote_path=remote)
-        dubbed_tid=db.upsert_transfer(*work.args,variant='dubbed',status='failed',remote_path=remote)
+        tid=history.seed(*work.args,variant='hdr',status='done',remote_path=remote)
+        default_tid=history.seed(*work.args,status='failed',remote_path=remote)
+        dubbed_tid=history.seed(*work.args,variant='dubbed',status='failed',remote_path=remote)
         with patch.object(strm_manager,'trigger_jellyfin_refresh_item'):
             strm_manager.activate(*work.args,config.OPENLIST_PUBLIC+'/d'+config.play_path(remote),variant='hdr')
         self.assertIn('variant=hdr',hdr.read_text())

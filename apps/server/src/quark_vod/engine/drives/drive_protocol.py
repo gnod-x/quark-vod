@@ -1,7 +1,12 @@
 """Low-level drive operations consumed by the shared transfer lifecycle."""
 from dataclasses import dataclass
+import hashlib
+import json
 from types import FunctionType, MethodType
 from typing import Protocol
+
+from quark_vod.domain.transfer_errors import TransferNotReady
+from quark_vod.infrastructure.drives import runtime
 
 
 @dataclass(frozen=True)
@@ -83,12 +88,11 @@ class LeasedOperations:
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
-        from quark_vod.engine.drives.drive_plugins import protect_service
 
         # Prepare each wrapper once. Keep the original class descriptors for
         # plugin signature checks, including async/generator rejection.
         cls._leased_methods = {
-            name: protect_service(method)
+            name: runtime.protect_service(method)
             for base in reversed(cls.__mro__)
             for name, method in vars(base).items()
             if not name.startswith("_") and type(method) is FunctionType
@@ -104,9 +108,9 @@ class LeasedOperations:
             return method.__get__(self)
         # Cover protocol operations supplied on the instance, including
         # providers which implement create/remove by native object ID.
-        if method is not None or name in _DRIVE_OPERATIONS:
-            from quark_vod.engine.drives.drive_plugins import guard_callable
-            return guard_callable(self, value)
+        if (method is not None or name in _DRIVE_OPERATIONS
+                or (type(value) is MethodType and value.__self__ is self)):
+            return runtime.guard_callable(self, value)
         return value
 
 
@@ -114,3 +118,14 @@ _DRIVE_OPERATIONS = frozenset(
     name for name, method in vars(Drive).items()
     if not name.startswith("_") and type(method) is FunctionType
 ) | {"create_folder", "remove_file"}
+
+
+def destination_digest(path, folder):
+    if type(folder) not in (int, str) or not str(folder).strip() or str(folder) == "0":
+        raise TransferNotReady("目标父目录身份无法确认")
+    return hashlib.sha256(json.dumps([path, str(folder)]).encode()).hexdigest()
+
+
+def verify_destination(binding, parent, folder):
+    if binding and "destination" in binding and binding["destination"] != destination_digest(parent, folder):
+        raise TransferNotReady("目标父目录与提交时不同，保留原意图")

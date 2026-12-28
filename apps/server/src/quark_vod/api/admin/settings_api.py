@@ -4,10 +4,16 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from quark_vod.application import connections
+from quark_vod.application.automation import notifier
+from quark_vod.infrastructure.config import drive_accounts, runtime_document
+from quark_vod.infrastructure.storage import private
 from quark_vod.infrastructure.security import admin_auth
 from quark_vod.infrastructure.config import config, notification_settings, runtime_settings
+from quark_vod.engine.drives import drive_plugins
+from quark_vod.infrastructure.drives.manifest import PluginBundleError
 from quark_vod.engine.drives.providers import quark_official_oauth
-from quark_vod.application.playback import server as playback
+from quark_vod.api.dependencies import PlaybackDep
 
 router = APIRouter()
 
@@ -54,7 +60,7 @@ async def admin_notifications_test(request: Request):
     try:
         value = await _notification_body(request)
         revision = notification_settings.validate_test(value)
-        return await run_in_threadpool(notification_settings.send_test, revision)
+        return await run_in_threadpool(notifier.send_test, revision)
     except notification_settings.SettingsError as exc:
         return _notification_error(exc)
 
@@ -66,7 +72,7 @@ def _runtime_error(exc):
 async def _runtime_body(
     request: Request,
     *,
-    max_bytes: int = runtime_settings.MAX_BYTES,
+    max_bytes: int = runtime_document.MAX_BYTES,
     error_code: str = "runtime_settings_invalid",
 ):
     length = request.headers.get("content-length")
@@ -80,7 +86,14 @@ async def _runtime_body(
         if len(chunk) > max_bytes - len(raw):
             raise runtime_settings.RuntimeSettingsError(error_code, 400)
         raw.extend(chunk)
-    return runtime_settings.parse_json_bytes(bytes(raw), max_bytes=max_bytes, error_code=error_code)
+    return _settings_object(raw, max_bytes, error_code)
+
+
+def _settings_object(raw, limit, code="runtime_settings_invalid"):
+    try:
+        return private.parse_json(bytes(raw), limit)
+    except private.StateError:
+        raise runtime_settings.RuntimeSettingsError(code, 400) from None
 
 
 @router.get("/api/setup/status", tags=["Setup"])
@@ -111,52 +124,64 @@ async def setup_admin_token(request: Request):
 @router.get("/api/admin/runtime-settings", tags=["Administration"])
 def admin_runtime_settings_get():
     try:
-        return runtime_settings.public_view()
+        return connections.public_view()
     except runtime_settings.RuntimeSettingsError as exc:
         return _runtime_error(exc)
 
 
 @router.put("/api/admin/runtime-settings", tags=["Administration"])
-async def admin_runtime_settings_put(request: Request):
+async def admin_runtime_settings_put(request: Request, *, playback: PlaybackDep):
     try:
         value = await _runtime_body(request)
-        return await run_in_threadpool(runtime_settings.update_settings, value)
+        return await run_in_threadpool(
+            connections.update_settings, value, reset_clients=playback.reset_clients,
+        )
     except runtime_settings.RuntimeSettingsError as exc:
         return _runtime_error(exc)
 
 
 @router.post("/api/admin/runtime-settings/test", tags=["Administration"])
 def admin_runtime_settings_test():
-    return runtime_settings.test_connections()
+    return connections.test_connections()
+
+
+def _plugin_versions(view, version):
+    for item in view["plugins"]:
+        if item["origin"] == "builtin":
+            item["version"] = version
+    return view
 
 
 @router.get("/api/admin/drive-plugins", tags=["Administration"])
-def admin_drive_plugins():
-    from quark_vod.engine.drives import drive_plugin_bundle, drive_plugins
+def admin_drive_plugins(request: Request):
+    from quark_vod.infrastructure.drives import runtime as drive_runtime
 
     try:
-        return drive_plugins.public_view()
-    except (drive_plugins.DrivePluginError, drive_plugin_bundle.PluginBundleError):
+        return _plugin_versions(drive_plugins.public_view(), request.app.version)
+    except (drive_runtime.DrivePluginError, PluginBundleError):
         return JSONResponse(
             status_code=503, content={"code": "drive_plugin_invalid", "error": "驱动状态无法安全读取"}
         )
 
 
 @router.put("/api/admin/drive-plugins/{drive_id}", tags=["Administration"])
-async def admin_drive_plugin_update(drive_id: str, request: Request):
-    from quark_vod.engine.drives import drive_plugin_bundle, drive_plugins
+async def admin_drive_plugin_update(drive_id: str, request: Request, *, playback: PlaybackDep):
+    from quark_vod.infrastructure.drives import runtime as drive_runtime
 
     try:
         raw = bytearray()
         async for chunk in request.stream():
             raw.extend(chunk)
             if len(raw) > 8192:
-                raise drive_plugins.DrivePluginError()
-        payload = runtime_settings.parse_json_bytes(bytes(raw), max_bytes=8192)
-        return await run_in_threadpool(drive_plugins.update, drive_id, payload)
+                raise drive_runtime.DrivePluginError()
+        payload = _settings_object(raw, 8192)
+        result = await run_in_threadpool(
+            connections.update_plugin, drive_id, payload, reset_clients=playback.reset_clients,
+        )
+        return _plugin_versions(result, request.app.version)
     except (
-        drive_plugins.DrivePluginError,
-        drive_plugin_bundle.PluginBundleError,
+        drive_runtime.DrivePluginError,
+        PluginBundleError,
         runtime_settings.RuntimeSettingsError,
     ) as exc:
         return JSONResponse(
@@ -167,7 +192,7 @@ async def admin_drive_plugin_update(drive_id: str, request: Request):
 
 @router.get("/api/admin/drives", tags=["Administration"])
 def admin_drives():
-    from quark_vod.infrastructure.config import drive_settings
+    from quark_vod.engine.drives import drive_settings
 
     try:
         return drive_settings.public_view()
@@ -179,17 +204,19 @@ def admin_drives():
 
 
 @router.put("/api/admin/drives/{drive_id}", tags=["Administration"])
-async def admin_drive_update(drive_id: str, request: Request):
-    from quark_vod.infrastructure.config import drive_settings
+async def admin_drive_update(drive_id: str, request: Request, *, playback: PlaybackDep):
+    from quark_vod.engine.drives import drive_settings
 
     try:
         raw = bytearray()
         async for chunk in request.stream():
             raw.extend(chunk)
-            if len(raw) > drive_settings.MAX_BYTES:
+            if len(raw) > drive_accounts.MAX_BYTES:
                 raise drive_settings.DriveSettingsError()
-        payload = runtime_settings.parse_json_bytes(bytes(raw), max_bytes=drive_settings.MAX_BYTES)
-        return await run_in_threadpool(drive_settings.update, drive_id, payload)
+        payload = _settings_object(raw, drive_accounts.MAX_BYTES)
+        return await run_in_threadpool(
+            connections.update_drive, drive_id, payload, reset_clients=playback.reset_clients,
+        )
     except (drive_settings.DriveSettingsError, runtime_settings.RuntimeSettingsError) as exc:
         return JSONResponse(
             status_code=getattr(exc, "status", 400),
@@ -198,12 +225,12 @@ async def admin_drive_update(drive_id: str, request: Request):
 
 
 @router.post("/api/admin/drives/{drive_id}/test", tags=["Administration"])
-def admin_drive_test(drive_id: str):
-    from quark_vod.engine.drives.drives import driver_for_row
+def admin_drive_test(drive_id: str, *, playback: PlaybackDep):
+    from quark_vod.engine.drives.sessions import DriveSession
 
     try:
-        service = driver_for_row({"pan_type": drive_id}, playback.get_openlist())
-        from quark_vod.engine.drives.drive_plugins import operation
+        service = DriveSession.for_row({"pan_type": drive_id}, playback.backend.get_openlist())
+        from quark_vod.infrastructure.drives.runtime import operation
 
         with operation(service):
             service.drive.check_write_ready()

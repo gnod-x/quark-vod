@@ -8,13 +8,13 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from quark_vod.domain.identity import Work, normalize
+from quark_vod.domain.transfer_state import pending_save
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.engine.drives.drives import parse_share
-from quark_vod.engine.matching.identity import Work
+from quark_vod.infrastructure.drives.catalogue import parse_share
 from quark_vod.integrations.hometheater import tmdb_populate
-from quark_vod.engine.transfer.transfer_runtime import pending_save
 
 from .catalog import CINEMA2, _options
 from .gateway import _core_resolve, _queue_preheat
@@ -333,7 +333,6 @@ def job_status(ident):
     opts = {"variant": job["variant"]} if job.get("variant") else {}
     row = db.find_done_transfer(*job["key"], **opts) or db.get_transfer(*job["key"], **opts)
     if row is None:
-        from quark_vod.engine.matching.identity import normalize
         cat, title, season, episode = job["key"]
         canonical = normalize(title)
         if canonical != title:

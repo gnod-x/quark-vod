@@ -16,14 +16,18 @@ os.environ.update(VOD_BASE_DIR=BOOT.name, VOD_DATA_DIR=BOOT.name + '/data',
                   VOD_JELLYFIN_ENABLED='0', QUARK_COOKIE='')
 sys.path.insert(0, str(ROOT / 'src'))
 
+from quark_vod.application.playback import coordinator
+from quark_vod.domain import playback as playback_outcome
+from quark_vod.application.playback import resolution as playback_resolution
 from quark_vod.infrastructure.config import config
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.transfer import replacement
 from quark_vod.application.automation import season_preferences
-from quark_vod.application.playback import server
 from quark_vod.engine.quality import share_profile
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.engine.matching.identity import Work
+from quark_vod.domain.identity import Work
 from quark_vod.application.cinema import library as portal, catalog, sources
 from quark_vod.engine.quality.quality import video_quality_hint
 from quark_vod.engine.search.search import SearchResult
@@ -38,6 +42,7 @@ class SeasonConsistencyTests(unittest.TestCase):
     TITLE = '单身即地狱 (2021)'
 
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         self.temp = tempfile.TemporaryDirectory(prefix='season-case-', dir=BOOT.name)
         self.addCleanup(self.temp.cleanup)
         self.data = Path(self.temp.name) / 'data'
@@ -96,7 +101,7 @@ class SeasonConsistencyTests(unittest.TestCase):
             file['fid'] = f'file-{index}'
         url = self.URL_A + '?pwd=abcd'
         candidate = SimpleNamespace(name='season mixed pack', share_url=url)
-        db.upsert_transfer('韩国综艺', self.TITLE, 1, 2, status='done', share_url=self.URL_A + '#pwd=abcd')
+        history.seed('韩国综艺', self.TITLE, 1, 2, status='done', share_url=self.URL_A + '#pwd=abcd')
         result = portal._sync_season_entries(self.cinema / '韩国综艺' / self.TITLE, work, candidate,
             selected_video=files[3], profile={'status': 'ok', 'files': files})
         self.assertEqual(result['preferred_tier'], '1080p')
@@ -115,17 +120,17 @@ class SeasonConsistencyTests(unittest.TestCase):
                 season_preferences.save_season_preference(cat='韩国综艺', title=self.TITLE, season=1,
                     share_url=self.URL_A + '#pwd=abcd', preferred_tier='4k', source='manual')
                 # Start with an automatic preference without weakening manual protection.
-                root, path, _ = season_preferences._paths()
-                rows = season_preferences._read(path)
-                for row in rows.values():
-                    row['source'] = 'auto'
-                season_preferences._write(path, rows)
+                path = self.data / season_preferences.FILE
+                fixture = json.loads(path.read_bytes())
+                for row in fixture["items"]:
+                    row["source"] = "auto"
+                path.write_text(json.dumps(fixture))
                 if dead:
                     db.mark_dead_source(self.URL_A + '#pwd=abcd')
                 season_preferences.save_season_preference(cat='韩国综艺', title=self.TITLE, season=1,
                     share_url=source, preferred_tier=tier, source='auto')
                 saved = season_preferences.get_season_preference('韩国综艺', self.TITLE, 1)
-                from quark_vod.engine.search.panshare_matrix import canonical_share
+                from quark_vod.infrastructure.drives.catalogue import canonical_share
                 self.assertEqual(saved['share_url'], canonical_share(expected))
                 self.assertEqual(saved['preferred_tier'], '4k' if expected == self.URL_A else tier)
 
@@ -215,12 +220,12 @@ class SeasonConsistencyTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(missing.stat().st_mode), 0o600)
         link = self.data / 'linked.json'
         link.symlink_to(missing)
-        with patch.object(season_preferences, '_paths', return_value=(self.data, link, self.data / 'lock')):
+        with patch.object(season_preferences, 'FILE', link.name):
             with self.assertRaises(OSError):
                 season_preferences.get_season_preference('综艺', '同名剧 (2020)', 1)
         root_link = Path(self.temp.name) / 'linked-data'
         root_link.symlink_to(self.data, target_is_directory=True)
-        with patch.object(season_preferences, '_paths', return_value=(root_link, root_link / 'season_preferences.json', root_link / 'lock')):
+        with patch.object(config, 'DATA_DIR', str(root_link)):
             with self.assertRaises(OSError):
                 season_preferences.save_season_preference(cat='综艺', title='X', season=1,
                     share_url=self.URL_A)
@@ -235,13 +240,13 @@ class SeasonConsistencyTests(unittest.TestCase):
         season_preferences.save_season_preference(cat='综艺', title='剧名 (2020)', season=1,
             share_url=self.URL_B, preferred_tier='1080p', source='auto')
         self.assertEqual(season_preferences.get_season_preference('综艺', '剧名 (2020)', 1)['share_url'], self.URL_B)
-        root, path, _ = season_preferences._paths()
+        path = self.data / season_preferences.FILE
         rows = {}
         for index in range(2000):
             row = {'cat': '综艺', 'title': f'旧剧{index}', 'season': 1,
                    'variant': '', 'share_url': self.URL_A, 'updated_at': index}
             rows[f'old-{index}'] = row
-        season_preferences._write(path, rows)
+        path.write_text(json.dumps({"version": 1, "items": list(rows.values())}))
         season_preferences.save_season_preference(cat='综艺', title='新剧', season=1,
             share_url=self.URL_C, source='auto')
         document = json.loads(path.read_text())
@@ -271,8 +276,7 @@ class SeasonConsistencyTests(unittest.TestCase):
             share_url=self.URL_A, share_title='season pack', dir_prefix='S01/4K',
             preferred_tier='4k', source='manual', locked_episodes=[1])
         calls = []
-        class FakeTransfer:
-            drive_id = "quark"
+        class FakeTransfer(TransferService):
 
             def is_ready(self): return True
             def inspect_share_video(self, *args, **kwargs):
@@ -280,13 +284,13 @@ class SeasonConsistencyTests(unittest.TestCase):
             def transfer(self, *args, **kwargs):
                 calls.append((args, kwargs))
                 return 9, '/saved/season-4k.mkv'
-        playback = server.PlaybackResult('https://media', 9, '/saved/season-4k.mkv')
-        with patch.object(server, 'get_transfer', return_value=FakeTransfer()), \
+        playback = playback_outcome.PlaybackResult('https://media', 9, '/saved/season-4k.mkv')
+        with patch.object(self.runtime.backend, 'get_transfer', return_value=FakeTransfer(QuarkDrive())), \
              patch.object(db, 'find_done_transfer', return_value=None), \
              patch.object(db, 'get_locked_4k_share', return_value=(None, False, '')), \
-             patch.object(server, '_finish', return_value=playback), \
+             patch.object(self.runtime, 'finish', return_value=playback), \
              patch('quark_vod.engine.search.search.search_report', side_effect=AssertionError('must stay on season source')):
-            result = server._resolve_once(work)
+            result = playback_resolution.resolve_once(self.runtime._plan(), work)
         self.assertEqual(result, playback)
         self.assertEqual(calls[0][0][-1], self.URL_A)
         self.assertEqual(calls[0][1]['preferred_dir'], 'S01/4K')
@@ -301,8 +305,7 @@ class SeasonConsistencyTests(unittest.TestCase):
         profile_b = {'status': 'ok', 'truncated': False, 'files': self.episodes('单身即地狱', 1, [7], '4K')}
         profile_c = {'status': 'ok', 'truncated': False, 'files': self.episodes('单身即地狱', 1, [7], '1080P')}
         attempted = []
-        class FakeTransfer:
-            drive_id = "quark"
+        class FakeTransfer(TransferService):
 
             def is_ready(self): return True
             def inspect_share_video(self, *args, **kwargs):
@@ -312,21 +315,21 @@ class SeasonConsistencyTests(unittest.TestCase):
                 if args[-1] == self.URL_A:
                     raise RuntimeError('same season source lacks episode')
                 return 12, '/saved/1080p.mkv'
-        fake = FakeTransfer()
+        fake = FakeTransfer(QuarkDrive())
         fake.URL_A = self.URL_A
-        playback = server.PlaybackResult('https://media', 12, '/saved/1080p.mkv')
-        with patch.object(server, 'get_transfer', return_value=fake), \
+        playback = playback_outcome.PlaybackResult('https://media', 12, '/saved/1080p.mkv')
+        with patch.object(self.runtime.backend, 'get_transfer', return_value=fake), \
              patch.object(db, 'find_done_transfer', return_value=None), \
              patch.object(db, 'get_locked_4k_share', return_value=(None, False, '')), \
-             patch.object(server, '_finish', return_value=playback), \
-             patch.object(server, '_remote_still_exists', return_value=True), \
+             patch.object(self.runtime, 'finish', return_value=playback), \
+             patch.object(self.runtime.backend, 'remote_still_exists', return_value=True), \
              patch('quark_vod.engine.search.search.search_report', return_value={'results': [candidate_c, candidate_b],
                    'partial': False, 'configured': True, 'queries': [], 'nodes': []}), \
              patch('quark_vod.engine.search.search.rank_candidates', return_value=[candidate_c, candidate_b]), \
              patch.object(share_profile, 'get_cached_profile', side_effect=lambda url:
                    profile_b if url == self.URL_B else profile_c if url == self.URL_C else None), \
              patch.object(strm_manager, 'library_search_identity', return_value=('单身即地狱', ())):
-            result = server._resolve_once(work)
+            result = playback_resolution.resolve_once(self.runtime._plan(), work)
         self.assertEqual(result, playback)
         self.assertEqual(attempted, [self.URL_A, self.URL_B])
         saved = season_preferences.get_season_preference(work.cat, work.title, 1)
@@ -346,26 +349,26 @@ class SeasonConsistencyTests(unittest.TestCase):
             calls.append((episode, url, preferred_dir, preferred_tier))
             selected = transfer.select_share_video(files, '单身即地狱', season, episode,
                 preferred_dir=preferred_dir, preferred_tier=preferred_tier, share_title=candidate.name)
-            from quark_vod.engine.transfer.transfer import _request_context
+            from quark_vod.infrastructure.http.request_context import request_context as _request_context
             _request_context.last_selected_video = selected
             return 34 + episode, f'/saved/Show-S01E{episode:02d}-4K.mkv'
         transfer.transfer = save
-        playback = lambda work, tid, remote: server.PlaybackResult('https://media', tid, remote)
+        playback = lambda work, tid, remote: playback_outcome.PlaybackResult('https://media', tid, remote)
         report = {'results': [candidate], 'partial': False, 'configured': True, 'queries': [], 'nodes': []}
-        with patch.object(server, 'get_transfer', return_value=transfer), \
-             patch.object(server, '_finish', side_effect=playback), \
+        with patch.object(self.runtime.backend, 'get_transfer', return_value=transfer), \
+             patch.object(self.runtime, 'finish', side_effect=playback), \
              patch.object(db, 'find_done_transfer', return_value=None), \
              patch.object(db, 'get_locked_4k_share', return_value=(None, False, '')), \
              patch.object(share_profile, 'get_cached_profile', return_value=profile), \
              patch.object(strm_manager, 'library_search_identity', return_value=('单身即地狱', ())), \
              patch('quark_vod.engine.search.search.search_report', return_value=report) as search_report, \
              patch('quark_vod.engine.search.search.rank_candidates', return_value=[candidate]):
-            first = server._resolve_once(work1)
+            first = playback_resolution.resolve_once(self.runtime._plan(), work1)
             pref = season_preferences.get_season_preference(work1.cat, work1.title, 1)
             self.assertEqual(pref['source'], 'auto')
             self.assertEqual(pref['share_url'], self.URL_A)
             self.assertEqual(pref['preferred_tier'], '4k')
-            second = server._resolve_once(Work(work1.cat, work1.title, 1, 2))
+            second = playback_resolution.resolve_once(self.runtime._plan(), Work(work1.cat, work1.title, 1, 2))
         self.assertEqual(first.transfer_id, 35)
         self.assertEqual(second.transfer_id, 36)
         self.assertEqual([call[1] for call in calls], [self.URL_A, self.URL_A])
@@ -380,19 +383,19 @@ class SeasonConsistencyTests(unittest.TestCase):
         transfer = self.tr
         transfer.is_ready = lambda: True
         def save(*args, **kwargs):
-            from quark_vod.engine.transfer.transfer import _request_context
+            from quark_vod.infrastructure.http.request_context import request_context as _request_context
             _request_context.last_selected_video = selected
             return 20, '/saved/1080p.mkv'
         transfer.transfer = save
-        with patch.object(server, 'get_transfer', return_value=transfer), \
-             patch.object(server, '_finish', return_value=server.PlaybackResult('/play', 20, '/saved/1080p.mkv')), \
+        with patch.object(self.runtime.backend, 'get_transfer', return_value=transfer), \
+             patch.object(self.runtime, 'finish', return_value=playback_outcome.PlaybackResult('/play', 20, '/saved/1080p.mkv')), \
              patch.object(db, 'find_done_transfer', return_value=None), \
              patch.object(db, 'get_locked_4k_share', return_value=(None, False, '')), \
              patch.object(strm_manager, 'library_search_identity', return_value=('单身即地狱', ())), \
              patch.object(share_profile, 'get_cached_profile', return_value={'status': 'ok', 'files': files}), \
              patch('quark_vod.engine.search.search.search_report', return_value={'results': [candidate], 'partial': False}), \
              patch('quark_vod.engine.search.search.rank_candidates', return_value=[candidate]):
-            server._resolve_once(work)
+            playback_resolution.resolve_once(self.runtime._plan(), work)
         pref = season_preferences.get_season_preference(work.cat, work.title, 1)
         self.assertEqual(pref['preferred_tier'], '1080p')
         self.assertEqual(pref['dir_prefix'], '单身即地狱/S01/1080P')
@@ -416,13 +419,13 @@ class SeasonConsistencyTests(unittest.TestCase):
                     calls.append((args[-1], kwargs))
                     if args[-1] == self.URL_A:
                         raise RuntimeError('missing episode')
-                    from quark_vod.engine.transfer.transfer import _request_context
+                    from quark_vod.infrastructure.http.request_context import request_context as _request_context
                     _request_context.last_selected_video = transfer.match_share_videos(mixed,
                         '单身即地狱', 1, 7, preferred_tier=kwargs.get('preferred_tier', ''))[0]
                     return 21, '/saved/1080p.mkv'
                 transfer.transfer = save
-                with patch.object(server, 'get_transfer', return_value=transfer), \
-                     patch.object(server, '_finish', return_value=server.PlaybackResult('/play', 21, '/saved/1080p.mkv')), \
+                with patch.object(self.runtime.backend, 'get_transfer', return_value=transfer), \
+                     patch.object(self.runtime, 'finish', return_value=playback_outcome.PlaybackResult('/play', 21, '/saved/1080p.mkv')), \
                      patch.object(db, 'find_done_transfer', return_value=None), \
                      patch.object(db, 'get_locked_4k_share', return_value=(None, False, '')), \
                      patch.object(strm_manager, 'library_search_identity', return_value=('单身即地狱', ())), \
@@ -430,7 +433,7 @@ class SeasonConsistencyTests(unittest.TestCase):
                      patch.object(share_profile, 'inspect_share_profile', side_effect=lambda tr, url, **kwargs: profiles[url]), \
                      patch('quark_vod.engine.search.search.search_report', return_value={'results': [candidate_c, candidate_b], 'partial': False}), \
                      patch('quark_vod.engine.search.search.rank_candidates', return_value=[candidate_c, candidate_b]):
-                    server._resolve_once(work)
+                    playback_resolution.resolve_once(self.runtime._plan(), work)
                 self.assertEqual([url for url, _ in calls], [self.URL_A, self.URL_B])
                 self.assertEqual(calls[-1][1]['preferred_tier'], '1080p')
 
@@ -473,11 +476,10 @@ class SeasonConsistencyTests(unittest.TestCase):
             self.assertIsNone(db.get_source_audit(item['cat'], work['folder'], 1, ep))
         self.assertEqual(season_preferences.get_season_preference(item['cat'], work['folder'], 1)['source'], 'manual')
         preheated = []
-        with patch.object(server, 'trigger_preheat_task', side_effect=lambda *args, **kwargs: preheated.append((args, kwargs))):
-            self.assertTrue(server.db.get_strm_path(item['cat'], work['folder'], 1, 2))
+        with patch.object(self.runtime, 'trigger_preheat_task', side_effect=lambda *args, **kwargs: preheated.append((args, kwargs))):
+            self.assertTrue(coordinator.db.get_strm_path(item['cat'], work['folder'], 1, 2))
             from quark_vod.application.playback.prefetch import SmartPrefetcher
-            prefetch = SmartPrefetcher()
-            prefetch.submit = prefetch._submit
+            prefetch = SmartPrefetcher(self.runtime.trigger_preheat_task)
             self.assertTrue(prefetch._submit(Work(item['cat'], work['folder'], 1, 1)))
         self.assertEqual(preheated[0][0][-1], 2)
 
@@ -487,7 +489,7 @@ class SeasonConsistencyTests(unittest.TestCase):
         root = self.cinema / '韩国综艺' / work_title / 'Season 01'
         root.mkdir(parents=True)
         pending = root / f'{work_title} - S01E02.strm'
-        pending.write_text(strm_manager.PENDING_PREFIX + '?cat=x&t=y&s=1&e=2')
+        pending.write_text(strm_manager.pending_prefix() + '?cat=x&t=y&s=1&e=2')
         db.save_strm_map('韩国综艺', work_title, 1, 2, str(pending))
         db.save_source_audit('韩国综艺', work_title, 1, 2, 1, 1, self.URL_A, '4k', 'selected_file')
         season_preferences.save_season_preference(cat='韩国综艺', title=work_title, season=1,

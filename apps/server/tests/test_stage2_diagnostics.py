@@ -7,9 +7,10 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from quark_vod.application.playback import coordinator
+from quark_vod.application.playback import resolution as playback_resolution
 from quark_vod.engine.transfer import transfer_audit
-from quark_vod.application.playback import server
-from quark_vod.engine.transfer.transfer import TransferFailed
+from quark_vod.domain.transfer_errors import TransferFailed
 from quark_vod.infrastructure.http.upstream_diagnostics import diagnostic, safe_diagnostic
 
 
@@ -41,10 +42,10 @@ class Stage2DiagnosticsTests(unittest.TestCase):
         rejected.diagnostic = diagnostic("cookie_token", 404, {"code": 41012})
         ordinary = TransferFailed("upstream HTTP 404")
         ordinary.diagnostic = diagnostic("cookie_token", 404, {})
-        with patch.object(server.db, "mark_dead_source") as mark:
-            self.assertTrue(server._mark_dead_source_if_unavailable(
+        with patch.object(coordinator.db, "mark_dead_source") as mark:
+            self.assertTrue(playback_resolution._mark_dead_source_if_unavailable(
                 "https://pan.quark.cn/s/dead", rejected))
-            self.assertFalse(server._mark_dead_source_if_unavailable(
+            self.assertFalse(playback_resolution._mark_dead_source_if_unavailable(
                 "https://pan.quark.cn/s/unknown", ordinary))
         mark.assert_called_once_with("https://pan.quark.cn/s/dead", "panshare",
                                      "upstream share unavailable")

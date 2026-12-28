@@ -20,14 +20,16 @@ TMP = tempfile.TemporaryDirectory()
 os.environ.update(VOD_BASE_DIR=TMP.name, VOD_ENV_FILE="", SELFHEAL_ENABLED="0",
                   VOD_JELLYFIN_ENABLED="0", VOD_STARTUP_SCAN="0", VOD_MAINTENANCE_ENABLED="0")
 sys.path.insert(0, str(ROOT / "apps/server/src"))
+from quark_vod.application.playback import coordinator
+from quark_vod.domain import playback as playback_outcome
+from quark_vod.application.playback import media as media_links
 from quark_vod import main
 from quark_vod.infrastructure.security import admin_auth
-from quark_vod.workers.cleanup import cleaner
+from quark_vod.infrastructure.http import cleaner
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.infrastructure.http import download_http
 from quark_vod.infrastructure.cache import media_cache
-from quark_vod.application.playback import server
 from quark_vod.api.admin.cinema_api import _link_result
 from quark_vod.engine.drives.drive_common import MountedDrive
 from quark_vod.application.cinema import library
@@ -37,16 +39,19 @@ from quark_vod.engine.transfer.transfer import TransferService
 
 class WebMediaTests(unittest.TestCase):
     def setUp(self):
+        self.runtime = self.enterContext(coordinator.Playback())
         self.enterContext(patch.object(config, "PENDING_BASE_URL", "http://vod.invalid:8099"))
         self.enterContext(patch.object(config, "OPENLIST_PUBLIC", "http://vod.invalid:5244"))
-        self.client = TestClient(main.app, base_url=config.PENDING_BASE_URL, follow_redirects=False)
+        self.app = main.create_app()
+        self.app.state.playback = self.runtime
+        self.client = TestClient(self.app, base_url=config.PENDING_BASE_URL, follow_redirects=False)
         self.addCleanup(self.client.close)
         self.service = TransferService(QuarkDrive())
-        self.enterContext(patch.object(server, "admitted_playback", side_effect=lambda *a, **kw: nullcontext(self.service)))
-        self.enterContext(patch.object(server, "validate_saved_identity"))
-        self.enterContext(patch.object(main.media_api, "_record_access_throttled"))
+        self.enterContext(patch.object(self.runtime.backend, "admitted_playback", side_effect=lambda *a, **kw: nullcontext(self.service)))
+        self.enterContext(patch.object(main.media_api, "validate_saved_identity"))
+        self.enterContext(patch.object(self.runtime.media, "record_access"))
         self.enterContext(patch.object(library, "_jellyfin_id", return_value=None))
-        self.enterContext(patch.object(media_cache, "cache", media_cache.RangeCache(prefetch_blocks=0)))
+        self.enterContext(patch.object(self.runtime.media, "cache", media_cache.RangeCache(prefetch_blocks=0)))
         self.opened = self.enterContext(patch.object(download_http, "urlopen", side_effect=self.upstream))
 
     def upstream(self, request, **kwargs):
@@ -105,7 +110,7 @@ class WebMediaTests(unittest.TestCase):
     def test_hub_cookie_preheat_checks_origin_before_forwarding(self):
         self.load_hub()
         with patch.object(config, "get_admin_token", return_value="synthetic-fixture"), \
-                patch.object(server, "trigger_preheat_task", return_value=(True, "started")) as trigger:
+                patch.object(self.runtime, "trigger_preheat_task", return_value=(True, "started")) as trigger:
             session, _ = admin_auth.issue_session(config.get_admin_token())
             headers = {"Cookie": "qv_hub_session=" + session, "Content-Type": "application/json"}
             for origin, status in ((None, 403), ("http://other.invalid", 403), ("http://vod.invalid:8091", 202)):
@@ -131,12 +136,12 @@ class WebMediaTests(unittest.TestCase):
         self.mime = "video/mp4" if extension == "mp4" else "video/x-matroska"
         cleaned = (config.PENDING_BASE_URL + "/clean?" + urlencode({"url": self.direct, "skip": skip})
                    if skip else self.direct)
-        external = media_cache.player_url(row, media_cache.bind_clean_url(row, cleaned))
-        resolved = server.PlaybackResult(external, row["id"], remote, media_version=media_cache.version(row))
+        external = media_links.player_url(row, media_links.bind_clean_url(row, cleaned))
+        resolved = playback_outcome.PlaybackResult(external, row["id"], remote, media_version=media_links.version(row))
         with patch.object(db, "find_done_transfer", return_value=row), \
                 patch.object(db, "get_transfer_by_id", return_value=row), \
-                patch.object(cleaner, "clean_url_if_obfuscated", return_value=cleaned), \
-                patch.object(server, "resolve_playback", return_value=resolved):
+                patch.object(self.runtime.backend.probes, "clean_url_if_obfuscated", return_value=cleaned), \
+                patch.object(self.runtime, "resolve_playback", return_value=resolved):
             yield external, resolved.media_version
 
     def exercise_routes(self, request, prefix):
@@ -179,7 +184,7 @@ class WebMediaTests(unittest.TestCase):
 
     def test_direct_and_mounted_root(self):
         self.exercise_routes(self.client.request, "")
-        mounted = TestClient(main.app, root_path="/services/vod", follow_redirects=False)
+        mounted = TestClient(self.app, root_path="/services/vod", follow_redirects=False)
         self.addCleanup(mounted.close)
         self.exercise_routes(mounted.request, "/services/vod")
 
@@ -192,7 +197,7 @@ class WebMediaTests(unittest.TestCase):
         self.direct = self.service.playback_url(remote)
         self.raw, self.mime = b"fixture", "video/x-matroska"
         row = {"id": 8, "status": "done", "remote_path": remote, "file_size": len(self.raw), "pan_type": "p115"}
-        params = {"transfer_id": 8, "skip": 0, "url": self.direct, "v": media_cache.version(row)}
+        params = {"transfer_id": 8, "skip": 0, "url": self.direct, "v": media_links.version(row)}
         with patch.object(db, "get_transfer_by_id", return_value=row):
             for override in ({"url": self.direct + "x"}, {"v": "stale"}):
                 result = self.client.get("/clean", params={**params, **override})
@@ -234,8 +239,8 @@ class WebMediaTests(unittest.TestCase):
                 self.assertEqual(cleaner.parse_range_header(upstream)[0], media_cache.BLOCK_SIZE + skip)
 
     def test_web_redirect_does_not_expose_an_unrecognized_origin(self):
-        result = server.PlaybackResult("https://other.invalid/d/movie.mkv", 7, "/fixture", media_version="v1")
-        with patch.object(server, "resolve_playback", return_value=result):
+        result = playback_outcome.PlaybackResult("https://other.invalid/d/movie.mkv", 7, "/fixture", media_version="v1")
+        with patch.object(self.runtime, "resolve_playback", return_value=result):
             reply = self.client.get("/play?cat=movie&t=Fixture&web=1")
         self.assertEqual(reply.status_code, 503)
         self.assertNotIn("location", reply.headers)
