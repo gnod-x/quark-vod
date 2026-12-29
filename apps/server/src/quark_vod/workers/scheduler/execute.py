@@ -5,16 +5,17 @@ from quark_vod.infrastructure.database import db
 from quark_vod.infrastructure.database.coordination import Busy
 
 TASKS = {
-    "ai_night_worker": ("ai_night_worker", ()),
-    "rss_subscriber": ("rss_subscriber", ()),
-    "auto_sync": ("auto_sync", ("--full",)),
-    "daily_update_and_prune": ("daily_update_and_prune", ()),
-    "airing_chase": ("airing_chase", ()),
-    "digest": ("vod_automation", ("digest",)),
-    "quality_upgrade": ("vod_automation", ("upgrade",)),
-    "douban_watchlist_sync": ("douban_watchlist_sync", ()),
-    "wishlist_bot": ("wishlist_bot", ()),
+    "ai_night_worker": ("quark_vod.workers.automation.ai_night_worker", ()),
+    "rss_subscriber": ("quark_vod.workers.automation.rss_subscriber", ()),
+    "auto_sync": ("quark_vod.integrations.hometheater.auto_sync", ("--full",)),
+    "daily_update_and_prune": ("quark_vod.workers.automation.daily_update_and_prune", ()),
+    "airing_chase": ("quark_vod.workers.automation.airing_chase", ()),
+    "digest": ("quark_vod.workers.automation.vod_automation", ("digest",)),
+    "quality_upgrade": ("quark_vod.workers.automation.vod_automation", ("upgrade",)),
+    "douban_watchlist_sync": ("quark_vod.workers.automation.douban_watchlist_sync", ()),
+    "wishlist_bot": ("quark_vod.workers.automation.wishlist_bot", ()),
 }
+
 
 def dispatch(task_id):
     """No dynamic code path or arbitrary arguments are accepted."""
@@ -22,26 +23,26 @@ def dispatch(task_id):
         raise ValueError("unknown task")
     module, args = TASKS[task_id]
     original_argv = sys.argv
-    sys.argv = [module, *args]
+    sys.argv = [module.rsplit(".", 1)[-1], *args]
     try:
         # Freeze settings once before importing any job modules.
-        from . import ai
+        from quark_vod.integrations.hometheater import ai
         if task_id in {"ai_night_worker", "daily_update_and_prune", "airing_chase", "quality_upgrade"}:
             from quark_vod.infrastructure.config import config
             if not config.VOD_JELLYFIN_ENABLED:
                 raise RuntimeError("Jellyfin integration must be explicitly enabled")
             if task_id in {"ai_night_worker", "daily_update_and_prune", "quality_upgrade"} and not config.VOD_MAINTENANCE_ENABLED:
                 raise RuntimeError("maintenance must be explicitly enabled")
-        target = importlib.import_module(__package__ + "." + module)
-        if module == "rss_subscriber":
+        target = importlib.import_module(module)
+        if task_id == "rss_subscriber":
             from quark_vod.infrastructure.database.coordination import file_lock
             with file_lock("rss-subscriber"):
                 target.run_subscriber()
             return 0
-        if module == "douban_watchlist_sync":
+        if task_id == "douban_watchlist_sync":
             result = target.run_sync()
             return int(bool(result.get("errors")))
-        if module == "wishlist_bot":
+        if task_id == "wishlist_bot":
             result = target.poll_telegram()
             return int(bool(result.get("errors")))
         result = target.main()
@@ -51,6 +52,7 @@ def dispatch(task_id):
     finally:
         sys.argv = original_argv
         db.close()
+
 
 def main(argv=None):
     values = sys.argv[1:] if argv is None else argv

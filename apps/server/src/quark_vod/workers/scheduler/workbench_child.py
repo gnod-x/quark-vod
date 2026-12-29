@@ -11,6 +11,12 @@ from quark_vod.infrastructure.database.coordination import Busy
 from quark_vod.application.library.workbench_library import WorkbenchError
 
 
+def _load_night():
+    """Load only after the child has validated the stage under the maintenance lease."""
+    from quark_vod.workers.automation import ai_night_worker
+    return ai_night_worker
+
+
 def main():
     if len(sys.argv) != 2 or sys.argv[1] != runner.OPERATION_TASK:
         return 64
@@ -35,7 +41,7 @@ def main():
         with open(os.devnull,'w') as sink, redirect_stdout(sink), redirect_stderr(sink):
             emit({'stage':'starting','message':'operation_started'})
             result = execute_operation(payload['operation_id'],payload['scope'],payload['parameters'],
-                                       emit=emit,cancelled=cancelled)
+                                       emit=emit, cancelled=cancelled, load_night=_load_night)
             if type(result) is not dict or result.get('status') not in {'complete','partial','busy','failed','unknown','cancelled'}:
                 emit({'stage':'failed','error':'operation_result_unconfirmed'})
                 return 2

@@ -1,7 +1,7 @@
 """Trusted drive registration, cross-process admission and graceful detachment."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import wraps
 from dataclasses import dataclass, field
 import fcntl
@@ -133,7 +133,7 @@ def status():
         ]
 
 
-def commit(ident, revision, transition):
+def commit(ident, revision, transition, *, stage=None):
     """Run one administrator transition under the same control lock as admission."""
     try:
         with private.locked(path()) as directory:
@@ -146,9 +146,12 @@ def commit(ident, revision, transition):
             doc["revision"] += 1
             if not private.revision_valid(doc["revision"]) or len(doc["plugins"]) > MAX_DRIVES:
                 raise DrivePluginError("驱动登记数量或大小超过上限")
-            gate = _ensure_gate(directory, ident, doc)
-            os.close(gate)
-            _initialize(directory, doc)
+            # Keep local cache publication/rollback ordered with admission
+            # and the durable generation change, including failed writes.
+            with stage(item) if stage is not None else nullcontext():
+                gate = _ensure_gate(directory, ident, doc)
+                os.close(gate)
+                _initialize(directory, doc)
     except private.StateError:
         raise DrivePluginError(status=503) from None
 
@@ -172,7 +175,9 @@ def token(ident):
 
 
 def _held():
-    if not hasattr(_local, "held"):
+    pid = os.getpid()
+    if getattr(_local, "pid", None) != pid:
+        _local.pid = pid
         _local.held = {}
     return _local.held
 
@@ -252,6 +257,7 @@ def _ensure_gate(directory, ident, doc):
 
 @contextmanager
 def lease(handle):
+    pid = os.getpid()
     ident = handle.ident
     if handle.directory != path():
         raise DrivePluginError("驱动不属于当前数据目录", 409)
@@ -287,7 +293,13 @@ def lease(handle):
     finally:
         if fd is not None:
             held.pop(key, None)
-            os.close(fd)
+            try:
+                # A fork inherits the open file description, never the admission.
+                # Release our lock even if a live child retains its copy of fd.
+                if os.getpid() == pid:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
 
 
 def object_token(obj):

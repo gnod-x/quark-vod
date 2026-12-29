@@ -17,6 +17,7 @@ import threading
 from typing import Callable
 from urllib.parse import urlsplit
 
+from quark_vod.engine.search.search_runtime import _is_drive_share_host
 from quark_vod.infrastructure.config import config
 
 MAX_CONFIG_BYTES = 256 * 1024
@@ -173,15 +174,6 @@ def _is_quark_share_host(hostname):
     return normalized == "pan.quark.cn" or normalized.endswith(".pan.quark.cn")
 
 
-def _is_drive_share_host(hostname):
-    from quark_vod.infrastructure.drives import catalogue
-    from quark_vod.domain.shares import matches_host
-    if not isinstance(hostname, str):
-        return False
-    host = hostname.casefold().rstrip(".")
-    return any(matches_host(host, item.descriptor.hosts) for item in catalogue.current().entries)
-
-
 def _valid_base(value):
     if not isinstance(value, str) or not value or len(value) > 2048 or any(ord(c) < 33 for c in value):
         raise PluginConfigError("invalid_node_url")
@@ -221,7 +213,7 @@ def _node(raw):
         raise PluginConfigError("unknown_provider")
     spider = raw.get("spider", "panwebshare" if provider == "spider" else "")
     if provider == "spider":
-        from quark_vod.engine.search.search_spiders import spider_names
+        from quark_vod.engine.search.spider_adapters import spider_names
         if not isinstance(spider, str) or spider not in spider_names():
             raise PluginConfigError("invalid_spider")
     elif spider:
@@ -410,7 +402,7 @@ class SearchRegistry:
     def status(self, *, refresh=True):
         with self._lock:
             snapshot = self.snapshot() if refresh else self._snapshot
-            from quark_vod.engine.search.search_spiders import spider_capability_map, spider_names
+            from quark_vod.engine.search.spider_adapters import spider_capability_map, spider_names
             from quark_vod.engine.search.spider_registry import REGISTRY as spider_rule_registry
             return {"configured": bool(snapshot.enabled_nodes),
                     "config_file_set": self.path is not None,

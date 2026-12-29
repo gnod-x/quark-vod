@@ -125,9 +125,14 @@ async def admin_auth(request: Request, call_next):
                 headers={"Cache-Control": "no-store"},
             )
     response = await call_next(request)
+    # Starlette's 405 uses only the first matching route after a method split.
+    if response.status_code == 405:
+        allowed = getattr(request.scope.get("endpoint"), "allowed_methods", None)
+        if allowed and request.method not in allowed:
+            response.headers["Allow"] = ", ".join(allowed)
     if access is not None and access.renewal is not None and response.status_code != 401:
         set_session_cookie(response, access.renewal.signed(token), request)
-    if protected or path == "/admin" or path.startswith("/api/session/") or path.startswith("/api/setup/"):
+    if protected or path == "/admin" or path.startswith(("/api/session/", "/api/setup/", "/api/client/")):
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
     return response

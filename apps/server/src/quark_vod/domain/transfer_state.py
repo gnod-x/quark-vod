@@ -3,7 +3,9 @@
 from dataclasses import dataclass, field
 from posixpath import splitext
 
+from quark_vod.domain.drive_paths import safe_name, valid_target_path
 from quark_vod.domain.identity import Work, normalize, protection_key
+from quark_vod.domain.transfer_errors import TransferFailed, TransferNotReady
 
 VIDEO_EXTS = frozenset({".mp4", ".mkv", ".ts", ".m2ts", ".avi", ".mov", ".flv", ".wmv"})
 
@@ -26,9 +28,9 @@ def has_save_intent(status, started, target, task_id, fid):
     return bool(
         status == "saving"
         or started is not None
-        or target
-        or task_id
-        or (status not in {"done", "cleaned"} and fid)
+        or target is not None
+        or task_id is not None
+        or (status not in {"done", "cleaned"} and fid is not None)
     )
 
 
@@ -76,13 +78,16 @@ def require_searchable(row):
 
 
 def require_intent(row):
-    if (not pending_save(row) or incomplete_save(row) or not row["save_target"]
-            or row["remote_path"] or row["status"] == "cleaned"):
+    if (not pending_save(row) or incomplete_save(row) or not valid_target_path(row["save_target"])
+            or row["remote_path"] or row["status"] not in {"saving", "failed"}
+            or type(row["file_size"]) is not int or row["file_size"] <= 0
+            or any(row[k] is not None and not valid_remote_id(row[k])
+                   for k in ("save_task_id", "save_file_fid"))):
         raise TransferConflict("保存意图不完整，停止写回")
 
 
 def require_saved(row):
-    if not row["remote_path"] or pending_save(row):
+    if not valid_target_path(row["remote_path"]) or pending_save(row):
         raise TransferConflict("未确认的目标不能发布或退役")
 
 
@@ -114,10 +119,10 @@ class TargetReadback:
     fid: str = field(repr=False)
 
     def __post_init__(self):
-        if (not self.path or not self.path.startswith("/") or any(
-                part in {"", ".", ".."} for part in self.path[1:].split("/"))
-                or not valid_remote_id(self.fid) or type(self.size) is not int or self.size <= 0):
+        if (not valid_target_path(self.path) or not valid_remote_id(self.fid)
+                or type(self.size) is not int or not 0 < self.size < 2**63):
             raise TransferConflict("缺少精确目标证据")
+        object.__setattr__(self, "fid", str(self.fid))
 
     def verify(self, row):
         if not pending_save(row):
@@ -136,5 +141,62 @@ def can_verify_reset(row):
     """An empty listing cannot establish the terminal state of an unknown submission."""
     if not pending_save(row):
         return True
-    return (not incomplete_save(row) and valid_remote_id(row["save_task_id"])
-            and bool(row["save_target"]) and not row["remote_path"])
+    try:
+        require_intent(row)
+    except TransferConflict:
+        return False
+    return valid_remote_id(row["save_task_id"])
+
+
+def verified_target(entries, name, size, fid=None):
+    """Match by unique name initially, then by the recorded destination ID.
+
+    After a format repair the extension can change. No other rename is valid.
+    A name collision must never become evidence that a target is absent.
+    """
+    if not isinstance(entries, list) or not safe_name(name) or (fid is not None and not valid_remote_id(fid)):
+        raise TransferNotReady("目标目录未完整核验")
+    names, ids = {}, {}
+    for entry in entries:
+        if (not isinstance(entry, dict) or not safe_name(entry.get("name"))
+                or type(entry.get("is_dir")) is not bool or not valid_remote_id(entry.get("fid"))):
+            raise TransferNotReady("目标文件身份尚未确认")
+        key = str(entry["fid"])
+        normalized = normalize(entry["name"]).casefold()
+        if not normalized or key in ids or normalized in names:
+            raise TransferNotReady("目标文件身份不唯一")
+        ids[key] = names[normalized] = entry
+    entry = names.get(normalize(name).casefold())
+    if entry is not None and entry["name"] != name:
+        raise TransferNotReady("目标名称存在别名冲突")
+    if fid:
+        saved = ids.get(str(fid))
+        if entry is not None and saved is not entry:
+            raise TransferNotReady("原转存文件标识已变化")
+        entry = saved
+    if entry is None:
+        return None
+    if entry["is_dir"]:
+        raise TransferFailed("转存目录同名对象无法确认为唯一文件")
+    if type(size) is not int or size <= 0 or type(entry.get("size")) is not int or entry["size"] != size:
+        raise TransferNotReady("原任务文件大小不符，停止自动覆盖")
+    if not matches_target_name(name, entry["name"]):
+        raise TransferNotReady("原转存文件路径已变化")
+    return entry
+
+
+def poll_save_action(task_id, *, submitted):
+    """Choose what a worker may verify when its first readback found no target."""
+    if task_id is not None:
+        return "query_task" if valid_remote_id(task_id) else "invalid_task"
+    return "wait_readback" if submitted else "manual_review"
+
+
+def empty_destination_recovery(row, entries, *, exact_target):
+    """Classify readback of an already authorized and validated save intent."""
+    require_intent(row)
+    if exact_target or row.get("save_task_id") is not None:
+        return "resume"
+    if not isinstance(entries, list) or entries or row.get("save_file_fid") is not None:
+        return "manual_review"
+    return "inspect_source"

@@ -230,6 +230,10 @@ class SubtitleRecovery:
     def _run(self):
         try:
             while True:
+                with self._lock:
+                    if self._closed:
+                        self._running = False
+                        return
                 try:
                     recover_pending(self._get_openlist)
                 except Exception as exc:
@@ -239,10 +243,16 @@ class SubtitleRecovery:
                         self._running = False
                         return
                     self._again = False
+        except BaseException:
+            with self._lock:
+                self._running = False
+                self._again = False
+            raise
         finally:
             db.close()
 
     def close(self):
         with self._lock:
             self._closed = True
+            self._again = False
         self._executor.shutdown(wait=True)

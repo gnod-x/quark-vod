@@ -25,6 +25,7 @@ from quark_vod.engine.search import search_ai
 from quark_vod.engine.quality import share_profile
 from quark_vod.engine.matching import source_bindings, source_resolution
 from quark_vod.engine.matching import source_identity as si, selection_snapshot as snapshot
+from quark_vod.engine.transfer import library_context, strm_activation
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.api.admin import transfer_admin_api
 from quark_vod.domain.transfer_errors import TransferNeedsReview
@@ -88,7 +89,7 @@ class SelectionTests(unittest.TestCase):
                         "selected_fid": "amzn", "share_title": TITLE, "share_url": URL}
 
     def local(self):
-        return strm_manager.library_work_context(*self.work.args)
+        return library_context.library_work_context(*self.work.args)
 
     def resolve(self, files, **options):
         return si.resolve_inventory(self.service, files, self.local(), share_title=TITLE, **options)
@@ -118,13 +119,13 @@ class SelectionTests(unittest.TestCase):
                                               selected_fid="itunes").matches)
 
     def local_with_hdr(self):
-        return strm_manager.library_work_context(*self.work.args, variant="hdr")
+        return library_context.library_work_context(*self.work.args, variant="hdr")
 
     def test_yearless_movie_folder_keeps_its_path_but_uses_the_tmdb_year(self):
         folder = self.portal["item"]["title"]
         self.folder.rename(self.folder.with_name(folder))
         work = dict(self.portal, folder=folder)
-        local = strm_manager.library_work_context(CAT, folder, 0, 0)
+        local = library_context.library_work_context(CAT, folder, 0, 0)
         portal = sources._source_context(work)
         self.assertEqual(local.library_location, (CAT, folder))
         self.assertEqual(work["folder"], folder)
@@ -160,7 +161,7 @@ class SelectionTests(unittest.TestCase):
         db.upsert_staging_media(42, CAT, folder, "2026", "movie",
                                 metadata={"item": detail, "detail": detail})
         portal = sources._source_context(dict(self.portal, folder=folder, detail=detail))
-        local = strm_manager.library_work_context(CAT, folder, 0, 0)
+        local = library_context.library_work_context(CAT, folder, 0, 0)
         self.assertNotEqual(local.aliases, portal.aliases)
         manual = self.files[0]
         directory = manual["relative_path"].rsplit("/", 1)[0]
@@ -176,7 +177,7 @@ class SelectionTests(unittest.TestCase):
             "episode", TITLE), video_width=3840, video_height=2160, duration=2700)
         for variant in ("", "hdr"):
             work = dict(self.portal, variant=variant)
-            local = strm_manager.library_work_context(*self.work.args, variant=variant)
+            local = library_context.library_work_context(*self.work.args, variant=variant)
             for listing in ([episode], [episode, self.target], [self.target, episode]):
                 with self.subTest(variant=variant, files=[f["fid"] for f in listing]):
                     expected = not variant and self.target in listing
@@ -234,7 +235,7 @@ class SelectionTests(unittest.TestCase):
         path.write_text(strm_manager.pending_prefix() + "?s=0&e=0")
         db.save_strm_map(CAT, TITLE, 0, 0, str(path))
         with patch.object(strm_manager, "trigger_jellyfin_refresh_item"):
-            strm_manager.activate(*self.work.args, "https://example.invalid/fixture.mp4")
+            strm_activation.activate(*self.work.args, "https://example.invalid/fixture.mp4")
         self.assertEqual(db.get_strm_path(CAT, TITLE, 0, 0), str(path))
         self.assertEqual(db._conn().execute("SELECT COUNT(*) FROM strm_map").fetchone()[0], 1)
         version = strm_manager.ensure_variant(*self.work.args, "sdr")
@@ -262,7 +263,7 @@ class SelectionTests(unittest.TestCase):
         folder = self.folder.parent / "星际 航线 (2026)"
         folder.mkdir()
         (folder / "movie.nfo").write_text(NFO.replace("生化危机：爆发夜", "星际:航线"))
-        self.assertEqual(strm_manager.library_work_context(CAT, folder.name, 0, 0).tmdb_id, 42)
+        self.assertEqual(library_context.library_work_context(CAT, folder.name, 0, 0).tmdb_id, 42)
         season = self.folder / "Season 01"
         season.mkdir()
         (self.folder / "tvshow.nfo").write_text(NFO.replace("movie", "tvshow"))
@@ -270,7 +271,7 @@ class SelectionTests(unittest.TestCase):
             "<episodedetails><season>1</season><episode>3</episode>"
             "<title>第三集</title><aired>2026-12-22</aired></episodedetails>"
         )
-        ctx = strm_manager.library_work_context(CAT, self.work.title, 1, 3)
+        ctx = library_context.library_work_context(CAT, self.work.title, 1, 3)
         self.assertEqual((ctx.tmdb_id, ctx.episode_title, ctx.aired), (42, "第三集", "20261222"))
 
     def test_slash_is_only_a_comparison_key_never_an_input_path(self):
@@ -287,7 +288,7 @@ class SelectionTests(unittest.TestCase):
             "<title>开篇</title></episodedetails>"
         )
         self.assertEqual(library_directory(CAT, "分隔/符"), folder)
-        ctx = strm_manager.library_work_context(CAT, "分隔/符", 1, 1)
+        ctx = library_context.library_work_context(CAT, "分隔/符", 1, 1)
         self.assertEqual((ctx.tmdb_id, ctx.episode_title), (50, "开篇"))
         for invalid in ("/tmp", "new/path", "..", "../outside", "a/../../b"):
             self.assertIsNone(library_directory(CAT, invalid))
@@ -378,12 +379,12 @@ class SelectionTests(unittest.TestCase):
             self.assertNotIn(secret, path.read_text())
         source = """
 import json,sys
-from quark_vod.integrations.strm import strm_manager
+from quark_vod.engine.transfer import library_context
 from quark_vod.engine.matching import selection_snapshot
 from quark_vod.domain.identity import Work
 p = json.load(sys.stdin)
 w = Work(p['cat'], p['title'])
-context, sig = selection_snapshot.verify(p['ref'], w, strm_manager.library_work_context(*w.args),
+context, sig = selection_snapshot.verify(p['ref'], w, library_context.library_work_context(*w.args),
     p['share_url'], p['share_title'], p['selected_fid'])
 assert context.tmdb_id == 42 and len(sig) == 64
 """
@@ -532,10 +533,11 @@ assert context.tmdb_id == 42 and len(sig) == 64
         drive.check_capacity = Mock(return_value=(True, 10**12))
         drive.resolve_share = Mock(return_value=("synthetic", "synthetic-match", []))
         drive.list_share_children = Mock(return_value=self.files)
-        drive.list_folder = Mock(side_effect=[[], [{
+        saved = [{
             "name": self.target["file_name"], "size": self.target["size"],
             "is_dir": False, "fid": "saved-fid",
-        }]])
+        }]
+        drive.list_folder = Mock(side_effect=[[], [], saved, saved])
         drive.submit_save = Mock(return_value="job")
         drive.wait_task = Mock()
         service.share_files = Mock(return_value=self.files)

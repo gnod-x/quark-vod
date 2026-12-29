@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quark-vod.invalid/schemas/v1/library-page.schema.json",
+  "title": "LibraryPage",
+  "description": "Offset pages may omit next_cursor on legacy v1. Check distinct entry_ref and next_offset = offset + items.length at runtime.",
+  "oneOf": [{ "$ref": "#/$defs/SavedPage" }, { "$ref": "#/$defs/CursorSavedPage" }],
+  "$defs": {
+    "Cursor": { "type": "string", "minLength": 76, "maxLength": 76, "not": { "pattern": "[^A-Za-z0-9_-]" } },
+    "Items": {
+      "type": "array",
+      "maxItems": 50,
+      "uniqueItems": true,
+      "items": { "$ref": "work-identity.schema.json#/$defs/SavedEntry" }
+    },
+    "SavedPage": {
+      "type": "object",
+      "properties": {
+        "contract_version": { "type": "integer", "const": 1 },
+        "scope": { "$ref": "capabilities.schema.json#/$defs/Reference" },
+        "offset": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+        "next_offset": { "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 1, "maximum": 2147483647 }] },
+        "next_cursor": { "oneOf": [{ "$ref": "#/$defs/Cursor" }, { "type": "null" }] },
+        "items": { "$ref": "#/$defs/Items" }
+      },
+      "required": ["contract_version", "scope", "offset", "next_offset", "items"],
+      "additionalProperties": false,
+      "oneOf": [
+        { "properties": { "next_offset": { "type": "null" }, "next_cursor": { "type": "null" } } },
+        {
+          "not": { "required": ["next_cursor"] },
+          "properties": {
+            "offset": { "maximum": 2147483646 },
+            "next_offset": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+            "items": { "minItems": 1 }
+          }
+        },
+        {
+          "required": ["next_cursor"],
+          "properties": {
+            "offset": { "maximum": 2147483597 },
+            "next_offset": { "minimum": 50, "type": "integer" },
+            "next_cursor": { "$ref": "#/$defs/Cursor" },
+            "items": { "minItems": 50 }
+          }
+        }
+      ]
+    },
+    "CursorSavedPage": {
+      "type": "object",
+      "properties": {
+        "contract_version": { "type": "integer", "const": 1 },
+        "scope": { "$ref": "capabilities.schema.json#/$defs/Reference" },
+        "offset": { "type": "null" },
+        "next_offset": { "type": "null" },
+        "next_cursor": { "oneOf": [{ "$ref": "#/$defs/Cursor" }, { "type": "null" }] },
+        "items": { "$ref": "#/$defs/Items" }
+      },
+      "required": ["contract_version", "scope", "offset", "next_offset", "next_cursor", "items"],
+      "additionalProperties": false,
+      "oneOf": [
+        { "properties": { "next_cursor": { "type": "null" } } },
+        { "properties": { "next_cursor": { "$ref": "#/$defs/Cursor" }, "items": { "minItems": 50 } } }
+      ]
+    }
+  }
+}

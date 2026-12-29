@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quark-vod.invalid/schemas/v1/playback-job.schema.json",
+  "title": "PlaybackJob",
+  "type": "object",
+  "properties": {
+    "operation_id": { "$ref": "capabilities.schema.json#/$defs/Reference" },
+    "choice_ref": { "$ref": "capabilities.schema.json#/$defs/Reference" },
+    "job_id": { "$ref": "capabilities.schema.json#/$defs/Reference" },
+    "state": { "type": "string" },
+    "reason": { "$ref": "media-spec.schema.json#/$defs/Label" },
+    "media_revision": { "$ref": "capabilities.schema.json#/$defs/Reference" }
+  },
+  "required": ["operation_id", "choice_ref", "job_id", "state"],
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "state": { "enum": ["accepted", "checking", "saving", "saved"] },
+        "reason": false,
+        "media_revision": false
+      }
+    },
+    {
+      "properties": { "state": { "enum": ["preserved", "needs_review", "failed"] }, "media_revision": false },
+      "required": ["reason"]
+    },
+    {
+      "properties": { "state": { "const": "ready" }, "reason": false },
+      "required": ["media_revision"]
+    }
+  ],
+  "$defs": {
+    "PlaybackTarget": {
+      "type": "object",
+      "properties": {
+        "job_id": { "$ref": "capabilities.schema.json#/$defs/Reference" },
+        "media_revision": { "$ref": "capabilities.schema.json#/$defs/Reference" }
+      },
+      "required": ["job_id", "media_revision"],
+      "additionalProperties": false
+    },
+    "PlaybackSession": {
+      "type": "object",
+      "properties": {
+        "job_id": { "$ref": "capabilities.schema.json#/$defs/Reference" },
+        "media_revision": { "$ref": "capabilities.schema.json#/$defs/Reference" },
+        "session_ref": { "$ref": "capabilities.schema.json#/$defs/Reference" }
+      },
+      "required": ["job_id", "media_revision", "session_ref"],
+      "additionalProperties": false
+    }
+  }
+}

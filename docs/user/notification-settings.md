@@ -17,7 +17,7 @@
 
 文件采用跨进程锁、版本检查和原子替换；损坏、权限或路径检查失败时停止通知并返回受控错误，不用旧环境密钥绕过错误。锁文件 `notification-settings.lock` 与测试限频文件 `notification-test-rate.json` 同样为0600。备份共享数据时应将这些文件作为私密数据保存；回滚代码不能覆盖用户之后保存的设置。
 
-文件操作复用[私密文件接口](../architecture/storage.md#私密文件与故障恢复)，单文件与请求各限 16 KiB。`notification_settings.reserve_test` 在锁内核验修订、开关与凭据并先提交冷却记录。`application/automation/notifier.py` 在锁外发送固定测试消息，网络失败也消耗冷却。
+文件操作复用[私密文件接口](../architecture/storage.md#私密文件与故障恢复)，单文件与请求各限 16 KiB。`notification_settings.reserve_test` 在锁内核验修订、开关与凭据并先提交冷却记录。`infrastructure/logging/notifier.py` 在锁外发送固定测试消息，网络失败也消耗冷却。
 
 通知与 Telegram 心愿单接收相互独立。配置通知不会启用机器人轮询或改变心愿单聊天白名单。
 

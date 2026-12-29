@@ -177,6 +177,12 @@ class PrivateStateTests(unittest.TestCase):
                 self.assertEqual(private.read_json(directory, self.path.name, 80), {"revision": revision})
                 self.assertEqual(list(self.root.iterdir()), [self.path])
 
+    def test_nonfinite_or_negative_lock_timeout_never_opens_a_lock(self):
+        for invalid in (True, -1, float("nan"), float("inf")):
+            with self.assertRaises(ValueError), private.locked(self.root, timeout=invalid):
+                self.fail("invalid timeout")
+        self.assertFalse((self.root / private.CONTROL_LOCK).exists())
+
     def test_distinct_process_cannot_edit_until_stable_lock_released(self):
         script = """
 import sys

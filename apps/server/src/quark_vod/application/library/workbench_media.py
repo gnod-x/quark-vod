@@ -133,10 +133,10 @@ def validate(operation_id,scope,parameters,found,snapshot):
             for item,expected in zip(actual,snapshot['items']):item.update(intro=expected['intro'],outro=expected['outro'])
         if actual!=snapshot['items']:raise WorkbenchError('workbench_preview_changed',409)
 
-def execute(operation_id,scope,parameters,found,snapshot,*,emit,cancelled):
-    from quark_vod.application.library.workbench_operations import _protected
+def execute(operation_id, scope, parameters, found, snapshot, *, emit, cancelled, check_protected):
     with maintenance_window(),file_lock('workbench:'+scope['work_key']),file_lock('workbench-skip-rules' if operation_id in ('skip_rule','skip_aniskip') else 'workbench-mkv'):
-        validate(operation_id,scope,parameters,found,snapshot);_protected(found)
+        validate(operation_id, scope, parameters, found, snapshot)
+        check_protected(found)
         if cancelled():return {'status':'cancelled','changed':0}
         if operation_id in ('skip_rule','skip_aniskip'):
             from quark_vod.integrations.hometheater import skip_manager as manager

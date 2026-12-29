@@ -8,11 +8,11 @@ import os
 import re
 import secrets
 import time
-from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, Response
 
 from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.http.api_http import parse_http_url
 from quark_vod.infrastructure.storage import private
 
 SESSION_COOKIE = "qv_admin_session"
@@ -210,9 +210,11 @@ def authenticate_admin(request: Request, secret: str | None = None) -> AdminAcce
     expected = config.get_admin_token() if secret is None else secret
     if not expected:
         return None
-    authorization = request.headers.get("authorization", "")
+    authorization = request.headers.getlist("authorization")
     if authorization:
-        scheme, separator, value = authorization.partition(" ")
+        if len(authorization) != 1:
+            return None
+        scheme, separator, value = authorization[0].partition(" ")
         if not separator or scheme.lower() != "bearer":
             return None
         return AdminAccess() if matches_admin_token(value, expected) else None
@@ -232,30 +234,29 @@ def _forwarded_scheme(request: Request) -> str:
 
 def _origin_key(value: str) -> tuple[str, str, int] | None:
     try:
-        parsed = urlsplit(value)
-        scheme = parsed.scheme.lower()
-        if (
-            scheme not in {"http", "https"}
-            or not parsed.hostname
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.path or parsed.query or parsed.fragment
-        ):
+        parsed = parse_http_url(value)
+        scheme = parsed.scheme
+        if parsed.path or "?" in value:
             return None
         port = parsed.port
     except ValueError:
         return None
     if port is None:
         port = 443 if scheme == "https" else 80
-    return scheme, parsed.hostname.lower().rstrip("."), port
+    return scheme, parsed.hostname, port
 
 
 def same_origin_request(request: Request) -> bool:
     """Check a browser Origin against the request origin for cookie-auth writes."""
+    if (len(request.headers.getlist("origin")) != 1 or len(request.headers.getlist("host")) != 1
+            or len(request.headers.getlist("x-forwarded-proto")) > 1):
+        return False
     origin = _origin_key(request.headers.get("origin", ""))
     scheme = _forwarded_scheme(request)
-    if scheme not in {"http", "https"}:
-        scheme = request.url.scheme.lower()
+    if scheme and scheme not in {"http", "https"}:
+        return False
+    if not scheme or request.scope.get("scheme") == "https":
+        scheme = request.scope.get("scheme", "http")
     return origin is not None and origin == _origin_key(f"{scheme}://{request.headers.get('host', '')}")
 
 

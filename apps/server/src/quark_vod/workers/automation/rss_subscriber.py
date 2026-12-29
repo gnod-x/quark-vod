@@ -21,7 +21,7 @@ import time
 import tempfile
 from quark_vod.infrastructure.database.coordination import file_lock, Busy
 
-from quark_vod.application.library.workbench_settings import effective_value
+from quark_vod.infrastructure.config.workbench_settings import effective_value
 RSS_URL = effective_value("VOD_HOST_RSS_URL", "")
 OUTPUT_DIR = paths.RSS_OUTPUT_DIR
 DATA_FILE = os.path.join(OUTPUT_DIR, "daily_hot.json")
@@ -112,7 +112,7 @@ def run_subscriber():
         print(f"每日最新 4K 数据已持久化更新: {DATA_FILE} (共 {len(results)} 条)")
     else:
         print(f"警告: 本次未抓取到有效夸克 4K 数据，自动保留旧缓存，防止覆写为空！")
-    from quark_vod.application.automation.notifier import notify
+    from quark_vod.infrastructure.logging.notifier import notify
     if not results:
         notify('rss_empty', '推荐源没有更新', '本次未获得有效夸克资源，保留旧缓存。', level='P1')
     if not os.path.exists(HTML_FILE):

@@ -14,7 +14,8 @@ from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.storage import job_store
 from quark_vod.application.library import workbench_legacy as l
 from quark_vod.application.library.workbench_library import WorkbenchError
-from quark_vod.integrations.hometheater import ai_night_worker as night, tmdb_populate
+from quark_vod.workers.automation import ai_night_worker as night
+from quark_vod.integrations.hometheater import tmdb_populate
 
 ORIGINAL_API=l._api
 ORIGINAL_GATE=l._gate
@@ -130,9 +131,43 @@ class LegacyWorkbenchTests(unittest.TestCase):
     def test_night_phase_runs_only_selected_function_and_reports_partial(self):
         def action():night.incomplete('fixture_unconfirmed')
         with patch.object(l,'_night_lock',return_value=nullcontext()),patch.object(night,'init_state_db'),patch.object(night,'is_timeout',return_value=False),patch.object(night,'run_library_integrity_check',side_effect=action) as selected,patch.object(night,'main',side_effect=AssertionError('no batch main')),patch.object(night,'probe_free_models',side_effect=AssertionError('non AI phase')):
-            result=l._execute_night('night_artwork',{},lambda _:None,lambda:False)
+            result=l._execute_night('night_artwork', {}, lambda _: None, lambda: False, night=night)
         selected.assert_called_once();self.assertEqual(result['status'],'partial')
         self.assertIn('fixture_unconfirmed',result['warnings'])
+
+    def test_worker_loads_night_stage_only_after_preview_revalidation(self):
+        from quark_vod.application.library import workbench_operations as operations
+        from quark_vod.workers.scheduler import workbench_child
+
+        op = "night_source_audit"
+        frozen = {"tree": {"count": 1}}
+        record = {
+            "operation_id": op, "scope": SCOPE, "parameters": {},
+            "files": {"_extension": {"snapshot": frozen}},
+        }
+        with (
+            patch.object(operations, "load_preview", return_value=record),
+            patch.object(l, "_stage_snapshot", return_value=frozen) as snapshot,
+            patch.object(l, "_night_lock", return_value=nullcontext()),
+            patch.object(night, "init_state_db"),
+            patch.object(night, "is_timeout", return_value=False),
+            patch.object(night, "run_vod_source_audit_and_lock") as audit,
+            patch.object(workbench_child, "_load_night", wraps=workbench_child._load_night) as load,
+        ):
+            args = (op, SCOPE, {"_preview_id": "fixture"})
+            options = {"emit": lambda _: None, "cancelled": lambda: False}
+            with self.assertRaises(WorkbenchError):
+                operations.execute_operation(*args, **options)
+            snapshot.return_value = {"tree": {"count": 2}}
+            with self.assertRaises(WorkbenchError):
+                operations.execute_operation(*args, **options, load_night=load)
+            load.assert_not_called()
+            audit.assert_not_called()
+            snapshot.return_value = frozen
+            result = operations.execute_operation(*args, **options, load_night=load)
+            self.assertEqual(result["status"], "complete")
+            load.assert_called_once_with()
+            audit.assert_called_once_with()
 
     def test_night_unknown_jellyfin_post_is_durable_and_not_replayed(self):
         import urllib.request
@@ -142,8 +177,8 @@ class LegacyWorkbenchTests(unittest.TestCase):
             try:l.api_http.urlopen(request,timeout=1)
             except Exception:pass
         with patch.object(l,'_night_lock',return_value=nullcontext()),patch.object(night,'init_state_db'),patch.object(night,'is_timeout',return_value=False),patch.object(night,'run_library_integrity_check',side_effect=action),patch.object(l.api_http,'urlopen',side_effect=OSError('fixture lost response')) as network:
-            first=l._execute_night('night_artwork',{},lambda _:None,lambda:False)
-            second=l._execute_night('night_artwork',{},lambda _:None,lambda:False)
+            first=l._execute_night('night_artwork', {}, lambda _: None, lambda: False, night=night)
+            second=l._execute_night('night_artwork', {}, lambda _: None, lambda: False, night=night)
         self.assertEqual(first['status'],'unknown');self.assertEqual(second['status'],'unknown')
         self.assertEqual(network.call_count,1)
         self.assertEqual(l._receipts()[0]['item_id'],'/Items/fixture-person')

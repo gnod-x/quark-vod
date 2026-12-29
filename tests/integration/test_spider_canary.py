@@ -51,7 +51,7 @@ class SpiderCanaryTests(unittest.TestCase):
         self.addCleanup(sleeper.stop)
 
     def run_probe(self, handler, *, definition=None, sites=None):
-        with patch("quark_vod.engine.search.panshare_matrix._http_request",
+        with patch("quark_vod.engine.search.search_runtime._http_request",
                    side_effect=AssertionError("production HTTP helper must stay unused")):
             return canary.run_canary(
                 definition or catalog(), sites or ["fixture_cms"], "合成作品",
@@ -73,7 +73,7 @@ class SpiderCanaryTests(unittest.TestCase):
                 "production-huajuan-" + stage + ".html")).read_text(),
                 headers={"set-cookie": "synthetic=ignored"})
 
-        with patch("quark_vod.engine.search.panshare_matrix._start_task",
+        with patch("quark_vod.engine.search.search_runtime._start_task",
                    side_effect=AssertionError("canary must remain synchronous")):
             result = self.run_probe(handle, definition=catalog(candidate),
                                     sites=["huajuan_reviewed"])
@@ -430,7 +430,7 @@ class SpiderCanaryTests(unittest.TestCase):
                     '<div class="hj-download-row"><h4>Synthetic Work</h4>'
                     '<a href="https://pan.quark.cn/s/Abcd1234#pwd=AB12">分享</a></div>'))
 
-            with patch("quark_vod.engine.search.panshare_matrix._start_task",
+            with patch("quark_vod.engine.search.search_runtime._start_task",
                        side_effect=AssertionError("canary cannot use background workers")):
                 report = self.run_probe(handle, definition=catalog(node(adapter=adapter)))["sites"][0]
             self.assertEqual(calls, ["/index.php/vod/search.html", "/voddetail/7.html"])

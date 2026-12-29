@@ -382,8 +382,7 @@ def _patched(obj,name,value):
     try:yield
     finally:setattr(obj,name,original)
 
-def _execute_night(op,params,emit,cancelled):
-    from quark_vod.integrations.hometheater import ai_night_worker as night
+def _execute_night(op, params, emit, cancelled, *, night):
     count={'changed':0,'completed':0}
     limit=params.get('max_items',50)
     original_timeout=night.is_timeout
@@ -507,7 +506,7 @@ def _execute_reconcile(snapshot,emit,cancelled):
     return {'status':'partial' if remaining else 'complete','completed':confirmed,'failed':remaining,
             'message':'仅以GET投影或明确404确认收据；未能证明者保持unknown，不重发任何远端写入'}
 
-def execute(op,scope,params,found,snapshot,*,emit,cancelled):
+def execute(op, scope, params, found, snapshot, *, emit, cancelled, load_night=None):
     _parameters(op,scope,params)
     if _gate(op) or (op not in READ_ONLY and _pending()):raise WorkbenchError('workbench_stage_disabled_or_pending',409)
     if cancelled():return {'status':'cancelled','changed':0}
@@ -518,6 +517,9 @@ def execute(op,scope,params,found,snapshot,*,emit,cancelled):
         return _execute_people(op,params,snapshot,emit,cancelled)
     with maintenance_window():
         validate(op,scope,params,found,snapshot)
-        if op in STAGES:return _execute_night(op,params,emit,cancelled)
+        if op in STAGES:
+            if load_night is None:
+                raise WorkbenchError('workbench_stage_disabled_or_pending', 409)
+            return _execute_night(op, params, emit, cancelled, night=load_night())
         if op=='people_orphan_entities':return _execute_orphans(snapshot,emit,cancelled)
         return _execute_people(op,params,snapshot,emit,cancelled)

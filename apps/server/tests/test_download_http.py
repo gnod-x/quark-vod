@@ -19,6 +19,7 @@ from quark_vod.infrastructure.http import download_http
 class Downloads(unittest.TestCase):
     def setUp(self):
         self.hits = []
+        self.headers = []
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -27,8 +28,11 @@ class Downloads(unittest.TestCase):
 
             def do_GET(self):
                 outer.hits.append((self.server.server_port, self.path))
+                outer.headers.append({name.lower(): value for name, value in self.headers.items()})
                 redirects = {"/d/same": "/d/video", "/d/private": outer.other + "/secret",
                              "/d/admin": "/api/admin", "/d/file": "file:///etc/passwd"}
+                if self.path.startswith("/d/hop/"):
+                    redirects[self.path] = "/d/hop/" + str(int(self.path.rsplit("/", 1)[1]) + 1)
                 if self.path in redirects:
                     self.send_response(302)
                     self.send_header("Location", redirects[self.path])
@@ -37,7 +41,10 @@ class Downloads(unittest.TestCase):
                 self.send_response(200)
                 self.send_header("Content-Length", "5")
                 self.end_headers()
-                self.wfile.write(b"video")
+                if self.command != "HEAD":
+                    self.wfile.write(b"video")
+
+            do_HEAD = do_GET
 
         self.servers = [http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) for _ in range(2)]
         for server in self.servers:
@@ -86,6 +93,65 @@ class Downloads(unittest.TestCase):
         with self.assertRaises(urllib.error.URLError):
             download_http.urlopen(self.other + "/d/video")
         self.assertEqual(self.hits, [])
+
+    def test_read_only_for_both_routes_and_redirects(self):
+        public = "http://PLAYER.invalid:80/prefix"
+        routes = download_http.DownloadRoutes(public, self.base, True)
+        for mode, origin in ((False, self.base), (True, "http://player.invalid./prefix")):
+            current = routes if mode else download_http.DownloadRoutes(self.base, self.base, False)
+            with patch.object(download_http.DownloadRoutes, "current", return_value=current):
+                for method, data in (("POST", None), ("GET", b""), ("HEAD", b"x"), ("PUT", b"x")):
+                    req = urllib.request.Request(origin + "/d/same", method=method, data=data)
+                    with self.assertRaises(urllib.error.URLError):
+                        download_http.urlopen(req)
+                req = urllib.request.Request(origin + "/d/same", method="HEAD", headers={
+                    "Cookie": "fixture", "Authorization": "fixture", "Proxy-Authorization": "fixture",
+                    "X-Key": "fixture", "Range": "bytes=0-4", "If-Range": "version", "Accept": "*/*",
+                })
+                with download_http.urlopen(req) as response:
+                    self.assertEqual(response.read(), b"")
+                redirected = download_http._RedirectHandler(current).redirect_request(
+                    req, None, 303, "", {}, "https://cdn.invalid/movie"
+                )
+                self.assertEqual(redirected.get_method(), "HEAD")
+                self.assertEqual(set(k.lower() for k, _ in redirected.header_items()),
+                                 {"range", "if-range", "accept"})
+        self.assertEqual(len(self.hits), 4)
+        for headers in self.headers:
+            self.assertFalse({"authorization", "proxy-authorization", "cookie", "x-key"} & headers.keys())
+            self.assertEqual(headers["range"], "bytes=0-4")
+
+    def test_redirect_budget(self):
+        with self.assertRaises(urllib.error.URLError):
+            download_http.urlopen(self.base + "/d/hop/0")
+        self.assertEqual(len(self.hits), 6)
+
+    def test_only_native_global_unicast_answers(self):
+        for ip in (
+            "0.0.0.0", "10.1.2.3", "127.0.0.1", "172.16.0.1", "192.168.0.1",
+            "169.254.1.2", "100.64.1.2", "224.0.0.1", "240.1.2.3", "192.0.2.1",
+            '::ffff:169.254.169.254', '64:ff9b::127.0.0.1', '2002:c0a8:101::1',
+            '100.64.0.1',
+            "::", "::1", "fd00::1", "fe80::1", "ff02::1", "::ffff:127.0.0.1",
+            "::ffff:8.8.8.8", "2002:808:808::1", "2001::1", "64:ff9b::808:808",
+            "64:ff9b:1::1", "3fff::1",
+        ):
+            with self.subTest(ip=ip):
+                self.assertFalse(download_http._public_unicast(ip))
+        for ip in ("8.8.8.8", "2606:4700:4700::1111"):
+            self.assertTrue(download_http._public_unicast(ip))
+
+    def test_scoped_ipv6_answers_are_rejected_even_for_global_unicast(self):
+        for address in ("fe80::1%eth0", "2001:4860:4860::8888%eth0"):
+            with self.subTest(address=address):
+                self.assertFalse(download_http._public_unicast(address))
+        records = [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("fe80::1%eth0", 80, 0, 1))]
+        with patch.object(socket, "getaddrinfo", return_value=records), \
+             patch.object(socket, "create_connection") as connected:
+            connection = download_http._HTTPConnection("cdn.example.invalid", routes=download_http.DownloadRoutes.current())
+            with self.assertRaises(OSError):
+                connection.connect()
+            connected.assert_not_called()
 
     def test_dns_mixed_or_mapped_private_addresses_are_rejected(self):
         for addresses in [("1.1.1.1", "127.0.0.1"), ("::ffff:127.0.0.1",), ("169.254.169.254",)]:

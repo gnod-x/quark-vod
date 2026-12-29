@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from quark_vod.engine.transfer import library_context
 from quark_vod.application.playback import coordinator
 from quark_vod.application import connections
 from quark_vod.infrastructure.config import config
@@ -128,10 +129,10 @@ class ReviewedEntryTests(unittest.TestCase):
         with patch.object(auditor.db, "get_source_audit", return_value=cached), \
                 patch.object(auditor.db, "is_dead_source", return_value=False), \
                 patch.object(auditor.strm_manager, "library_search_identity", return_value=("Sample", ())), \
-                patch.object(auditor.strm_manager, "episode_metadata", return_value={}), \
+                patch.object(library_context, "episode_metadata", return_value={}), \
                 patch("quark_vod.application.automation.season_preferences.get_season_preference", return_value=None), \
                 patch.object(auditor.search_mod, "search_report", return_value={"results": [candidate], "configured": True}), \
-                patch.object(auditor.search_mod, "rank_candidates", return_value=[candidate]), \
+                patch("quark_vod.engine.search.ranking.rank_candidates", return_value=[candidate]), \
                 patch("quark_vod.engine.drives.drive_settings.effective", return_value={"enabled": True}), \
                 patch("quark_vod.engine.transfer.transfer.TransferService.for_share", side_effect=[
                     UnsupportedDriveError("stopped"),
@@ -200,11 +201,11 @@ class ReviewedEntryTests(unittest.TestCase):
         with patch.object(auditor.db, "get_source_audit", return_value=cached), \
                 patch.object(auditor.db, "is_dead_source", return_value=False), \
                 patch.object(auditor.strm_manager, "library_search_identity", return_value=("Sample", ())), \
-                patch.object(auditor.strm_manager, "episode_metadata", return_value={}), \
+                patch.object(library_context, "episode_metadata", return_value={}), \
                 patch("quark_vod.application.automation.season_preferences.get_season_preference", return_value=None), \
                 patch.object(auditor.search_mod, "search_report",
                              return_value={"results": [candidate], "configured": True}) as search, \
-                patch.object(auditor.search_mod, "rank_candidates", return_value=[candidate]), \
+                patch("quark_vod.engine.search.ranking.rank_candidates", return_value=[candidate]), \
                 patch("quark_vod.engine.drives.drive_settings.effective", return_value={"enabled": True}), \
                 patch("quark_vod.engine.transfer.transfer.TransferService.for_share", side_effect=factory), \
                 patch.object(auditor.db, "save_source_audit_batch") as save:
@@ -246,11 +247,11 @@ class ReviewedEntryTests(unittest.TestCase):
         with patch.object(auditor.db, "get_source_audit", side_effect=[stopped, active]), \
                 patch.object(auditor.db, "is_dead_source", return_value=False), \
                 patch.object(auditor.strm_manager, "library_search_identity", return_value=("Sample", ())), \
-                patch.object(auditor.strm_manager, "episode_metadata", return_value={}), \
+                patch.object(library_context, "episode_metadata", return_value={}), \
                 patch("quark_vod.application.automation.season_preferences.get_season_preference", return_value=None), \
                 patch.object(auditor.search_mod, "search_report",
                              return_value={"results": [], "configured": True}), \
-                patch.object(auditor.search_mod, "rank_candidates", return_value=[]), \
+                patch("quark_vod.engine.search.ranking.rank_candidates", return_value=[]), \
                 patch("quark_vod.engine.drives.drive_settings.effective", return_value={"enabled": True}), \
                 patch("quark_vod.engine.transfer.transfer.TransferService.for_share", side_effect=factory), \
                 patch.object(auditor.db, "save_source_audit_batch") as save:

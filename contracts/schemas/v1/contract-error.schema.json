@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quark-vod.invalid/schemas/v1/contract-error.schema.json",
+  "title": "ContractError",
+  "description": "Closed error classification without transport details. Retry applies to safe reads only.",
+  "type": "object",
+  "properties": {
+    "code": { "type": "string" },
+    "recovery_action": { "type": "string" },
+    "retryable": { "type": "boolean" }
+  },
+  "required": ["code", "recovery_action", "retryable"],
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "code": { "enum": ["device_unauthorized", "scope_changed"] },
+        "recovery_action": { "const": "reauthenticate" },
+        "retryable": { "const": false }
+      }
+    },
+    {
+      "properties": {
+        "code": { "enum": ["invalid_cursor", "library_stale", "selection_stale"] },
+        "recovery_action": { "const": "refresh_selection" },
+        "retryable": { "const": false }
+      }
+    },
+    {
+      "properties": {
+        "code": { "enum": ["save_intent_unconfirmed"] },
+        "recovery_action": { "const": "inspect_operation" },
+        "retryable": { "const": false }
+      }
+    },
+    {
+      "properties": {
+        "code": { "enum": ["server_unavailable", "inventory_incomplete"] },
+        "recovery_action": { "const": "retry_later" },
+        "retryable": { "const": true }
+      }
+    },
+    {
+      "properties": {
+        "code": { "enum": ["operation_conflict", "target_changed"] },
+        "recovery_action": { "const": "stop_conflict" },
+        "retryable": { "const": false }
+      }
+    },
+    {
+      "properties": {
+        "code": {
+          "enum": [
+            "client_api_unavailable",
+            "exact_choice_unavailable",
+            "library_unavailable",
+            "invalid_offset",
+            "invalid_operation",
+            "invalid_response",
+            "journal_invalid",
+            "unknown_operation"
+          ]
+        },
+        "recovery_action": { "const": "fail_closed" },
+        "retryable": { "const": false }
+      }
+    }
+  ],
+  "$defs": {
+    "DeviceErrorResponse": {
+      "type": "object",
+      "properties": {
+        "detail": { "enum": ["device_unauthorized", "invalid_cursor", "invalid_offset", "library_unavailable"] }
+      },
+      "required": ["detail"],
+      "additionalProperties": false,
+      "description": "Existing v1 HTTP errors carry only a stable detail code."
+    }
+  }
+}

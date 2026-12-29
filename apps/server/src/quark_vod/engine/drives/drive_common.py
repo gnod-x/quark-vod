@@ -2,23 +2,76 @@
 from __future__ import annotations
 
 import hashlib
-import json as json_module
 import time
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
+import zlib
 
 import httpx
 
 from quark_vod.infrastructure.config import config
 from quark_vod.engine.drives.drive_protocol import DrivePaths, LeasedOperations, verify_destination
+from quark_vod.domain.drive_paths import safe_name
 from quark_vod.domain.transfer_errors import TransferFailed, TransferNotReady
+from quark_vod.domain.transfer_state import valid_remote_id
+from quark_vod.infrastructure.http.api_http import parse_http_url
 from quark_vod.infrastructure.http.request_context import request_context as _request_context
+from quark_vod.infrastructure.storage import private
+
+MAX_RESPONSE = 8 * 1024**2
+_ENCODING_WINDOWS = {
+    "gzip": zlib.MAX_WBITS + 16,
+    "x-gzip": zlib.MAX_WBITS + 16,
+    "deflate": zlib.MAX_WBITS,
+}
+
+
+def _read_response(response):
+    encoding = response.headers.get("Content-Encoding", "").strip().lower()
+    if encoding in ("", "identity"):
+        decoder = None
+    else:
+        window = _ENCODING_WINDOWS.get(encoding)
+        if window is None:
+            raise ValueError("unsupported drive response encoding")
+        decoder = zlib.decompressobj(window)
+    raw = bytearray()
+    received = 0
+    for chunk in response.iter_raw(chunk_size=65536):
+        received += len(chunk)
+        if received > MAX_RESPONSE:
+            raise ValueError("drive response exceeds wire limit")
+        remaining = MAX_RESPONSE - len(raw)
+        if decoder is not None:
+            chunk = decoder.decompress(chunk, remaining + 1)
+            if decoder.unconsumed_tail or decoder.unused_data:
+                raise ValueError("invalid compressed drive response")
+        if len(chunk) > remaining:
+            raise ValueError("drive response exceeds decoded limit")
+        raw.extend(chunk)
+    # A complete stream has consumed its checksum and any bytes after it
+    # would appear in unused_data. Do not flush an incomplete stream.
+    if decoder is not None and not decoder.eof:
+        raise ValueError("incomplete compressed drive response")
+    return raw
+
+
+def drive_url(url, hosts):
+    """Validate the exact endpoint and send the canonical host to the transport."""
+    try:
+        parsed = parse_http_url(url)
+        host = parsed.hostname.removesuffix(".")
+        if parsed.scheme != "https" or parsed.port not in (None, 443) or host not in hosts:
+            raise ValueError
+    except ValueError:
+        raise TransferFailed("网盘接口地址未通过校验") from None
+    return parsed._replace(netloc=host).geturl()
 
 
 class DriveHttp:
     """Only compiled provider hosts; never retry a mutation or follow redirects."""
 
     def __init__(self, hosts, transport=None):
-        self.hosts = frozenset(hosts)
+        self.hosts = frozenset(host.lower().removesuffix(".") for host in hosts)
         self.transport = transport
 
     def request(self, method, url, *, json=None, data=None, headers=None):
@@ -28,10 +81,7 @@ class DriveHttp:
         return self._request(method, url, headers=headers, response_text=True)
 
     def _request(self, method, url, *, json=None, data=None, headers=None, response_text=False):
-        parsed = urlsplit(url)
-        if (parsed.scheme != "https" or parsed.hostname not in self.hosts
-                or parsed.username or parsed.password or parsed.port not in (None, 443)):
-            raise TransferFailed("网盘接口地址未通过校验")
+        url = drive_url(url, self.hosts)
         deadline = getattr(_request_context, "deadline", None)
         timeout = min(20.0, deadline-time.monotonic()) if deadline else 20.0
         if timeout <= 0:
@@ -43,51 +93,70 @@ class DriveHttp:
                 else:
                     result = self.transport.request(method, url, json=json, data=data, headers=headers)
             else:
+                request_headers = httpx.Headers(headers)
+                request_headers["Accept-Encoding"] = "identity"
                 with httpx.Client(follow_redirects=False, trust_env=False, timeout=timeout) as client:
-                    with client.stream(method, url, json=json, data=data, headers=headers) as response:
-                        if response.status_code >= 300:
-                            raise TransferNotReady("网盘请求未得到可确认响应")
-                        raw = bytearray()
-                        for chunk in response.iter_bytes():
-                            raw.extend(chunk)
-                            if len(raw) > 8*1024**2:
-                                raise TransferNotReady("网盘响应超过读取上限")
-                        result = raw.decode("utf-8") if response_text else json_module.loads(raw)
+                    with client.stream(method, url, json=json, data=data, headers=request_headers) as response:
+                        if not 200 <= response.status_code < 300:
+                            raise ValueError
+                        raw = _read_response(response)
+                        result = raw.decode("utf-8") if response_text else private.parse_json(bytes(raw), MAX_RESPONSE)
             if response_text:
-                if not isinstance(result,str) or len(result.encode()) > 8*1024**2:
-                    raise TransferNotReady("网盘页面响应无法确认")
+                if not isinstance(result, str) or len(result.encode()) > MAX_RESPONSE:
+                    raise ValueError
                 return result
             if not isinstance(result, dict):
-                raise TransferNotReady("网盘响应结构无法确认")
+                raise ValueError
             return result
-        except (TransferFailed, TransferNotReady):
-            raise
         except Exception:
             # Network libraries often include credential-bearing URLs/bodies.
             raise TransferNotReady("网盘接口暂不可用，原操作结果需核验") from None
 
 
-def safe_name(value):
-    return (isinstance(value, str) and value not in ("", ".", "..")
-            and len(value) <= 1024 and not any(c in value for c in ("/", "\\", "\x00"))
-            and not any(ord(c) < 32 or ord(c) == 127 for c in value))
+def inventory_size(value):
+    if isinstance(value, str) and len(value) <= 19 and value.isascii() and value.isdecimal():
+        value = int(value)
+    if type(value) is not int or not 0 <= value < 2**63:
+        raise TransferNotReady("目录数量或大小无法确认")
+    return value
 
 
 def complete_page(items, total, offset):
     """A page can prove completion only with a noncontradictory explicit total."""
-    if type(total) is int:
-        if total < 0:
-            raise TransferNotReady("目录总数无法确认")
-    elif isinstance(total, str) and total.isascii() and total.isdecimal():
-        try:
-            total = int(total)
-        except ValueError:
-            raise TransferNotReady("目录总数无法确认") from None
-    else:
-        raise TransferNotReady("目录总数无法确认")
-    if total < offset+len(items):
+    total = inventory_size(total)
+    if (not isinstance(items, list) or type(offset) is not int or offset < 0
+            or total > 10000 or total < offset + len(items) or not items and offset < total):
         raise TransferNotReady("目录分页总数不一致")
-    return offset+len(items) == total
+    return offset + len(items) == total
+
+
+class PageEvidence:
+    """Cross-check optional totals against each provider's own terminal signal."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.total = None
+
+    def check(self, metadata, count, *, finished, keys=("total",)):
+        for key in keys:
+            if key in metadata:
+                total = inventory_size(metadata[key])
+                if total > self.limit or self.total not in (None, total):
+                    raise TransferNotReady("目录总数变化或超过上限")
+                self.total = total
+        if self.total is not None and (count > self.total
+                                       or finished is not None and finished != (count == self.total)):
+            raise TransferNotReady("目录分页终态与总数不一致")
+
+
+def page_finished(metadata, length, key):
+    """A full page without a continuation field requires one further read."""
+    if key not in metadata:
+        return True if length < 100 else None
+    more = metadata[key]
+    if type(more) not in (int, bool) or more not in (0, 1) or more and not length:
+        raise TransferNotReady("目录分页状态无法确认")
+    return not more
 
 
 class MountedDrive(LeasedOperations):
@@ -167,6 +236,8 @@ class MountedDrive(LeasedOperations):
 
     def folder_identity(self, folder):
         """Baidu overrides this to verify its path against the stable native folder ID."""
+        if not valid_remote_id(folder):
+            raise TransferNotReady("原生目录身份无法确认")
         return folder
 
     def folder_id(self, path):
@@ -274,11 +345,13 @@ class MountedDrive(LeasedOperations):
         if parent_id is None:
             raise TransferNotReady("删除目录身份不存在")
         exact = [item for item in self.list_folder(parent_id) if item["name"] == name]
-        if len(exact) != 1 or exact[0]["is_dir"] is not False or not exact[0].get("fid"):
+        if (len(exact) != 1 or exact[0]["is_dir"] is not False
+                or not valid_remote_id(exact[0].get("fid"))):
             raise TransferNotReady("删除文件身份不唯一")
         if expected_fid is not None and str(exact[0]["fid"]) != str(expected_fid):
             raise TransferNotReady("删除目标标识已变化，停止清理")
-        if expected_size is not None and (type(exact[0].get("size")) is not int
+        if expected_size is not None and (type(expected_size) is not int or expected_size <= 0
+                                          or type(exact[0].get("size")) is not int
                                           or exact[0]["size"] != expected_size):
             raise TransferNotReady("删除目标大小已变化，停止清理")
         if destination is not None:

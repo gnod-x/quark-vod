@@ -7,7 +7,7 @@ import time
 import unicodedata
 
 from quark_vod.engine.matching import programme_labels
-from quark_vod.engine.matching.episode_rules import air_date_markers, variety_episode_label, replace_variety_label
+from quark_vod.domain.season_coverage import air_date_markers, variety_episode_label, replace_variety_label
 
 
 SCOPES = {"main": "仅正片", "bonus": "正片和加更", "all": "全部内容"}
@@ -101,6 +101,30 @@ def _sighting(file, today):
     return dict(info, air_date=day.isoformat())
 
 
+def has_season_folder(folder, season):
+    """Forecasts require an explicit directory component for this season alone."""
+    from quark_vod.domain.season_coverage import season_coverage as _extract_season_coverage
+
+    return any(_extract_season_coverage(part) == {season} for part in folder.split("/"))
+
+
+def programme_matcher(profile, context, pref, folder):
+    """Match past and predicted episodes against one inventory and the same manual hint."""
+    from quark_vod.engine.transfer.share_inspection import ShareInspection
+
+    service = ShareInspection(None)
+
+    def matches(number):
+        return service.match_share_videos(
+            profile["files"], context.title, context.season, number,
+            work_context=context.with_episode(number), share_title=pref.get("share_title", ""),
+            share_url=pref["share_url"], preferred_dir=folder,
+            preferred_tier=pref.get("preferred_tier", ""),
+        )
+
+    return matches
+
+
 def discoveries(profile, context, label, today=None):
     """A directory must first match an existing official episode of this season."""
     from quark_vod.engine.quality.share_profile import summarize_profile
@@ -178,7 +202,7 @@ def scan(cat, title, season, variant, tmdb_id, table, aliases, *, refresh=False)
     """Inspect at most two same-season sources within one deadline, without saving."""
     from quark_vod.engine.matching import source_selection
     from quark_vod.engine.quality import share_profile
-    from quark_vod.engine.transfer.transfer import TransferService
+    from quark_vod.engine.transfer.share_inspection import ShareInspection
     from quark_vod.engine.matching.source_identity import WorkContext
 
     if not season:
@@ -197,7 +221,7 @@ def scan(cat, title, season, variant, tmdb_id, table, aliases, *, refresh=False)
                 if remaining <= 0:
                     break
                 profile = share_profile.inspect_share_profile(
-                    TransferService.for_share(hint.share_url), hint.share_url,
+                    ShareInspection.for_share(hint.share_url), hint.share_url,
                     title=title, aliases=aliases, season=season, share_title=hint.name,
                     timeout=remaining, force=True,
                 )

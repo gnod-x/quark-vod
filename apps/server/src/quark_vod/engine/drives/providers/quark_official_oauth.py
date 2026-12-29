@@ -88,8 +88,10 @@ def poll(session_id):
         auth_code = api.get_authorization_code(page_code)
         if not auth_code:
             with _lock:
-                if session_id in _sessions:
-                    _sessions[session_id]["state"] = "waiting"
+                _purge()
+                if _sessions.get(session_id) is not session:
+                    raise runtime_settings.RuntimeSettingsError("oauth_session_expired", 404)
+                session["state"] = "waiting"
             return {"state": "waiting", "expires_in": max(0, int(session["expires"] - time.monotonic()))}
         credentials = api.exchange_authorization_code(
             auth_code, client_device_id=session["client_device_id"],
@@ -110,11 +112,12 @@ def poll(session_id):
     except OfficialQuarkError as exc:
         with _lock:
             _purge()
-            if _sessions.get(session_id) is session:
-                if str(exc) == "授权尚未完成":
-                    session["state"] = "waiting"
-                else:
-                    _sessions.pop(session_id, None)
+            if _sessions.get(session_id) is not session:
+                raise runtime_settings.RuntimeSettingsError("oauth_session_expired", 404) from None
+            if str(exc) == "授权尚未完成":
+                session["state"] = "waiting"
+            else:
+                _sessions.pop(session_id, None)
         # Pending authorization is a normal poll result; the client maps it to waiting.
         if str(exc) == "授权尚未完成":
             return {"state": "waiting", "expires_in": max(0, int(session["expires"] - time.monotonic()))}

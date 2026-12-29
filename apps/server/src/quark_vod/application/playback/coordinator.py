@@ -30,7 +30,7 @@ from quark_vod.domain.transfer_errors import TransferNotReady
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.infrastructure.http import cleaner
-from quark_vod.integrations.strm import strm_manager
+from quark_vod.engine.transfer import strm_activation
 
 READY_TTL = 300
 
@@ -128,6 +128,9 @@ class Playback:
         with self._lock:
             already_closing = self._closed
             self._closed = True
+            if not already_closing:
+                self.media.stop()
+                self.prefetch.stop()
         if already_closing:
             self._drained.wait()
             return
@@ -150,8 +153,10 @@ class Playback:
             self._drained.set()
 
     def reset_clients(self):
-        self.backend.reset()
         with self._lock:
+            if self._closed:
+                return
+            self.backend.reset()
             self._invalidate()
 
     def _invalidate(self):
@@ -178,7 +183,8 @@ class Playback:
             return result
 
     def invalidate_transfer_cache(self, transfer_id):
-        self.ready.invalidate_transfer(transfer_id)
+        with self._lock:
+            self.ready.invalidate_transfer(transfer_id)
 
     def _stamp(self):
         # Include effective settings even if another application in this
@@ -188,6 +194,8 @@ class Playback:
                 raise PlaybackUnavailable("播放服务已关闭", "busy")
             current = config.playback_settings()
             if self._settings is not None and current != self._settings:
+                if self._closed:
+                    raise PlaybackUnavailable("播放服务正在关闭", "busy")
                 self._invalidate()
             self._settings = current
             return PlaybackGeneration(self._epoch, current)
@@ -200,8 +208,11 @@ class Playback:
         if self._closed:
             raise PlaybackUnavailable("播放服务正在关闭", "busy")
 
-    def finish(self, work, tid, remote):
-        stamp = self._stamp()
+    def finish(self, work, tid, remote, *, stamp=None, before_activate=None):
+        if stamp is None:
+            stamp = self._stamp()
+        else:
+            self._check_generation(stamp)
         row = validate_saved_identity(work, db.get_transfer_by_id(tid), remote)
         try:
             title = db.library_title(
@@ -214,7 +225,9 @@ class Playback:
             canonical = Work(row["cat"], title, row["season"], row["episode"], row["variant"] or "")
             with self.backend.admitted_playback(row) as transfer:
                 self._check_generation(stamp)
-                result = self._finish_owned(canonical, tid, remote, row, transfer, stamp)
+                result = self._finish_owned(
+                    canonical, tid, remote, row, transfer, stamp, before_activate=before_activate
+                )
         finally:
             # The transfer may already own durable sidecar intents even when
             # the media probe fails. A wake-up never authorizes a cloud write.
@@ -226,10 +239,10 @@ class Playback:
         with self._lock:
             self._check_generation(stamp)
             if not self._closed and self.prefetch.thread is not None:
-                self.prefetch.schedule(canonical)
+                self.prefetch.schedule(canonical, generation=stamp)
         return result
 
-    def _finish_owned(self, work, tid, remote, row, transfer, stamp):
+    def _finish_owned(self, work, tid, remote, row, transfer, stamp, *, before_activate=None):
         url = transfer.playback_url(remote)
         if not self.backend.wait_direct_url_ready(
             url, remote_path=remote, transfer=transfer, expected_size=row["file_size"]
@@ -241,15 +254,19 @@ class Playback:
         # the verified media URL needs no filesystem mutation. Keep the strict
         # activation gate for integrated deployments (including mapping failures).
         self._check_generation(stamp)
+        if before_activate is not None:
+            before_activate()
+            self._check_generation(stamp)
         if stamp.settings.jellyfin_enabled:
             try:
-                strm_manager.activate(*work.args, url, **work.options)
+                strm_activation.activate(*work.args, url, **work.options)
             except TransferNotReady:
                 raise  # admitted_playback maps retryable conflicts to saved_not_ready.
             except Exception as exc:
                 raise PlaybackUnavailable("文件可读，但片库映射更新失败", "activation_failed") from exc
         # This is a successful resolution/access, not proof of actual watch progress.
         # No automatic permanent pin; real watch/favourite protection comes from Jellyfin.
+        self._check_generation(stamp)
         db.record_access(tid)
         url = media.player_url(row, url)
         drive_id = persisted_drive_id(row)
@@ -259,32 +276,45 @@ class Playback:
         self._check_generation(stamp)
         return result
 
-    def _current_result(self, work, result):
+    def _current_result(self, work, result, leases):
         """A completed Future can be just as stale as a cache hit."""
+        row = db.find_done_transfer(*work.args, **work.options)
+        if (
+            not row
+            or row["id"] != result.transfer_id
+            or row["remote_path"] != result.remote_path
+            or persisted_drive_id(row) != result.drive_id
+        ):
+            return False
+        leases.enter_context(self.backend.admitted_playback(row, local_only=True))
+        return result.media_version == media.version(row)
+
+    def _deliver(self, work, result, stamp, cached=None):
+        """Keep maintenance and unload excluded through the publication decision."""
         try:
-            with coordination.playback_lease():
-                row = db.find_done_transfer(*work.args, **work.options)
-                if (
-                    not row
-                    or row["id"] != result.transfer_id
-                    or row["remote_path"] != result.remote_path
-                    or persisted_drive_id(row) != result.drive_id
-                ):
+            with coordination.playback_lease(), ExitStack() as leases:
+                if not self._current_result(work, result, leases):
                     return False
-                with self.backend.admitted_playback(row, local_only=True):
-                    return result.drive_fingerprint == drive_runtime.fingerprint(
-                        result.drive_id
-                    ) and result.media_version == media.version(row)
+                with self._lock:
+                    self._require_open()
+                    self._check_generation(stamp)
+                    if result.drive_fingerprint != drive_runtime.fingerprint(result.drive_id):
+                        return False
+                    if cached is not None:
+                        return self.ready.get(work.key, time.monotonic()) is cached
+                    self.ready.put(work.key, time.monotonic() + READY_TTL, result)
+                    return True
         except (coordination.Busy, cleaner.CleanStreamError) as exc:
             raise PlaybackUnavailable("播放状态暂时无法核对", "saved_not_ready") from exc
 
     def _plan(self, stamp=None):
+        stamp = stamp or self._stamp()
         return resolution.Resolution(
             self.backend,
             self.inspections,
             self.inspection_slots,
-            self.finish,
-            partial(self._check_generation, stamp or self._stamp()),
+            partial(self.finish, stamp=stamp),
+            partial(self._check_generation, stamp),
         )
 
     def _run(self, work, *, stamp, authorize=None):
@@ -322,11 +352,8 @@ class Playback:
             cached = self.ready.get(work.key, time.monotonic())
         if cached:
             try:
-                if self._current_result(work, cached[1]):
-                    with self._lock:
-                        self._require_open()
-                        self._check_generation(stamp)
-                        return cached[1]
+                if self._deliver(work, cached[1], stamp, cached):
+                    return cached[1]
             except Exception:
                 self.ready.discard_if_same(work.key, cached)
                 raise
@@ -342,12 +369,8 @@ class Playback:
             raise
         except FutureTimeout as exc:
             raise PlaybackUnavailable("转存仍在后台执行，请稍后重试", "in_progress") from exc
-        if not self._current_result(work, result):
+        if not self._deliver(work, result, stamp):
             raise PlaybackUnavailable("播放记录或驱动版本已变化，请重试", "transfer_result_changed")
-        with self._lock:
-            self._require_open()
-            self._check_generation(stamp)
-            self.ready.put(work.key, time.monotonic() + READY_TTL, result)
         return result
 
     def trigger_preheat_task(
@@ -360,6 +383,7 @@ class Playback:
         variant="",
         season_explicit=False,
         episode_explicit=False,
+        stamp=None,
     ):
         cat, season, episode, resolved = _resolve_strm_row(
             cat,
@@ -374,7 +398,7 @@ class Playback:
             raise ValueError("未找到唯一匹配的片库作品，请核对分类、季集和版本")
         title = db.library_title(cat, title, season, episode, variant=variant)
         work = Work(cat, title, season, episode, variant)
-        _, started = self._submit(work)
+        _, started = self._submit(work, stamp=stamp)
         if started:
             db.pin_item(work.cat, work.title, reason="preheated")
         return True, "started" if started else "in_progress"

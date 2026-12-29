@@ -1,0 +1,62 @@
+{
+  "valid": {
+    "Choice": [
+      {
+        "choice_ref": "example-choice-C",
+        "display_name": "示例剧.S01E03.1080p.mkv",
+        "size_bytes": 1,
+        "spec": { "resolution": null, "dynamic_range": null, "video_codec": null },
+        "availability": "needs_confirmation"
+      },
+      {
+        "choice_ref": "example-choice-C",
+        "display_name": "示例剧.S01E03.1080p.mkv",
+        "size_bytes": null,
+        "spec": { "resolution": null, "dynamic_range": null, "video_codec": null },
+        "availability": "unavailable"
+      }
+    ],
+    "ChoicePage": [
+      {
+        "contract_version": 1,
+        "source_ref": "example-source-1",
+        "inventory_complete": false,
+        "has_more": true,
+        "next_cursor": "next_2",
+        "choices": [
+          {
+            "choice_ref": "example-choice-C",
+            "display_name": "示例剧.S01E03.1080p.mkv",
+            "size_bytes": 1,
+            "spec": { "resolution": null, "dynamic_range": null, "video_codec": null },
+            "availability": "needs_confirmation"
+          }
+        ]
+      },
+      {
+        "contract_version": 1,
+        "source_ref": "example-source-1",
+        "inventory_complete": true,
+        "has_more": true,
+        "next_cursor": "next_2",
+        "choices": [
+          {
+            "choice_ref": "example-choice-C",
+            "display_name": "示例剧.S01E03.1080p.mkv",
+            "size_bytes": 1,
+            "spec": { "resolution": null, "dynamic_range": null, "video_codec": null },
+            "availability": "needs_confirmation"
+          }
+        ]
+      },
+      {
+        "contract_version": 1,
+        "source_ref": "example-source-1",
+        "inventory_complete": false,
+        "has_more": false,
+        "next_cursor": null,
+        "choices": []
+      }
+    ]
+  }
+}

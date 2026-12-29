@@ -170,6 +170,8 @@ class RangeCache:
     def invalidate(self, *, on_unavailable=None):
         """An old in-flight fetch cannot repopulate the current cache epoch."""
         with self._lock:
+            if self._closed:
+                return
             self._epoch += 1
             if on_unavailable is not None:
                 self._on_unavailable = on_unavailable
@@ -183,6 +185,7 @@ class RangeCache:
     def _block_lock(self, key, *, blocking=True):
         """Never hold the cache mutex while waiting for a producer or upstream."""
         with self._lock:
+            self._check_epoch(key[0])
             flight = self._flights.get(key)
             if flight is None:
                 flight = self._flights[key] = _Flight()
@@ -304,10 +307,18 @@ class RangeCache:
                 self._prefetching.add(key)
                 future.add_done_callback(partial(self._prefetch_finished, key))
 
-    def close(self):
+    def stop(self):
+        """Reject new reads immediately, without joining workers under an owner lock."""
         with self._lock:
-            self._closed = True
+            if self._closed:
+                return
             self.invalidate()
+            self._closed = True
+            self._on_unavailable = None
+
+    def close(self):
+        self.stop()
+        with self._lock:
             pool, self._prefetch_pool = self._prefetch_pool, None
         if pool is not None:
             pool.shutdown(wait=True, cancel_futures=True)
@@ -368,9 +379,11 @@ class RangeCache:
                 offset += count
                 position += count
 
-    def open(self, identity, url, skip, range_header="", *, known_total=None, content_type=None):
+    def open(self, identity, url, skip, range_header="", *, known_total=None, content_type=None, epoch=None):
         with self._lock:
-            epoch = self._epoch
+            if epoch is None:
+                epoch = self._epoch
+            self._check_epoch(epoch)
         selected = cleaner.parse_range_header(range_header)
         request, index, first = self._resolve_range(identity, url, skip, selected, known_total, epoch)
         chunks = self._chunks(identity, url, skip, epoch, request, index, first)

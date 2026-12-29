@@ -19,6 +19,7 @@ import urllib.request
 import uuid
 
 from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.http import api_http
 from quark_vod.infrastructure.http.upstream_diagnostics import diagnostic, safe_diagnostic
 
 
@@ -71,7 +72,9 @@ class OfficialQuarkApi:
             raise OfficialQuarkError("官方夸克 OAuth token 未配置")
         self.access_token = token
         self.base_url = str(base_url or OPEN_API_BASE).rstrip("/")
-        self.opener = opener or urllib.request.urlopen
+        if opener is None and self.base_url != OPEN_API_BASE:
+            raise OfficialQuarkError("夸克官方接口地址无效")
+        self.opener = opener or api_http.urlopen
         self.clock = clock or (lambda: int(time.time() * 1000))
         self.request_id = request_id or (lambda: str(uuid.uuid4()))
 
@@ -276,14 +279,18 @@ class OfficialQuarkApi:
         )
         try:
             with self.opener(request, timeout=timeout) as response:
-                raw = response.read(128 * 1024)
+                raw = response.read(128 * 1024 + 1)
+                if len(raw) > 128 * 1024:
+                    raise OfficialQuarkError("夸克授权响应超过大小限制")
         except urllib.error.HTTPError as exc:
             try:
-                raw_error = exc.read(128 * 1024)
+                raw_error = exc.read(128 * 1024 + 1)
+                if len(raw_error) > 128 * 1024:
+                    raise ValueError
                 error_result = json.loads(raw_error.decode("utf-8"))
                 if not isinstance(error_result, dict):
                     error_result = None
-            except (UnicodeError, json.JSONDecodeError, OSError):
+            except (ValueError, RecursionError, OSError):
                 error_result = None
             finally:
                 exc.close()
@@ -331,11 +338,17 @@ class OfficialQuarkApi:
         device_id = data.get("device_id") or result.get("device_id") or ""
         if not isinstance(url, str) or not isinstance(page_code, str) or not page_code:
             raise OfficialQuarkError("夸克未返回有效授权页面")
-        parsed = urllib.parse.urlsplit(url)
-        hostname = (parsed.hostname or "").lower()
-        if parsed.scheme != "https" or not (hostname == "quark.cn" or hostname.endswith(".quark.cn")):
+        try:
+            parsed = api_http.parse_http_url(url)
+        except ValueError:
+            raise OfficialQuarkError("夸克授权页面地址无效") from None
+        hostname = parsed.hostname
+        if (parsed.scheme != "https" or parsed.port not in (None, 443)
+                or not (hostname == "quark.cn" or hostname.endswith(".quark.cn"))):
             raise OfficialQuarkError("夸克授权页面地址无效")
         query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        if any(key.lower() in {"access_token", "refresh_token", "cookie", "authorization"} for key in query):
+            raise OfficialQuarkError("夸克授权页面参数无效")
         query.update({
             "client_id": [CLIENT_ID],
             "scope": ["clouddrive.base clouddrive.netdisk"],
@@ -468,7 +481,9 @@ class OfficialQuarkApi:
 
     def wait_task(self, task_id, *, timeout=180, interval=1):
         deadline = time.monotonic() + max(1, float(timeout))
-        while time.monotonic() < deadline:
+        for _ in range(180):
+            if time.monotonic() >= deadline:
+                break
             try:
                 data = self.query_task(task_id)
             except OfficialQuarkError as exc:

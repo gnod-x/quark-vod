@@ -23,7 +23,7 @@ from quark_vod.infrastructure.config import config
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import transfer_fixtures as history
 from quark_vod.infrastructure.database import db, coordination
-from quark_vod.integrations.strm import strm_manager
+from quark_vod.engine.transfer import strm_activation
 from quark_vod.domain.identity import Work
 config.ensure_dirs()
 db.init_db()
@@ -69,7 +69,7 @@ class StandaloneTests(unittest.TestCase):
 
     def test_first_install_without_strm_returns_actually_readable_url(self):
         self.assertEqual(db._conn().execute('SELECT COUNT(*) FROM strm_map').fetchone()[0], 0)
-        with patch.object(strm_manager, 'activate', side_effect=AssertionError('unexpected library mutation')):
+        with patch.object(strm_activation, 'activate', side_effect=AssertionError('unexpected library mutation')):
             result = playback_resolution.resolve_once(self.runtime._plan(), self.work)
         self.assertEqual(result.transfer_id, self.tid)
         with urllib.request.urlopen(result.url) as response:

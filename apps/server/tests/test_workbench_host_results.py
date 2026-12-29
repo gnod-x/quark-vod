@@ -8,7 +8,9 @@ from unittest.mock import patch, MagicMock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 from quark_vod.infrastructure.config import config
 from quark_vod.workers.maintenance import selfheal
-from quark_vod.integrations.hometheater import vod_automation as va, airing_chase as ac, tmdb_populate as tm
+from quark_vod.application.automation import vod_automation as va
+from quark_vod.workers.automation import airing_chase as ac
+from quark_vod.integrations.hometheater import tmdb_populate as tm
 
 class HostResultTests(unittest.TestCase):
     def chase(self,published=None,error=None):

@@ -3,58 +3,21 @@
 import hmac
 import re
 import sqlite3
-from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
 
+from quark_vod.api.client import library_cursor
+from quark_vod.api.client.contracts_v1 import (
+    PAGE_SIZE, CursorSavedPage, DeviceCapabilities, DeviceErrorResponse, LibraryPage,
+    MediaSpec, SavedEntry, SavedPage,
+)
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.quality import quality
 
-_PAGE_SIZE = 50
 _HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 _BROWSE = HTTPBearer(scheme_name="DeviceBrowse", auto_error=False)
-_Label = Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[^/\\\x00-\x1f]+$")]
-
-
-class DeviceCapabilities(BaseModel):
-    contract_version: Literal[1] = 1
-    scope: str
-    browse_saved: Literal[True] = True
-    exact_choice: Literal[False] = False
-
-
-class SpecHint(BaseModel):
-    value: _Label
-    evidence: Literal["filename"]
-
-
-class MediaSpec(BaseModel):
-    resolution: SpecHint | None
-    dynamic_range: SpecHint | None
-    video_codec: SpecHint | None
-
-
-class SavedEntry(BaseModel):
-    model_config = ConfigDict(strict=True, str_strip_whitespace=True)
-    entry_ref: str
-    category: _Label | Literal[""]
-    title: _Label
-    season: int = Field(ge=0, le=2**31 - 1)
-    episode: int = Field(ge=0, le=2**31 - 1)
-    variant: Literal["", "hdr", "sdr", "dubbed", "remux"]
-    size_bytes: int | None
-    spec: MediaSpec
-
-
-class SavedPage(BaseModel):
-    contract_version: Literal[1] = 1
-    scope: str
-    offset: int
-    next_offset: int | None
-    items: list[SavedEntry] = Field(max_length=_PAGE_SIZE)
 
 
 def _device(request: Request, response: Response,
@@ -74,12 +37,15 @@ def _device(request: Request, response: Response,
     raise HTTPException(401, "device_unauthorized", headers={**_HEADERS, "WWW-Authenticate": "Bearer"})
 
 
-router = APIRouter(prefix="/api/client/v1", tags=["Device"], dependencies=[Depends(_device)])
+router = APIRouter(
+    prefix="/api/client/v1", tags=["Device"], dependencies=[Depends(_device)],
+    responses={401: {"model": DeviceErrorResponse}},
+)
 
 
 @router.get("/capabilities")
 def capabilities(scope: str = Depends(_device)) -> DeviceCapabilities:
-    return DeviceCapabilities(scope=scope)
+    return DeviceCapabilities(contract_version=1, scope=scope, browse_saved=True, exact_choice=False)
 
 
 def _entry(row, scope) -> SavedEntry:
@@ -91,24 +57,42 @@ def _entry(row, scope) -> SavedEntry:
     return SavedEntry(
         entry_ref=ref, category=row["cat"], title=row["title"],
         season=row["season"], episode=row["episode"], variant=row["variant"],
-        size_bytes=size if isinstance(size, int) and 0 < size <= 2**53 - 1 else None,
+        size_bytes=size if type(size) is int and 0 < size <= 2**53 - 1 else None,
         spec=MediaSpec.model_validate(quality.filename_spec(name)),
     )
 
 
-@router.get("/library")
-def library(request: Request, offset: str = "0", scope: str = Depends(_device)) -> SavedPage:
+@router.get("/library", responses={status: {"model": DeviceErrorResponse} for status in (400, 503)})
+def library(request: Request, offset: str = "0", cursor: str | None = None,
+            scope: str = Depends(_device)) -> LibraryPage:
     query = request.query_params
-    if (set(query) - {"offset"} or len(query.getlist("offset")) > 1
-            or not re.fullmatch(r"0|[1-9][0-9]{0,9}", offset) or int(offset) > 2**31 - 1):
+    if cursor is not None:
+        if set(query) != {"cursor"} or len(query.getlist("cursor")) != 1:
+            raise HTTPException(400, "invalid_cursor", headers=_HEADERS)
+        try:
+            before_id = library_cursor.decode(scope, cursor)
+        except ValueError:
+            raise HTTPException(400, "invalid_cursor", headers=_HEADERS) from None
+        start = None
+    elif (set(query) - {"offset"} or len(query.getlist("offset")) > 1
+          or not re.fullmatch(r"0|[1-9][0-9]{0,9}", offset) or int(offset) > 2**31 - 1):
         raise HTTPException(400, "invalid_offset", headers=_HEADERS)
-    start = int(offset)
+    else:
+        start = int(offset)
+        before_id = None
     try:
-        rows = db.saved_library_rows(offset=start, limit=_PAGE_SIZE + 1)
-        items = [_entry(row, scope) for row in rows[:_PAGE_SIZE]]
+        rows = db.saved_library_rows(offset=start or 0, before_id=before_id, limit=PAGE_SIZE + 1)
+        items = [_entry(row, scope) for row in rows[:PAGE_SIZE]]
+        more = len(rows) > PAGE_SIZE
+        next_cursor = library_cursor.encode(scope, rows[PAGE_SIZE - 1]["id"]) if more else None
+        if start is None:
+            return CursorSavedPage(
+                contract_version=1, scope=scope, offset=None, next_offset=None,
+                items=items, next_cursor=next_cursor,
+            )
+        return SavedPage(
+            contract_version=1, scope=scope, offset=start, items=items,
+            next_offset=start + PAGE_SIZE if more else None, next_cursor=next_cursor,
+        )
     except (OSError, sqlite3.Error, db.DatabaseUpgradeError, ValueError, TypeError):
         raise HTTPException(503, "library_unavailable", headers=_HEADERS) from None
-    return SavedPage(
-        scope=scope, offset=start, items=items,
-        next_offset=start + _PAGE_SIZE if len(rows) > _PAGE_SIZE else None,
-    )

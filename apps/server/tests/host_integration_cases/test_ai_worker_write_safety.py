@@ -9,7 +9,7 @@ from unittest.mock import patch
 TEMP = tempfile.TemporaryDirectory(prefix='cinema-write-safety-')
 os.environ.update(HOMETHEATER_BASE_DIR=TEMP.name, VOD_BASE_DIR=TEMP.name,
                   VOD_DATA_DIR=TEMP.name+'/data', AI_PARSE_ENABLED='0')
-from quark_vod.integrations.hometheater import ai_night_worker as worker
+from quark_vod.workers.automation import ai_night_worker as worker
 class WriteSafetyTests(unittest.TestCase):
     def setUp(self):
         guard = patch("quark_vod.infrastructure.database.coordination.ensure_idle")

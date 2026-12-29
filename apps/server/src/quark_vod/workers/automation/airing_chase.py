@@ -6,7 +6,7 @@ import json
 
 from quark_vod.application.automation import automation_events
 from quark_vod.infrastructure.database import db
-from quark_vod.integrations.hometheater.vod_automation import airing_chase, chase_incomplete
+from quark_vod.application.automation.vod_automation import airing_chase, chase_incomplete
 
 
 def _emit_artwork(art):

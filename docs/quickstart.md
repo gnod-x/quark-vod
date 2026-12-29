@@ -1,6 +1,6 @@
 # 安装、配置与运维
 
-本页适用于 Quark-VOD **4.0.0**，SQLite schema 4。全家桶支持 Linux AMD64 和 ARM64，使用 Docker Engine 与 Compose v2.24 或更高版本。独立 Python 部署需要 3.11 或更高版本。已有部署先完成[备份与升级核对](user/unified-migration.md)。
+Quark-VOD **4.0.0** 发行镜像使用 SQLite schema 4，当前开发源码使用 schema 5。全家桶支持 Linux AMD64 和 ARM64，使用 Docker Engine 与 Compose v2.24 或更高版本。独立 Python 部署需要 3.11 或更高版本。已有部署先完成[备份与升级核对](user/unified-migration.md)。
 
 ## 全家桶一键启动 + WebUI 初始化（推荐）
 
@@ -418,7 +418,7 @@ ln -- "$temporary" "$backup_dir/state.db"
 
 SQLite backup API 将已提交的 WAL 内容纳入快照。备份容器在临时目录生成快照；数据库若接近 Compose 的 `/tmp` 容量上限，须为备份命令提供容量足够的专用临时空间。成功后保留完整备份目录，其中有旧镜像、回滚覆盖文件和通过校验的状态库。
 
-4.0.0 使用 schema 4。`state_schema.py` 在同一写事务中将可识别的 schema 0、1、2、3 逐级升级到 4。先做 `quick_check`，再迁移并核对表、字段、约束、索引和触发器。失败回滚并停止启动。迁移 4 提取日历状态并约束活动清理队列，冲突路径须先人工核实。3.7.0 会拒绝 schema 4。回到旧版本需要经过校验的旧库快照和匹配的运行配置，具体步骤见[迁移与恢复](user/unified-migration.md)。
+当前源码的 `state_schema.py` 在同一写事务中将可识别的 schema 0 至 4 逐级升级到 5。先做 `quick_check`，再迁移并核对表、字段、约束、索引和触发器。失败回滚并停止启动。迁移 4 提取日历状态并约束活动清理队列，冲突路径须先人工核实。迁移 5 只增加[设备片库索引](architecture/storage.md#设备片库)。4.0.0 发行镜像拒绝 schema 5，3.7.0 拒绝 schema 4 及以上版本。回到旧版本需要经过校验的旧库快照和匹配的运行配置，具体步骤见[迁移与恢复](user/unified-migration.md)。
 
 换成新版源码和匹配配置后，沿用同一 Compose 项目名和原数据卷。使用同样的项目参数及需要的覆盖文件，依次执行：
 

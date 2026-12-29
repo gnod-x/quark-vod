@@ -14,6 +14,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.infrastructure.storage import private, subtitle_intents
+from quark_vod.engine.transfer import strm_activation
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.application.playback import prefetch, subtitles
 from quark_vod.engine.transfer import companions
@@ -93,7 +94,7 @@ class PrefetchSubtitleSafetyTests(unittest.TestCase):
         original=self.path.read_text()
         with patch.object(strm_manager,'activation_paths',return_value=[]):
             with self.assertRaises(FileNotFoundError):
-                strm_manager.activate(*self.work.args,'http://fixture.invalid/d/file.mkv')
+                strm_activation.activate(*self.work.args,'http://fixture.invalid/d/file.mkv')
         self.assertEqual(self.path.read_text(),original)
 
     def test_historical_default_mapping_remains_valid(self):
@@ -103,7 +104,7 @@ class PrefetchSubtitleSafetyTests(unittest.TestCase):
         outside=Path(TMP.name)/'external-file.strm';outside.write_text('keep')
         self.path.unlink();self.path.symlink_to(outside)
         with self.assertRaises(FileNotFoundError):
-            strm_manager.activate(*self.work.args,'http://fixture.invalid/d/file.mkv')
+            strm_activation.activate(*self.work.args,'http://fixture.invalid/d/file.mkv')
         self.assertEqual(outside.read_text(),'keep')
         self.path.unlink();self.path.write_text('pending fixture')
 
@@ -114,7 +115,7 @@ class PrefetchSubtitleSafetyTests(unittest.TestCase):
         self.path.unlink()
         original=hdrpath.read_text()
         with self.assertRaises(FileNotFoundError):
-            strm_manager.activate(*self.work.args,'http://fixture.invalid/d/file.mkv')
+            strm_activation.activate(*self.work.args,'http://fixture.invalid/d/file.mkv')
         self.assertEqual(hdrpath.read_text(),original)
 
     def test_subtitle_outside_library_mapping_retains_intent_without_download(self):

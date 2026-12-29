@@ -17,6 +17,22 @@ from quark_vod.infrastructure.http.request_context import request_context as _re
 
 
 class QuarkInventoryMetadataTests(unittest.TestCase):
+    def test_page_limit_and_rename_receipts(self):
+        drive = QuarkDrive()
+        with patch.object(drive, "_request", return_value=self.response([self.entry()], 51)) as peer:
+            with self.assertRaises(TransferFailed):
+                drive.list_folder("folder", size=1)
+            peer.assert_called_once()
+            for reply in ({}, {"code": False}, {"status": 200, "code": 1},
+                          {"code": 0, "status": 403}, {"code": 0, "data": {"fid": "other"}}):
+                peer.return_value = reply
+                self.assertFalse(drive.rename_file("one", "one.mkv"))
+            peer.return_value = {"code": 0, "status": 200, "data": {"fid": "one", "file_name": "one.mkv"}}
+            self.assertTrue(drive.rename_file("one", "one.mkv"))
+            peer.reset_mock()
+            self.assertFalse(drive.rename_file("one", "../outside"))
+            peer.assert_not_called()
+
     @staticmethod
     def entry(fid='one', name='one.mkv'):
         return {'fid': fid, 'file_name': name, 'dir': False, 'size': 100}

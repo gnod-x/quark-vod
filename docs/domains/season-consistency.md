@@ -1,10 +1,10 @@
 # 同季锁源与零空间占位
 
-剧集播放优先复用本季已选的分享、画质档位和目录轨道。只有当前播放集发生云端转存，其余已播出且在分享中严格匹配的集数可生成本地 STRM/NFO 占位；占位不占夸克空间，首次点播仍需核验并转存。电影不执行整季同步。主库 `SCHEMA_VERSION` 和 `PRAGMA user_version` 均为 **4**。
+剧集播放优先复用本季已选的分享、画质档位和目录轨道。只有当前播放集发生云端转存，其余已播出且在分享中严格匹配的集数可生成本地 STRM/NFO 占位；占位不占夸克空间，首次点播仍需核验并转存。电影不执行整季同步。主库版本与迁移见[状态库](../architecture/storage.md#状态协调与数据库边界)。
 
 ## 来源与轨道选择
 
-`season_preferences.py` 按分类、规范片名/年份、季和版本保存偏好。数据位于 `DATA_DIR/season_preferences.json`，文件为当前用户所有的单硬链接 `0600` 普通文件；目录链、数据文件和锁文件拒绝符号链接，写入经过跨进程锁、原子替换与 fsync，最多保留 2000 项。查询不存在的文件不会创建数据或锁文件，不保存 Cookie、stoken 或分享文件 token。同名不同年份隔离，年份缺省且有歧义时不猜选。
+`engine/matching/season_preferences.py` 按分类、规范片名/年份、季和版本保存偏好。数据位于 `DATA_DIR/season_preferences.json`，文件为当前用户所有的单硬链接 `0600` 普通文件；目录链、数据文件和锁文件拒绝符号链接，写入经过跨进程锁、原子替换与 fsync，最多保留 2000 项。查询不存在的文件不会创建数据或锁文件，不保存 Cookie、stoken 或分享文件 token。同名不同年份隔离，年份缺省且有歧义时不猜选。
 
 来源分为 `manual`、`replace` 和 `auto`。用户在混包中精确选择 1080P 文件时，先在所有当前集候选中找到其 fid，再确定画质与目录轨道，之后按该偏好排序其它集；4K 文件不能覆盖用户选择。偏好只影响已通过作品、年份、季集、版本校验的文件排名，不放宽身份门禁。画质提示仍为 `verified=false`，不等于解码实测。
 
@@ -47,7 +47,7 @@
 ## 回归入口
 
 - `apps/server/tests/test_search_recall_ticket_b.py`：双包 E01–E04 审计与点播、四个粘性包、高清主包偏好保留。
-- `apps/server/tests/test_season_consistency_and_populate.py`：混包精确轨道、分享归一化、auto 高清保留、历史锁源、同源审计刷新/缺集解锁、真实集号枚举、占位与 schema 4。
+- `apps/server/tests/test_season_consistency_and_populate.py`：混包精确轨道、分享归一化、auto 高清保留、历史锁源、同源审计刷新/缺集解锁、真实集号枚举、占位与主库版本校验。
 - `apps/admin/test/cinema-flow.test.tsx`：三态、季锁条、占位同步、换源勾选与 ready 静默刷新，兼容旧响应。
 - `tests/e2e/verify_season_consistency_ui.py`：生产静态资源与 CSP，1440/1024/820/768/390/320px × 浅深主题；截图和 JSON 写入 `VOD_UI_EVIDENCE`。
 - 原有 `verify_share_profile_ui.py`、`verify_ui_phase2.py`、`verify_mobile_ui.py`：画像、全站布局、手机/字体缩放及原生弹窗焦点回归。

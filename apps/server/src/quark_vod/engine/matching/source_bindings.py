@@ -8,6 +8,7 @@ import time
 import unicodedata
 
 from quark_vod.domain.identity import aliases_from_detail, confirmation_aliases, split_title
+from quark_vod.domain.source_identity_rules import is_candidate_video, release_name, release_path, release_size
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.storage import private
 from quark_vod.engine.matching.source_identity import PARSER_VERSION, file_key, fingerprint
@@ -93,7 +94,7 @@ def _media_type(context):
 
 
 def _date(value):
-    from quark_vod.engine.matching.episode_rules import air_date_markers
+    from quark_vod.domain.season_coverage import air_date_markers
     dates = air_date_markers(value or '')
     return dates[0][1] if len(dates) == 1 and dates[0][1] else _normalize(value)
 
@@ -137,9 +138,8 @@ def signature(item):
 
 
 def scope_files(files, directory):
-    from quark_vod.engine.transfer.transfer_runtime import is_candidate_video
-    return [item for item in files if (item.get('relative_path') or item.get('file_name', '')).rpartition('/')[0]
-            == directory and is_candidate_video(item.get('file_name', ''), item.get('size') or 0)]
+    return [item for item in files if release_path(item).rpartition('/')[0] == directory
+            and is_candidate_video(release_name(item), release_size(item))]
 
 
 def directory_snapshot(files, directory):

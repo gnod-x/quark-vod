@@ -15,7 +15,8 @@ import time
 from urllib.parse import quote, urlencode
 
 from quark_vod.infrastructure.config import config
-from quark_vod.engine.drives.drive_common import MountedDrive, safe_name
+from quark_vod.engine.drives.drive_common import MountedDrive, PageEvidence, inventory_size, page_finished, safe_name
+from quark_vod.domain.transfer_state import valid_remote_id
 from quark_vod.infrastructure.drives.catalogue import parse_share
 from quark_vod.domain.transfer_errors import TransferFailed, TransferNotReady, TransferTaskFailed
 
@@ -94,7 +95,7 @@ class BaiduDrive(MountedDrive):
         ident = str(item.get("fs_id") or "")
         name = item.get("server_filename")
         native_path = item.get("path")
-        if (not ident.isdigit() or not safe_name(name)
+        if (not re.fullmatch(r"[1-9][0-9]{0,29}", ident) or not safe_name(name)
                 or not isinstance(native_path, str) or not native_path.startswith("/")
                 or "//" in native_path
                 or any(part in (".", "..") for part in native_path.split("/"))
@@ -103,14 +104,9 @@ class BaiduDrive(MountedDrive):
         if native_path.rsplit("/", 1)[-1] != name:
             raise TransferNotReady("百度目录文件名与路径不一致")
         folder = item.get("isdir")
-        if folder not in (0, 1, False, True):
+        if type(folder) not in (int, bool) or folder not in (0, 1):
             raise TransferNotReady("百度文件类型无法确认")
-        try:
-            size = int(item.get("size") or 0)
-        except (TypeError, ValueError):
-            raise TransferNotReady("百度文件大小无法确认") from None
-        if size < 0:
-            raise TransferNotReady("百度文件大小无法确认")
+        size = 0 if folder else inventory_size(item.get("size"))
         if share:
             return {"fid": ident, "file_name": name, "size": size, "dir": bool(folder),
                     "native_path": native_path}
@@ -120,7 +116,8 @@ class BaiduDrive(MountedDrive):
                 "size": size, "is_dir": bool(folder), "native_path": native_path}
 
     def _pages(self, endpoint, params, *, share=False, session=None):
-        items, seen = [], set()
+        items, seen, paths = [], set(), set()
+        evidence = PageEvidence(5000)
         for page in range(1, 51):
             result = self._api(endpoint, params=dict(params, page=page, num=100),
                                session=session)
@@ -129,17 +126,17 @@ class BaiduDrive(MountedDrive):
                 raise TransferNotReady("百度目录分页不完整")
             normalized = [self._entry(item, share=share) for item in part]
             for item in normalized:
-                identity = item["fid"]
-                if identity in seen:
+                identity = item["fid"] if share else item["fs_id"]
+                if identity in seen or item["native_path"] in paths:
                     raise TransferNotReady("百度目录分页重复")
                 seen.add(identity)
+                paths.add(item["native_path"])
             items.extend(normalized)
             # Web directory endpoints use a 100 item page and empty/short final
             # page. Contradictory explicit has_more cannot prove completion.
-            more = result.get("has_more")
-            if more not in (None, 0, 1, False, True):
-                raise TransferNotReady("百度分页终态无法确认")
-            if len(part) < 100 and not more:
+            finished = page_finished(result, len(part), "has_more")
+            evidence.check(result, len(items), finished=finished)
+            if finished:
                 return items
             if not part:
                 raise TransferNotReady("百度分页提前中断")
@@ -351,19 +348,25 @@ class BaiduDrive(MountedDrive):
             if not isinstance(detail, dict) or str(detail.get("errno", 0)) != "0":
                 raise TransferNotReady("百度保存文件结果未确认，请核验原任务")
         task_id = result.get("taskid")
+        if task_id is not None and not valid_remote_id(task_id):
+            raise TransferNotReady("百度任务身份无法确认")
         return "baidu:share:" + str(task_id) if task_id else None
 
     def wait_task(self, task_id):
         parts = str(task_id).split(":", 2)
-        if len(parts) != 3 or parts[:2] != ["baidu", "share"] or not parts[2]:
+        if len(parts) != 3 or parts[:2] != ["baidu", "share"] or not valid_remote_id(parts[2]):
             raise TransferNotReady("百度任务身份无效")
         self._authenticate()
         deadline = time.monotonic()+min(config.TRANSFER_TIMEOUT, 60)
-        while time.monotonic() < deadline:
+        for _ in range(60):
+            if time.monotonic() >= deadline:
+                break
             result = self._api("/share/taskquery", params={
                 "taskid": parts[2], "bdstoken": self._bdstoken,
             })
             status = result.get("status")
+            if str(result.get("taskid", parts[2])) != parts[2]:
+                raise TransferNotReady("百度返回了其它任务的状态")
             if status == "success":
                 return
             if status == "failed":
@@ -382,9 +385,10 @@ class BaiduDrive(MountedDrive):
         if result.get("taskid"):
             raise TransferNotReady("百度文件操作转为异步，请重新核验原对象")
         info = result.get("info")
-        if info is not None and (not isinstance(info, list) or any(
-                not isinstance(item, dict) or str(item.get("errno", 0)) != "0"
-                for item in info)):
+        if "info" in result and (not isinstance(info, list) or len(info) != len(files) or any(
+                not isinstance(item, dict) or str(item.get("errno")) != "0"
+                or item.get("path", path) != path
+                for item, path in zip(info, (f["path"] if isinstance(f, dict) else f for f in files)))):
             raise TransferNotReady("百度文件操作结果尚未确认")
         return True
 
@@ -393,9 +397,10 @@ class BaiduDrive(MountedDrive):
         if not native or not safe_name(name):
             raise TransferNotReady("百度重命名文件身份未确认")
         parent = native.rsplit("/", 1)[0]
-        exact = [item for item in self.list_folder(parent)
+        entries = self.list_folder(parent)
+        exact = [item for item in entries
                  if item["fid"] == str(object_id) and item["native_path"] == native]
-        if len(exact) != 1:
+        if len(exact) != 1 or any(item["name"] == name and item["fid"] != str(object_id) for item in entries):
             raise TransferNotReady("百度重命名对象已变化")
         self._filemanager("rename", [{"path": native, "newname": name}])
         changed = [item for item in self.list_folder(parent)

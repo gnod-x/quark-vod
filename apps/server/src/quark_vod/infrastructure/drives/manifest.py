@@ -1,9 +1,11 @@
 """Validate a plugin declaration without importing a loader or executing adapter code."""
 
 import ipaddress
+import keyword
 import re
 
 from quark_vod.domain.shares import BUILTINS, CAPABILITIES
+from quark_vod.infrastructure.config.drive_accounts import COMMON_KEYS
 
 _MAX_FIELDS = 32
 _MAX_HOSTS = 16
@@ -17,7 +19,8 @@ _REQUIRED_MANIFEST = frozenset((
     "schema", "api_version", "id", "name", "version", "share_hosts",
     "api_hosts", "share_prefix", "entry", "fields", "capabilities",
 ))
-_RESERVED_FIELDS = frozenset(("schema", "revision", "enabled", "values", "clear_secrets"))
+_RESERVED_FIELDS = COMMON_KEYS | {"schema", "revision", "values", "clear_secrets"}
+_CREDENTIALS = frozenset(("cookie", "password", "access_token", "refresh_token", "api_key", "token"))
 
 
 class PluginBundleError(RuntimeError):
@@ -36,14 +39,14 @@ def _invalid():
 
 def _text(value, maximum, *, empty=False):
     if (type(value) is not str or len(value) > maximum or (not empty and not value.strip())
-            or value != value.strip() or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+            or value != value.strip() or not value.isprintable()):
         _invalid()
     return value
 
 
 def _hostname(value):
     value = _text(value, 253)
-    if value != value.lower() or "." not in value or not all(
+    if value != value.lower() or "." not in value or value.rsplit(".", 1)[1].isdigit() or not all(
             _LABEL.fullmatch(label) for label in value.split(".")):
         _invalid()
     try:
@@ -83,7 +86,8 @@ def validate_manifest(document):
     _hosts(document["api_hosts"])
     if document["share_prefix"] not in ("/s/", "/t/"):
         _invalid()
-    if not _ENTRY.fullmatch(_text(document["entry"], 80)):
+    entry = _ENTRY.fullmatch(_text(document["entry"], 80))
+    if not entry or keyword.iskeyword(entry[1]):
         _invalid()
     capabilities = document["capabilities"]
     if (type(capabilities) is not list or not 1 <= len(capabilities) <= len(CAPABILITIES)
@@ -96,7 +100,7 @@ def validate_manifest(document):
     for key, field in fields.items():
         if (type(key) is not str or not _FIELD.fullmatch(key) or key in _RESERVED_FIELDS
                 or type(field) is not dict or field.keys() != {"label", "secret", "help"}
-                or type(field["secret"]) is not bool):
+                or type(field["secret"]) is not bool or key in _CREDENTIALS and not field["secret"]):
             _invalid()
         _text(field["label"], 96)
         _text(field["help"], 512, empty=True)

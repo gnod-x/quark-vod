@@ -31,6 +31,7 @@ os.environ.update(
 )
 sys.path.insert(0, str(ROOT / "src"))
 
+from quark_vod.engine.transfer import strm_activation
 from quark_vod.application.playback import coordinator
 from quark_vod.domain import playback as playback_outcome
 from quark_vod.application.playback import backend as playback_backend
@@ -109,7 +110,7 @@ class PlaybackAdmissionTests(unittest.TestCase):
         self.stack.enter_context(patch.object(
             self.runtime.backend.probes, "clean_url_if_obfuscated", side_effect=lambda value: value))
         self.activate = self.stack.enter_context(patch.object(
-            coordinator.strm_manager, "activate"))
+            strm_activation, "activate"))
         self.stack.enter_context(patch("quark_vod.application.playback.subtitles.SubtitleRecovery.schedule"))
 
     def row(self):
@@ -215,6 +216,33 @@ class PlaybackAdmissionTests(unittest.TestCase):
                 self.assertNotIn(self.work.key, self.runtime.ready.values)
         self.openlist.assert_not_called()
         self.probe.assert_not_called()
+
+    def test_drain_between_media_validation_and_publication_cannot_deliver_old_link(self):
+        for cached in (True, False):
+            self.state = "active"
+            result = self.cache()
+            if not cached:
+                self.runtime.ready.clear()
+            future = Future()
+            future.set_result(result)
+            version = media_links.version
+
+            def drain(row):
+                observed = version(row)
+                self.assertEqual(self.local.depth, 1)
+                self.state = "draining"
+                self.generation = "draining-" + str(cached)
+                return observed
+
+            with (
+                self.subTest(cached=cached),
+                patch.object(media_links, "version", side_effect=drain),
+                patch.object(self.runtime, "_submit", return_value=(future, False)),
+                self.assertRaises(playback_outcome.PlaybackUnavailable),
+            ):
+                self.runtime.resolve_playback(self.work)
+            self.assertNotIn(self.work.key, self.runtime.ready.values)
+            self.assertEqual(self.local.depth, 0)
 
     def test_joined_success_populates_cache_after_lease_validation(self):
         result = self.cache()
@@ -446,7 +474,7 @@ class RealLeaseCase(unittest.TestCase):
             self.runtime.backend, "wait_direct_url_ready", return_value=True))
         self.stack.enter_context(patch.object(
             self.runtime.backend.probes, "clean_url_if_obfuscated", side_effect=lambda value: value))
-        self.activate = self.stack.enter_context(patch.object(coordinator.strm_manager, "activate"))
+        self.activate = self.stack.enter_context(patch.object(strm_activation, "activate"))
         self.stack.enter_context(patch("quark_vod.application.playback.subtitles.SubtitleRecovery.schedule"))
 
     def change_in_other_process(self, *actions, drive_id="quark"):
@@ -643,7 +671,8 @@ class RealRangeAdmissionTests(RealLeaseCase):
             value = original_version(row)
             observed.extend(self.change_in_other_process("drain", "unload"))
             return value
-        def first_block(identity, url, skip, range_header, *, known_total, content_type):
+        def first_block(identity, url, skip, range_header, *, known_total, content_type, epoch):
+            self.assertEqual(epoch, self.runtime.media.generation().epoch)
             self.assertEqual(identity, version)
             self.assertTrue(drive_runtime._held())
             self.assertIn("/d/", url)

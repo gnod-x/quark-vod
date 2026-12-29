@@ -75,9 +75,9 @@ from quark_vod.engine.drives.providers.quark_official import OfficialQuarkApi
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
 from quark_vod.engine.transfer.transfer import TransferService
 from quark_vod.domain.transfer_errors import SaveRejected, TransferNotReady
-from quark_vod.integrations.hometheater import daily_update_and_prune as daily
+from quark_vod.workers.automation import daily_update_and_prune as daily
 from quark_vod.integrations.hometheater import tmdb_populate as tm
-from quark_vod.integrations.hometheater import vod_automation as automation
+from quark_vod.application.automation import vod_automation as automation
 from quark_vod.application.cinema import jobs as portal
 from quark_vod.api.admin import transfer_admin_api
 

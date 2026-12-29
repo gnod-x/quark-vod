@@ -1,6 +1,6 @@
 # 迁移现有家庭影院（hometheater）部署
 
-4.0.0 使用 SQLite schema 4，支持阿里、115、天翼、百度原生适配器，四盘默认关闭。升级不会自动改动现有宿主机、cron 表、Docker Compose 项目、媒体库目录、账号凭据或已暂停计划。正式切换生产前，应先在隔离环境中完成验证；one 上的合成 fixture 尚未证明真实云端保存、删除和终端播放可用。
+4.0.0 发行版使用 SQLite schema 4，当前开发源码使用 schema 5。两者均支持阿里、115、天翼、百度原生适配器，四盘默认关闭。升级不会自动改动现有宿主机、cron 表、Docker Compose 项目、媒体库目录、账号凭据或已暂停计划。正式切换生产前，应先在隔离环境中完成验证；one 上的合成 fixture 尚未证明真实云端保存、删除和终端播放可用。
 
 ## 迁移准备
 
@@ -68,7 +68,7 @@ owner 路径为 `drive-owners/<指纹>/<transfer-id>.json`，指纹由 `sha256(o
 
 ## 共享私密文件的切换检查
 
-本轮保留 SQLite schema 4、drive-runtime schema 2 和既有私密文件名。停写并按[完整恢复集](../quickstart.md#多网盘完整恢复集)核对权限、任务参数、换源和字幕日志、子目录路径及网盘门锁。旧运行设置不合法时，当前代码会在加载阶段停止。应在隔离副本上核查有效用户、权限、容量和文件内容，不得用启动默认值或空文件覆盖。不同版本的 API、worker 和共享目录写者不要混跑。
+主库升级不改变 drive-runtime schema 2 和既有私密文件名。停写并按[完整恢复集](../quickstart.md#多网盘完整恢复集)核对权限、任务参数、换源和字幕日志、子目录路径及网盘门锁。旧运行设置不合法时，当前代码会在加载阶段停止。应在隔离副本上核查有效用户、权限、容量和文件内容，不得用启动默认值或空文件覆盖。不同版本的 API、worker 和共享目录写者不要混跑。
 
 ## 切换运行
 
@@ -79,11 +79,11 @@ owner 路径为 `drive-owners/<指纹>/<transfer-id>.json`，指纹由 `sha256(o
 
 ## 回滚方案
 
-新 API 首次初始化时，`db.init_db` 取得 `BEGIN IMMEDIATE` 写锁。`state_schema.upgrade` 顺序执行缺失的迁移，完成结构检查后提交版本号。schema 4 迁移只合并同一转存下路径完全相同的重复活动清理记录，保留最晚期限。出现路径冲突立即回滚。任何迁移错误都要保留现场，核实冲突记录后再重试。
+新 API 首次初始化时，`db.init_db` 取得 `BEGIN IMMEDIATE` 写锁。`state_schema.upgrade` 顺序执行缺失的迁移，完成结构检查后提交版本号。schema 4 迁移只合并同一转存下路径完全相同的重复活动清理记录，保留最晚期限。出现路径冲突立即回滚。schema 5 只增加[设备片库索引](../architecture/storage.md#设备片库)，不改业务行。任何迁移错误都要保留现场，核实冲突记录后再重试。
 
 1. 停止 API、worker 和其他写者，保存当前数据库的一致快照和当前私密目录。核对 `PRAGMA user_version`、驱动种类及运行状态。
-2. 目标程序支持当前 schema 与所有在用驱动时，可切换到对应的镜像、worker 安装和配置。3.7.0 会拒绝 schema 4，禁止只改版本号。
-3. 需要回到 schema 3 时，先核对切换后的转存、观看和通知等增量。若已产生新写入，先在隔离副本对账并验证恢复方案，避免丢失未知网盘结果。还原同一时点的旧库、私密设置、owner、插件和运行状态，保留当前库及关联 WAL 文件。核对原路径和运行锁身份后再开放写入。
+2. 目标程序支持当前 schema 与所有在用驱动时，可切换到对应的镜像、worker 安装和配置。4.0.0 发行版拒绝 schema 5，3.7.0 拒绝 schema 4 及以上版本。禁止只改版本号。
+3. 需要恢复旧版 schema 时，先核对切换后的转存、观看和通知等增量。若已产生新写入，先在隔离副本对账并验证恢复方案，避免丢失未知网盘结果。还原同一时点的旧库、私密设置、owner、插件和运行状态，保留当前库及关联 WAL 文件。核对原路径和运行锁身份后再开放写入。
 
 ## WebUI V4 资源与设置迁移
 
@@ -95,7 +95,7 @@ owner 路径为 `drive-owners/<指纹>/<transfer-id>.json`，指纹由 `sha256(o
 
 V2 保留 5 组、11 路由、3 个兼容别名、`#tasks/<run-id>` 和稳定控件 ID。管理 token 仅留内存，刷新后重连；退出/重连中止旧请求，未保存设置离开会确认。影院未完成任务只在当前浏览器会话内恢复完整作品/job，上下文不是持久凭据或新业务数据库；网页试播仅使用同源 `/play`。
 
-追更与清理使用 schema 4，WebUI 只通过 API 读写业务状态。保留私密工作台设置、冻结预检、payload/events、skip/people 未知收据和原识别记忆。集成、任务、通知、记忆继续各自 revision；冲突不会覆盖用户输入。Sources GET 新增 snapshot fingerprint revision，V2 PUT 提交并由服务端原子 CAS；旧客户端省略 revision 仍兼容，磁盘 JSON 仍 `{version,nodes}`。
+追更与清理使用主状态库，WebUI 只通过 API 读写业务状态。保留私密工作台设置、冻结预检、payload/events、skip/people 未知收据和原识别记忆。集成、任务、通知、记忆继续各自 revision；冲突不会覆盖用户输入。Sources GET 新增 snapshot fingerprint revision，V2 PUT 提交并由服务端原子 CAS；旧客户端省略 revision 仍兼容，磁盘 JSON 仍 `{version,nodes}`。
 
 通知 Bot token 仍只写，保存成功清空新输入；旧已保存 token 不回显。429 按 Retry-After 提示等待，不自动重发。其他 AI/Jellyfin/账号文件来源、禁用默认值和独立心愿单配置保持原约定。所有新写 opt-in 均不因升级、打开页面或人工单次执行自动启用。
 

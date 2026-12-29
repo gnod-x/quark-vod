@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quark-vod.invalid/schemas/v1/media-spec.schema.json",
+  "title": "MediaSpec",
+  "type": "object",
+  "properties": {
+    "resolution": { "$ref": "#/$defs/Hint" },
+    "dynamic_range": { "$ref": "#/$defs/Hint" },
+    "video_codec": { "$ref": "#/$defs/Hint" }
+  },
+  "required": ["resolution", "dynamic_range", "video_codec"],
+  "additionalProperties": false,
+  "$defs": {
+    "Label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "[^\\s\\ufeff]",
+      "not": { "pattern": "[/\\\\\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\ud800-\\udfff]" }
+    },
+    "SizeBytes": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+    "Evidence": { "enum": ["probe", "metadata", "filename", "directory", "share_title"] },
+    "Hint": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "properties": { "value": { "$ref": "#/$defs/Label" }, "evidence": { "$ref": "#/$defs/Evidence" } },
+          "required": ["value", "evidence"],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

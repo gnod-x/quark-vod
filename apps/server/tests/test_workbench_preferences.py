@@ -15,7 +15,7 @@ os.environ.update(VOD_BASE_DIR=TMP.name, VOD_STARTUP_SCAN="0", VOD_STARTUP_WRITE
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from fastapi.testclient import TestClient
 from quark_vod import main
-from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.config import config, workbench_settings as stored
 from quark_vod.application.library import workbench_memory as memory, workbench_settings as settings
 from quark_vod.application.library.workbench_library import WorkbenchError
 
@@ -37,7 +37,7 @@ class WorkbenchPreferences(unittest.TestCase):
         self.addCleanup(self.client.close)
 
     def document(self):
-        return {k: v for k, v in settings.public().items() if k in settings.FIELDS}
+        return {k: v for k, v in settings.public().items() if k in stored.FIELDS}
 
     def test_reads_do_not_create_data_or_memory_database(self):
         before = sorted(self.root.iterdir())
@@ -60,21 +60,21 @@ class WorkbenchPreferences(unittest.TestCase):
         result = settings.update(value)
         self.assertEqual(result["revision"], 1)
         self.assertEqual(result["effective"], "next_task")
-        self.assertEqual((self.root / "data" / settings.FILENAME).stat().st_mode & 0o777, 0o600)
-        self.assertEqual(settings.effective_value("VOD_HOST_RSS_URL"), value["rss_url"])
-        self.assertEqual(json.loads(settings.effective_value("DOUBAN_WATCHLIST_RSS")), value["douban_feeds"])
+        self.assertEqual((self.root / "data" / stored.FILENAME).stat().st_mode & 0o777, 0o600)
+        self.assertEqual(stored.effective_value("VOD_HOST_RSS_URL"), value["rss_url"])
+        self.assertEqual(json.loads(stored.effective_value("DOUBAN_WATCHLIST_RSS")), value["douban_feeds"])
         with self.assertRaises(WorkbenchError) as conflict:
             settings.update(value)
         self.assertEqual(conflict.exception.status, 409)
 
     def test_running_snapshot_is_immutable_after_web_save(self):
-        snapshot = settings.execution_snapshot()
+        snapshot = stored.execution_snapshot()
         changed = self.document()
         changed["rss_url"] = "https://kkpans.com/rss.xml"
         settings.update(changed)
         with patch.dict(os.environ, VOD_WORKBENCH_SETTINGS_SNAPSHOT=json.dumps(snapshot)):
-            self.assertEqual(settings.effective_value("VOD_HOST_RSS_URL"), snapshot["rss_url"])
-        self.assertEqual(settings.effective_value("VOD_HOST_RSS_URL"), changed["rss_url"])
+            self.assertEqual(stored.effective_value("VOD_HOST_RSS_URL"), snapshot["rss_url"])
+        self.assertEqual(stored.effective_value("VOD_HOST_RSS_URL"), changed["rss_url"])
 
     def test_rejects_unapproved_feed_urls_and_unsafe_links_without_writing(self):
         for url in ("http://kkpans.com/rss", "https://127.0.0.1/rss",
@@ -89,7 +89,7 @@ class WorkbenchPreferences(unittest.TestCase):
             value["integrations"]["iptv_href"] = href
             with self.assertRaises(WorkbenchError):
                 settings.update(value)
-        self.assertFalse((self.root / "data" / settings.FILENAME).exists())
+        self.assertFalse((self.root / "data" / stored.FILENAME).exists())
 
     def test_settings_reject_secrets_unknown_fields_and_bad_types(self):
         for extra in ({"api_key": "synthetic-secret"}, {"revision": True}, {"telegram_allowed_chat_ids": ["a"]},

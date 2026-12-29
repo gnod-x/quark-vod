@@ -332,14 +332,15 @@ def _audit_one(unit, *, root, cache, offline_only, deep_search, config_fingerpri
     search, strm_manager, source_selection, parse_share, canonical_share, driver_for_share, operation = modules
     from quark_vod.infrastructure.database import db
     from quark_vod.workers.maintenance.auditor import _confirmed_dead
+    from quark_vod.engine.transfer import library_context
     from quark_vod.domain.identity import split_title
     from quark_vod.engine.matching.source_identity import MatchDecision, resolve_inventory
-    from quark_vod.engine.transfer.transfer import TransferService
+    from quark_vod.engine.transfer.share_inspection import ShareInspection
     from quark_vod.infrastructure.http.request_context import request_context as _request_context
 
     class Selector:
-        extract_episode_num = staticmethod(TransferService.extract_episode_num)
-        match_episode_videos = staticmethod(TransferService.match_episode_videos)
+        extract_episode_num = staticmethod(ShareInspection.extract_episode_num)
+        match_episode_videos = staticmethod(ShareInspection.match_episode_videos)
 
     read_connection = sqlite3.connect(state_db_uri, uri=True, timeout=2)
     read_connection.row_factory = sqlite3.Row
@@ -407,7 +408,7 @@ def _audit_one(unit, *, root, cache, offline_only, deep_search, config_fingerpri
                 viable_with_videos += 1
                 matched_here = False
                 for episode in unit["episodes"]:
-                    context = strm_manager.library_work_context(
+                    context = library_context.library_work_context(
                         unit["cat"], unit["title"], season, episode, variant="")
                     from quark_vod.engine.matching.source_bindings import get_bindings
                     bindings = get_bindings(safe_url, context, files)
@@ -637,7 +638,7 @@ def run_audit(args):
             from quark_vod.engine.search import search
             from quark_vod.integrations.strm import strm_manager
             from quark_vod.engine.matching import source_selection
-            from quark_vod.engine.transfer.transfer import TransferService
+            from quark_vod.engine.transfer.share_inspection import ShareInspection
             from quark_vod.infrastructure.drives.catalogue import parse_share
             from quark_vod.infrastructure.drives.runtime import operation
             from quark_vod.infrastructure.drives.catalogue import canonical_share
@@ -645,7 +646,7 @@ def run_audit(args):
             snapshot, config_error = source_snapshot()
             fingerprint = snapshot.fingerprint if not config_error else "unconfigured"
             modules = (search, strm_manager, source_selection, parse_share, canonical_share,
-                       TransferService.for_share, operation)
+                       ShareInspection.for_share, operation)
             completed = []
             with ThreadPoolExecutor(max_workers=args.workers, thread_name_prefix="library-audit") as pool:
                 futures = [pool.submit(

@@ -211,12 +211,20 @@ def _open_lock(path, parent, name, timeout):
 @contextmanager
 def locked(path, name=CONTROL_LOCK, *, timeout=2.0, owned=False):
     """Lock a separate inode. Do not translate exceptions from the caller."""
+    if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout < 0:
+        raise ValueError("invalid lock timeout")
     with directory(path, create=True, owned=owned) as parent:
+        pid = os.getpid()
         lock = _open_lock(path, parent, name, timeout)
         try:
             yield parent
         finally:
-            os.close(lock)
+            try:
+                # A forked child may still own a duplicate descriptor.
+                if os.getpid() == pid:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+            finally:
+                os.close(lock)
 
 
 def _read_bytes(directory, name, limit, validate):

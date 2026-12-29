@@ -4,27 +4,12 @@ import re
 import threading
 import unicodedata
 from collections import OrderedDict
+from quark_vod.domain.source_identity_rules import (
+    DISGUISE_EXTS, DISGUISE_MIN_SIZE, REJECTED_EXTS, SUBTITLE_EXTS, is_candidate_video,
+)
 from quark_vod.domain.transfer_state import VIDEO_EXTS
 from quark_vod.engine.matching.text_normalization import strip_neutral_decorations
 from quark_vod.infrastructure.config import config
-
-# 规避审查的伪装后缀（"" 表示无后缀），与 sniff_and_fix_file 的兜底扶正口径保持一致
-DISGUISE_EXTS = {".mkv1", ".mp41", ".mov1", ".bin", ".dat", ""}
-REJECTED_EXTS = {".zip", ".rar", ".7z", ".tar", ".gz", ".iso", ".pdf", ".epub",
-                 ".txt", ".apk", ".exe", ".dmg", ".flac", ".mp3", ".wav"}
-SUBTITLE_EXTS = {".ass", ".ssa", ".srt"}
-DISGUISE_MIN_SIZE = 200 * 1024 * 1024
-
-
-def is_candidate_video(name, size=0):
-    """Allow known containers and large disguised candidates, excluding archives and audio."""
-    ext = ("." + name.rsplit(".", 1)[1].lower()) if "." in name else ""
-    if ext in REJECTED_EXTS:
-        return False
-    if ext in VIDEO_EXTS:
-        return True
-    return ext in DISGUISE_EXTS and (size or 0) > DISGUISE_MIN_SIZE
-
 
 def is_poisoned_fake_header(header_bytes):
     """检测是否为恶意拼接假头的投毒文件（如前8字节硬拼PNG魔数避审查，导致播放器OOM崩溃）。"""
@@ -100,7 +85,7 @@ _STRUCTURAL_TECH_RE = re.compile(
 
 def _is_structural_subdir(parent, season):
     """Only a fully consumed structural label may inherit a work identity."""
-    from quark_vod.engine.search.search import _extract_season_coverage
+    from quark_vod.domain.season_coverage import season_coverage as _extract_season_coverage
     cleaned_parent = strip_neutral_decorations(
         re.sub(r'[\u200b-\u200f\ufeff]+', '', unicodedata.normalize('NFKC', parent or ''))
     )

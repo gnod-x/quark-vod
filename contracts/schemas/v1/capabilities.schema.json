@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quark-vod.invalid/schemas/v1/capabilities.schema.json",
+  "title": "DeviceCapabilities",
+  "type": "object",
+  "properties": {
+    "contract_version": { "type": "integer", "const": 1 },
+    "browse_saved": { "type": "boolean" },
+    "exact_choice": { "type": "boolean" },
+    "scope": { "$ref": "#/$defs/Reference" }
+  },
+  "required": ["contract_version", "browse_saved", "exact_choice", "scope"],
+  "additionalProperties": false,
+  "$defs": {
+    "Reference": { "type": "string", "minLength": 1, "maxLength": 128, "not": { "pattern": "[^A-Za-z0-9_-]" } },
+    "EngineCapabilities": {
+      "type": "object",
+      "properties": {
+        "contract_version": { "type": "integer", "const": 1 },
+        "browse_saved": { "type": "boolean" },
+        "exact_choice": { "type": "boolean" }
+      },
+      "required": ["contract_version", "browse_saved", "exact_choice"],
+      "additionalProperties": false,
+      "description": "In-process capability flags. The engine already owns the scope."
+    }
+  }
+}

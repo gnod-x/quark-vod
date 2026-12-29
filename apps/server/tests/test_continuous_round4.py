@@ -35,8 +35,9 @@ from quark_vod.engine.search import search
 from quark_vod.engine.quality import share_profile
 from quark_vod.engine.matching import source_selection
 from quark_vod.domain.identity import Work
-from quark_vod.integrations.hometheater import daily_update_and_prune as daily
-from quark_vod.integrations.hometheater import tmdb_populate as tm, vod_automation as vod
+from quark_vod.workers.automation import daily_update_and_prune as daily
+from quark_vod.integrations.hometheater import tmdb_populate as tm
+from quark_vod.application.automation import vod_automation as vod
 
 
 class OfflineState(unittest.TestCase):
@@ -330,7 +331,7 @@ class SubscriptionTests(OfflineState):
         self.subscribe()
         self.mock(vod, "publish_staged", {"published": 0})
         self.mock(vod.variety, "is_variety", True)
-        self.mock(vod, "refresh_series")
+        refresh = self.mock(vod, "refresh_series")
 
         def reconcile(*args):
             self.subscribe()
@@ -341,6 +342,7 @@ class SubscriptionTests(OfflineState):
         live, = db.list_airing_calendar()
         self.assertTrue(live["refresh_pending"])
         self.assertIsNone(live["preheat_episode"])
+        refresh.assert_not_called()
 
 
 class StagingTests(OfflineState):

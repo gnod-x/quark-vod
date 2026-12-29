@@ -1,50 +1,12 @@
 """Low-level drive operations consumed by the shared transfer lifecycle."""
-from dataclasses import dataclass
 import hashlib
 import json
 from types import FunctionType, MethodType
 from typing import Protocol
 
+from quark_vod.domain.drive_paths import DrivePaths
 from quark_vod.domain.transfer_errors import TransferNotReady
 from quark_vod.infrastructure.drives import runtime
-
-
-@dataclass(frozen=True)
-class DrivePaths:
-    root: str
-    write_mount: str
-    play_mount: str
-    play_root: str
-
-    def write(self, path):
-        return self._map(path, ((self.play_root, self.root),
-                                (self.play_mount, self.write_mount)))
-
-    def play(self, path):
-        return self._map(path, ((self.root, self.play_root),
-                                (self.write_mount, self.play_mount)))
-
-    @staticmethod
-    def _map(path, pairs):
-        path = str(path or "")
-        for source, target in pairs:
-            source, target = source.rstrip("/"), target.rstrip("/")
-            if path == source or path.startswith(source + "/"):
-                return target + path[len(source):]
-        return path
-
-    def contains(self, path):
-        path = self.write(path)
-        return (path.startswith(self.root.rstrip("/") + "/")
-                and all(part not in ("", ".", "..") for part in path.split("/")[1:])
-                and "\\" not in path and "\x00" not in path)
-
-    def leaf_parts(self, path):
-        normalized = self.write(path)
-        if not self.contains(normalized):
-            return ()
-        parts = normalized[len(self.root.rstrip("/")) + 1:].split("/")
-        return tuple(parts) if len(parts) == 2 and parts[0].startswith("vod_") else ()
 
 
 class Drive(Protocol):

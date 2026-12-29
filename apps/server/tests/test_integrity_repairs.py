@@ -31,13 +31,14 @@ from quark_vod.engine.drives.sessions import DriveSession
 from quark_vod.engine.transfer.transfer import TransferService
 from quark_vod.domain.transfer_errors import TransferNotReady
 from quark_vod.engine.drives.providers.quark_official import OfficialQuarkApi
-from quark_vod.integrations.hometheater import daily_update_and_prune as daily
-from quark_vod.integrations.hometheater import vod_automation
+from quark_vod.infrastructure.library import protection
+from quark_vod.application.automation import vod_automation
 from quark_vod.application.cinema import jobs as portal, sources
 from quark_vod.integrations.hometheater import tmdb_populate as tm
 from quark_vod.workers.cleanup import cleanup
 from quark_vod.infrastructure.database import coordination
 from quark_vod.engine.drives import drive_owners
+from quark_vod.engine.transfer import library_context
 from quark_vod.integrations.strm import strm_manager
 
 
@@ -85,7 +86,7 @@ class IntegrityRepairTests(unittest.TestCase):
         before = memory.read_bytes()
 
         def local():
-            return strm_manager.library_work_context(cat, title, 1, 1)
+            return library_context.library_work_context(cat, title, 1, 1)
 
         ctx = local()
         self.assertEqual(ctx.title, '合成回放 (2025)')
@@ -255,9 +256,9 @@ class IntegrityRepairTests(unittest.TestCase):
         service.select_share_video = lambda *_args, **_kwargs: selected
         report = {"configured": True, "partial": False, "results": candidates}
         with patch.object(vod_automation.search, "search_report", return_value=report), \
-             patch.object(vod_automation.search, "rank_candidates", return_value=candidates), \
+             patch("quark_vod.engine.search.ranking.rank_candidates", return_value=candidates), \
              patch.object(vod_automation, "OpenListClient", return_value=None), \
-             patch("quark_vod.engine.transfer.transfer.TransferService.for_share", return_value=service), \
+             patch("quark_vod.engine.transfer.share_inspection.ShareInspection.for_share", return_value=service), \
              patch("quark_vod.infrastructure.drives.runtime.operation", side_effect=lambda *_args: nullcontext()):
             result = vod_automation.source_evidence("电影", "Fixture", 0, [0])
         self.assertIn(0, result["found"])
@@ -423,7 +424,7 @@ class IntegrityRepairTests(unittest.TestCase):
                            remote_path=config.QUARK_VOD_ROOT + "/vod_upgrade/Upgrade.1080p.mkv",
                            file_size=2 * 1024**3)
         with patch.object(vod_automation, "maintenance_window", side_effect=nullcontext), \
-             patch.object(daily, "get_protected_titles", return_value={work[1]}), \
+             patch.object(protection, "pruning_titles", return_value={work[1]}), \
              patch.object(search, "search_report", return_value={"partial": False, "results": []}) as query:
             first = vod_automation.quality_upgrade(limit=1)
         self.assertEqual(first["checked"], 1)

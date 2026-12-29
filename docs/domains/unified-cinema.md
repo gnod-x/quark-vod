@@ -1,6 +1,6 @@
 # 统一影院与 WebUI V4 架构
 
-当前本机版本 **4.0.0**，SQLite schema **4**。Quark-VOD 统一拥有点播协调、影院管理、受控维护、共享任务执行与同源前端资源；Jellyfin2、OpenList、FFmpeg、TMDB、Quark 和搜索服务仍为独立组件。Hub 负责家庭服务入口。WebUI V4 完成固定侧栏、浅深设计系统、影院主从双栏/四步进度、KPI 与全站交互重构，保持原队列、认证和数据保护协议。
+当前源码版本 **4.0.0**，SQLite schema **5**。Quark-VOD 统一拥有点播协调、影院管理、受控维护、共享任务执行与同源前端资源；Jellyfin2、OpenList、FFmpeg、TMDB、Quark 和搜索服务仍为独立组件。Hub 负责家庭服务入口。WebUI V4 完成固定侧栏、浅深设计系统、影院主从双栏/四步进度、KPI 与全站交互重构，保持原队列、认证和数据保护协议。
 
 ## 源码与运行边界
 
@@ -13,7 +13,7 @@
 | `media_api.py`、`settings_api.py` | 媒体访问、预热、初始化与运行设置 |
 | `operations_api.py`、`transfer_admin_api.py` | 能力、追更、管理页面、转存恢复与生命周期 |
 | `cinema_api.py` | 固定请求白名单，按需加载影院业务模块 |
-| `season_queue.py`、`source_selection.py` | 追更调度、分集上下文和候选核验 |
+| `season_queue_queries.py`、`source_selection.py` | 追更调度与退避、分集上下文和候选核验 |
 | `api/dependencies.py`、`application/playback/coordinator.py` | [每次启动独立分配播放资源](../architecture/playback.md#播放生命周期)，注入请求，退出时关闭 |
 | `backend.py`、`resolution.py`、`playback_candidates.py` | 核验网盘归属，优先接续持久任务，再对候选做只读预览和精确文件核验 |
 | `playback_jobs.py`、`playback_ready.py`、`media.py` | 合并同代次在途任务，缓存成功结果，验证媒体版本和限制并发流 |
@@ -21,13 +21,14 @@
 | `domain/identity.py`、`domain/transfer_state.py` | 作品版本键、保存意图和精确目标回读判定 |
 | `infrastructure/database/transfer_ledger.py` | [转存账本](../architecture/storage.md#转存账本)统一处理保存、换源收据和清理队列写事务 |
 | `storage_status.py`、`transfer_audit.py` | 归属与未决意图的本地核对，转存诊断的限定字段读取 |
-| `cleanup.py`、`metadata_cleanup.py` | 云端生命周期清理和 Jellyfin 元数据引用清理各自独立，分别执行对象身份与完整引用检查 |
-| `season_preferences.py` | schema 外的同季分享、画质与目录轨道偏好，私密原子 JSON |
+| `workers/cleanup/cleanup.py`、`infrastructure/library/metadata_cleanup.py` | 云端生命周期清理核对对象归属，Jellyfin 图片清理核对完整引用。两者独立执行 |
+| `engine/matching/season_preferences.py` | schema 外的同季分享、画质与目录轨道偏好，私密原子 JSON |
 | `workbench_api/library/operations` | 服务端作品 key、冻结只读预检、固定操作计划与本地操作 |
 | `workbench_media/metadata/calendar/people_images/legacy` | 原有引擎适配器，各自独立开关和安全核验 |
 | `workbench_settings/memory*_api` | revisioned 非秘密偏好、只影响未来识别的记忆覆盖 |
 | `automation_*.py`、`workbench_child.py` | 原共享队列、独立 worker/子进程、有界历史/事件和合作取消 |
-| `integrations/hometheater` | 可选影院 job 的包内源码唯一实现 |
+| `application/automation/`、`workers/automation/` | 追更、节目表协调、分集补图等用例与后台执行入口 |
+| `integrations/hometheater/` | 可选宿主路径、外部服务适配和底层工具 |
 | `integrations/jellyfin/scripts` | 项目 wrappers；上游 FFmpeg/ffprobe 独立安装 |
 
 `main.py` 注册媒体、设置、运维、转存、影院、自动化及工作台路由。`cinema_api.py` 只按白名单加载影院业务模块。前后端同仓、分别构建。Node 仅在开发/CI 使用；生产没有 Node 服务。一个 HTTP 进程与可选独立 worker 共享安装版本、数据目录和配置；API 启动不隐式运行任务。worker 最多两个执行槽，工作台复用其队列，不建立第二个调度器或旧宿主代码镜像。
@@ -111,7 +112,7 @@ Ended/Canceled 回填记录仍等待追更核对当前季补齐，不能仅凭�
 
 逐集请求只复用相同操作和选择，换源原因及整季范围也须一致。不同文件不能借用对方的成功结果。仅重开已有媒体的请求与换源分别处理。同作品、季、版本的新转存串行。已保存且验证过的对象可通过共享播放 lease 读取，不等待另一集转存。换源仍在维护 lease 与精确 Work/variant 锁下完成，只有新源激活和提交成功后才考虑精确旧文件清理。
 
-剧集片目返回 `season_lock` 及每集 `saved/in_library/strm_state/locked_tier`，WebUI 显示已转存、已入库待点播、未入库三态与本季绑定条。`populate-season` 只接受候选 token，为分享中严格匹配的已播集补本地零空间占位；仅播放集发生云端转存。剧集换源弹窗默认勾选 `apply_season`，false 仅换当前集，true 同步其它未转存集的来源/画质轨道与占位。ready 首次到达及占位成功后，以独立请求序列静默刷新片目，校验原作品/季/版本/generation，不清除 job、候选或当前播放器。历史有效审计/转存可回退为季锁，拉黑偏好失效；主库 schema 为 4。完整策略与接口见[同季锁源](season-consistency.md)。
+剧集片目返回 `season_lock` 及每集 `saved/in_library/strm_state/locked_tier`，WebUI 显示已转存、已入库待点播、未入库三态与本季绑定条。`populate-season` 只接受候选 token，为分享中严格匹配的已播集补本地零空间占位；仅播放集发生云端转存。剧集换源弹窗默认勾选 `apply_season`，false 仅换当前集，true 同步其它未转存集的来源/画质轨道与占位。ready 首次到达及占位成功后，以独立请求序列静默刷新片目，校验原作品/季/版本/generation，不清除 job、候选或当前播放器。历史有效审计/转存可回退为季锁，拉黑偏好失效。完整策略与接口见[同季锁源](season-consistency.md)。
 
 3.5.2 为未知转存提供管理员隔离恢复：先只读冻结原任务、精确目录、源文件和 STRM 身份，明确接受重复风险后才创建独立目录的唯一候选，成功发布后切换入口；旧行、旧 intent 和旧目录保留。已有任务 ID 或目标时接续原任务，未知结果不自动过期或盲目重提。详见[转存恢复](transfer-recovery.md)。
 
@@ -137,7 +138,7 @@ IPTV/TVBox/EPG 与第三方弹幕仍是独立集成，工作台仅暴露已配�
 
 ## 部署与证据
 
-升级 API/worker 前停止旧写入方、核实保护与备份；不能并行运行旧版本、重叠 cron 或新调度器。schema 为 4，设置与识别记忆文件不属于 SQLite schema 迁移；不能恢复旧完整数据库覆盖新的用户活动。
+升级 API/worker 前停止旧写入方、核实保护与备份；不能并行运行旧版本、重叠 cron 或新调度器。设置与识别记忆文件不属于 SQLite schema 迁移；不能恢复旧完整数据库覆盖新的用户活动。
 
 所有新写适配器与任务继续显式 opt-in，单次运行不启用计划。One fixture 使用合成文件、数据库和凭据；健康响应、目录可见、单测和 fixture 不证明外部服务、AI、真实云写、用户设备播放或生产已切换。版本与完成状态见[验收记录](../archive/verification/web-ui-acceptance.md)。
 

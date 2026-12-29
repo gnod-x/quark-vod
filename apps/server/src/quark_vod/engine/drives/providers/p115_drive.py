@@ -49,6 +49,8 @@ def _fid(value, *, allow_root=True):
 
 def _confirmed(body):
     if (not isinstance(body, dict) or body.get("state") is not True
+            or any(type(body[k]) not in (str, int) for k in ("code", "errno", "error_code") if k in body)
+            or body.get("error") or body.get("failed_count", 0) != 0
             or body.get("code") not in (None, 0, 200, "0", "200")
             or body.get("errno") not in (None, 0, "0")
             or body.get("error_code") not in (None, 0, "0")):
@@ -157,7 +159,7 @@ class P115Drive(MountedDrive):
                 if (ident in seen or not safe_name(name)
                         or _fid(row.get("pid")) != parent):
                     raise TransferNotReady("115 目录文件身份重复或不完整")
-                size = _integer(row.get("fs", 0)) if not is_dir else 0
+                size = _integer(row.get("fs")) if not is_dir else 0
                 seen.add(ident)
                 result.append({"fid": ident, "name": name, "is_dir": is_dir,
                                "size": size, "parent_fid": parent})
@@ -183,9 +185,15 @@ class P115Drive(MountedDrive):
     def remove_file(self, fid, parent):
         ident, parent = _fid(fid, allow_root=False), _fid(parent)
         self.check_write_ready()
-        self._open("POST", "/open/ufile/delete", data={
+        exact = [item for item in self.list_folder(parent) if item["fid"] == ident]
+        if len(exact) != 1 or exact[0]["is_dir"]:
+            raise TransferNotReady("115 删除对象不是唯一文件")
+        result = self._open("POST", "/open/ufile/delete", data={
             "file_ids": ident, "parent_id": parent,
         })
+        deleted = result.get("data")
+        if not isinstance(deleted, list) or len(deleted) != 1 or _fid(deleted[0]) != ident:
+            raise TransferNotReady("115 删除回执与目标文件不一致")
         if any(item["fid"] == ident for item in self.list_folder(parent)):
             raise TransferNotReady("115 尚未确认精确文件已删除")
         return True
@@ -195,9 +203,13 @@ class P115Drive(MountedDrive):
             raise TransferFailed("115 文件名无效")
         ident = _fid(object_id, allow_root=False)
         self.check_write_ready()
-        self._open("POST", "/open/ufile/update", data={
+        result = self._open("POST", "/open/ufile/update", data={
             "file_id": ident, "file_name": name,
         })
+        updated = result.get("data")
+        if (not isinstance(updated, dict) or _fid(updated.get("file_id")) != ident
+                or updated.get("file_name", name) != name):
+            raise TransferNotReady("115 重命名回执与目标不一致")
         return True
 
     def _session(self, session, share_id):

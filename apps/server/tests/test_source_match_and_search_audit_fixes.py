@@ -14,6 +14,7 @@ os.environ.update(
 )
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
+from quark_vod.engine.transfer import library_context
 from quark_vod.application.playback import coordinator
 from quark_vod.domain import playback as playback_outcome
 from quark_vod.application.playback import resolution as playback_resolution
@@ -272,7 +273,7 @@ class SourceMatchAndSearchAuditFixesTests(unittest.TestCase):
                 patch.object(auditor.db, 'mark_dead_source') as mark_dead, \
                 patch.object(auditor.db, 'save_source_audit_batch'), \
                 patch.object(auditor.strm_manager, 'library_search_identity', return_value=('目标剧', ())), \
-                patch.object(auditor.strm_manager, 'library_work_context', return_value=identity.WorkContext('目标剧', 1, 1)), \
+                patch.object(library_context, 'library_work_context', return_value=identity.WorkContext('目标剧', 1, 1)), \
                 patch.object(auditor.search_mod, 'search_report', return_value={'results': cands, 'nodes': [], 'partial': False}), \
                 patch('quark_vod.engine.matching.source_selection.preference', return_value=None), \
                 patch('quark_vod.engine.matching.source_selection.complete_search', return_value=True), \
@@ -342,7 +343,7 @@ class SourceMatchAndSearchAuditFixesTests(unittest.TestCase):
                 patch.object(auditor.db, 'is_dead_source', return_value=False), \
                 patch.object(auditor.db, 'save_source_audit_batch') as save, \
                 patch.object(auditor.strm_manager, 'library_search_identity', return_value=(context.title, ())), \
-                patch.object(auditor.strm_manager, 'library_work_context', return_value=context), \
+                patch.object(library_context, 'library_work_context', return_value=context), \
                 patch.object(auditor.search_mod, 'search_report', return_value=report), \
                 patch.object(auditor.search_mod, 'deep_search_allowed', return_value=deep is not None), \
                 patch.object(auditor.search_mod, 'search_report_with_deep', return_value=deep_report) as deep_call, \
@@ -438,16 +439,16 @@ class SourceMatchAndSearchAuditFixesTests(unittest.TestCase):
                 patch.object(coordinator.db, 'mark_dead_source'), \
                 patch.object(coordinator.db, 'get_transfer_by_id', return_value={'status': 'done', 'id': 99}), \
                 patch.object(coordinator.db, 'save_source_audit'), \
-                patch.object(coordinator.strm_manager, 'library_search_identity', return_value=('目标剧', ())), \
-                patch.object(coordinator.strm_manager, 'episode_metadata', return_value={}), \
-                patch.object(coordinator.strm_manager, 'library_work_context', return_value=identity.WorkContext('目标剧', 1, 1)), \
+                patch.object(playback_resolution.strm_manager, 'library_search_identity', return_value=('目标剧', ())), \
+                patch.object(library_context, 'episode_metadata', return_value={}), \
+                patch.object(library_context, 'library_work_context', return_value=identity.WorkContext('目标剧', 1, 1)), \
                 patch.object(playback_resolution.share_profile, 'get_cached_profile', return_value=None), \
                 patch('quark_vod.engine.matching.source_selection.season_candidates', return_value=[]), \
                 patch('quark_vod.engine.matching.source_selection.preference', return_value=None), \
                 patch('quark_vod.application.playback.playback_candidates.plan_candidates', return_value=({'partial': False, 'configured': True}, cands)), \
                 patch('quark_vod.application.playback.playback_candidates.remember_selection'), \
                 patch.object(playback_resolution.TransferService, 'for_share', side_effect=lambda url, ol, **kw: FakeDriver(url)), \
-                patch.object(self.runtime, 'finish', side_effect=lambda w, tid, rem: playback_outcome.PlaybackResult('http://ok', tid, rem)), \
+                patch.object(self.runtime, 'finish', side_effect=lambda w, tid, rem, *, stamp: playback_outcome.PlaybackResult('http://ok', tid, rem)), \
                 patch.object(self.runtime.backend, '_transfer', return_value=self.tr), \
                 patch('quark_vod.infrastructure.drives.catalogue.parse_share', return_value=type('Ref', (), {'drive_id': 'quark', 'scope_key': 'k'})()), \
                 patch.object(playback_resolution, '_supported_candidate', side_effect=lambda c, cap: type('Ref', (), {'drive_id': 'quark', 'scope_key': c.share_url})()):

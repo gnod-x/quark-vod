@@ -178,11 +178,11 @@ class SourceIdentityApiTests(unittest.TestCase):
         program = '''
 import json
 import sys
-from quark_vod.integrations.strm import strm_manager
+from quark_vod.engine.transfer import library_context
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
 from quark_vod.engine.transfer.transfer import TransferService
 data = json.load(sys.stdin)
-context = strm_manager.library_work_context(data['cat'], data['title'], 1, 2)
+context = library_context.library_work_context(data['cat'], data['title'], 1, 2)
 matches = TransferService(QuarkDrive(None)).match_share_videos(data['files'], context.title,
     context.season, context.episode, work_context=context, share_url=data['share_url'])
 print(json.dumps([row['name'] for row in matches]))

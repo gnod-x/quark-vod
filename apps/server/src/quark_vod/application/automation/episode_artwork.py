@@ -20,7 +20,7 @@ from quark_vod.infrastructure.storage import job_store
 from quark_vod.infrastructure.database import db
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.infrastructure.database.coordination import Busy, ensure_idle, file_lock, playback_lease, work_lock_name
-from . import tmdb_populate as tm
+from quark_vod.integrations.hometheater import tmdb_populate as tm
 from quark_vod.application.cinema import catalog, library
 
 STATE = "episode-artwork.json"

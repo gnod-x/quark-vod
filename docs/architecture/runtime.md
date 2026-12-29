@@ -24,13 +24,27 @@ AI、Jellyfin 与带管理 Bearer 的内部 API 客户端统一通过 `api_http.
 
 破坏性维护默认禁用，启用同时要求启用 Jellyfin 保护核验，执行前获取互斥维护锁并核对 Jellyfin 会话、收藏、未完播、显式置顶、6 小时播放宽限期及未决 `save_intent`；无法确认即阻断。OpenList 完整目录响应须包含有效 `total/content`，总数一致、名字唯一、字段有效且不超过 10,000 条；损坏或截断不当作空目录。配额统计完整递归至多 4 层/10,000 项，按最久未访问顺序只淘汰精确 done 路径、持久大小一致、owner 有效且删除前复核仍为同大小文件的叶节点。未知兄弟文件和目录不删除，释放量只累计后端确认删除的叶大小。账号 85%/70%、点播 200 GiB 底线及保留至少 70% 的保护继续适用。到期队列若指向目录，必须证明完整叶清单恰好等于全部受影响登记对象；错配短剧只移除其登记文件。`cleanup --enforce-quota` 默认不动到期队列，除非显式附加 `--with-expiry`。
 
-`cleanup.py` 的 `_delete_registered` 统一配额、到期和错配清理。还原 STRM 为 pending 后再次读取保护、引用、队列和目录，逐条复核原行、入口和目标证据。后端明确成功后才在事务内标记 `cleaned` 并结束活动队列。Jellyfin 图片元数据的引用解析、外部根映射、完整目录预检和二次引用检查由 `metadata_cleanup.py` 独立持有，调用方直接导入，不再经旧清理模块转发。两类删除均受维护锁及各自的引用、身份和路径门禁保护。引用样本不足、数据库不可读、未映射路径、缺失引用文件或遍历遇错均停止删除。详情见 `docs/user/unified-migration.md` 与 `workbench-operations.md`。
+[verified_delete.py](../../apps/server/src/quark_vod/engine/transfer/verified_delete.py) 为转存、换源、播放修复和清理共用的核验入口。它在调用方持有的租约下核对远端引用、归属、对象身份和精确叶节点。恢复 STRM 时与片库共用 [NFO 读取器](../../apps/server/src/quark_vod/infrastructure/library/work_metadata.py)。调用方决定保护策略并提交账本，远端删除未获确认时保留原记录。
+
+`workers/cleanup/cleanup.py` 的 `_delete_registered` 统一配额、到期和错配清理。还原 STRM 为 pending 后再次读取保护、引用、队列和目录，逐条复核原行、入口和目标证据。后端明确成功后才在事务内标记 `cleaned` 并结束活动队列。
+
+工作台和孤儿图片任务共用 [metadata_cleanup.py](../../apps/server/src/quark_vod/infrastructure/library/metadata_cleanup.py) 的引用解析、外部根映射和完整目录预检。旧 worker 路径指向同一模块。任务删除前重读引用并复核数据库版本和文件身份，工作台另按冻结清单逐项核对。引用样本不足、数据库不可读、路径无法映射、库内引用文件缺失或遍历遇错均停止删除。详情见[迁移指南](../user/unified-migration.md)与[工作台维护操作](../web/workbench-operations.md)。
+
+工作台向媒体操作传入保护检查，在维护锁、作品锁与操作锁内复核预览后执行。夜间阶段由 `workbench_child` 注入加载函数，通过维护锁内的预览复核后才加载。离线 `locks prune` 由 [lock_maintenance.py](../../apps/server/src/quark_vod/infrastructure/database/lock_maintenance.py) 读取保留锁清单，运行时获取租约无需加载调度设置。
+
+工作台设置的版本校验、持久化和任务快照由 [基础设施配置](../../apps/server/src/quark_vod/infrastructure/config/workbench_settings.py)统一处理。管理端在应用层生成可公开的设置视图。worker 启动子进程时传入冻结快照，RSS、豆瓣和心愿单从中读取生效值。工作台保存和豆瓣同步共用 `infrastructure/config/douban_feed.py` 校验公开订阅地址。
+
+`integrations/hometheater/skip_manager.py` 负责片段读写与扫描，`aniskip.py` 只查询映射和时间区间，`sync_aniskip.py` 保留命令行入口。
 
 ## 通知设置
+
+`infrastructure/logging/operational_events.py` 直接调用同目录的 `notifier.py`，无需启动时注册。应用原有导入路径指向同一发送模块。队列占满、提交异常和投递失败只记录固定事件名，日志不写入上游响应、凭据或地址。
 
 认证后的管理台「通知」页可将 Telegram Bot 凭据与观看提醒开关原子保存在共享数据目录的私密 `0600` 文件中；环境变量在首次网页保存前作为回退，一旦保存损坏即停止投递而非静默回退旧凭据。管理接口绝不回显 Bot token，测试消息带持久冷却限流，见[通知设置](../user/notification-settings.md)。
 
 ## 容器与元数据边界
+
+源码编排和发行编排均使用 `python -IB -m quark_vod.init_volumes`。此入口与正式 4.0.0 镜像兼容。当前源码的[兼容入口](../../apps/server/src/quark_vod/init_volumes.py)和 `quark_vod.infrastructure.database.init_volumes` 调用[同一份初始化逻辑](../../apps/server/src/quark_vod/infrastructure/database/init_volumes.py)。初始化容器上限为 48 MiB、8 个进程。
 
 全家桶由 `deploy/compose/compose.all-in-one.yml` 统一指定 API、Worker 和一次性 `init-volumes` 的镜像。初始化在无网络、只读根且仅保留 CHOWN 能力的短生命周期容器中进行。它只挂载 OpenList 和影院卷，先检查两个根目录，再把空的 root 所有目录分别交给 UID 1001 和 10001。已属于正确用户的目录保持原样。拒绝符号链接、非空且属主异常的卷以及权限不足的目录。OpenList 和 Jellyfin 等待初始化完成，API 等待 OpenList 健康，Worker 等待 API 健康。
 

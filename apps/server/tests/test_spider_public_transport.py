@@ -14,7 +14,7 @@ BOOT = tempfile.TemporaryDirectory(prefix='vod-spider-public-')
 os.environ.update(VOD_BASE_DIR=BOOT.name, VOD_DATA_DIR=BOOT.name + '/data',
                   AI_PARSE_ENABLED='0')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from quark_vod.engine.search import panshare_matrix as matrix
+from quark_vod.engine.search import search_runtime
 
 
 class TrackedStream(httpx.SyncByteStream):
@@ -39,10 +39,10 @@ class PublicTransportTests(unittest.TestCase):
 
     def setUp(self):
         self.clients = {}
-        clients = patch.object(matrix, '_clients', self.clients)
+        clients = patch.object(search_runtime, '_clients', self.clients)
         clients.start()
         self.addCleanup(clients.stop)
-        slots = patch.object(matrix, '_http_slots', threading.BoundedSemaphore(1))
+        slots = patch.object(search_runtime, '_http_slots', threading.BoundedSemaphore(1))
         slots.start()
         self.addCleanup(slots.stop)
         self.addCleanup(self.close_clients)
@@ -58,15 +58,15 @@ class PublicTransportTests(unittest.TestCase):
         return client
 
     def assert_slot_released(self):
-        self.assertTrue(matrix._http_slots.acquire(blocking=False))
-        matrix._http_slots.release()
+        self.assertTrue(search_runtime._http_slots.acquire(blocking=False))
+        search_runtime._http_slots.release()
 
     def test_public_search_and_detail_strip_seeded_and_response_credentials(self):
         requests, streams = [], []
 
         def handler(request):
             requests.append(request)
-            self.assertFalse(matrix._http_slots.acquire(blocking=False))
+            self.assertFalse(search_runtime._http_slots.acquire(blocking=False))
             stream = TrackedStream([b'{"items":[]}'])
             streams.append(stream)
             return httpx.Response(200, headers={'Set-Cookie': 'fixture_response=value; Path=/'},
@@ -77,7 +77,7 @@ class PublicTransportTests(unittest.TestCase):
                                       'Cookie': 'fixture_default=value'})
         client.cookies.set('fixture_seed', 'value', domain='fixture.example.invalid')
         for index in range(3):
-            result = matrix._http_request(
+            result = search_runtime._http_request(
                 self.origin + ('/search' if index == 0 else '/detail'), 1,
                 method='POST' if index == 2 else 'GET',
                 json_body={'id': 'fixture'} if index == 2 else None,
@@ -110,7 +110,7 @@ class PublicTransportTests(unittest.TestCase):
 
         self.client(handler, auth=('fixture-user', 'fixture-password'))
         for _ in range(2):
-            self.assertEqual(matrix._http_request(self.origin + '/legacy', 1), 'fixture')
+            self.assertEqual(search_runtime._http_request(self.origin + '/legacy', 1), 'fixture')
         self.assertNotIn('Cookie', requests[0].headers)
         self.assertIn('fixture_response=value', requests[1].headers['Cookie'])
         self.assertTrue(all('Authorization' in request.headers for request in requests))
@@ -125,7 +125,7 @@ class PublicTransportTests(unittest.TestCase):
         requests = []
         self.client(lambda request: (requests.append(request) or httpx.Response(200, text='ok')),
                     auth=ForbiddenAuth())
-        self.assertEqual(matrix._http_request(self.origin + '/search', 1, public=True), 'ok')
+        self.assertEqual(search_runtime._http_request(self.origin + '/search', 1, public=True), 'ok')
         self.assertEqual(len(requests), 1)
         self.assertNotIn('Authorization', requests[0].headers)
         self.assert_slot_released()
@@ -143,8 +143,8 @@ class PublicTransportTests(unittest.TestCase):
 
                 self.close_clients()
                 self.client(handler, follow_redirects=True)
-                with self.assertRaises(matrix.ProviderRateLimited) as caught:
-                    matrix._http_request(self.origin + '/search', 1, public=True)
+                with self.assertRaises(search_runtime.ProviderRateLimited) as caught:
+                    search_runtime._http_request(self.origin + '/search', 1, public=True)
                 self.assertEqual(caught.exception.http_status, status)
                 self.assertTrue(caught.exception.redirect)
                 self.assertEqual(len(requests), 1)
@@ -163,7 +163,7 @@ class PublicTransportTests(unittest.TestCase):
                     200, headers={'Content-Encoding': encoding,
                                   'Content-Length': str(len(compressed))}, stream=stream))
                 with self.assertRaisesRegex(ValueError, 'unsupported public response encoding'):
-                    matrix._http_request(self.origin + '/search', 1, public=True)
+                    search_runtime._http_request(self.origin + '/search', 1, public=True)
                 self.assertFalse(stream.iterated)
                 self.assertTrue(stream.closed)
                 self.assert_slot_released()
@@ -176,7 +176,7 @@ class PublicTransportTests(unittest.TestCase):
                 self.client(lambda request: httpx.Response(
                     200, headers={'Content-Length': length}, stream=stream))
                 with self.assertRaisesRegex(ValueError, 'search response too large'):
-                    matrix._http_request(self.origin + '/search', 1, public=True)
+                    search_runtime._http_request(self.origin + '/search', 1, public=True)
                 self.assertFalse(stream.iterated)
                 self.assertTrue(stream.closed)
                 self.assert_slot_released()
@@ -188,7 +188,7 @@ class PublicTransportTests(unittest.TestCase):
                 self.close_clients()
                 self.client(lambda request: httpx.Response(status, stream=stream))
                 with self.assertRaises(httpx.HTTPStatusError):
-                    matrix._http_request(self.origin + '/search', 1, public=True)
+                    search_runtime._http_request(self.origin + '/search', 1, public=True)
                 self.assertTrue(stream.closed)
                 self.assert_slot_released()
 
@@ -201,20 +201,20 @@ class PublicTransportTests(unittest.TestCase):
                 self.close_clients()
                 self.client(lambda request: httpx.Response(200, stream=stream))
                 with self.assertRaises(error):
-                    matrix._http_request(self.origin + '/search', 1, public=True)
+                    search_runtime._http_request(self.origin + '/search', 1, public=True)
                 self.assertTrue(stream.closed)
                 self.assert_slot_released()
 
     def test_public_capacity_uses_the_existing_http_slot(self):
         requests = []
         self.client(lambda request: (requests.append(request) or httpx.Response(200, text='ok')))
-        matrix._http_slots.acquire()
+        search_runtime._http_slots.acquire()
         try:
             with self.assertRaises(TimeoutError):
-                matrix._http_request(self.origin + '/search', .01, public=True)
+                search_runtime._http_request(self.origin + '/search', .01, public=True)
             self.assertEqual(requests, [])
         finally:
-            matrix._http_slots.release()
+            search_runtime._http_slots.release()
         self.assert_slot_released()
 
     def test_public_response_deadline_closes_stream_and_releases_slot(self):
@@ -227,9 +227,9 @@ class PublicTransportTests(unittest.TestCase):
 
         stream = ExpiredStream()
         self.client(lambda request: httpx.Response(200, stream=stream))
-        with patch.object(matrix.time, 'monotonic', side_effect=lambda: clock[0]):
+        with patch.object(search_runtime.time, 'monotonic', side_effect=lambda: clock[0]):
             with self.assertRaises(TimeoutError):
-                matrix._http_request(self.origin + '/search', 1, public=True)
+                search_runtime._http_request(self.origin + '/search', 1, public=True)
         self.assertTrue(stream.closed)
         self.assert_slot_released()
 
@@ -253,17 +253,17 @@ class PublicTransportTests(unittest.TestCase):
 
                 self.close_clients()
                 self.client(handler)
-                with patch.object(matrix.time, 'monotonic', side_effect=lambda: clock[0]):
+                with patch.object(search_runtime.time, 'monotonic', side_effect=lambda: clock[0]):
                     with self.assertRaises(TimeoutError):
-                        matrix._http_request(self.origin + '/search', 1, public=True)
+                        search_runtime._http_request(self.origin + '/search', 1, public=True)
                 self.assertEqual(stream.iterated, stage == 'empty_body')
                 self.assertTrue(stream.closed)
                 self.assert_slot_released()
 
     def test_public_transport_rejects_quark_before_client_or_slot(self):
-        with patch.object(matrix.httpx, 'Client') as client:
+        with patch.object(search_runtime.httpx, 'Client') as client:
             with self.assertRaises(ValueError):
-                matrix._http_request('https://pan.quark.cn/s/synthetic', 1, public=True)
+                search_runtime._http_request('https://pan.quark.cn/s/synthetic', 1, public=True)
             client.assert_not_called()
         self.assertEqual(self.clients, {})
         self.assert_slot_released()

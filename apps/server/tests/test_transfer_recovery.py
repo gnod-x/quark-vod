@@ -204,6 +204,22 @@ class RecoveryTests(unittest.TestCase):
         self.official.save_as.assert_not_called()
         self.assert_old_untouched()
 
+    def test_expiry_during_reinspection_cannot_reserve_an_isolated_candidate(self):
+        req = self.request()
+        inspect = recovery._inspect
+
+        def expired(*args):
+            checked = inspect(*args)
+            recovery._previews[req.preview_id]["expires_at"] = 0
+            return checked
+
+        with patch.object(recovery, "_inspect", side_effect=expired), self.assertRaises(RecoveryUnavailable) as error:
+            self.execute(req)
+        self.assertEqual(error.exception.code, "recovery_preview_expired")
+        self.assertEqual(db._conn().execute("SELECT count(*) FROM transfers").fetchone()[0], 1)
+        self.official.save_as.assert_not_called()
+        self.assert_old_untouched()
+
     def test_incomplete_enumeration_and_changed_entry_stop_before_submission(self):
         self.list_folder.side_effect = OSError('synthetic listing failure')
         with self.assertRaises(OSError):
@@ -373,6 +389,47 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(result['transfer_id'], self.old_id)
         self.official.save_as.assert_not_called()
         self.assertEqual(db._conn().execute('SELECT COUNT(*) FROM transfers').fetchone()[0], 1)
+
+    def test_execution_binds_preview_fid_before_the_next_enumeration(self):
+        original = self.saved()
+        self.folders["original"] = [original]
+        req = self.request()
+        other = dict(original, fid="different-object")
+        self.list_folder.side_effect = [[original], [other], [other]]
+        with self.assertRaises(TransferNotReady):
+            self.execute(req)
+        db.close()
+        row = db.get_transfer_by_id(self.old_id)
+        self.assertEqual(row["save_file_fid"], original["fid"])
+        self.assertIsNone(row["remote_path"])
+        self.assertEqual(self.path.read_text(), self.old_strm)
+        self.official.save_as.assert_not_called()
+        self.delete_remote.assert_not_called()
+
+    def test_changed_row_after_execution_inspection_cannot_enter_fresh_selection(self):
+        history.seed(*self.work.args, save_task_id="official:original-task")
+        req = self.request()
+        inspect = recovery._inspect
+
+        def concurrent_reset(*args):
+            result = inspect(*args)
+            history.seed(*self.work.args, status="cleaned", save_task_id=None,
+                         save_started_at=None, save_target=None)
+            return result
+
+        with patch.object(recovery, "_inspect", side_effect=concurrent_reset), self.assertRaises(TransferNotReady):
+            self.execute(req)
+        self.assertEqual(db.get_transfer_by_id(self.old_id)["status"], "cleaned")
+        self.assertEqual(db._conn().execute("SELECT count(*) FROM transfers").fetchone()[0], 1)
+        self.tr.drive.resolve_share.assert_not_called()
+        self.official.save_as.assert_not_called()
+
+    def test_known_fid_missing_from_directory_cannot_authorize_isolated_save(self):
+        history.seed(*self.work.args, save_file_fid="identified")
+        with self.assertRaises(RecoveryUnavailable):
+            recovery.preview(self.old_id, self.tr)
+        self.official.save_as.assert_not_called()
+        self.assertEqual(db.get_transfer_by_id(self.old_id)["save_file_fid"], "identified")
 
     def test_known_task_never_opens_a_new_submission(self):
         history.seed(*self.work.args, save_task_id='official:original-task')

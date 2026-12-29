@@ -609,7 +609,7 @@ def run_next(stop_event=None, run_id=None):
         return {**row, 'status':'dry_run'}
     process = None
     try:
-        from quark_vod.application.library.workbench_settings import execution_snapshot
+        from quark_vod.infrastructure.config.workbench_settings import execution_snapshot
         web_snapshot = execution_snapshot()
         # Fixed module and allowlisted task only: no caller-provided commands, paths or arguments.
         process = subprocess.Popen(

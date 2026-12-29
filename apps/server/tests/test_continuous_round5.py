@@ -11,7 +11,7 @@ import test_continuous_round1_track_a as drives
 from quark_vod.infrastructure.database import db
 from quark_vod.workers.maintenance import quark_owner_backfill
 from quark_vod.engine.quality import share_profile
-from quark_vod.integrations.hometheater import vod_automation as vod
+from quark_vod.application.automation import vod_automation as vod
 
 
 class VarietyGapTests(staging.OfflineState):

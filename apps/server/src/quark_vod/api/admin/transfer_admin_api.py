@@ -16,7 +16,7 @@ from quark_vod.workers.cleanup import cleanup
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.api.dependencies import PlaybackDep
+from quark_vod.api.dependencies import AdminJSONRoute, PlaybackDep
 from quark_vod.domain.shares import DriveError
 from quark_vod.engine.transfer.transfer import TransferService
 from quark_vod.infrastructure.drives.catalogue import parse_share
@@ -35,7 +35,7 @@ def _selection_error(exc):
         "reason_code": exc.code, "phase": "inspect_source",
     })
 
-router = APIRouter()
+router = APIRouter(route_class=AdminJSONRoute)
 
 
 @router.delete("/api/admin/transfer/{transfer_id}", tags=["Whitebox Admin"])
@@ -289,6 +289,7 @@ class ResolveRequest(BaseModel):
     selected_fid: str = Field(default="", max_length=200)
     selection_ref: str = Field(default="", strict=True, pattern="^(?:[A-Za-z0-9_-]{32})?$")
     apply_season: bool = False
+    expected_saved_id: int | None = Field(default=None, strict=True, gt=0, lt=2**63)
     reason: str = Field(
         default="corrupted",
         pattern="^(dv_color_issue|wrong_audio|wrong_episode|hardcoded_ad|corrupted|quality_upgrade)$",
@@ -330,7 +331,12 @@ def admin_resolve(req: ResolveRequest, *, playback: PlaybackDep):
     try:
         from quark_vod.infrastructure.drives.runtime import operation
 
-        with operation(transfer):
+        key = coordination.work_lock_name(work.cat, work.title, work.season, work.variant)
+        with (
+            coordination.playback_lease(),
+            coordination.file_lock(key, timeout=config.TRANSFER_TIMEOUT),
+            operation(transfer),
+        ):
             tid, remote = transfer.transfer(*work.args, req.share_url, **options)
             saved = db.get_transfer_by_id(tid)
             if not saved or saved["status"] != "done":
@@ -539,7 +545,7 @@ def _change_lifecycle(req):
     elif req.action == "ban":
         db.mark_dead_source(req.source_url, reason="manual")
     elif req.action == "extend":
-        if not db.transfers().extend(req.id, 7 * 86400):
+        if not req.id or not db.transfers().extend(req.id, 7 * 86400):
             return "lifecycle_changed"
     else:
         with db._conn() as con:

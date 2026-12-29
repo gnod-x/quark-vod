@@ -225,6 +225,12 @@ class MultiDriveServiceTests(unittest.TestCase):
         self.drive_b = SyntheticDrive("fixture_b", size=900 * 1024**2)
         self.service_a = TransferService(self.drive_a)
         self.service_b = TransferService(self.drive_b)
+        # Direct calls in these tests use the same registered identity as a
+        # production factory, including owner binding before the first write.
+        for service in (self.service_a, self.service_b):
+            handle = runtime.token(service.drive_id)
+            with runtime.lease(handle):
+                runtime.bind(handle, service, service.drive)
         self.factory_a = Mock(return_value=self.service_a)
         self.factory_b = Mock(return_value=self.service_b)
         self.factory_read = Mock(return_value=TransferService(SyntheticDrive("fixture_read")))
@@ -324,6 +330,136 @@ class MultiDriveServiceTests(unittest.TestCase):
         self.assertEqual(self.drive_a.submit_count, 1)
         self.assertEqual(current["save_target"], initial["save_target"])
         self.assertEqual(current["save_started_at"], initial["save_started_at"])
+
+    def test_crash_after_intent_commit_never_enters_submit_on_restart(self):
+        start = db.TransferLedger.start_save
+
+        def committed(*args, **kwargs):
+            start(*args, **kwargs)
+            raise SystemExit("after intent commit")
+
+        with patch.object(db.TransferLedger, "start_save", committed), self.assertRaises(SystemExit):
+            self.save(self.service_a, self.url_a)
+        db.close()
+        original = dict(db.get_transfer(*self.work.args))
+        self.assertEqual(original["status"], "saving")
+        with self.assertRaises(TransferNeedsReview):
+            self.save(self.service_a, self.url_a)
+        self.assertEqual(dict(db.get_transfer(*self.work.args)), original)
+        self.assertEqual(self.drive_a.submit_count, 0)
+
+    def test_crash_after_accept_task_queries_only_the_durable_task(self):
+        accept = db.TransferLedger.accept_task
+
+        def committed(*args):
+            accept(*args)
+            raise SystemExit("after task receipt")
+
+        with patch.object(db.TransferLedger, "accept_task", committed), self.assertRaises(SystemExit):
+            self.save(self.service_a, self.url_a)
+        db.close()
+        row = dict(db.get_transfer(*self.work.args))
+        self.assertEqual(row["save_task_id"], "fixture-task")
+        parent = row["save_target"].rsplit("/", 1)[0]
+        item = self.drive_a.folders[parent].pop()
+
+        def completed(task):
+            self.assertFalse(db._conn().in_transaction)
+            self.drive_a.folders[parent].append(item)
+
+        with patch.object(self.drive_a, "wait_task", side_effect=completed) as query:
+            self.assertEqual(self.save(self.service_a, self.url_a), (row["id"], row["save_target"]))
+        query.assert_called_once_with("fixture-task")
+        self.assertEqual(self.drive_a.submit_count, 1)
+
+    def test_crash_before_task_receipt_and_after_each_local_commit_submits_once(self):
+        with patch.object(db.TransferLedger, "accept_task", side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.save(self.service_a, self.url_a)
+        db.close()
+        initial = dict(db.get_transfer(*self.work.args))
+        self.assertIsNone(initial["save_task_id"])
+        self.assertTrue(initial["save_started_at"])
+        for method in ("identify_file", "confirm"):
+            original = getattr(db.TransferLedger, method)
+
+            def committed(*args, **kwargs):
+                original(*args, **kwargs)
+                raise SystemExit(method)
+
+            with patch.object(db.TransferLedger, method, committed), self.assertRaises(SystemExit):
+                self.save(self.service_a, self.url_a)
+            db.close()
+            current = db.get_transfer_by_id(initial["id"])
+            if method == "identify_file":
+                self.assertEqual(current["save_file_fid"], "shared-saved")
+                self.assertIsNone(current["remote_path"])
+            else:
+                self.assertEqual(current["status"], "done")
+        self.assertEqual(self.save(self.service_a, self.url_a), (initial["id"], initial["save_target"]))
+        self.assertEqual(self.drive_a.submit_count, 1)
+        self.assertEqual(db._conn().execute("SELECT count(*) FROM cleanup_queue").fetchone()[0], 1)
+
+    def test_equal_name_and_size_swapped_after_identification_cannot_publish(self):
+        identify = db.TransferLedger.identify_file
+
+        def swap(*args):
+            row = identify(*args)
+            parent = row["save_target"].rsplit("/", 1)[0]
+            self.drive_a.folders[parent][0]["fid"] = "unrelated"
+            return row
+
+        with patch.object(db.TransferLedger, "identify_file", swap), self.assertRaises(TransferNotReady):
+            self.save(self.service_a, self.url_a)
+        db.close()
+        with self.assertRaises(TransferNotReady):
+            self.save(self.service_a, self.url_a)
+        row = db.get_transfer(*self.work.args)
+        self.assertEqual(row["save_file_fid"], "shared-saved")
+        self.assertIsNone(row["remote_path"])
+        self.assertFalse(db._conn().execute("SELECT 1 FROM cleanup_queue").fetchall())
+        self.assertEqual(self.drive_a.submit_count, 1)
+
+    def test_late_file_before_submit_and_colliding_names_block_adoption(self):
+        file = dict(name=NAME, fid="other", size=self.drive_a.size, is_dir=False)
+        with patch.object(self.drive_a, "list_folder", side_effect=[[], [file]]):
+            with self.assertRaises(TransferNeedsReview):
+                self.save(self.service_a, self.url_a)
+        self.assertIsNone(db.get_transfer(*self.work.args)["save_started_at"])
+        for name in (NAME, NAME.upper()):
+            entries = [file, dict(file, name=name, fid="second")]
+            with patch.object(self.drive_a, "list_folder", return_value=entries):
+                with self.assertRaises(TransferNotReady):
+                    self.save(self.service_a, self.url_a)
+        self.assertEqual(self.drive_a.submit_count, 0)
+
+    def test_exhausted_transfer_slots_honor_deadline_and_release_after_exception(self):
+        from quark_vod.engine.transfer import transfer
+        from quark_vod.infrastructure.database import coordination
+        from threading import BoundedSemaphore
+
+        slots = BoundedSemaphore(1)
+        with patch.object(transfer, "_transfer_semaphore", slots), patch.object(config, "TRANSFER_TIMEOUT", .03):
+            with slots, self.assertRaises(coordination.Busy):
+                self.save(self.service_a, self.url_a)
+            self.assertFalse(coordination._local.held)
+            with patch.object(self.service_a, "_do_transfer", side_effect=SystemExit), self.assertRaises(SystemExit):
+                self.save(self.service_a, self.url_a)
+            self.assertFalse(coordination._local.held)
+            self.assertTrue(slots.acquire(False))
+            self.assertFalse(slots.acquire(False))
+            slots.release()
+        self.assertEqual(self.drive_a.submit_count, 0)
+
+    def test_cross_drive_read_mount_claim_blocks_even_existing_file_reuse(self):
+        slot = self.service_a.source_slot(self.work, parse_share(self.url_a), SOURCE_ID)
+        self.drive_a.folders[slot] = [dict(name=NAME, fid="other", size=self.drive_a.size, is_dir=False)]
+        alias = self.drive_a.paths.play(slot + "/" + NAME)
+        history.insert("电影", "其他 (2026)", 0, 0, status="done", pan_type="fixture_b",
+                       remote_path=alias, file_size=self.drive_a.size)
+        with self.assertRaises(TransferNotReady):
+            self.save(self.service_a, self.url_a)
+        self.assertEqual(self.drive_a.submit_count, 0)
+        self.assertIsNone(db.get_transfer(*self.work.args)["remote_path"])
 
     def test_replaced_parent_before_submit_never_opens_intent(self):
         with patch.object(self.drive_a, "folder_id", side_effect=["before", "after"]), \

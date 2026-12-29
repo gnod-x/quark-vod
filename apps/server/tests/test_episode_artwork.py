@@ -17,8 +17,8 @@ if os.environ.get("QV_TEST_INSTALLED") != "1":
 
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
-from quark_vod.integrations.hometheater import episode_artwork as art, vod_automation as jobs
-from quark_vod.integrations.hometheater import daily_update_and_prune as daily
+from quark_vod.application.automation import episode_artwork as art, vod_automation as jobs
+from quark_vod.workers.automation import daily_update_and_prune as daily
 
 JPEG = b"\xff\xd8\xff\xc0" + b"x" * 1200 + b"\xff\xda\x01\x02\xff\xd9"
 TITLE = "Sample (2025)"

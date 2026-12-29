@@ -23,7 +23,7 @@ from quark_vod.infrastructure.config import automation_settings as settings
 from quark_vod.infrastructure.config import config
 from quark_vod.engine.search import search_plugins
 from quark_vod.application.library import workbench_features, workbench_library as library
-from quark_vod.application.library import workbench_settings
+from quark_vod.infrastructure.config import workbench_settings
 
 
 class DisplayMetadata(unittest.TestCase):

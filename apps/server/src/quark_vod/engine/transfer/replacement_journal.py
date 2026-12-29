@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import hashlib
+import json
 from pathlib import Path
 import re
 
@@ -47,6 +48,13 @@ def path_for(work):
     return root / (hashlib.sha256(repr(work.key).encode()).hexdigest() + ".json")
 
 
+def row_digest(row):
+    """Bind recovery to the original persistent columns without copying credentials."""
+    data = dict(row)
+    data.pop("identity_strm_path", None)
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
 def _validate(state):
     candidate = state.get("candidate_id")
     old = state.get("old_id")
@@ -70,6 +78,19 @@ def _validate(state):
         )
     ):
         raise ReplacementUnavailable("换源记录证据不完整，停止自动处理")
+    if len({entry["path"] for entry in entries}) != len(entries):
+        raise ReplacementUnavailable("换源入口记录重复")
+    for field in ("old_digest", "retiring_row", "deleted_row"):
+        if field in state and (old is None or not isinstance(state[field], str)
+                               or not re.fullmatch("[a-f0-9]{64}", state[field])):
+            raise ReplacementUnavailable("旧源登记证据不完整")
+    if "retiring_row" in state and (
+        state["phase"] != "committed" or state.get("preserve_old")
+        or state.get("old_digest", state["retiring_row"]) != state["retiring_row"]
+    ):
+        raise ReplacementUnavailable("删除凭证与发布状态冲突")
+    if "deleted_row" in state and state["deleted_row"] != state.get("retiring_row"):
+        raise ReplacementUnavailable("删除回执与原登记不符")
     if "source_signature" in state and (
         not isinstance(state["source_signature"], str)
         or not re.fullmatch("[a-f0-9]{64}", state["source_signature"])
@@ -114,7 +135,7 @@ def read(work):
 
 
 def write(work, state, *, initial=False):
-    """Only the reservation may create a new intent. Later writes change phase alone."""
+    """Transitions preserve the reservation. A confirmed deletion is append-only."""
     path = path_for(work)
     _validate(state)
     with _journal_directory(path, "换源记录写入结果无法确认，停止自动处理", create=initial) as directory:
@@ -125,7 +146,15 @@ def write(work, state, *, initial=False):
             if previous is not None or state["phase"] != "preparing":
                 raise ReplacementUnavailable("换源记录已存在，停止预留")
         else:
-            if previous is None or {**_validate(previous), "phase": state["phase"]} != state:
+            if previous is None:
+                raise ReplacementUnavailable("换源日志丢失，停止自动处理")
+            expected = {**_validate(previous), "phase": state["phase"]}
+            if previous["phase"] == "committed":
+                if "retiring_row" in state:
+                    expected.setdefault("retiring_row", state["retiring_row"])
+                if "retiring_row" in previous and "deleted_row" in state:
+                    expected.setdefault("deleted_row", state["deleted_row"])
+            if expected != state:
                 raise ReplacementUnavailable("换源记录已变化，保留所有状态")
             if previous["phase"] == "committed" and state["phase"] != "committed":
                 raise ReplacementUnavailable("已发布的换源不能回退")
@@ -136,7 +165,9 @@ def finish(work, state, *, archive=False):
     """Retire one exact intent. An archive is durable before the active name disappears."""
     path = path_for(work)
     with _journal_directory(path, "换源记录整理结果无法确认，停止自动处理") as directory:
-        if directory is None or private.read_json(directory, path.name, _LIMIT) != state:
+        previous = private.read_json(directory, path.name, _LIMIT) if directory is not None else None
+        if (previous is None or _validate(previous) != _validate(state)
+                or (state["phase"] == "committed" and not publication_receipt(state))):
             raise ReplacementUnavailable("换源记录已变化，停止整理")
         if archive:
             if state["phase"] != "committed" or not publication_receipt(state):
@@ -156,7 +187,8 @@ def publication_receipt(state):
     # audit and ban. Comparing share URLs is insufficient when selecting another
     # file from the same share. STRM activation does not publish a transfer.
     receipt = db.replacement_receipt(state["candidate_id"])
-    if receipt and (receipt["old_transfer_id"] != state.get("old_id") or state["phase"] == "preparing"):
+    if receipt and (receipt["old_transfer_id"] != state.get("old_id") or state["phase"] == "preparing"
+                    or type(receipt["committed_at"]) is not int or receipt["committed_at"] <= 0):
         raise ReplacementUnavailable("候选发布收据与换源记录不一致")
     if state["phase"] == "committed" and not receipt:
         raise ReplacementUnavailable("缺少候选发布收据，停止自动处理")

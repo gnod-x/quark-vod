@@ -25,6 +25,7 @@ from quark_vod.engine.search import search
 from quark_vod.application.playback import playback_candidates
 from quark_vod.engine.matching import source_selection, source_identity
 from quark_vod.engine.quality import share_profile
+from quark_vod.engine.transfer import library_context
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.application.automation import season_preferences
 from quark_vod.api.admin import cinema_api, transfer_admin_api
@@ -78,8 +79,8 @@ class TicketBTests(unittest.TestCase):
         self.mock(source_selection, "season_candidates", return_value=[])
         self.mock(source_selection, "ranked", side_effect=lambda r, *a: r["results"])
         self.mock(strm_manager, "library_search_identity", return_value=(self.work.title, ()))
-        self.mock(strm_manager, "episode_metadata", return_value={})
-        self.mock(strm_manager, "library_work_context", return_value=WorkContext(self.work.title, 2, 1))
+        self.mock(library_context, "episode_metadata", return_value={})
+        self.mock(library_context, "library_work_context", return_value=WorkContext(self.work.title, 2, 1))
         self.mock(share_profile, "get_cached_profile", return_value=None)
         self.mock(self.runtime, "inspection_slots", new=Mock(acquire=Mock(return_value=False)))
         self.mock(playback_candidates, "remember_selection")
@@ -437,10 +438,11 @@ class TicketBTests(unittest.TestCase):
         }
         self.mock(source_selection, "preference", return_value=None)
         self.mock(strm_manager, "library_search_identity", return_value=(self.work.title, ()))
-        self.mock(strm_manager, "library_work_context",
+        self.mock(library_context, "library_work_context",
                   side_effect=lambda cat, title, season, ep, **k: WorkContext(title, season, ep))
         self.mock(source_selection, "share_inventory", side_effect=lambda tr, url, season: files[url])
         self.stack.enter_context(patch("quark_vod.engine.transfer.transfer.TransferService.for_share", return_value=tr))
+        self.mock(source_selection.ShareInspection, "for_share", return_value=tr)
         self.stack.enter_context(patch("quark_vod.infrastructure.drives.runtime.operation", side_effect=lambda *a: nullcontext()))
         self.mock(search, "search_report", return_value=report(second))
         self.mock(source_selection, "ranked", return_value=[second])

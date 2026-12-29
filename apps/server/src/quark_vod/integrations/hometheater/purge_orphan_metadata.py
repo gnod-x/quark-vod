@@ -28,7 +28,7 @@ from contextlib import closing
 BASE = paths.BASE_DIR
 
 from quark_vod.infrastructure.config import config as vod_cfg
-from quark_vod.workers.cleanup import metadata_cleanup
+from quark_vod.infrastructure.library import metadata_cleanup
 from quark_vod.infrastructure.database.coordination import maintenance, Busy
 
 JF_DB = paths.JELLYFIN2_DB

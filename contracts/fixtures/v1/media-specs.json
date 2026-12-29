@@ -1,0 +1,17 @@
+{
+  "valid": {
+    "MediaSpec": [
+      {
+        "resolution": { "value": "2160p", "evidence": "probe" },
+        "dynamic_range": { "value": "hdr10+", "evidence": "metadata" },
+        "video_codec": { "value": "hevc", "evidence": "filename" }
+      },
+      {
+        "resolution": { "value": "1080p", "evidence": "directory" },
+        "dynamic_range": { "value": "HDR", "evidence": "share_title" },
+        "video_codec": null
+      }
+    ]
+  },
+  "legacy-compat": { "MediaSpec": [{ "resolution": null, "dynamic_range": null, "video_codec": null }] }
+}

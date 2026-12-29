@@ -16,6 +16,7 @@ import time
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.search import search as search_mod
+import quark_vod.infrastructure.library.work_metadata as library_context
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.domain.transfer_errors import TransferFailed
 from quark_vod.integrations.openlist.openlist_client import OpenListClient
@@ -152,7 +153,7 @@ class VodAuditor:
                     matched_here = False
                     for ep in targets:
                         if ep not in episode_contexts:
-                            episode_contexts[ep] = strm_manager.library_work_context(
+                            episode_contexts[ep] = library_context.library_work_context(
                                 cat, title, season, ep, variant=variant)
                         video, state = source_selection.select_file(
                             transfer, files, episode_contexts[ep], url, pref=preference,

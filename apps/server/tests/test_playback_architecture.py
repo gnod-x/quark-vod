@@ -136,6 +136,7 @@ class Owner:
                 in {
                     "quark_vod.main",
                     "quark_vod.engine.transfer.companions",
+                    "quark_vod.engine.transfer.media_probe",
                 }
             ):
                 continue

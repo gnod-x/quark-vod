@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from quark_vod.application.library import workbench_features as features
-from quark_vod.application.library import workbench_settings
+from quark_vod.infrastructure.config import workbench_settings
 
 
 class WorkbenchFeatureCatalogTests(unittest.TestCase):

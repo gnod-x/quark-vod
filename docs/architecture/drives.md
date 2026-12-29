@@ -6,7 +6,7 @@
 
 作品身份由共享 `source_identity` 结构化内核判断，不以搜索分数代替文件身份；`source_selection` 统一候选分数、TMDB 与 NFO 上下文合并、同季来源提示、精确分集选择和不完整扫描结果。手动点播、首次上架、片源核验与追更复用这些能力，各自保留是否发布、确认或转存的业务策略。季集匹配依赖 exact episode table，未创建 NFO 的作品也可使用同一分集证据。私密 `source_bindings` 在主库之外保存经冻结确认的目录/精确文件映射，有界模型建议始终需要用户确认；接口、失效和持久协议见[资源身份解析](../domains/source-identity.md)。
 
-搜索只返回候选，不启动云写。`source_identity` 严格核对作品、年份、季集和版本，画质/大小不能覆盖身份冲突。`TransferService` 负责作品锁、完整枚举、选片与恢复分发，保存确认交给 `transfer_confirmation.SaveConfirmation`。`Drive` 把账号核验、分享 session、提交/任务查询、原生目录和精确文件操作交给适配器。五盘及受信任插件均由注册表组合为 `TransferService(drive)`。业务入口与原生操作通过 `service.drive` 显式分开。新任务按分享，已保存播放、恢复、清理、自愈和重置按持久 `pan_type` 分发；历史空类型仅兼容夸克，未知或未启用网盘拒绝。跨盘换源仍拒绝，夸克专用配额扫描/治理和外挂字幕等未因此变成通用能力。分层与接入见[多网盘公共流程](../domains/multi-drive.md)。
+搜索只返回候选，不启动云写。`source_identity` 严格核对作品、年份、季集和版本，画质/大小不能覆盖身份冲突。`ShareInspection` 负责完整枚举和精确选片，`TransferService` 在此基础上管理作品锁、保存和恢复分发，保存确认交给 `transfer_confirmation.SaveConfirmation`。`Drive` 把账号核验、分享 session、提交/任务查询、原生目录和精确文件操作交给适配器。五盘及受信任插件均由注册表组合为 `TransferService(drive)`。业务入口与原生操作通过 `service.drive` 显式分开。新任务按分享，已保存播放、恢复、清理、自愈和重置按持久 `pan_type` 分发；历史空类型仅兼容夸克，未知或未启用网盘拒绝。跨盘换源仍拒绝，夸克专用配额扫描/治理和外挂字幕等未因此变成通用能力。分层与接入见[多网盘公共流程](../domains/multi-drive.md)。
 
 夸克写入后端保留旧 Cookie 接口和官方 Skill 使用的 OAuth/Open API：`QUARK_SAVE_BACKEND=auto`（默认）仅在显式配置 `QUARK_OFFICIAL_ACCESS_TOKEN` 时选官方接口，否则保留旧链路；`official` 模式缺少 OAuth token 会 Fail-Closed。两套凭据相互独立，Cookie 仍用于当前分享读取和写入后的目录核验。
 
@@ -32,6 +32,8 @@ SQLite 与 drive-runtime schema 不变。
 旧转存记录省略年份时，只有现有唯一 STRM 映射能将其恢复到规范作品；最终完成校验使用同一规范标题，同时精确核对分类、季集、版本和远端路径，不放宽 owner 或驱动代次。
 
 非标准后缀大文件的格式探测只信任精确的 `206 bytes 0-63/<持久对象大小>`、64 字节未压缩响应；HTTP 200、HTML/JSON/XML、错误长度与范围均为未知。只有少量明确的非视频签名才进入终态拒绝，未知格式保留文件和 intent；Ogg/ID3 不能据此认定非视频。详见[转存恢复](../domains/transfer-recovery.md)。
+
+[原生网盘 API 传输](../../apps/server/src/quark_vod/engine/drives/drive_common.py)请求 `Accept-Encoding: identity`，同时接受上游返回的单流 gzip、x-gzip 或 zlib 封装 deflate。压缩输入和解压输出各限 8 MiB。未知编码、截断、损坏或流结束后还有数据均拒绝。媒体 Range 请求仍要求未压缩响应。
 
 ## 网盘驱动的发现与接单门禁
 

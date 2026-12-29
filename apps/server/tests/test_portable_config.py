@@ -5,11 +5,14 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-SOURCE = Path(__file__).resolve().parents[1] / "src/quark_vod/infrastructure/config/config.py"
+SRC = Path(__file__).resolve().parents[1] / "src"
+sys.path.insert(0, str(SRC))
+SOURCE = SRC / "quark_vod/infrastructure/config/config.py"
 
 
 class PortableSettingsTests(unittest.TestCase):

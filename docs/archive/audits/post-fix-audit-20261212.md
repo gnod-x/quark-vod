@@ -199,7 +199,7 @@ pin=true、recent=true 的记录仍接受强制重置并调用删除一次。
 
 ## N07：追更在补齐前就把当前季退休
 
-位置：[vod_automation.py:388](../../../apps/server/src/quark_vod/integrations/hometheater/vod_automation.py#L388)。
+位置：[vod_automation.py:388](https://github.com/gnod-x/quark-vod/blob/2ce930781e50ec5c863353338224aec71e3c0dc6/apps/server/src/quark_vod/integrations/hometheater/vod_automation.py#L388)。
 
 `airing_chase()` 在 `publish_staged()` 之前判断：TMDB 为 Ended/Canceled，
 或 seasons 最大季号不等于当前行季号，就把当前季 `next_air_date` 写为 `9999-12-31`。

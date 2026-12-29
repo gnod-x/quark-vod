@@ -394,7 +394,7 @@ def source_search(payload, *, remote_exists=None):
         return (0 if rejected else 1, 0)
 
     if season_pref and season_pref.get("preferred_tier") not in ("", "unknown"):
-        from quark_vod.application.automation.season_preferences import tier_preference_key
+        from quark_vod.engine.matching.season_preferences import tier_preference_key
 
         tier_key = lambda row: tier_preference_key(
             (evidence.get(row[1].share_url) or {}).get("quality", {}).get("tier", "unknown"),

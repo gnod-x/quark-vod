@@ -4,7 +4,6 @@ import re
 
 from quark_vod.domain.shares import BUILTINS
 from quark_vod.domain.transfer_errors import TransferNotReady
-from quark_vod.infrastructure.config.drive_accounts import COMMON
 from quark_vod.infrastructure.drives.manifest import PluginBundleError, validate_manifest
 from quark_vod.infrastructure.storage import private
 
@@ -57,8 +56,6 @@ def parse_document(raw, *, offline=False):
                 raise DrivePluginError(status=503)
             try:
                 manifest = validate_manifest(item["manifest"])
-                if COMMON.keys() & manifest["fields"].keys():
-                    raise DrivePluginError(status=503)
                 for host in manifest["share_hosts"]:
                     claimed.setdefault(host, set()).add(ident)
             except PluginBundleError:
@@ -83,4 +80,6 @@ def parse_document(raw, *, offline=False):
                     or any(type(part) is not int or part < 0 for part in identity)
                     or identity[1] == 0):
                 raise DrivePluginError(status=503)
+        if len({tuple(identity) for identity in gates.values()}) != len(gates):
+            raise DrivePluginError(status=503)
     return doc

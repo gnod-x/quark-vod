@@ -45,7 +45,7 @@ def main():
     code = launch_gate(sys.argv[1])
     if code: return code
     os.execv(sys.executable,[sys.executable,'-m',
-                            'quark_vod.integrations.hometheater.execute',sys.argv[1]])
+                            'quark_vod.workers.scheduler.execute',sys.argv[1]])
 
 
 if __name__ == '__main__':

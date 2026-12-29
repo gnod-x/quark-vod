@@ -22,8 +22,8 @@ from quark_vod.engine.drives import drive_owners
 from quark_vod.engine.matching import source_selection
 from quark_vod.workers.maintenance import quark_owner_backfill as owners
 from quark_vod.api.admin import transfer_admin_api as admin
-from quark_vod.integrations.hometheater import daily_update_and_prune as daily
-from quark_vod.integrations.hometheater import tmdb_populate as tm, vod_automation as vod
+from quark_vod.integrations.hometheater import tmdb_populate as tm
+from quark_vod.application.automation import vod_automation as vod
 from quark_vod.application.cinema import catalog, library
 from quark_vod.domain.transfer_errors import TransferNotReady
 
@@ -274,7 +274,7 @@ class CalendarAuthorizationTests(fixtures.IsolatedState):
         history.seed("电影", self.title, 0, 0, status="done", remote_path="/saved.mkv")
         db.pin_item("电影", self.title, "manual")
         db.pin_item(self.cat, self.title, "played")
-        broad = self.mock(daily, "get_protected_titles", db.ProtectedTitles([self.title]))
+        broad = self.mock(vod.protection, "pruning_titles", db.ProtectedTitles([self.title]))
         self.assertFalse(self.seed())
         broad.assert_not_called()
         db.pin_item(self.cat, self.title, "manual")

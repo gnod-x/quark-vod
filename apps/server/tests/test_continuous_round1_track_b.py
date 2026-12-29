@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.datastructures import Headers
 
 ROOT = tempfile.TemporaryDirectory(prefix="track-b-")
 os.environ.update(
@@ -46,7 +47,7 @@ from quark_vod.api.media import media_api
 from quark_vod.infrastructure.cache import media_cache
 from quark_vod.engine.quality import share_profile
 from quark_vod.engine.matching import source_selection
-from quark_vod.integrations.strm import strm_manager
+from quark_vod.engine.transfer import library_context
 from quark_vod.application.cinema import catalog, jobs, sources, state
 from quark_vod.engine.matching.source_identity import WorkContext
 from quark_vod.engine.transfer.transfer import TransferService
@@ -300,7 +301,7 @@ print(json.dumps(statuses))
             held.append(dict(drive_runtime._held()))
             return self.upstream(*args, **kwargs)
 
-        request = SimpleNamespace(method="HEAD", headers={"range": "bytes=-32"})
+        request = SimpleNamespace(method="HEAD", headers=Headers({"range": "bytes=-32"}))
         with patch.object(self.runtime.media, "cache", self.cache()), \
                 patch.object(media_links, "version", side_effect=check_version), \
                 patch.object(cleaner, "open_clean_stream", side_effect=open_tail):
@@ -727,8 +728,8 @@ class ProfileTests(IsolatedTest):
     def inspect(self):
         candidate = SimpleNamespace(share_url=URL, name="Sample")
         pool = source_selection.InspectionPool(None, [], [candidate])
-        with patch.object(TransferService, "for_share", return_value=self.service), \
-                patch.object(strm_manager, "library_work_context", return_value=WorkContext(TITLE)), \
+        with patch.object(source_selection.ShareInspection, "for_share", return_value=self.service), \
+                patch.object(library_context, "library_work_context", return_value=WorkContext(TITLE)), \
                 patch.object(db, "is_dead_source", return_value=False):
             return source_selection.inspect_candidates(
                 "电影", TITLE, 0, [0], (), {"configured": True}, factory=lambda: None, pool=pool,

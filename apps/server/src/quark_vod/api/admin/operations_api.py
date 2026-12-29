@@ -17,13 +17,13 @@ from quark_vod.engine.search import search_plugins, search_status
 from quark_vod.workers.maintenance import selfheal
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.engine.search import search as search_mod
-from quark_vod.api.dependencies import PlaybackDep
+from quark_vod.api.dependencies import AdminJSONRoute, PlaybackDep, paired_route
 from quark_vod.domain.playback import PlaybackUnavailable
 from quark_vod.infrastructure.drives.runtime import DrivePluginError
 from quark_vod.domain.shares import DriveError
 from quark_vod.engine.drives.sessions import DriveSession
 
-router = APIRouter()
+router = APIRouter(route_class=AdminJSONRoute)
 
 
 @router.get("/health", tags=["Core VOD"])
@@ -153,9 +153,7 @@ def root_redirect():
     return RedirectResponse(url="admin")
 
 
-@router.api_route(
-    "/admin", methods=["GET", "HEAD"], response_class=HTMLResponse, tags=["Whitebox Admin"]
-)
+@paired_route(router, "/admin", "HEAD", "admin_page_admin", response_class=HTMLResponse, tags=["Whitebox Admin"])
 def admin_page():
     return admin_assets.page_response()
 
@@ -430,7 +428,7 @@ def admin_test_node(payload: dict):
 
 @router.get("/api/admin/staging")
 def admin_staging(include_retired: bool = False):
-    from quark_vod.application.automation.season_queue import staging_snapshot
+    from quark_vod.infrastructure.database.season_queue_queries import staging_snapshot
 
     with db._conn() as con:
         con.execute("BEGIN")

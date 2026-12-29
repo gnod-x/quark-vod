@@ -22,7 +22,13 @@ SPECS={
  'subtitle_convert':{'title':'ASS/SSA转换为SRT侧车','cancellable':True,'timeout_seconds':300},
 }
 
-EXTENSION_MODULES=('quark_vod.application.library.workbench_calendar','quark_vod.application.library.workbench_media','quark_vod.application.library.workbench_metadata','quark_vod.application.library.workbench_people_images','quark_vod.application.library.workbench_legacy')
+EXTENSION_MODULES = (
+    "quark_vod.application.library.workbench_calendar",
+    "quark_vod.application.library.workbench_media",
+    "quark_vod.application.library.workbench_metadata",
+    "quark_vod.application.library.workbench_people_images",
+    "quark_vod.application.library.workbench_legacy",
+)
 
 def extensions():
     result=[]
@@ -254,7 +260,7 @@ def queued_payload(token):
     return record['operation_id'],record['scope'],{'_preview_id':token}
 
 def _protected(found):
-    from quark_vod.workers.cleanup.cleanup import get_protected_titles, protected_title
+    from quark_vod.infrastructure.library.protection import get_protected_titles, title_protected
     from quark_vod.application.library.workbench_library import readonly
 
     with closing(readonly()) as con:
@@ -268,10 +274,10 @@ def _protected(found):
                    for item in registrations):
                 raise Busy('该作品存在未决保存意图，暂缓维护')
     protected = get_protected_titles()
-    if any(protected_title(row["title"], protected, row["cat"]) for row in found):
+    if any(title_protected(row["title"], protected, row["cat"]) for row in found):
         raise Busy('该作品受到收藏、置顶或未完播保护')
 
-def execute_operation(operation_id,scope,parameters,*,emit,cancelled):
+def execute_operation(operation_id, scope, parameters, *, emit, cancelled, load_night=None):
     operation_spec(operation_id)
     if type(parameters) is not dict or set(parameters)!={'_preview_id'}:raise WorkbenchError('workbench_invalid_frozen_payload')
     record=load_preview(parameters['_preview_id'])
@@ -279,7 +285,15 @@ def execute_operation(operation_id,scope,parameters,*,emit,cancelled):
     module=extension(operation_id)
     if module:
         found,_=validate_frozen(record)
-        return module.execute(operation_id,scope,record['parameters'],found,record['files']['_extension']['snapshot'],emit=emit,cancelled=cancelled)
+        options = {"emit": emit, "cancelled": cancelled}
+        if module.__name__ == "quark_vod.application.library.workbench_media":
+            options["check_protected"] = _protected
+        elif module.__name__ == "quark_vod.application.library.workbench_legacy":
+            options["load_night"] = load_night
+        return module.execute(
+            operation_id, scope, record["parameters"], found,
+            record["files"]["_extension"]["snapshot"], **options,
+        )
     emit({'stage':'verify','message':'重新核验作品身份与预览文件快照'})
     writing=operation_id!='work_audit'
     completed=0

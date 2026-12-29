@@ -5,6 +5,23 @@ import re
 import unicodedata
 
 
+# 匹配所有 Unicode 格式控制符、零宽空格、方向标记、非标准空格（如 ​ 等）
+INVISIBLE_CHARS_PATTERN = re.compile(r"[​-‏‪-‮﻿ 　\t\r\n]+")
+
+
+def strip_invisible(text):
+    """仅清除 Unicode 格式控制符/零宽空格/方向符/非标准空白，保留年份与片名原貌。
+
+    与 sanitize_title 的区别：sanitize_title 用于「检索关键词」（需要去年份，
+    否则网盘站按纯片名建索引会搜不到）；本函数用于「需要保留年份的场合」，
+    如 strm 的 pending 占位参数、作品身份判定。
+    """
+    if not text:
+        return ""
+    s = INVISIBLE_CHARS_PATTERN.sub(" ", str(text))
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def normalize(text):
     text = unicodedata.normalize('NFKC', text or '')
     return ' '.join(''.join(c for c in text if unicodedata.category(c) != 'Cf').split())
@@ -93,7 +110,8 @@ class Work:
     def __post_init__(self):
         object.__setattr__(self, 'cat', normalize(self.cat))
         object.__setattr__(self, 'title', normalize(self.title))
-        if not self.title or self.season < 0 or self.episode < 0:
+        if (not self.title or type(self.season) is not int or type(self.episode) is not int
+                or self.season < 0 or self.episode < 0):
             raise ValueError('标题或季集参数无效')
         if self.variant not in ('', 'hdr', 'sdr', 'dubbed', 'remux'):
             raise ValueError('未知播放版本')

@@ -24,6 +24,7 @@ from quark_vod.infrastructure.config import config
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import transfer_fixtures as history
 from quark_vod.infrastructure.database import db, coordination
+from quark_vod.engine.transfer import strm_activation
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.engine.search import search
 from quark_vod.infrastructure.drives import runtime as drive_runtime
@@ -127,7 +128,7 @@ class PlaybackTests(unittest.TestCase):
         tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=transfer
         with patch.object(self.runtime.backend,'get_transfer',return_value=tr), \
              patch.object(search,'search_report',return_value=self.source_report(fallback, partial=True)), \
-             patch.object(strm_manager,'activate'):
+             patch.object(strm_activation,'activate'):
             result=self.runtime.resolve_playback(work)
         self.assertTrue(result.url)
         self.assertEqual([call.args[-1] for call in tr.transfer.call_args_list],
@@ -183,7 +184,7 @@ class PlaybackTests(unittest.TestCase):
         tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=self.save
         with patch.object(self.runtime.backend,'get_transfer',return_value=tr), \
              patch.object(search,'search_report',return_value=self.source_report(candidate)) as lookup, \
-             patch.object(strm_manager,'activate'):
+             patch.object(strm_activation,'activate'):
             self.runtime.resolve_playback(work)
         self.assertEqual(lookup.call_args.args[0],'显示标题 (2026)')
         self.assertEqual(lookup.call_args.kwargs['aliases'],('원제 작품',))
@@ -191,7 +192,7 @@ class PlaybackTests(unittest.TestCase):
 
     def test_readiness_failure_keeps_saved_file_and_allows_retry(self):
         tr = Mock(spec=TransferService, drive=Mock(), drive_id="quark", is_ready=Mock(return_value=True));tr.transfer.side_effect=self.save
-        with patch.object(self.runtime.backend,'get_transfer',return_value=tr),patch.object(search,'search_report',return_value=self.source_report(self.candidate())),patch.object(self.runtime.backend,'wait_direct_url_ready',return_value=False),patch.object(strm_manager,'activate') as activate:
+        with patch.object(self.runtime.backend,'get_transfer',return_value=tr),patch.object(search,'search_report',return_value=self.source_report(self.candidate())),patch.object(self.runtime.backend,'wait_direct_url_ready',return_value=False),patch.object(strm_activation,'activate') as activate:
             with self.assertRaises(playback_outcome.PlaybackUnavailable):self.runtime.resolve_playback(self.work)
             activate.assert_not_called()
         self.assertEqual(db.find_done_transfer(*self.work.args)['remote_path'],self.remote)
@@ -300,7 +301,7 @@ class PlaybackTests(unittest.TestCase):
         wrong.parent.mkdir(exist_ok=True);wrong.write_text('http://fixture/pending?t=old')
         db.save_strm_map('电影','样例',0,0,str(wrong))
         with self.assertRaises(FileNotFoundError):
-            strm_manager.activate('电影','样例 (2000)',0,0,'http://localhost:5244/d/夸克/点播/video.mkv')
+            strm_activation.activate('电影','样例 (2000)',0,0,'http://localhost:5244/d/夸克/点播/video.mkv')
         self.assertIn('pending',wrong.read_text())
 
     def test_adjacent_year_remakes_are_rejected_in_search(self):
@@ -340,7 +341,7 @@ class PlaybackTests(unittest.TestCase):
                     lock_requests['work']+=1
                     if lock_requests['work']>=2:second_lock_requested.set()
             return original_lock(name,*args,**kwargs)
-        with patch.object(coordination,'file_lock',side_effect=observed_lock),patch.object(self.runtime.backend,'get_transfer',return_value=tr),patch.object(search,'search_report',return_value=self.source_report(candidate)),patch.object(search,'score_search_result',return_value=90),patch.object(strm_manager,'activate'):
+        with patch.object(coordination,'file_lock',side_effect=observed_lock),patch.object(self.runtime.backend,'get_transfer',return_value=tr),patch.object(search,'search_report',return_value=self.source_report(candidate)),patch("quark_vod.engine.search.ranking.score_search_result",return_value=90),patch.object(strm_activation,'activate'):
             with concurrent.futures.ThreadPoolExecutor(2) as pool:
                 a=pool.submit(self.runtime.resolve_playback,first)
                 self.assertTrue(entered.wait(2))

@@ -7,7 +7,7 @@ import sqlite3
 import stat
 from urllib.parse import quote
 from quark_vod.infrastructure.config import config
-from quark_vod.workers.cleanup import metadata_cleanup
+from quark_vod.infrastructure.library import metadata_cleanup
 from quark_vod.infrastructure.database.coordination import maintenance_window, file_lock
 from quark_vod.application.library.workbench_library import WorkbenchError
 

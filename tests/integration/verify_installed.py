@@ -22,7 +22,34 @@ def main():
     expected = sys.argv[1] if len(sys.argv) > 1 else version("quark-vod")
     assert quark_vod.__version__ == version("quark-vod") == expected
     assert Path(quark_vod.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
-    for module in ("domain.identity", "domain.transfer_state", "infrastructure.database.transfer_ledger",
+    for module in (
+        "domain.candidate_rules", "domain.drive_paths", "domain.media_quality",
+        "domain.season_coverage", "domain.source_identity_rules", "domain.transfer_state",
+        "engine.matching.release_tokens", "engine.matching.source_identity",
+        "engine.matching.source_identity_candidates", "engine.matching.source_identity_index",
+        "engine.matching.source_identity_labels", "engine.matching.source_resolution",
+        "application.automation.airing", "application.automation.diagnostics",
+        "application.automation.digest", "application.automation.ghost_retirement",
+        "application.automation.quality_upgrade", "application.automation.source_evidence",
+        "application.automation.staging", "application.automation.dependencies",
+        "infrastructure.database.connection", "infrastructure.database.db", "infrastructure.database.library_state",
+        "infrastructure.database.source_audits", "infrastructure.database.season_queue_queries",
+    ):
+        implementation = importlib.import_module("quark_vod." + module)
+        assert Path(implementation.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()), module
+    for module in ("plugin_api", "drive_common", "drive_protocol", "drives", "transfer_runtime", "init_volumes",
+                   "domain.identity", "domain.transfer_state", "infrastructure.database.transfer_ledger",
+                   "infrastructure.database.season_queue_queries", "infrastructure.config.douban_feed",
+                   "infrastructure.library.work_metadata", "application.library.work_metadata",
+                   "infrastructure.database.lock_maintenance", "infrastructure.library.protection",
+                   "infrastructure.library.metadata_cleanup", "integrations.strm.strm_manager",
+                   "integrations.strm.library_entry", "engine.transfer.library_context",
+                   "engine.transfer.strm_activation", "engine.transfer.share_inspection",
+                   "infrastructure.logging.notifier", "application.automation.notifier",
+                   "engine.matching.season_preferences", "application.automation.season_preferences",
+                   "engine.transfer.verified_delete", "engine.search.search_runtime", "engine.search.ranking",
+                   "engine.search.spider_adapters", "integrations.hometheater.aniskip",
+                   "integrations.hometheater.skip_manager", "integrations.hometheater.sync_aniskip",
                    "infrastructure.storage.private", "infrastructure.storage.job_store",
                    "infrastructure.storage.subtitle_intents", "infrastructure.config.runtime_document",
                    "infrastructure.config.drive_accounts", "engine.drives.drive_settings",
@@ -161,13 +188,13 @@ def main():
                 database = runtime / "data" / "quark_plays.db"
                 assert database.is_file()
                 with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as con:
-                    assert con.execute("PRAGMA user_version").fetchone()[0] == 4
+                    assert con.execute("PRAGMA user_version").fetchone()[0] == 5
                     assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
                 con.close()
                 assert request("/api/admin/staging")[1]["schedule"]["eligible"] == 0
                 assert request("/api/admin/lifecycle")[1]["summary"]["unresolved"] == 0
                 assert request("/api/admin/transfers")[1]["items"] == []
-                checks.append("schema4_and_admin_views")
+                checks.append("schema5_and_admin_views")
                 status, drives = request("/api/admin/drives")
                 assert status == 200
                 assert {drive["id"] for drive in drives["drives"]} == {"alipan", "p115", "cloud189", "baidu"}
@@ -245,16 +272,23 @@ def main():
             "application.cinema.state", "application.cinema.catalog", "application.cinema.sources",
             "application.cinema.confirmation", "application.cinema.library", "application.cinema.jobs",
             "application.cinema.receipts", "application.cinema.gateway", "application.cinema.wishlist",
-            "integrations.hometheater.ai_night_worker", "integrations.hometheater.rss_subscriber",
-            "integrations.hometheater.auto_sync", "integrations.hometheater.daily_update_and_prune",
-            "integrations.hometheater.airing_chase", "integrations.hometheater.vod_automation",
-            "integrations.hometheater.execute", "integrations.hometheater.douban_watchlist_sync",
-            "integrations.hometheater.wishlist_bot",
+            "workers.automation.ai_night_worker", "workers.automation.rss_subscriber",
+            "integrations.hometheater.auto_sync", "workers.automation.daily_update_and_prune",
+            "workers.automation.airing_chase", "workers.automation.vod_automation",
+            "workers.scheduler.execute", "workers.automation.douban_watchlist_sync",
+            "workers.automation.wishlist_bot", "integrations.hometheater.tmdb_populate",
+            "application.automation.vod_automation", "application.automation.programme_updates",
+            "application.automation.episode_artwork", "engine.transfer.media_probe",
+            "infrastructure.config.workbench_settings", "workers.maintenance.vod_precheck",
+            "workers.scheduler.tmdb_discovery", "workers.scheduler.workbench_child",
         ):
             module = importlib.import_module("quark_vod." + name)
             assert Path(module.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
-        execute = importlib.import_module("quark_vod.integrations.hometheater.execute")
+        execute = importlib.import_module("quark_vod.workers.scheduler.execute")
         assert set(execute.TASKS) == set(settings["tasks"])
+        for target, _ in execute.TASKS.values():
+            module = importlib.import_module(target)
+            assert Path(module.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
         wrappers = root / "wrappers"
         subprocess.run([sys.executable, "-BI", "-m", "quark_vod.integrations.jellyfin",
                         "--output", str(wrappers)], env=environment, cwd=root,

@@ -27,6 +27,55 @@ class CleanerSecurityTests(unittest.TestCase):
     def setUp(self):
         self.probes = cleaner.StreamProbes()
 
+    def test_invalid_http_authorities_are_rejected_before_open(self):
+        for url in (
+            None, "file:///fixture", "http:///no-host", " http://fixture.invalid/",
+            "https://user@fixture.invalid/", "https://fixture.invalid:0/",
+            "https://[::1]unexpected/", "https://fixture.invalid/one\ntwo",
+            "https://fixture.invalid/path#fragment",
+        ):
+            with self.subTest(url=url), patch.object(download_http, "urlopen") as opened:
+                with self.assertRaises(cleaner.CleanStreamError) as error:
+                    cleaner.open_clean_stream(url, 0)
+                self.assertEqual(error.exception.status, 400)
+                opened.assert_not_called()
+
+    def test_range_limits_before_open(self):
+        with patch.object(download_http, "urlopen") as opened:
+            for value in ("bytes=" + "9"*5000 + "-", "bytes=-0", "bytes=9-1",
+                          "bytes=７-9", f"bytes={cleaner.MAX_POSITION}-"):
+                with self.assertRaises(cleaner.CleanStreamError) as error:
+                    cleaner.open_clean_stream("http://fixture.invalid/d/video", 8, value)
+                self.assertEqual(error.exception.status, 416)
+            opened.assert_not_called()
+
+    def test_invalid_lengths_and_unbounded_discard_close_response(self):
+        for status, headers, selected in (
+            (206, {"Content-Range": "bytes 0-3/4", "Content-Length": "5"}, ""),
+            (206, {"Content-Range": "bytes 0-3/" + "9"*5000}, "bytes=0-2"),
+            (200, {"Content-Length": "-1"}, ""),
+            (200, {"Content-Length": "9"*5000}, ""),
+            (200, {}, "bytes=0-1"),
+            (200, {"Content-Length": "9000000"}, "bytes=8000000-"),
+        ):
+            response = Response(b"", status, headers)
+            with self.assertRaises(cleaner.CleanStreamError) as error:
+                cleaner.open_clean_stream("http://fixture.invalid/d/video", 0, selected,
+                                          opener=lambda *args, **kwargs: response)
+            self.assertEqual(error.exception.status, 502)
+            self.assertTrue(response.closed)
+
+    def test_response_headers_expose_only_media_metadata(self):
+        response = Response(b"data", 200, {
+            "Content-Length": "4", "Content-Type": "text/html; fixture=private",
+            "Content-Disposition": "inline; filename=private", "Set-Cookie": "private",
+        })
+        stream = cleaner.open_clean_stream("http://fixture.invalid/d/video", 0,
+                                           opener=lambda *args, **kwargs: response)
+        self.assertEqual(b"".join(stream.chunks()), b"data")
+        self.assertEqual(stream.headers["Content-Type"], "application/octet-stream")
+        self.assertNotIn("private", str({k: v for k, v in stream.headers.items() if k != "Cache-Control"}))
+
     def test_stream_open_uses_configured_download_transport_by_default(self):
         public = "https://media.example.invalid/list"
         response = Response(b"video", 206, {

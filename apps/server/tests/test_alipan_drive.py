@@ -438,6 +438,11 @@ class AlipanDriveTests(unittest.TestCase):
         one = {"file_id": "one", "name": "One", "type": "folder"}
         cases = [
             [{"items": []}],
+            [{"items": [], "next_marker": "", "total_count": 2}],
+            [{"items": [one], "next_marker": "more"}, {"items": [], "next_marker": ""}],
+            [{"items": [one], "next_marker": "m" * 4097}],
+            [{"items": [dict(one, parent_file_id="another")], "next_marker": ""}],
+            [{"items": [dict(one, file_id=str(i)) for i in range(201)], "next_marker": ""}],
             [{"items": [one], "next_marker": "repeat"},
              {"items": [dict(one, file_id="two")], "next_marker": "repeat"}],
             [{"items": [one], "next_marker": "two"},
@@ -585,6 +590,15 @@ class AlipanDriveTests(unittest.TestCase):
         self.transport.overrides["/v2/recyclebin/trash"] = {}
         with self.assertRaises(TransferNotReady):
             self.drive.remove_file("saved-file", "save-slot")
+
+    def test_inconsistent_receipt_precedes_any_disappearance_check(self):
+        self.transport.own["save-slot"] = [
+            {"file_id": "saved-file", "name": "Fixture.mkv", "type": "file", "size": 17},
+        ]
+        for reply in ({"code": False}, {"success": False}, {"file_id": "other"}, {"async_task_id": "job"}):
+            self.transport.overrides["/v2/recyclebin/trash"] = reply
+            with self.assertRaises(TransferNotReady):
+                self.drive.remove_file("saved-file", "save-slot")
 
 
 if __name__ == "__main__":

@@ -8,14 +8,14 @@ import threading
 
 from quark_vod.domain.identity import normalize, split_title
 from quark_vod.infrastructure.config import config
-from quark_vod.engine.search import search_ai
-from quark_vod.engine.matching.episode_rules import air_date_markers, variety_episode_label
-from quark_vod.engine.search.search import _extract_season_coverage
+import quark_vod.engine.search.search_ai as search_ai
+from quark_vod.domain.season_coverage import air_date_markers, variety_episode_label
+from quark_vod.domain.season_coverage import season_coverage as _extract_season_coverage
 from quark_vod.engine.matching.source_bindings import scope_files
 from quark_vod.engine.matching.source_identity import (
-    _edition_conflict, _part_conflict, _year_conflict, file_key, fingerprint,
-    normalize_identity_text, parse_release, resolve_inventory,
+    file_key, fingerprint, parse_release, resolve_inventory,
 )
+from quark_vod.engine.matching.source_identity_labels import _hard_conflict
 from quark_vod.engine.transfer.transfer_runtime import is_candidate_video
 
 _LOG = logging.getLogger(__name__)
@@ -116,30 +116,6 @@ def _validate(value):
                    for key in ('anti_censor_note', 'reason'))):
         raise ValueError('invalid identity values')
     return dict(value)
-
-
-def _numbered_sequel(value, context):
-    text = normalize_identity_text(value)
-    return any(re.search(re.escape(normalize_identity_text(name))
-                         + r'[ ._-]*([2-9]|[1-9]\d)(?![\dA-Za-z])', text, re.I)
-               for name in context.names if name and not name[-1].isdigit())
-
-
-def _hard_conflict(value, context, *, share=False, season_evidence=False):
-    text = normalize_identity_text(value)
-    if (_edition_conflict(text, context) or _part_conflict(text, context)
-            or _numbered_sequel(text, context)):
-        return True
-    if (not share or context.season == 0) and _year_conflict(
-            text, context, season_evidence=season_evidence):
-        return True
-    if any(word in text and word not in context.title for word in ('短剧', '微短剧')):
-        return True
-    # Check every ancestor: a later S02 must not hide an outer S01 directory.
-    return context.season > 0 and any(
-        (coverage := _extract_season_coverage(part)) is not None
-        and context.season not in coverage for part in text.split('/')
-    )
 
 
 def _episode_proven(item, context):

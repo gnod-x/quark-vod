@@ -22,7 +22,7 @@ def ingest_message(text, source='bot'):
     from quark_vod.application.cinema.wishlist import submit_wishlist
     result = submit_wishlist(text.strip(), source=source)
     if result.get('status') not in {'ambiguous', 'not_found', 'failed'}:
-        from quark_vod.integrations.hometheater.vod_automation import run_staging
+        from quark_vod.application.automation.vod_automation import run_staging
         result['promotion'] = run_staging(limit=5)
     return result
 
@@ -46,7 +46,7 @@ def _telegram(method, data, token):
 
 def poll_telegram():
     token = config._secret('TELEGRAM_BOT_TOKEN')
-    from quark_vod.application.library.workbench_settings import effective_value
+    from quark_vod.infrastructure.config.workbench_settings import effective_value
     allowed = {x.strip() for x in effective_value('TELEGRAM_ALLOWED_CHAT_IDS').split(',') if x.strip()}
     if not token or not allowed:
         return {'configured': False, 'processed': 0, 'errors': 0}
@@ -105,7 +105,7 @@ class WecomCallback:
     def __init__(self, token=None, aes_key=None, corp_id=None, clock=time.time):
         self.token = token if token is not None else config._secret('WECHAT_CALLBACK_TOKEN')
         self.aes_key = aes_key if aes_key is not None else config._secret('WECHAT_ENCODING_AES_KEY')
-        from quark_vod.application.library.workbench_settings import effective_value
+        from quark_vod.infrastructure.config.workbench_settings import effective_value
         self.corp_id = corp_id if corp_id is not None else effective_value('WECHAT_CORP_ID')
         self.clock = clock
 

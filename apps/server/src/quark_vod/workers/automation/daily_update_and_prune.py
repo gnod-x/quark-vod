@@ -27,7 +27,8 @@ from zoneinfo import ZoneInfo
 
 from quark_vod.integrations.hometheater import tmdb_populate
 from quark_vod.infrastructure.storage import job_store, private
-from quark_vod.workers.cleanup import cleanup
+from quark_vod.infrastructure.library import protection
+from quark_vod.infrastructure.library.protection import title_protected, transfer_titles as _transfer_titles
 from quark_vod.infrastructure.database import db as vod_db
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.infrastructure.database.coordination import maintenance, Busy
@@ -80,40 +81,15 @@ def get_item_year(full_path):
     return None
 
 
-def _transfer_titles(con):
-    rows = con.execute("""
-        SELECT DISTINCT t.title FROM transfers t
-        LEFT JOIN playback_access a ON a.transfer_id=t.id
-        WHERE t.status IN ('done','saving','searching','pending','found')
-           OR t.save_started_at IS NOT NULL OR t.save_target IS NOT NULL
-           OR t.save_task_id IS NOT NULL OR t.save_file_fid IS NOT NULL
-           OR a.accessed_at >= ?
-    """, (vod_db.now() - vod_db.ACCESS_GRACE_SECONDS,))
-    for (title,) in rows:
-        if not title or not title.strip():
-            raise RuntimeError("转存保护缺少作品名称")
-        yield title.strip()
-
-
 def _require_state_db():
-    if not os.path.isfile(QUARK_DB) or not os.path.samefile(QUARK_DB, host_config.STATE_DB):
-        raise RuntimeError("转存保护数据库不可访问或与当前状态库不一致，停止清理")
+    protection.require_state_db(QUARK_DB)
 
 
 def get_protected_titles():
-    """Local pruning adds active transfers to the shared viewing and pin snapshot."""
-    _require_state_db()
-    protected = vod_db.protection_snapshot(cleanup.get_protected_titles(JF_DB))
-    try:
-        uri = "file:" + urllib.parse.quote(QUARK_DB, safe="/") + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as con:
-            return protected.including(_transfer_titles(con))
-    except sqlite3.Error as exc:
-        raise RuntimeError("读取转存保护失败，停止清理") from exc
+    return protection.pruning_titles(JF_DB, state_db=QUARK_DB)
 
 
 _protection_keys = vod_db.protection_snapshot
-title_protected = cleanup.protected_title
 
 
 _SIDECARS = {".nfo", ".jpg", ".jpeg", ".png", ".webp", ".xml"}
@@ -573,7 +549,7 @@ def _tmdb_result(state, returncode):
 
 def run_update():
     """Translate TMDB's complete/partial exit protocol into daily stage metrics."""
-    cmd = [sys.executable, "-m", "quark_vod.integrations.hometheater.tmdb_populate", "--limit", "15"]
+    cmd = [sys.executable, "-m", "quark_vod.workers.scheduler.tmdb_discovery", "--limit", "15"]
     path = os.path.join(DATA_DIR, "tmdb_populate_state.json")
     try:
         previous = _checkpoint_identity(os.lstat(path))
@@ -687,7 +663,7 @@ def run_vod_canary_test(sample_count=10):
     """Read-only saved-media samples; source discovery is reported separately."""
     import random
     from quark_vod.infrastructure.http import download_http
-    from quark_vod.application.playback import media_probe
+    from quark_vod.engine.transfer import media_probe
     from quark_vod.infrastructure.drives.runtime import operation
     from quark_vod.engine.drives.sessions import DriveSession
 
@@ -728,8 +704,8 @@ def _resume_entries(started):
                 return {}
             previous = job_store.read_daily_report(directory)
         status = previous.get('status')
-        if (previous.get('prune_only') or not isinstance(status, str) or not status
-                or status == 'complete' or not isinstance(previous.get('stages'), list)
+        if (previous.get('prune_only') or status not in ('running', 'partial')
+                or not isinstance(previous.get('stages'), list)
                 or not isinstance(previous.get('resume_pending', []), list)):
             return {}
         stamp = datetime.datetime.fromisoformat(previous['started_at'])
@@ -741,9 +717,16 @@ def _resume_entries(started):
         entries = previous.get('resume_pending', []) + previous['stages']
         completed = {}
         for entry in entries:
+            if not isinstance(entry, dict) or not isinstance(entry.get('name'), str):
+                return {}
             name = entry['name']
             if name in RESUMABLE_STAGES:
-                if entry.get('status') == 'complete':
+                result = entry.get('result')
+                unconfirmed = result is False or (isinstance(result, dict) and (
+                    result.get('errors') or result.get('partial') or result.get('complete') is False
+                    or result.get('status') in ('partial', 'deferred', 'unconfirmed', 'failed')
+                ))
+                if entry.get('status') == 'complete' and not unconfirmed:
                     completed[name] = entry
                 else:
                     completed.pop(name, None)
@@ -891,11 +874,11 @@ def main():
         # must never interpret unavailable protection data as an empty set.
         if stage('pruning', run_pruning):
             if not prune_only:
-                from quark_vod.integrations.hometheater.vod_automation import run_staging, retire_ghosts, airing_chase
+                from quark_vod.application.automation.vod_automation import run_staging, retire_ghosts, airing_chase
                 stage('staging', lambda: run_staging(job_deadline=job_deadline))
                 stage('tmdb', run_update)
                 stage('episodes', airing_chase)
-                from quark_vod.integrations.hometheater import episode_artwork
+                from quark_vod.application.automation import episode_artwork
                 stage('episode_artwork', episode_artwork.run)
                 stage('ghosts', retire_ghosts)
                 stage('sources', lambda: precheck_newly_added(limit=30))
@@ -920,7 +903,7 @@ def main():
                         'failed':sum(s['status'] in ('failed','unconfirmed') for s in report['stages']),
                         'skipped':sum(s['status'] in ('skipped','deferred') for s in report['stages']),
                         'items':[_stage_summary(s) for s in report['stages']]}})
-        from quark_vod.application.automation.notifier import notify
+        from quark_vod.infrastructure.logging.notifier import notify
         if report['status'] != 'complete':
             notify('daily_partial', '影院日更未完成', '请检查宿主日更报告中的失败阶段。', level='P1')
         log('日更阶段执行结束: ' + report['status'] + '（统计不代表整片/设备播放验收）')

@@ -36,8 +36,9 @@ from quark_vod.domain.transfer_errors import ConfirmedNonVideo, TransferNeedsRev
 from quark_vod.infrastructure.http.request_context import request_context as _request_context
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import coordination, db
+import quark_vod.infrastructure.library.work_metadata as library_context
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.workers.cleanup import cleanup
+from quark_vod.engine.transfer import verified_delete
 
 DEAD_SHARE_MARKERS = (
     "41011",
@@ -100,19 +101,23 @@ def _saved_playback(plan: Resolution, work, *, repair=False):
         require_drive_id(persisted_drive_id(row), "playback")
     except DriveError as exc:
         raise PlaybackUnavailable("该记录所属网盘当前不支持播放", "unsupported_drive") from exc
-    exists = plan.backend.remote_still_exists(row)
-    plan.check_generation()
-    if exists is not False:
-        return plan.finish(work, row["id"], row["remote_path"])
-    if repair:
-        service = plan.backend.playback_driver(row, local_only=True)
-        refs = cleanup._unresolved_cloud_references(db._conn())
-        if pending_save(row) or cleanup._has_unresolved_overlap(row["remote_path"], refs, service):
+    with ExitStack() as admission:
+        if repair:
+            # A missing-object decision cannot span an unload and remount.
+            service = admission.enter_context(plan.backend.admitted_playback(row, local_only=True))
+        exists = plan.backend.remote_still_exists(row)
+        plan.check_generation()
+        if exists is not False:
+            return plan.finish(work, row["id"], row["remote_path"])
+        if not repair:
+            return None
+        refs = verified_delete._unresolved_cloud_references(db._conn())
+        if pending_save(row) or verified_delete._has_unresolved_overlap(row["remote_path"], refs, service):
             raise PlaybackUnavailable("远端仍有未决保存引用", "transfer_unconfirmed")
         plan.check_generation()
-        if not cleanup._restore_all(row, verbose=False):
+        if not verified_delete._restore_all(row, verbose=False):
             raise PlaybackUnavailable("远端文件已失效，但片库占位恢复失败", "restore_failed")
-        if not cleanup.retire_missing(service, row["remote_path"], [row]):
+        if not verified_delete.retire_missing(service, row["remote_path"], [row]):
             raise PlaybackUnavailable("原任务发生变化，停止自动修复", "transfer_result_changed")
     return None
 
@@ -145,8 +150,8 @@ def resolve_once(plan: Resolution, work: Work, *, authorize=None):
             title, aliases = strm_manager.library_search_identity(work.cat, work.title, work.season)
         except Exception:
             title, aliases = work.title, ()
-        episode_metadata = strm_manager.episode_metadata(*work.args) if work.episode else {}
-        source_context = strm_manager.library_work_context(*work.args, variant=work.variant)
+        episode_metadata = library_context.episode_metadata(*work.args) if work.episode else {}
+        source_context = library_context.library_work_context(*work.args, variant=work.variant)
 
         non_viable_keys = set()
 

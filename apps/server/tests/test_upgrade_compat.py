@@ -224,7 +224,7 @@ class UpgradeCompatibilityTests(unittest.TestCase):
             )
 
         upgraded = db.init_db()
-        self.assertEqual(upgraded.execute('PRAGMA user_version').fetchone()[0], 4)
+        self.assertEqual(upgraded.execute('PRAGMA user_version').fetchone()[0], db.SCHEMA_VERSION)
         row = db.list_airing_calendar()[0]
         self.assertEqual(row['metadata']['item'], {'id': 81})
         self.assertAlmostEqual(row['last_attempt_at'], 1797181703.8180737)
@@ -244,6 +244,112 @@ class UpgradeCompatibilityTests(unittest.TestCase):
             upgraded.execute(
                 "INSERT INTO cleanup_queue(transfer_id,remote_path,due_at) VALUES(1,'/vod/expiry.mkv',400)"
             )
+
+    def _create_v4_database(self):
+        previous = self._create_release_database()
+        previous.row_factory = sqlite3.Row
+        with previous:
+            previous.execute("BEGIN IMMEDIATE")
+            for version in range(1, 5):
+                db.state_schema._MIGRATIONS[version](previous)
+            previous.execute("PRAGMA user_version=4")
+            previous.execute("""
+                INSERT INTO transfers(id,cat,title,status,remote_path,variant,created_at,updated_at)
+                VALUES (2,'tv','Example','done','/saved.mkv','hdr',10,20)
+            """)
+            previous.execute("INSERT INTO replacement_commits VALUES(2,1,20)")
+            previous.execute("""
+                INSERT INTO airing_calendar(tmdb_id,cat,title,season,updated_at,retry_after,revision)
+                VALUES (81,'tv','Example',1,20,30,4)
+            """)
+        return previous
+
+    def test_v4_inspection_refuses_to_migrate_and_v5_only_adds_library_indexes(self):
+        previous = self._create_v4_database()
+        before = list(previous.iterdump())
+        with self.assertRaisesRegex(db.DatabaseUpgradeError, "current state schema"):
+            db.saved_library_rows(limit=50)
+        self.assertEqual(previous.execute("PRAGMA user_version").fetchone()[0], 4)
+        self.assertEqual(list(previous.iterdump()), before)
+        previous.close()
+
+        upgraded = db.init_db()
+        self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 5)
+        additions = ("CREATE INDEX idx_transfers_saved_library ",
+                     "CREATE INDEX idx_replacement_commits_old_transfer_id ")
+        self.assertEqual([line for line in upgraded.iterdump() if not line.startswith(additions)], before)
+        self.assertEqual([r["id"] for r in db.saved_library_rows(limit=50)], [2])
+        with self.assertRaises(sqlite3.IntegrityError):
+            upgraded.execute("UPDATE airing_calendar SET source_failures=9")
+        with self.assertRaises(sqlite3.IntegrityError):
+            upgraded.execute("INSERT INTO cleanup_queue(transfer_id,remote_path,due_at) VALUES(1,'/other',10)")
+        upgraded.execute("UPDATE transfers SET status='cleaned' WHERE id=1")
+        self.assertEqual(upgraded.execute("SELECT cleaned FROM cleanup_queue").fetchone()[0], 1)
+
+    def test_v5_rejects_wrong_index_on_upgrade_and_missing_indexes_on_read_or_startup(self):
+        previous = self._create_v4_database()
+        previous.execute("CREATE INDEX idx_transfers_saved_library ON transfers(status)")
+        before = list(previous.iterdump())
+        with self.assertRaisesRegex(db.DatabaseUpgradeError, "idx_transfers_saved_library"):
+            db.init_db()
+        self.assertEqual(previous.execute("PRAGMA user_version").fetchone()[0], 4)
+        self.assertEqual(list(previous.iterdump()), before)
+        previous.execute("DROP INDEX idx_transfers_saved_library")
+        db.init_db()
+        db.close()
+        for name in ("idx_replacement_commits_old_transfer_id", "idx_transfers_saved_library"):
+            with self.subTest(index=name):
+                previous.execute(f"DROP INDEX {name}")
+                with self.assertRaisesRegex(db.DatabaseUpgradeError, name):
+                    db.saved_library_rows(limit=1)
+                with self.assertRaisesRegex(db.DatabaseUpgradeError, name):
+                    db.init_db()
+                db.state_schema._migration_5(previous)
+
+    def test_saved_library_plan_seeks_past_deep_pages_without_sorting_or_scanning_receipts(self):
+        con = db.init_db()
+        with con:
+            con.executemany("""
+                INSERT INTO transfers(id,cat,title,status,remote_path,created_at,updated_at)
+                VALUES (?,'tv','Example','done','/saved.mkv',1,1)
+            """, ((i,) for i in range(1, 10_001)))
+            con.executemany("INSERT INTO replacement_commits VALUES(?,?,1)",
+                            ((i + 1, i) for i in range(5, 10_001, 10)))
+        expected = [i for i in range(10_000, 0, -1) if i % 10 != 5]
+
+        def page(**position):
+            sql, params = db._saved_library_query(limit=51, **position)
+            plan = [row[3] for row in con.execute("EXPLAIN QUERY PLAN " + sql, params)]
+            self.assertTrue(any("USING INDEX idx_transfers_saved_library" in step for step in plan), plan)
+            self.assertTrue(any("SEARCH rc USING COVERING INDEX idx_replacement_commits_old_transfer_id"
+                                in step for step in plan), plan)
+            self.assertFalse(any("TEMP B-TREE" in step or "SCAN rc" in step for step in plan), plan)
+            if "before_id" in position:
+                self.assertNotIn("OFFSET", sql.upper())
+                self.assertTrue(any("SEARCH t " in step and "id<?" in step for step in plan), plan)
+            # Count SQLite VM work instead of asserting hardware-dependent milliseconds.
+            ticks = 0
+
+            def progress():
+                nonlocal ticks
+                ticks += 1
+                return 0
+
+            con.set_progress_handler(progress, 100)
+            try:
+                rows = con.execute(sql, params).fetchall()
+            finally:
+                con.set_progress_handler(None, 0)
+            self.assertEqual([row["id"] for row in rows], expected[8000:8051])
+            return ticks
+
+        for analyze in (False, True):
+            if analyze:
+                con.execute("ANALYZE")
+            offset_work = page(offset=8000)
+            seek_work = page(before_id=expected[7999])
+            self.assertLess(offset_work, 5000)
+            self.assertLess(seek_work * 20, offset_work)
 
     def test_calendar_upgrade_keeps_unknown_data_and_rejects_invalid_schedule_fields(self):
         payloads = ['{', '[1]', json.dumps({

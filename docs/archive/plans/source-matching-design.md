@@ -74,7 +74,7 @@
 | `样本长片.2026.1080p-Part2.mkv` | 返回 `matched`。电影分支在判断前移除了类似发行组的尾段 | 先识别续集和版本，再解释发行组。剧集分段要走独立规则 |
 | 传入清单里不存在的文件 ID | 返回 `missing`，文件原因是 `not_selected` | 选择已失效与完整查包未找到目标要分别反馈 |
 
-代码入口为 [精确文件过滤](../../../apps/server/src/quark_vod/engine/matching/source_identity.py#L813)、[电影筛选与后缀处理](../../../apps/server/src/quark_vod/engine/matching/source_identity.py#L1539)、[聚合状态](../../../apps/server/src/quark_vod/engine/matching/source_identity.py#L872)。现有多文件异常会中断 `Resolution` 的生成，后面的 AI 建议和确认选项也可能拿不到逐文件原因。
+代码入口为 [精确文件过滤](../../../apps/server/src/quark_vod/engine/matching/source_identity.py)、[电影筛选与后缀处理](../../../apps/server/src/quark_vod/engine/matching/source_identity_candidates.py)、[聚合状态](../../../apps/server/src/quark_vod/domain/source_identity_rules.py)。现有多文件异常会中断 `Resolution` 的生成，后面的 AI 建议和确认选项也可能拿不到逐文件原因。
 
 ## 2. 目标架构与现有模块分工
 
@@ -105,7 +105,7 @@ flowchart TD
 | 作品资料 | [identity.py](../../../apps/server/src/quark_vod/domain/identity.py)、[strm_manager.py](../../../apps/server/src/quark_vod/integrations/strm/strm_manager.py#L579)、[source_selection.work_context](../../../apps/server/src/quark_vod/engine/matching/source_selection.py#L36)。建议新增 `work_metadata.py` 收拢真实路径、NFO 与 TMDB 核验 | `Work` 继续用于协调与既有键。`WorkContext` 保存语义信息，另外保留已验证的真实位置 |
 | 分享召回 | [search.py](../../../apps/server/src/quark_vod/engine/search/search.py#L444)、[cinema/sources.py](../../../apps/server/src/quark_vod/application/cinema/sources.py#L187)、[playback_candidates.py](../../../apps/server/src/quark_vod/application/playback/playback_candidates.py#L39) | 候选及来源、查询覆盖和检查优先级。搜索分不进入文件身份判断 |
 | 文件清单 | [transfer.walk_share_tree](../../../apps/server/src/quark_vod/engine/transfer/transfer.py#L304)、[share_profile.py](../../../apps/server/src/quark_vod/engine/quality/share_profile.py#L215) | 文件、目录、遍历范围、完整性、截断原因及快照版本。原始驱动对象留在当前调用内 |
-| 文件解析 | [source_identity.py](../../../apps/server/src/quark_vod/engine/matching/source_identity.py#L799)、[episode_rules.py](../../../apps/server/src/quark_vod/engine/matching/episode_rules.py)、[quality.py](../../../apps/server/src/quark_vod/engine/quality/quality.py)。建议新增纯函数模块 `release_tokens.py` | 逐文件 `MatchDecision` 与聚合 `Resolution`。分词可复用，最终身份由 `source_identity` 决定 |
+| 文件解析 | [source_identity.py](../../../apps/server/src/quark_vod/engine/matching/source_identity.py)、[episode_rules.py](../../../apps/server/src/quark_vod/engine/matching/episode_rules.py)、[quality.py](../../../apps/server/src/quark_vod/engine/quality/quality.py)。建议新增纯函数模块 `release_tokens.py` | 逐文件 `MatchDecision` 与聚合 `Resolution`。分词可复用，最终身份由 `source_identity` 决定 |
 | 补充证据 | [source_identity_ai.py](../../../apps/server/src/quark_vod/engine/matching/source_identity_ai.py#L189)、[source_resolution.py](../../../apps/server/src/quark_vod/engine/matching/source_resolution.py#L18)、[source_bindings.py](../../../apps/server/src/quark_vod/engine/matching/source_bindings.py#L215) | 范围受限的建议、人工确认及撤销。所有结果重走同一套冲突检查 |
 | 选择与保存 | 建议新增 `source_selection_snapshot.py` 管理瞬时选择。沿用 [transfer.py](../../../apps/server/src/quark_vod/engine/transfer/transfer.py#L527)、[transfer_confirmation.py](../../../apps/server/src/quark_vod/engine/transfer/transfer_confirmation.py#L180) | 保存前复查选择。只有现有驱动、所有权检查和保存状态机能提交云写 |
 
@@ -139,7 +139,7 @@ flowchart TD
 
 ### 3.2 分词保留顺序和上下文
 
-现有 [`_label_identity_core`](../../../apps/server/src/quark_vod/engine/matching/source_identity.py#L344) 会消费完整已知名称和 `_TECH`，其余进入 `remainder`。[`_release_suffix_known`](../../../apps/server/src/quark_vod/engine/matching/source_identity.py#L728) 另有平台和音轨规则，电影末尾还会预先剥离部分连字符后缀。多个入口各自整理文本，压缩后 `2.0` 和 `20` 难以区分。
+现有 [`_label_identity_core`](../../../apps/server/src/quark_vod/engine/matching/source_identity_labels.py) 会消费完整已知名称和 `_TECH`，其余进入 `remainder`。[`_release_suffix_known`](../../../apps/server/src/quark_vod/engine/matching/source_identity_labels.py) 另有平台和音轨规则，电影末尾还会预先剥离部分连字符后缀。多个入口各自整理文本，压缩后 `2.0` 和 `20` 难以区分。
 
 建议先产生有边界的片段，再让身份判断和画质识别共用同一批片段。每段保留来源层级、原文范围、标准值、类型及命中规则。原文只在本次解析内使用。NFKC、OpenCC 或拆字引起长度变化时保留原始分段映射，无法可靠对齐时不自动删除。
 
@@ -172,7 +172,7 @@ flowchart TD
 
 电影沿用 350 MiB 正片下限及现有剧集包防误选逻辑。多正片中每个能独立证明身份的版本都可参与排序，多个未明文件逐个保留待确认。体积、分辨率、视频时长、相同前缀、搜索分或多个转载不能独立证明作品。电影片长可用时建议以 `max(5 分钟, 参考片长 × 5%)` 为首轮差异提示阈值，需用样本校准。只影响提示和同级排序，不能自动证明文件错误或删减。
 
-剧集保留 [现有年份策略](../../../apps/server/src/quark_vod/engine/matching/source_identity.py#L300)、精确季集、绝对集偏移与正式集名核验。季与集分开判断，季号 0 的特别篇不能落入电影规则。综艺严格核对正式期号、日期与上下段，沿用[临时占位与正式补录](../../domains/variety.md)。不能用相邻文件数量补出未证实集号。
+剧集保留 [现有年份策略](../../../apps/server/src/quark_vod/domain/source_identity_rules.py)、精确季集、绝对集偏移与正式集名核验。季与集分开判断，季号 0 的特别篇不能落入电影规则。综艺严格核对正式期号、日期与上下段，沿用[临时占位与正式补录](../../domains/variety.md)。不能用相邻文件数量补出未证实集号。
 
 ### 3.4 全包判定先于精确选择
 
@@ -283,7 +283,7 @@ def evaluate(context, inventory, bindings, selection=None, preference=None):
 | 补充证据 | 有效人工绑定 ID 和版本，必要的受限 AI 建议摘要及可重验的结构化结论 | 撤销确认、证据过期、模型策略失效、本地检查不再成立 |
 | 生命周期 | 随机引用、创建与过期时间、操作关联、使用状态 | 过期、重复用于不同请求、损坏或来源未知 |
 
-**进程间传递。** [gateway.py](../../../apps/server/src/quark_vod/application/cinema/gateway.py#L60) 经 HTTP 调用 `resolve/replace`，[自动升级](../../../apps/server/src/quark_vod/integrations/hometheater/vod_automation.py#L920) 也会从独立 worker 发起请求。进程内字典不能独自承担交接。建议在共享 `DATA_DIR` 使用独立、短期、限额的 `selection-snapshots.json`，只在正式提交前登记一次。`gateway` 在现有管理请求体中增加可选 `selection_ref`，传递不可猜测的引用。服务端逐项核对请求和记录，不能把一个引用当作授权。
+**进程间传递。** [gateway.py](../../../apps/server/src/quark_vod/application/cinema/gateway.py#L60) 经 HTTP 调用 `resolve/replace`，[自动升级](https://github.com/gnod-x/quark-vod/blob/2ce930781e50ec5c863353338224aec71e3c0dc6/apps/server/src/quark_vod/integrations/hometheater/vod_automation.py#L920) 也会从独立 worker 发起请求。进程内字典不能独自承担交接。建议在共享 `DATA_DIR` 使用独立、短期、限额的 `selection-snapshots.json`，只在正式提交前登记一次。`gateway` 在现有管理请求体中增加可选 `selection_ref`，传递不可猜测的引用。服务端逐项核对请求和记录，不能把一个引用当作授权。
 
 - 初始建议 TTL 300 秒、最多 64 个活动项、每项 16 KiB、文件合计 1 MiB，均为待压测参数。沿用私密文件安全打开、独立短锁、0600 权限、原子替换和版本比较。登记时回收过期项，容量满则拒绝新登记，不挤掉活动项。禁止存入分享 URL、提取码、Cookie、上游保存令牌、模型原文或整份清单。
 - 创建、认领和释放只在短锁内完成。锁内不发 HTTP、不等模型、不进入作品锁。重复请求核对同一在途操作，不能开启第二份转存。确认结果交给已有任务和转存状态持有。中断后过期快照不自动重发，快照文件无需作为未知云写的恢复依据。
@@ -306,8 +306,8 @@ def evaluate(context, inventory, bindings, selection=None, preference=None):
 | [影院查包与入库](../../../apps/server/src/quark_vod/application/cinema/sources.py#L546) | `_inspect` 的 600 秒检查缓存只用于预览。`list_source_files` 固定文件签名。`jobs._do_add` 和 `gateway` 交接选择依据。心愿单复用同一入库流程 |
 | [播放与预热](../../../apps/server/src/quark_vod/application/playback/resolution.py#L133) | 查已保存、未决任务、单集锁、最多 4 个同季粘性源，再进入快搜和深搜。`last_match_resolution` 是线程本地兼容信息，正式结果随调用显式返回。区分待确认与无媒体 |
 | [审计](../../../apps/server/src/quark_vod/workers/maintenance/auditor.py#L140) 与 [追更](../../../apps/server/src/quark_vod/engine/matching/source_selection.py#L357) | 整季共用目录索引，每集单独判定。仅在完整搜索、完整检查、没有未决证据时写 `no_source`。`not_found` 只用于已完整证实的目标缺失。身份未决、冲突、超时均不能据此撤销人工锁或拉黑分享 |
-| [季占位](../../../apps/server/src/quark_vod/application/cinema/library.py#L205) 与 [综艺](../../../apps/server/src/quark_vod/integrations/hometheater/programme_updates.py#L261) | 分离判断与偏好排序，复用已通过的逐集文件集合，保持目录轨道。临时综艺仅按原有历史、日期和分段验证建立本地占位，无云写 |
-| [画质升级](../../../apps/server/src/quark_vod/integrations/hometheater/vod_automation.py#L879) | 预选补齐 `share_title` 和同一组版本、尺寸证据，避免预选和换源复核输入不同。继续保护用户指定版本与设备兼容性 |
+| [季占位](../../../apps/server/src/quark_vod/application/cinema/library.py#L205) 与 [综艺](https://github.com/gnod-x/quark-vod/blob/2ce930781e50ec5c863353338224aec71e3c0dc6/apps/server/src/quark_vod/integrations/hometheater/programme_updates.py#L261) | 分离判断与偏好排序，复用已通过的逐集文件集合，保持目录轨道。临时综艺仅按原有历史、日期和分段验证建立本地占位，无云写 |
+| [画质升级](https://github.com/gnod-x/quark-vod/blob/2ce930781e50ec5c863353338224aec71e3c0dc6/apps/server/src/quark_vod/integrations/hometheater/vod_automation.py#L879) | 预选补齐 `share_title` 和同一组版本、尺寸证据，避免预选和换源复核输入不同。继续保护用户指定版本与设备兼容性 |
 | [同盘换源](../../../apps/server/src/quark_vod/engine/transfer/replacement.py#L265) | 预检固定精确文件，选择分享时也要固定实际命中的文件。日志保留原请求与实际选择的区别。接续遵守旧日志、独立候选、入口回读、事务发布和旧源保护 |
 | [隔离恢复](../../../apps/server/src/quark_vod/engine/transfer/transfer_recovery.py#L77) | 仅管理员明确接受重复风险后，允许在原协议中为新候选重验源。旧意图接续不依赖短期快照，旧任务、旧目录和原恢复日志不清除 |
 

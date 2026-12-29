@@ -10,7 +10,7 @@ IMPORT_TEMP = tempfile.TemporaryDirectory(prefix='cinema-subtitle-import-')
 os.environ.update(HOMETHEATER_BASE_DIR=IMPORT_TEMP.name,
                   VOD_BASE_DIR=IMPORT_TEMP.name,
                   VOD_DATA_DIR=IMPORT_TEMP.name+'/data', AI_PARSE_ENABLED='0')
-from quark_vod.integrations.hometheater import ai_night_worker as worker
+from quark_vod.workers.automation import ai_night_worker as worker
 AD = '扫码进群：电影资源首发群'
 NORMAL = '今晚一起吃饭。'
 UNRELATED = '这是模型凭空编造的句子'

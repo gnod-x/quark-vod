@@ -41,6 +41,13 @@ class _Response:
 
 
 class OfficialQuarkTests(unittest.TestCase):
+    def test_production_opener_is_the_direct_no_redirect_transport(self):
+        from quark_vod.infrastructure.http import api_http
+
+        self.assertIs(OfficialQuarkApi("fixture").opener, api_http.urlopen)
+        with self.assertRaises(OfficialQuarkError):
+            OfficialQuarkApi("fixture", base_url="https://other.invalid")
+
     def test_http_200_without_clear_save_acceptance_is_uncertain(self):
         for body in ({}, {"data": {"task_id": "task-without-status"}},
                      {"status": 0, "data": {}},

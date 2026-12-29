@@ -12,7 +12,7 @@ from quark_vod.infrastructure.http import api_http
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.engine.search import search
-from quark_vod.application.automation import season_preferences
+from quark_vod.engine.matching import season_preferences
 from quark_vod.engine.quality import share_profile
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.infrastructure.drives.runtime import operation

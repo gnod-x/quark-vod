@@ -42,6 +42,45 @@ class IdentityResolutionTests(unittest.TestCase):
     def resolve(self, files, episode=1, **kwargs):
         return identity.resolve_inventory(self.transfer, files, self.context(episode), **kwargs)
 
+    def test_independent_selector_and_profile_share_ordered_rejections(self):
+        from quark_vod.engine.matching.source_identity_candidates import select_candidates
+        from quark_vod.engine.matching.source_identity_index import directory_index, season_profile
+
+        context = self.context()
+        files = [
+            item(1), item(2), item(name="第十二话.mkv", fid="cn"),
+            item(name="E01.mkv", parent="甄嬛传/S02/花絮", fid="season"),
+            item(name="E01.mkv", parent="甄嬛传/其他作品", fid="directory"),
+            item(name="S01E01.E02.mkv", fid="combined"),
+            item(name="E01.mkv", parent="甄嬛传.S01E01", fid="ancestor"),
+            item(name="2026.01.02.mkv", fid="dated"),
+            item(name="第1期上.mkv", fid="issue"),
+            item(name="01 第1集.mkv", fid="numbered"),
+            item(name="[Sub]E01.mkv", parent="甄嬛传/S01", fid="group"),
+        ]
+        index = directory_index(files, context, transfer=self.transfer)
+        profile = season_profile(files, context, index)
+        facts = {key[0]: fact for key, fact in profile.facts.items()}
+        self.assertEqual(set(facts), {"1", "2", "cn", "season", "directory", "combined"})
+        self.assertEqual(facts["cn"].exact_episode, 12)
+        expected = {"season": "season", "directory": "directory", "combined": "ambiguous_episode"}
+        for fid, reason in expected.items():
+            self.assertEqual(facts[fid].static_reject, reason)
+        self.assertTrue(select_candidates(self.transfer, files, context))
+        for cached in (index, None):
+            rejected = {}
+            matches = select_candidates(self.transfer, files, context, index=cached, rejected=rejected)
+            self.assertIn("1", {video["share"]["fid"] for video in matches})
+            reasons = {key[0]: reason for key, reason in rejected.items()}
+            self.assertEqual({fid: reasons[fid] for fid in expected}, expected)
+
+    def test_binding_does_not_override_bare_number_with_technical_suffix(self):
+        row = item(name="01~[4K].mkv", parent="甄嬛传/S01")
+        key = identity.file_key(row)
+        result = self.resolve([row], episode=2, bindings={key: {"episode": 2}})
+        self.assertFalse(result.matches)
+        self.assertEqual(result.decisions[key].code, "episode")
+
     def test_original_76_episode_inventory_and_versions(self):
         files = [item(number) for number in range(1, 77)]
         for number in range(1, 77):
@@ -352,6 +391,59 @@ class IdentityResolutionTests(unittest.TestCase):
         first = self.resolve(files)
         changed = [dict(files[0], video_max_resolution='4k')]
         self.assertNotEqual(first.inventory_revision, self.resolve(changed).inventory_revision)
+
+    def test_reordered_inventory_keeps_its_own_stable_ties(self):
+        files = [item(fid='tie-first'), item(fid='tie-second')]
+        first = self.resolve(files)
+        current = [dict(row) for row in reversed(files)]
+        second = self.resolve(current)
+        self.assertEqual(first.inventory_revision, second.inventory_revision)
+        self.assertEqual(list(second.decisions), [identity.file_key(row) for row in current])
+        self.assertEqual([row['share']['fid'] for row in second.matches], ['tie-second', 'tie-first'])
+        for video, row in zip(second.matches, current, strict=True):
+            self.assertIs(video['share'], row)
+
+    def test_null_and_legacy_inventory_fields_have_bounded_decisions(self):
+        valid = item(fid='legacy-string-size', parent='')
+        valid.update(relative_path=None, size=str(valid['size']), duration='unknown',
+                     season_structure=[None, 1])
+        empty = dict(file_name=None, relative_path=None, fid='null', size=3 * 1024**3)
+        result = self.resolve([empty, valid])
+        self.assertEqual(result.decisions[identity.file_key(empty)].code, 'not_video')
+        self.assertEqual(result.matches[0]['size'], int(valid['size']))
+        self.assertIs(result.matches[0]['share'], valid)
+        self.assertIsNone(identity.parse_release(None).episode)
+
+    def test_upload_date_never_relabels_another_episode(self):
+        context = identity.WorkContext('测试动画 (2020)', 1, 43)
+        files = [
+            item(name='43~[1080p][2026.12.18].mp4', parent='测试动画', fid='upload-target'),
+            item(name='42~[1080p][2026.12.18].mp4', parent='测试动画', fid='upload-other'),
+            item(name='第42集-2026.12.18.mp4', parent='测试动画', fid='upload-numbered'),
+        ]
+        result = identity.resolve_inventory(self.transfer, files, context)
+        self.assertEqual([video['share']['fid'] for video in result.matches], ['upload-target'])
+        for row in files[1:]:
+            self.assertEqual(result.decisions[identity.file_key(row)].code, 'episode')
+
+    def test_movie_year_conflicts_cannot_inherit_or_be_confirmed(self):
+        context = identity.WorkContext('同名电影 (2024)')
+        movie = item(name='2025.2160p.HEVC.mkv', parent='同名电影 (2024)', fid='movie-remake')
+        key = identity.file_key(movie)
+        for bindings in (None, {key: {'episode': 0}}):
+            result = identity.resolve_inventory(self.transfer, [movie], context, bindings=bindings)
+            self.assertEqual(result.decisions[key].code, 'year')
+            self.assertFalse(result.matches)
+
+    def test_season_profile_cannot_inherit_an_alias_proven_for_another_episode(self):
+        context = identity.WorkContext('样例电视剧 (2024)', 1, 1, ('ABC',))
+        row = item(name='E02.mkv', parent='ABC.S01E01', fid='episode-scoped-alias')
+        key = identity.file_key(row)
+        first = identity.resolve_inventory(self.transfer, [row], context)
+        self.assertEqual(first.decisions[key].code, 'episode')
+        second = identity.resolve_inventory(self.transfer, [row], context.with_episode(2))
+        self.assertEqual(second.decisions[key].code, 'identity')
+        self.assertFalse(second.matches)
 
     def test_editions_cannot_hide_before_or_after_episode_or_in_confirmed_directory(self):
         for label in ('真人版', '电影版', '剧场版', '动画版', '剪辑版', '加长版', '美版', '翻拍版',

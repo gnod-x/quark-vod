@@ -29,6 +29,7 @@ if os.getenv("QV_TEST_INSTALLED") != "1":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from quark_vod import main
+from quark_vod.engine.transfer import strm_activation
 from quark_vod.api.media import media_api
 from quark_vod.application import connections
 from quark_vod.application.playback import backend, media, resolution, subtitles
@@ -42,7 +43,7 @@ from quark_vod.engine.transfer.transfer import TransferService
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.infrastructure.http import cleaner, download_http
-from quark_vod.integrations.hometheater import vod_automation
+from quark_vod.application.automation import vod_automation
 
 
 class PlaybackLifecycleTests(unittest.TestCase):
@@ -189,18 +190,24 @@ class PlaybackLifecycleTests(unittest.TestCase):
     def test_close_refuses_new_admission_and_drains_resolver_before_children(self):
         runtime = self.enterContext(Playback())
         entered, release, stopped = (threading.Event() for _ in range(3))
+        subtitle_started = threading.Event()
         observed = []
+
+        def subtitle(_):
+            observed.append("subtitle")
+            subtitle_started.set()
 
         def resolve(*args, **kwargs):
             entered.set()
             self.assertTrue(release.wait(4))
             observed.append(runtime.inspections.submit(lambda: "preview").result(3))
             self.assertTrue(runtime.subtitles.schedule())
+            self.assertTrue(subtitle_started.wait(3))
             return self.result
 
         with (
             patch.object(resolution, "resolve_once", side_effect=resolve),
-            patch.object(subtitles, "recover_pending", side_effect=lambda _: observed.append("subtitle")),
+            patch.object(subtitles, "recover_pending", side_effect=subtitle),
             patch.object(runtime.prefetch, "close", side_effect=stopped.set),
             ThreadPoolExecutor(2) as pool,
         ):
@@ -225,6 +232,205 @@ class PlaybackLifecycleTests(unittest.TestCase):
             runtime.inspections.submit(lambda: None)
         with self.assertRaises(cleaner.CleanStreamError):
             runtime.media.cache.block("test", self.result.url, 0, 0)
+
+    def test_close_stops_media_before_resolver_drain_and_ignores_late_resets(self):
+        entered, release, draining = (threading.Event() for _ in range(3))
+        calls = []
+
+        def heal(remote):
+            calls.append(remote)
+            entered.set()
+            release.wait(5)
+            raise OSError("fixture")
+
+        with (
+            Playback(heal_remote=heal) as runtime,
+            patch.object(media.strm_manager, "parse_live_remote_path", side_effect=lambda url: url),
+            patch.object(runtime.backend, "reset") as reset,
+            patch.object(runtime.prefetch, "reset") as prefetch,
+            patch.object(db, "record_access") as access,
+            patch.object(db, "close", wraps=db.close) as close_db,
+            ThreadPoolExecutor(2) as pool,
+        ):
+            streams = runtime.media
+            streams.request_repair("/running", epoch=0)
+            self.assertTrue(entered.wait(3))
+            streams.request_repair("/queued", epoch=0)
+            original = runtime.jobs.close
+
+            def drain():
+                draining.set()
+                release.wait(5)
+                original()
+
+            with patch.object(runtime.jobs, "close", side_effect=drain):
+                closing = pool.submit(runtime.close)
+                try:
+                    self.assertTrue(draining.wait(3))
+                    pool.submit(runtime.reset_clients).result(2)
+                    streams.request_repair("/late", epoch=streams.generation().epoch)
+                    streams.record_access(1)
+                    self.assertFalse(runtime.prefetch.schedule(Work("剧集", "测试", 1, 1)))
+                    self.assertFalse(closing.done())
+                finally:
+                    release.set()
+                closing.result(3)
+            epoch = streams.generation().epoch
+            cache_epoch = streams.cache._epoch
+            runtime.reset_clients()
+            streams.reset()
+            streams.cache.invalidate(on_unavailable=self.fail)
+            streams.record_access(1)
+            self.assertEqual((epoch, cache_epoch), (1, 1))
+            self.assertEqual((streams.generation().epoch, streams.cache._epoch), (epoch, cache_epoch))
+            self.assertIsNone(streams.cache._on_unavailable)
+            self.assertEqual(calls, ["/running"])
+            self.assertEqual(close_db.call_count, 2)
+            self.assertTrue(all(streams._capacity.acquire(False) for _ in range(16)))
+            for _ in range(16):
+                streams._capacity.release()
+            reset.assert_not_called()
+            prefetch.assert_not_called()
+            access.assert_not_called()
+
+    def test_access_reservations_do_not_serialize_sqlite_io_or_survive_failure(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def record(tid):
+            if tid == 1 and not release.is_set():
+                entered.set()
+                release.wait(5)
+                raise OSError("fixture write failed")
+
+        with (
+            Playback() as runtime,
+            patch.object(db, "record_access", side_effect=record) as write,
+            ThreadPoolExecutor(2) as pool,
+        ):
+            streams = runtime.media
+            first = pool.submit(streams.record_access, 1)
+            try:
+                self.assertTrue(entered.wait(3))
+                pool.submit(streams.record_access, 1).result(2)
+                pool.submit(streams.record_access, 2).result(2)
+            finally:
+                release.set()
+            with self.assertRaises(OSError):
+                first.result(2)
+            for tid in (1, 2, 1):
+                streams.record_access(tid)
+            self.assertEqual([call.args[0] for call in write.call_args_list], [1, 2, 1])
+            self.assertFalse(streams._recording)
+
+    def test_same_value_reset_during_login_cannot_install_client_or_backoff(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def login(*args):
+            entered.set()
+            release.wait(5)
+            return object()
+
+        self.login.side_effect = login
+        with Playback() as runtime, ThreadPoolExecutor(2) as pool:
+            plan = runtime._plan()
+            old = pool.submit(runtime.backend.get_openlist)
+            try:
+                self.assertTrue(entered.wait(3))
+                pool.submit(runtime.reset_clients).result(2)
+            finally:
+                release.set()
+            with self.assertRaises(PlaybackUnavailable):
+                old.result(2)
+            with self.assertRaises(PlaybackUnavailable):
+                plan.finish(self.work, 7, "/test")
+            self.assertIsNone(runtime.backend._openlist)
+            self.assertIsNotNone(runtime.backend.get_openlist())
+            self.assertEqual(self.login.call_count, 2)
+
+    def test_reset_during_next_episode_lookup_or_first_range_open_rejects_old_epoch(self):
+        with Playback() as runtime:
+            queue = runtime.prefetch
+            queue.delay = 0
+            queue.schedule(Work("剧集", "合成", 1, 1), generation=runtime._stamp())
+            old = runtime.media.generation()
+
+            def changed(*args):
+                runtime.reset_clients()
+                return "/fixture"
+
+            with (
+                patch.object(queue, "_watching", return_value=True),
+                patch.object(db, "get_strm_path", side_effect=changed),
+                patch.object(queue, "preheat") as preheat,
+                patch.object(runtime.media.cache, "_fetch") as fetch,
+            ):
+                queue.tick()
+                preheat.assert_not_called()
+                with self.assertRaises(cleaner.CleanStreamError):
+                    runtime.media.cache.open("old", "https://fixture.invalid", 0, epoch=old.epoch)
+                fetch.assert_not_called()
+
+    def test_cross_instance_setting_change_invalidates_queued_repairs_and_cache(self):
+        entered, release = threading.Event(), threading.Event()
+        calls = []
+
+        def heal(remote):
+            calls.append(remote)
+            entered.set()
+            release.wait(4)
+
+        with (
+            Playback(heal_remote=heal) as runtime,
+            patch.object(media.strm_manager, "parse_live_remote_path", side_effect=lambda url: url),
+        ):
+            streams = runtime.media
+            old = streams.generation()
+            streams.request_repair("/active", epoch=old.epoch)
+            try:
+                self.assertTrue(entered.wait(3))
+                streams.request_repair("/queued", epoch=old.epoch)
+                with patch.object(config, "OPENLIST_PUBLIC", "https://changed.invalid"):
+                    release.set()
+                    streams._repairs.submit(lambda: None).result(3)
+                    new = streams.generation()
+                    self.assertGreater(new.epoch, old.epoch)
+                    self.assertEqual(new.epoch, streams.cache._epoch)
+                    streams.request_repair("/late", epoch=old.epoch)
+                    with self.assertRaises(cleaner.CleanStreamError):
+                        streams.require_generation(old)
+            finally:
+                release.set()
+        self.assertEqual(calls, ["/active"])
+
+    def test_inspection_worker_exception_and_rejected_submit_release_exactly_one_slot(self):
+        from quark_vod.application.playback import playback_candidates as candidates
+
+        candidate = Mock(share_url="https://pan.quark.cn/s/fixture")
+        with (
+            Playback() as runtime,
+            patch.object(candidates.source_selection, "ranked", return_value=[candidate]),
+            patch.object(candidates.share_profile, "get_cached_profile", return_value=None),
+        ):
+            slots = threading.BoundedSemaphore(1)
+            close = Mock(wraps=db.close)
+            driver = Mock(side_effect=OSError("fixture"))
+
+            def preview():
+                candidates.plan_candidates(
+                    self.work, self.work.title, (), {}, None, {}, None,
+                    get_openlist=lambda: None, driver_for_share=driver, candidate_supported=lambda *_: True,
+                    inspection_executor=runtime.inspections, inspection_slots=slots, close_database=close,
+                    precomputed_report={},
+                )
+                self.assertTrue(slots.acquire(timeout=2))
+                self.assertFalse(slots.acquire(False))
+                slots.release()
+
+            preview()
+            runtime.inspections.shutdown()
+            preview()
+            driver.assert_called_once()
+            close.assert_called_once()
 
     def test_reset_between_validation_and_publication_rejects_future_and_ready_hit(self):
         for cached in (True, False):
@@ -367,8 +573,44 @@ class PlaybackLifecycleTests(unittest.TestCase):
                     self.assertFalse(runtime.subtitles.schedule())
             finally:
                 release.set()
+            runtime.subtitles._executor.submit(lambda: None).result(3)
             runtime.close()
             self.assertEqual(process.call_count, 2)
+
+    def test_subtitle_close_discards_pending_pass_and_closes_thread_database(self):
+        runtime = self.enterContext(Playback())
+        started, release, stopped = (threading.Event() for _ in range(3))
+        queue = runtime.subtitles
+        shutdown = queue._executor.shutdown
+
+        def recover(_):
+            started.set()
+            release.wait(4)
+            raise OSError("fixture")
+
+        def join(**kwargs):
+            stopped.set()
+            shutdown(**kwargs)
+
+        with (
+            patch.object(subtitles, "recover_pending", side_effect=recover) as process,
+            patch.object(queue._executor, "shutdown", side_effect=join),
+            patch.object(db, "close", wraps=db.close) as close,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            self.assertTrue(queue.schedule())
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertFalse(queue.schedule())
+                drain = pool.submit(queue.close)
+                self.assertTrue(stopped.wait(2))
+                self.assertFalse(queue.schedule())
+            finally:
+                release.set()
+            drain.result(3)
+            process.assert_called_once()
+            close.assert_called_once()
+            self.assertFalse(queue._running or queue._again)
 
     def test_repair_is_coalesced_and_joined_without_a_thread_per_failure(self):
         heal = Mock()
@@ -382,20 +624,21 @@ class PlaybackLifecycleTests(unittest.TestCase):
         ):
             for _ in range(50):
                 runtime.media.request_repair(self.result.url, epoch=0)
+            runtime.media._repairs.submit(lambda: None).result(3)
         heal.assert_called_once_with("/folder/video")
 
     def test_download_rewrite_uses_one_secret_free_route_snapshot(self):
         routes = download_http.DownloadRoutes("https://public.invalid", "http://backend.invalid", True)
         with (
             patch.object(download_http.DownloadRoutes, "current", return_value=routes) as read,
-            patch(
-                "urllib.request.build_opener",
-            ) as factory,
+            patch.object(download_http, "direct_opener") as factory,
         ):
             download_http.urlopen("https://public.invalid/d/video")
             read.assert_called_once()
-            self.assertEqual(factory.return_value.open.call_args.args[0], "http://backend.invalid/d/video")
-            self.assertTrue(all(handler.routes is routes for handler in factory.call_args.args[1:]))
+            opened = factory.return_value.open.call_args.args[0]
+            self.assertEqual(opened.full_url, "http://backend.invalid/d/video")
+            self.assertEqual(opened.get_method(), "GET")
+            self.assertTrue(all(handler.routes is routes for handler in factory.call_args.args))
             self.assertFalse(hasattr(routes, "password"))
 
     def test_prefetch_cannot_send_a_new_key_to_the_previous_jellyfin_host(self):
@@ -509,6 +752,7 @@ class PlaybackLifecycleTests(unittest.TestCase):
                 runtime.media.request_repair("/current", epoch=1)
             finally:
                 release.set()
+            runtime.media._repairs.submit(lambda: None).result(3)
         self.assertEqual(calls, ["/first", "/current"])
 
     def test_late_failed_read_cannot_schedule_repair_for_the_new_backend(self):
@@ -547,7 +791,7 @@ class PlaybackLifecycleTests(unittest.TestCase):
             with (
                 patch.object(config, "VOD_JELLYFIN_ENABLED", True),
                 patch.object(runtime.backend, "wait_direct_url_ready", side_effect=read),
-                patch.object(media.strm_manager, "activate") as activate,
+                patch.object(strm_activation, "activate") as activate,
                 patch.object(db, "record_access") as access,
                 self.assertRaises(PlaybackUnavailable) as error,
             ):

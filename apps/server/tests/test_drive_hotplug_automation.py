@@ -16,8 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.transfer import replacement, replacement_journal
-from quark_vod.integrations.hometheater import daily_update_and_prune as daily
-from quark_vod.integrations.hometheater import vod_automation as automation
+from quark_vod.infrastructure.library import protection
+from quark_vod.application.automation import vod_automation as automation
 from quark_vod.application.cinema import gateway as portal
 import test_drive_hotplug as hotplug_fixture
 
@@ -39,7 +39,7 @@ class AutomationDriveHotplugTests(unittest.TestCase):
         db.init_db()
         self.start(patch.object(automation, "OpenListClient", return_value=None))
         self.start(patch.object(automation, "maintenance_window", side_effect=nullcontext))
-        self.start(patch.object(daily, "get_protected_titles", return_value={TITLE}))
+        self.start(patch.object(protection, "pruning_titles", return_value={TITLE}))
         self.start(patch.object(automation, "_old_upgrade_quality", return_value={"score": 0}))
         self.start(patch.object(automation, "notify"))
 
@@ -58,6 +58,7 @@ class AutomationDriveHotplugTests(unittest.TestCase):
         report = {"configured": True, "partial": False, "results": candidates}
         self.start(patch.object(automation.search, "search_report", return_value=report))
         self.start(patch.object(automation.search, "rank_candidates", return_value=candidates))
+        self.start(patch("quark_vod.engine.search.ranking.rank_candidates", return_value=candidates))
 
     def unload_quark(self):
         self.fixture.change("drain", "quark")
@@ -87,7 +88,7 @@ class AutomationDriveHotplugTests(unittest.TestCase):
         preferred.resolve_share.assert_called_once_with(QUARK_URL)
         preferred.reset_mock()
         self.unload_quark()
-        with patch.object(automation.search, "rank_candidates", return_value=candidates):
+        with patch("quark_vod.engine.search.ranking.rank_candidates", return_value=candidates):
             result = automation.source_evidence("电影", TITLE, 0, [0], transfer=preferred)
         self.assertEqual(result["errors"], 1)
         self.assertFalse(result["complete"])
@@ -146,8 +147,8 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 from quark_vod.engine.drives import drive_plugin_bundle
-from quark_vod.integrations.hometheater import vod_automation as automation
-from quark_vod.integrations.hometheater import daily_update_and_prune as daily
+from quark_vod.application.automation import vod_automation as automation
+from quark_vod.infrastructure.library import protection
 from quark_vod.application.cinema import gateway as portal
 title = "合成影片 (2026)"
 url = "https://share.hotplug.invalid/s/fixture"
@@ -163,13 +164,14 @@ with ExitStack() as stack:
     stack.enter_context(patch.object(adapter, "resolve_share", paused))
     stack.enter_context(patch.object(automation, "OpenListClient", return_value=None))
     stack.enter_context(patch.object(automation, "maintenance_window", side_effect=nullcontext))
-    stack.enter_context(patch.object(daily, "get_protected_titles", return_value={title}))
+    stack.enter_context(patch.object(protection, "pruning_titles", return_value={title}))
     stack.enter_context(patch.object(automation, "_old_upgrade_quality", return_value={"score":0}))
     stack.enter_context(patch.object(automation, "notify"))
     stack.enter_context(patch.object(portal, "replace_source", return_value={"ok":True,"state":"ready"}))
     stack.enter_context(patch.object(automation.search, "search_report", return_value={
         "configured":True,"partial":False,"results":[candidate]}))
     stack.enter_context(patch.object(automation.search, "rank_candidates", return_value=[candidate]))
+    stack.enter_context(patch("quark_vod.engine.search.ranking.rank_candidates", return_value=[candidate]))
     if sys.argv[1] == "source":
         result = automation.source_evidence("电影",title,0,[0])
         print(json.dumps({"found":bool(result["found"]),"errors":result["errors"]}), flush=True)

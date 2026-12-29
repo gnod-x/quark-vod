@@ -818,6 +818,39 @@ asyncio.run(call())
         self.change("unload", "quark")
         self.assert_status(400, self.change, "load", "quark", bundle="fixture", digest="0"*64)
 
+    @unittest.skipUnless(hasattr(os, "fork"), "requires POSIX fork")
+    def test_forked_child_cannot_borrow_parent_admission_or_keep_unload_busy(self):
+        handle = drive_runtime.token("quark")
+        read_fd, write_fd = os.pipe()
+        release, finish = os.pipe()
+        child = None
+        try:
+            with drive_runtime.lease(handle):
+                self.change("drain", "quark")
+                child = os.fork()
+                if child == 0:
+                    try:
+                        try:
+                            with drive_runtime.lease(handle):
+                                result = b"admitted"
+                        except DrivePluginError:
+                            result = b"blocked"
+                        os.write(write_fd, result)
+                        select.select([release], [], [], 5)
+                    finally:
+                        os._exit(0)
+                self.assertTrue(select.select([read_fd], [], [], 3)[0])
+                self.assertEqual(os.read(read_fd, 16), b"blocked")
+                self.assertTrue(self.state("quark")["busy"])
+            self.change("unload", "quark")
+            self.assertEqual(self.state("quark")["state"], "unloaded")
+        finally:
+            if child:
+                os.write(finish, b"1")
+                os.waitpid(child, 0)
+            for fd in (read_fd, write_fd, release, finish):
+                os.close(fd)
+
     def test_parallel_leases_are_shared_and_drain_rejects_other_thread_admission(self):
         self.ready()
         handle = drive_runtime.token(IDENT)
@@ -898,8 +931,40 @@ asyncio.run(call())
         self.assertFalse((self.data / "drive-runtime" / (IDENT + ".lock")).exists())
         self.assertFalse((self.data / "drive-runtime/plugins.json").exists())
         self.assertFalse((self.data / drive_runtime.MARKER).exists())
+        self.assertFalse(drive_plugin_bundle._CACHE)
+        self.assertFalse(any(candidate["digest"] in name for name in sys.modules))
         # A normal subsequent load still succeeds without manual cleanup.
         self.load(candidate)
+
+    def test_resume_rechecks_original_installation_without_accepting_new_bytes(self):
+        self.load()
+        self.change("drain")
+        before = drive_runtime.read()
+        self.write_bundle(source=SOURCE + "\nSECOND = True\n")
+        with self.assertRaises(drive_plugin_bundle.PluginBundleError):
+            self.change("resume")
+        self.assertEqual(drive_runtime.read(), before)
+        self.write_bundle()
+        self.change("resume")
+        self.assertEqual(self.state()["state"], "active")
+
+    def test_other_worker_same_digest_generation_drops_old_module_state(self):
+        service = self.ready()
+        original = type(service.drive)
+        # Simulate a worker whose local cache outlives the admin process's unload.
+        with patch.object(drive_plugin_bundle, "forget"):
+            self.change("drain")
+            self.change("unload")
+        self.load()
+        self.assertIsNot(type(self.service().drive), original)
+        self.assert_status(409, service.is_ready)
+
+    def test_registration_rejects_duplicate_gate_identities(self):
+        self.load()
+        doc = drive_runtime.read()
+        doc["gates"][IDENT] = doc["gates"][drive_runtime.CONTROL]
+        with self.assertRaises(DrivePluginError):
+            drive_runtime.parse_document(json.dumps(doc).encode())
 
     def test_builtin_first_lease_records_gate_once_without_changing_generation_or_revision(self):
         handle = drive_runtime.token("quark")

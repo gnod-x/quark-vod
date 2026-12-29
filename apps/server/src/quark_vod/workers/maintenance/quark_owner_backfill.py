@@ -441,7 +441,7 @@ def _reconcile(con, service, archive, *, dry_run, adopt_legacy, expected_digest)
 def backfill_quark_owners(
     *, dry_run=True, owner_backup_dir=None, adopt_legacy=False, expected_digest: str | None = None,
 ):
-    """Only explicit apply may bind verified Quark objects to existing schema-4 rows."""
+    """Only explicit apply may bind verified Quark objects to existing rows in the current schema."""
     validate_adoption(dry_run=dry_run, adopt_legacy=adopt_legacy, expected_digest=expected_digest)
     lease = coordination.playback_lease() if dry_run else coordination.file_lock("library")
     with lease, db.inspect_state() as con, _archive(owner_backup_dir) as archive:

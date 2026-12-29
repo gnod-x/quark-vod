@@ -19,13 +19,15 @@ from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.quality import share_profile
 from quark_vod.engine.matching import source_selection
-from quark_vod.integrations.strm import strm_manager
+from quark_vod.engine.transfer import library_context
 from quark_vod.engine.matching.episode_rules import air_date_markers, classify_by_rules, variety_episode_label
 from quark_vod.application.cinema import catalog as portal, sources
-from quark_vod.integrations.hometheater import daily_update_and_prune, tmdb_populate
-from quark_vod.integrations.hometheater import programme_updates
+from quark_vod.workers.automation import daily_update_and_prune
+from quark_vod.integrations.hometheater import tmdb_populate
+from quark_vod.application.automation import programme_updates
 from quark_vod.domain.identity import Work
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
+from quark_vod.engine.transfer.share_inspection import ShareInspection
 from quark_vod.engine.transfer.transfer import TransferService
 from quark_vod.infrastructure.http.request_context import request_context as _request_context
 
@@ -163,10 +165,10 @@ class VarietyIdentityTests(unittest.TestCase):
             path = season/'Sample - S02E11.nfo'
             path.write_text('<episodedetails><season>2</season><episode>11</episode>'
                             '<title>第6期上：合成标题</title><aired>2026-11-24</aired></episodedetails>')
-            self.assertEqual(strm_manager.episode_context('综艺', TITLE, 2, 11), (0, '20261124'))
-            self.assertEqual(strm_manager.episode_metadata('综艺', TITLE, 2, 11)['episode_title'], '第6期上：合成标题')
+            self.assertEqual(library_context.episode_context('综艺', TITLE, 2, 11), (0, '20261124'))
+            self.assertEqual(library_context.episode_metadata('综艺', TITLE, 2, 11)['episode_title'], '第6期上：合成标题')
             path.with_name('conflict.nfo').write_text(path.read_text().replace('第6期上', '第6期下'))
-            self.assertEqual(strm_manager.episode_metadata('综艺', TITLE, 2, 11), {})
+            self.assertEqual(library_context.episode_metadata('综艺', TITLE, 2, 11), {})
 
     def test_actual_transfer_rechecks_exact_file_using_local_episode_evidence(self):
         class StopBeforeCloudWrite(Exception):
@@ -257,7 +259,7 @@ class ProgrammeUpdateTests(unittest.TestCase):
                  patch.object(db, "get_source_audit", return_value={
                      "has_quark_source": 1,
                      "best_share_url": preference["share_url"],
-                 }), patch.object(TransferService, "match_share_videos", new=match):
+                 }), patch.object(ShareInspection, "match_share_videos", new=match):
                 return programme_updates._proof(
                     (context, preference, profile), predictions, mapped,
                     lambda *args: True, "综艺", today,

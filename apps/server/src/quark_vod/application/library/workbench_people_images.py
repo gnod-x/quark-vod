@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 from quark_vod.infrastructure.config import config
-from quark_vod.workers.cleanup import metadata_cleanup
+from quark_vod.infrastructure.library import metadata_cleanup
 from quark_vod.infrastructure.database.coordination import maintenance_window, file_lock
 from quark_vod.application.library.workbench_library import WorkbenchError
 from quark_vod.application.library.workbench_metadata import _connection, _scan_state, _snapshot, _unlink_frozen

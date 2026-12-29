@@ -1,8 +1,8 @@
 # 搜索插件与存储边界
 
 搜索配置可选择内置 provider、内置 Spider 适配器，或显式安装的可信扩展及其 HTTP 端点。JSON 不包含可执行代码；使用内置 Spider 无需另行安装站点插件。
-所有结果只是候选，作品、年份、类型、季集、相对目录和画质仍由公共 `TransferService` 核验，精确保存不由搜索插件执行。4.0.0 支持夸克及阿里、115、天翼、百度原生驱动，四个新盘默认关闭；核心只保留已启用且支持分享检查的网盘候选，搜索 JSON 不会安装或授权网盘。
-无配置、网络不完整、当前节点无结果都不能描述为全网无源。SQLite schema 为 4，当前新盘验证仍为合成 fixture，未宣称真实保存和播放通过。
+所有结果只是候选，作品、年份、类型、季集、相对目录和画质仍由公共 `ShareInspection` 核验，精确保存不由搜索插件执行。4.0.0 支持夸克及阿里、115、天翼、百度原生驱动，四个新盘默认关闭；核心只保留已启用且支持分享检查的网盘候选，搜索 JSON 不会安装或授权网盘。
+无配置、网络不完整、当前节点无结果都不能描述为全网无源。当前新盘验证仍为合成 fixture，未宣称真实保存和播放通过。
 
 ## 配置与快照热重载
 
@@ -162,6 +162,8 @@ fixture、安全回归和严格低频搜索加首条详情的真实证据，完�
 
 ## 并发、截止时间、健康度与缓存
 
+在 `engine/search/` 中，`panshare_matrix.py` 调度节点、记录健康状态并管理结果缓存。`search_plugins.py` 校验配置，`search_providers.py` 和 `search_spiders.py` 执行查询。配置与 Spider 执行共用 `spider_adapters.py` 中的适配器和能力表。连接池、任务槽、错误分类、分享链接提取和翻页解析由 [search_runtime.py](../../apps/server/src/quark_vod/engine/search/search_runtime.py) 统一持有。测试拦截适配器的 HTTP 请求时替换该模块的 `_http_request`。
+
 HTTP 使用按 origin 隔离 CookieJar 的持久 httpx.Client，最多 64 origin，
 每 origin 最多 4 个 Keep-Alive 连接、全局 24 HTTP 槽。旧非 Spider provider 保留原池行为；
 Spider 公共请求在发送前移除凭据并禁用客户端认证，仍复用同一连接和 HTTP 槽。
@@ -266,7 +268,7 @@ errors/pages/details/truncated/partial。node 包含配置及内部截止提示�
 
 - 搜索内置 provider、Spider 和可信 `quark_vod.search` entry point 只提供候选，不能通过搜索 JSON 安装驱动、授予账号权限、执行保存或返回客户端可执行的转存 payload。
 - `Drive` 协议承接分享检查、原生授权、目录与精确文件操作；`DrivePaths` 描述账号对应的写入与播放命名空间。夸克接口位于 `quark_drive.py`，四个新盘由各自适配器实现，均默认关闭。
-- 公共 `TransferService` 统一负责查包、作品与季集核验、精确文件选择、锁、保存意图、恢复、完成状态，以及播放和清理协调。各盘统一使用 `TransferService(drive)`，原生操作显式经 `service.drive` 调用。
+- 公共 `TransferService` 继承 `ShareInspection` 的查包与精确文件选择逻辑，负责作品锁、保存意图和恢复分发。各盘统一使用 `TransferService(drive)`，原生操作显式经 `service.drive` 调用。
 - 新任务按分享所属盘选驱动；恢复、播放和删除按持久 `pan_type` 与新盘不可变 owner 选择账号、原生根目录和读写映射。仅历史空 `pan_type` 兼容夸克，未知或禁用驱动不回退，跨盘换源明确拒绝。
 
 `QuarkDrive` 接收注入的 OpenList 客户端，调用 `mkdir(write_path)`、`remove(write_path)`、`direct_url(playback_path)` 和 `refresh_path_tree(playback_path)`；实际路径由对应驱动的命名空间转换。刷新只是最佳努力提示，不能证明对象存在；删除未确认时保留远端路径与待清理状态。
@@ -281,4 +283,4 @@ OpenList 的可用挂载不能替代原生账号授权或分享保存协议。�
 
 源码验证按 Makefile 的独立子进程门禁执行 `make test-offline`，前端改动另执行类型、测试、构建和资源检查；包改动需 wheel/sdist 的仓库外非 editable 安装及受限容器核验。验证结果必须对应当前候选源码，不能用旧发行包证据代替。
 
-当前版本为 4.0.0、SQLite schema 4，四个新盘默认关闭。当前合成 fixture 不能证明真实账号的保存、删除、OpenList 字节读取或设备播放已验收；真实 30 作品召回率、P95、外挂字幕落盘与生产 TG/PanSou 连通也须独立实测，未达目标时报告实测值。
+4.0.0 的四个新盘默认关闭。当前合成 fixture 不能证明真实账号的保存、删除、OpenList 字节读取或设备播放已验收；真实 30 作品召回率、P95、外挂字幕落盘与生产 TG/PanSou 连通也须独立实测，未达目标时报告实测值。

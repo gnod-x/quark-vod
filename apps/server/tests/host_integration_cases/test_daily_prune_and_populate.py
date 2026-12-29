@@ -35,9 +35,10 @@ import transfer_fixtures as history
 from quark_vod.infrastructure.database import db as vod_db
 from quark_vod.infrastructure.database import coordination
 from quark_vod.integrations.hometheater import tmdb_populate
-from quark_vod.integrations.hometheater import daily_update_and_prune
+from quark_vod.workers.scheduler import tmdb_discovery
+from quark_vod.workers.automation import daily_update_and_prune
 from quark_vod.integrations.hometheater import purge_orphan_metadata
-from quark_vod.integrations.hometheater import vod_automation
+from quark_vod.application.automation import vod_automation
 class TestDailyPruneAndPopulate(unittest.TestCase):
 
     @contextmanager
@@ -504,7 +505,11 @@ class TestJobEntrypoints(unittest.TestCase):
         for module in (tmdb_populate, daily_update_and_prune):
             self.stack.enter_context(patch.object(module, 'CINEMA2', str(self.cinema)))
             self.stack.enter_context(patch.object(module, 'log'))
-        self.stack.enter_context(patch('quark_vod.integrations.hometheater.vod_automation.gate_media', side_effect=lambda item,detail,cat,title,kind,targets,*,episode_maps=None: ({s:set(eps) for s,eps in targets.items()}, True)))
+        self.gate = self.stack.enter_context(patch.object(
+            vod_automation, "gate_media",
+            side_effect=lambda item, detail, cat, title, kind, targets, *, episode_maps=None:
+                ({s: set(eps) for s, eps in targets.items()}, True),
+        ))
         self.stack.enter_context(patch.object(tmdb_populate, 'STATE_FILE', str(self.state)))
         self.stack.enter_context(patch.object(tmdb_populate, 'LOG_DIR', str(self.root / 'logs')))
         self.stack.enter_context(patch.object(daily_update_and_prune, 'DATA_DIR', str(self.root / 'data')))
@@ -520,6 +525,25 @@ class TestJobEntrypoints(unittest.TestCase):
         return {'id': ident, 'name' if series else 'title': f'测试作品{ident}',
                 'poster_path': '/synthetic.jpg',
                 'first_air_date' if series else 'release_date': f'{tmdb_populate.CUR_YEAR}-01-01'}
+
+    def test_discovery_requires_matching_tmdb_detail_and_positive_source_evidence(self):
+        with self.assertRaises(TypeError):
+            tmdb_populate.discover([])
+        for detail_id, outcome, error in (
+            (2, ({0: {0}}, True), "detail"),
+            (1, TimeoutError(), "source_gate"),
+            (1, ({0: set()}, False), "source_incomplete"),
+        ):
+            self.gate.reset_mock()
+            self.gate.side_effect = [outcome]
+            with self.subTest(error=error), patch.object(tmdb_populate, "http_json", side_effect=[
+                {"results": [self.item(1)], "total_pages": 1}, {"id": detail_id, "runtime": 90},
+            ]):
+                self.assertEqual(tmdb_discovery.main(["--cats", "movies"]), 1)
+                self.assertEqual(self.gate.call_count, int(detail_id == 1))
+                self.assertEqual(json.loads(self.state.read_text())["errors"][0]["stage"], error)
+                self.assertFalse(list(self.cinema.rglob("*.strm")))
+                self.assertFalse(list(self.cinema.rglob("*.nfo")))
 
     def test_slow_category_yields_and_keeps_its_first_unprocessed_item(self):
         from quark_vod.infrastructure.http.request_context import request_context as _request_context
@@ -540,11 +564,11 @@ class TestJobEntrypoints(unittest.TestCase):
         previous = getattr(_request_context, 'deadline', None)
         with patch.object(tmdb_populate, 'http_json', side_effect=api), \
                 patch.object(tmdb_populate.time, 'monotonic', side_effect=lambda: clock.now):
-            self.assertEqual(tmdb_populate.main([]), 1)
+            self.assertEqual(tmdb_discovery.main([]), 1)
             state = json.loads(self.state.read_text())
             self.assertEqual(state['category_cursors']['movies'], {'page': 1, 'offset': 0})
             self.assertEqual(state['errors'][0]['stage'], 'category_budget')
-            self.assertEqual(tmdb_populate.main([]), 1)
+            self.assertEqual(tmdb_discovery.main([]), 1)
         self.assertEqual(calls, ['movies', 'series', 'series', 'movies'])
         self.assertEqual(getattr(_request_context, 'deadline', None), previous)
 
@@ -560,7 +584,7 @@ class TestJobEntrypoints(unittest.TestCase):
                 return {'results': [self.item(page)], 'total_pages': 8}
             return {'id': 2, 'runtime': 90}
         with patch.object(tmdb_populate, 'http_json', side_effect=api):
-            self.assertEqual(tmdb_populate.main(['--cats', 'movies', '--limit', '1']), 0)
+            self.assertEqual(tmdb_discovery.main(['--cats', 'movies', '--limit', '1']), 0)
         self.assertEqual(pages, [1, 2])
         self.assertEqual(len(list(self.cinema.rglob('*.strm'))), 1)
         state = json.loads(self.state.read_text())
@@ -574,7 +598,7 @@ class TestJobEntrypoints(unittest.TestCase):
             return {'results': [dict(self.item(1), adult=True)], 'total_pages': 10000}
         with patch.object(tmdb_populate, 'http_json', side_effect=api), \
              patch.object(tmdb_populate, 'is_blocked', return_value=True):
-            self.assertEqual(tmdb_populate.main(['--cats', 'movies', '--max-pages', '2']), 0)
+            self.assertEqual(tmdb_discovery.main(['--cats', 'movies', '--max-pages', '2']), 0)
         self.assertEqual(len(pages), 2)
         self.assertEqual(json.loads(self.state.read_text())['categories']['movies']['pages'], 2)
 
@@ -589,7 +613,7 @@ class TestJobEntrypoints(unittest.TestCase):
                                      for e in range(1, ident + 1)]}
             return {'id': ident, 'status': 'Ended', 'seasons': [{'season_number': 1, 'episode_count': ident}]}
         with patch.object(tmdb_populate, 'http_json', side_effect=api):
-            self.assertEqual(tmdb_populate.main(['--cats', 'series']), 0)
+            self.assertEqual(tmdb_discovery.main(['--cats', 'series']), 0)
         self.assertEqual(len(list(self.cinema.rglob('*.strm'))), 5)
         self.assertEqual(json.loads(self.state.read_text())['last_eps'], 5)
 
@@ -599,7 +623,7 @@ class TestJobEntrypoints(unittest.TestCase):
             {'id': 2, 'status': 'Ended', 'seasons': [{'season_number': 1, 'episode_count': 1}]},
             TimeoutError('synthetic secret must not enter report')]
         with patch.object(tmdb_populate, 'http_json', side_effect=responses):
-            self.assertEqual(tmdb_populate.main(['--cats', 'series']), 1)
+            self.assertEqual(tmdb_discovery.main(['--cats', 'series']), 1)
         self.assertFalse(list(self.cinema.rglob('*.nfo')))
         state = json.loads(self.state.read_text())
         self.assertEqual(state['status'], 'partial')
@@ -607,14 +631,14 @@ class TestJobEntrypoints(unittest.TestCase):
         self.assertNotIn('synthetic secret', self.state.read_text())
         responses[-1] = {'episodes': [{'episode_number': 1, 'air_date': '2020-01-01'}]}
         with patch.object(tmdb_populate, 'http_json', side_effect=responses):
-            self.assertEqual(tmdb_populate.main(['--cats', 'series']), 0)
+            self.assertEqual(tmdb_discovery.main(['--cats', 'series']), 0)
         self.assertEqual(len(list(self.cinema.rglob('*.strm'))), 1)
 
     def test_main_discover_and_detail_failure_are_not_success(self):
         for responses in ([TimeoutError()], [{'results': [self.item(1)], 'total_pages': 1},
                                              {'success': False, 'status_code': 7}]):
             with self.subTest(responses=responses), patch.object(tmdb_populate, 'http_json', side_effect=responses):
-                self.assertEqual(tmdb_populate.main(['--cats', 'movies']), 1)
+                self.assertEqual(tmdb_discovery.main(['--cats', 'movies']), 1)
             self.assertFalse(list(self.cinema.rglob('*.strm')))
 
     def test_full_keeps_existing_identity_and_live_source_after_title_change(self):
@@ -625,7 +649,7 @@ class TestJobEntrypoints(unittest.TestCase):
         live.write_text('http://localhost:8099/play?cat=movies&t=old')
         with patch.object(tmdb_populate, 'http_json', side_effect=[
                 {'results': [self.item(1)], 'total_pages': 1}, {'id': 1, 'runtime': 90}]):
-            self.assertEqual(tmdb_populate.main(['--cats', 'movies', '--full']), 0)
+            self.assertEqual(tmdb_discovery.main(['--cats', 'movies', '--full']), 0)
         self.assertEqual(list((self.cinema / 'movies').iterdir()), [old])
         self.assertIn('/play?', live.read_text())
         self.assertEqual(json.loads(self.state.read_text())['last_eps'], 0)
@@ -724,7 +748,7 @@ class TestJobEntrypoints(unittest.TestCase):
                 {'results': [self.item(2, True)], 'total_pages': 1},
                 {'id': 2, 'status': 'Ended', 'seasons': [{'season_number': 1, 'episode_count': 1}]},
                 {'episodes': [{'episode_number': 1, 'air_date': '2020-01-01'}]}]):
-            self.assertEqual(tmdb_populate.main(['--cats', 'series', '--full']), 0)
+            self.assertEqual(tmdb_discovery.main(['--cats', 'series', '--full']), 0)
         self.assertEqual(list(season.glob('*.strm')), [live])
         self.assertEqual(live.read_text(), 'http://localhost:8099/play?x=1')
 
@@ -740,7 +764,7 @@ class TestJobEntrypoints(unittest.TestCase):
     def daily_stages(self):
         self.stack.enter_context(patch.object(sys, 'argv', ['daily_update_and_prune.py']))
         for name in ('run_staging', 'retire_ghosts', 'airing_chase'):
-            self.stack.enter_context(patch('quark_vod.integrations.hometheater.vod_automation.'+name, return_value={'errors':0}))
+            self.stack.enter_context(patch('quark_vod.application.automation.vod_automation.'+name, return_value={'errors':0}))
         self.stack.enter_context(patch.object(daily_update_and_prune, 'run_inline_cleanup', return_value={'complete':True}))
         names = ['run_pruning', 'run_update', 'precheck_newly_added',
                  'refresh_jellyfin', 'clean_orphan_people', 'run_vod_canary_test']

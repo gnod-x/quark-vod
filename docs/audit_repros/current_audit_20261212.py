@@ -51,7 +51,7 @@ import transfer_fixtures as history
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.integrations.hometheater import tmdb_populate as tm
-from quark_vod.integrations.hometheater import vod_automation as va
+from quark_vod.application.automation import vod_automation as va
 from quark_vod.integrations.openlist.openlist_client import OpenListClient
 from quark_vod.domain.identity import Work
 
@@ -166,7 +166,7 @@ def ghost_pending_roundtrip():
     path = folder / "Fixture (2026).strm"
     (folder / "movie.nfo").write_text("<movie><tmdbid>123</tmdbid><year>2026</year></movie>")
     params = urllib.parse.parse_qs(urllib.parse.urlsplit(path.read_text().strip()).query)
-    from quark_vod.integrations.hometheater import daily_update_and_prune as daily
+    from quark_vod.workers.automation import daily_update_and_prune as daily
     with patch.object(coordination, "ensure_idle"), patch.object(daily, "get_protected_titles", return_value=set()), patch.object(
         va, "source_evidence", return_value={"no_source": True, "complete": True}
     ) as inspect:
@@ -248,7 +248,7 @@ def quota_unknown_sibling():
 
 def cleanup_failed_summary():
     from quark_vod.workers.cleanup import cleanup
-    from quark_vod.integrations.hometheater import daily_update_and_prune as daily
+    from quark_vod.workers.automation import daily_update_and_prune as daily
     with (
         patch.object(cleanup, "clean_mismatched_short_dramas", return_value=0) as mismatch,
         patch.object(cleanup, "enforce_vod_quota", return_value=(0, 0, 0)) as quota,
@@ -275,7 +275,7 @@ def cleanup_failed_summary():
 
 def error_page_readiness():
     from quark_vod.infrastructure.http import download_http
-    from quark_vod.integrations.hometheater import daily_update_and_prune as daily
+    from quark_vod.workers.automation import daily_update_and_prune as daily
 
     response = Mock()
     response.__enter__ = Mock(return_value=response)

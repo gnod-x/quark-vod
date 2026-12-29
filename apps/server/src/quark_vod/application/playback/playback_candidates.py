@@ -6,7 +6,7 @@ import time
 from concurrent.futures import TimeoutError as FutureTimeout
 from concurrent.futures import as_completed
 
-from quark_vod.application.automation import season_preferences
+from quark_vod.engine.matching import season_preferences
 from quark_vod.infrastructure.drives.catalogue import parse_share
 from quark_vod.engine.matching import source_selection
 from quark_vod.engine.quality import share_profile
@@ -138,10 +138,14 @@ def plan_candidates(
             break
         try:
             future = inspection_executor.submit(preview, candidate)
-            future.add_done_callback(lambda _: inspection_slots.release())
-            previews[future] = candidate
-        except Exception:
+        except BaseException as exc:
             inspection_slots.release()
+            if not isinstance(exc, Exception):
+                raise
+            continue
+        # The callback covers success, worker failure and pre-start cancellation.
+        future.add_done_callback(lambda _: inspection_slots.release())
+        previews[future] = candidate
 
     try:
         for future in as_completed(previews, timeout=preview_timeout):

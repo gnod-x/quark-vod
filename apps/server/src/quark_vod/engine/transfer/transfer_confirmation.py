@@ -8,15 +8,15 @@ import os
 import time
 
 from quark_vod.domain.transfer_state import (
-    VIDEO_EXTS, TargetReadback, TransferConflict, matches_target_name,
-    pending_save, persisted_drive_id, valid_remote_id,
+    VIDEO_EXTS, TargetReadback, TransferConflict,
+    pending_save, persisted_drive_id, poll_save_action, require_intent, valid_remote_id, verified_target,
 )
 from quark_vod.engine.transfer import replacement_journal
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
 from quark_vod.engine.drives import drive_protocol, drive_owners
 from quark_vod.engine.transfer import transfer_audit
-from quark_vod.engine.drives.drive_common import safe_name
+from quark_vod.domain.drive_paths import safe_name
 from quark_vod.domain.transfer_errors import (
     ConfirmedNonVideo,
     SaveRejected,
@@ -30,7 +30,7 @@ from quark_vod.domain.transfer_errors import (
 def source_identity(selected):
     name, size = selected.get("file_name"), selected.get("size")
     if (not safe_name(name) or not valid_remote_id(selected.get("fid"))
-            or selected.get("dir", False) is not False or type(size) is not int or size <= 0):
+            or selected.get("dir", False) is not False or type(size) is not int or not 0 < size < 2**63):
         raise TransferFailed("分享文件身份不完整")
     return str(selected["fid"]), str(selected.get("parent_fid", "0")), name, size
 
@@ -47,40 +47,6 @@ def guard_other_intents(work, transfer_id):
     except TransferConflict as exc:
         raise TransferNeedsReview(str(exc)) from exc
     return preserved_id
-
-
-def verified_target(entries, name, size, fid=None):
-    """Match by unique name initially, then by the recorded destination ID.
-
-    After a format repair the extension can change. No other rename is valid.
-    A name collision must never become evidence that a target is absent.
-    """
-    if not isinstance(entries, list) or not safe_name(name) or (fid is not None and not valid_remote_id(fid)):
-        raise TransferNotReady("目标目录未完整核验")
-    names, ids = {}, {}
-    for entry in entries:
-        if (not isinstance(entry, dict) or not safe_name(entry.get("name"))
-                or type(entry.get("is_dir")) is not bool or not valid_remote_id(entry.get("fid"))):
-            raise TransferNotReady("目标文件身份尚未确认")
-        key = str(entry["fid"])
-        if key in ids or entry["name"] in names:
-            raise TransferNotReady("目标文件身份不唯一")
-        ids[key] = names[entry["name"]] = entry
-    entry = names.get(name)
-    if fid:
-        saved = ids.get(str(fid))
-        if entry is not None and saved is not entry:
-            raise TransferNotReady("原转存文件标识已变化")
-        entry = saved
-    if entry is None:
-        return None
-    if entry["is_dir"]:
-        raise TransferFailed("转存目录同名对象无法确认为唯一文件")
-    if type(size) is not int or size <= 0 or type(entry.get("size")) is not int or entry["size"] != size:
-        raise TransferNotReady("原任务文件大小不符，停止自动覆盖")
-    if not matches_target_name(name, entry["name"]):
-        raise TransferNotReady("原转存文件路径已变化")
-    return entry
 
 
 class SaveConfirmation:
@@ -118,19 +84,21 @@ class SaveConfirmation:
         if pending_save(self.row) or self.row["remote_path"]:
             raise TransferNeedsReview("已有云端记录，停止重复提交")
         preserved_id = guard_other_intents(self.work, self.row["id"])
-        for other in db._conn().execute(
-                "SELECT * FROM transfers WHERE id<>? AND save_target IS NOT NULL", (self.row["id"],)):
-            if self.service.paths.write(other["save_target"]) == target:
-                raise TransferNeedsReview("目标仍有未决保存引用，禁止重复提交")
+        aliases = self.service.paths.aliases(target)
         binding = drive_owners.bind_destination(
             self.row, self.service, target.rsplit("/", 1)[0], identity)
+        # The first empty listing may predate a slow quota check or an owner write.
+        if self.drive.list_folder(folder) != []:
+            raise TransferNeedsReview("目标目录在提交前已变化，停止保存")
         self.row = self.ledger.start_save(
             self.work, self.row, target, size,
-            play_path=self.service.paths.play(target), preserved_id=preserved_id,
+            play_path=self.service.paths.play(target), preserved_id=preserved_id, aliases=aliases,
         )
         self.phase = "submit_save"
         transfer_audit.record(self.row["id"], self.phase, outcome="started")
-        if (drive_owners.require(self.row, self.service) != binding
+        if (self.drive.folder_id(target.rsplit("/", 1)[0]) != folder
+                or drive_owners.folder_identity(self.drive, folder) != identity
+                or drive_owners.require(self.row, self.service) != binding
                 or dict(db.get_transfer_by_id(self.row["id"]) or {}) != self.row):
             raise TransferNotReady("提交前记录或账号已变化，停止保存")
         try:
@@ -148,16 +116,17 @@ class SaveConfirmation:
 
     def _poll(self, lookup, submitted):
         task = self.row["save_task_id"]
-        if task is not None and not valid_remote_id(task):
+        action = poll_save_action(task, submitted=submitted)
+        if action == "invalid_task":
             raise TransferNeedsReview("任务标识损坏，请先核验原任务")
-        if task:
+        if action == "query_task":
             self.phase = "query_task"
             try:
                 self.drive.wait_task(task)
             except TransferTaskFailed:
                 self.row = self.ledger.reject_save(self.work, self.row, failed_task=task)
                 raise
-        elif not submitted:
+        elif action == "manual_review":
             raise TransferNeedsReview("原提交缺少任务 ID 且目标文件不存在，请在转存任务页核验并人工恢复")
         self.phase = "verify_target"
         deadline = time.monotonic() + min(30, config.PROBE_VERIFY_TIMEOUT)
@@ -174,8 +143,12 @@ class SaveConfirmation:
         self.phase = "prepare_target" if prepared else "verify_target"
         service = self.service
         if (persisted_drive_id(self.row) != service.drive_id
-                or not service.paths.leaf_parts(target) or service.paths.write(target) != target):
+                or not service.paths.leaf_parts(target) or service.paths.write(target) != target
+                or service.paths.write(service.paths.play(target)) != target):
             raise TransferNotReady("转存目标记录无效，停止自动重试")
+        if prepared is None:
+            require_intent(self.row)
+        self.ledger.check_target(self.row["id"], service.drive_id, service.paths.aliases(target))
         parent, name = target.rsplit("/", 1)
         binding = drive_owners.require(self.row, service)
         if prepared:
@@ -195,7 +168,11 @@ class SaveConfirmation:
             drive_protocol.verify_destination(binding, parent, identity)
 
         def lookup():
-            return verified_target(self.drive.list_folder(folder), name, size, self.row["save_file_fid"])
+            entries = self.drive.list_folder(folder)
+            item = verified_target(entries, name, size, self.row["save_file_fid"])
+            if prepared and not pending_save(self.row) and not item and entries:
+                raise TransferNeedsReview("目标目录含未确认对象，停止保存")
+            return item
 
         item = lookup()
         submitted = prepared is not None and item is None
@@ -230,6 +207,13 @@ class SaveConfirmation:
             if (item is None or item["name"] != fixed["name"] or self.drive.folder_id(parent) != folder
                     or drive_owners.folder_identity(self.drive, folder) != identity):
                 raise TransferNotReady("格式修复后无法回读原文件，保留转存意图")
+        else:
+            # Pin the observed ID across the SQLite write, including first adoption
+            # after a lost reply. An equal-size replacement is not the same file.
+            checked = verified_target(self.drive.list_folder(folder), item["name"], size, item["fid"])
+            if (not checked or checked["name"] != item["name"] or self.drive.folder_id(parent) != folder
+                    or drive_owners.folder_identity(self.drive, folder) != identity):
+                raise TransferNotReady("确认期间目标身份已变化，停止发布")
         target = parent + "/" + item["name"]
         tid = self.row["id"]
         if (dict(db.get_transfer_by_id(tid) or {}) != self.row
@@ -239,7 +223,7 @@ class SaveConfirmation:
             drive_owners.remember_file(tid, service, target, item, binding=binding)
         self.row = self.ledger.confirm(
             self.work, self.row, TargetReadback(target, size, str(item["fid"])),
-            db.now() + config.KEEP_DAYS * 86400, staged=self.staged,
+            db.now() + config.KEEP_DAYS * 86400, staged=self.staged, aliases=service.paths.aliases(target),
         )
         transfer_audit.record(tid, "verify_target", outcome="saved")
         try:

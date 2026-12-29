@@ -96,7 +96,8 @@ class HostMigrationTests(unittest.TestCase):
     def test_disabled_ai_never_sends_a_request(self):
         self.script("""
             from unittest.mock import patch
-            from quark_vod.integrations.hometheater import ai, ai_night_worker as night, subtitle_ad_cleaner as sub, ai_extractor as names
+            from quark_vod.integrations.hometheater import ai, subtitle_ad_cleaner as sub, ai_extractor as names
+            from quark_vod.workers.automation import ai_night_worker as night
             with patch("urllib.request.urlopen", side_effect=AssertionError("network forbidden")) as public_net, patch("quark_vod.infrastructure.http.api_http.urlopen", side_effect=AssertionError("credential network forbidden")) as net:
                 assert ai.models() == []
                 assert ai.request_chat([], task="plot") is None
@@ -180,7 +181,7 @@ class HostMigrationTests(unittest.TestCase):
         self.script("""
             from contextlib import ExitStack
             from unittest.mock import patch, Mock
-            from quark_vod.integrations.hometheater import ai_night_worker as night
+            from quark_vod.workers.automation import ai_night_worker as night
             with ExitStack() as stack:
                 stack.enter_context(patch.object(night, "log"))
                 stack.enter_context(patch.object(night, "is_timeout", return_value=False))
@@ -199,7 +200,7 @@ class HostMigrationTests(unittest.TestCase):
         self.script("""
             from contextlib import ExitStack
             from unittest.mock import patch
-            from quark_vod.integrations.hometheater import ai_night_worker as night
+            from quark_vod.workers.automation import ai_night_worker as night
             with patch.object(night, "acquire_single_instance_lock", return_value=False), patch.object(night, "log"):
                 assert night.main() == 75
             for unknown in (False, True):
@@ -240,7 +241,7 @@ class HostMigrationTests(unittest.TestCase):
     def test_execute_accepts_only_fixed_ids_and_disabled_task_does_not_dispatch(self):
         self.script("""
             from unittest.mock import patch
-            from quark_vod.integrations.hometheater import execute
+            from quark_vod.workers.scheduler import execute
             assert execute.main(["../../anything"]) == 2
             assert execute.main(["ai_night_worker", "arbitrary"]) == 2
             with patch.object(execute, "dispatch", side_effect=AssertionError("disabled")) as run:

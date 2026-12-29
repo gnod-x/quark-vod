@@ -1,0 +1,67 @@
+{
+  "valid": {
+    "PlaybackIntent": [{ "operation_id": "example-op-1", "choice_ref": "example-choice-B" }],
+    "PlaybackJob": [
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "accepted"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "checking"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "saving"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "saved"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "preserved",
+        "reason": "existing_version"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "needs_review",
+        "reason": "unconfirmed"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "failed",
+        "reason": "source_expired"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "ready",
+        "media_revision": "example-revision-B"
+      }
+    ],
+    "PlaybackTarget": [{ "job_id": "example-job-1", "media_revision": "example-revision-B" }],
+    "PlaybackSession": [
+      {
+        "job_id": "example-job-1",
+        "media_revision": "example-revision-B",
+        "session_ref": "example-session-1"
+      }
+    ]
+  }
+}

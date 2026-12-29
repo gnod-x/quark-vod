@@ -32,8 +32,12 @@ def prepare(volumes):
             os.fchown(fd, uid, uid)
 
 
-if __name__ == "__main__":
+def main():
     try:
         prepare(VOLUMES)
     except (OSError, ValueError) as error:
         sys.exit(f"Volume initialization stopped: {error}. See docs/quickstart.md")
+
+
+if __name__ == "__main__":
+    main()

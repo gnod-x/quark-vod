@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quark-vod.invalid/schemas/v1/choice-page.schema.json",
+  "title": "ChoicePage",
+  "type": "object",
+  "properties": {
+    "contract_version": { "type": "integer", "const": 1 },
+    "source_ref": { "$ref": "capabilities.schema.json#/$defs/Reference" },
+    "inventory_complete": { "type": "boolean" },
+    "has_more": { "type": "boolean" },
+    "next_cursor": { "oneOf": [{ "type": "null" }, { "$ref": "capabilities.schema.json#/$defs/Reference" }] },
+    "choices": { "type": "array", "maxItems": 100, "uniqueItems": true, "items": { "$ref": "#/$defs/Choice" } }
+  },
+  "required": ["contract_version", "source_ref", "inventory_complete", "has_more", "next_cursor", "choices"],
+  "additionalProperties": false,
+  "description": "Inventory completeness is independent of pagination. The engine also checks distinct choice references.",
+  "oneOf": [
+    { "properties": { "has_more": { "const": false }, "next_cursor": { "type": "null" } } },
+    {
+      "properties": {
+        "has_more": { "const": true },
+        "next_cursor": { "$ref": "capabilities.schema.json#/$defs/Reference" }
+      }
+    }
+  ],
+  "$defs": {
+    "Choice": {
+      "type": "object",
+      "properties": {
+        "choice_ref": { "$ref": "capabilities.schema.json#/$defs/Reference" },
+        "display_name": { "$ref": "media-spec.schema.json#/$defs/Label" },
+        "size_bytes": { "$ref": "media-spec.schema.json#/$defs/SizeBytes" },
+        "spec": { "$ref": "media-spec.schema.json" },
+        "availability": { "enum": ["selectable", "needs_confirmation", "unavailable"] }
+      },
+      "required": ["choice_ref", "display_name", "size_bytes", "spec", "availability"],
+      "additionalProperties": false
+    }
+  }
+}

@@ -180,6 +180,31 @@ class RevocationTests(SessionFixture):
 
 
 class BrowserSessionTests(SessionFixture):
+    def test_duplicate_or_empty_explicit_authorization_never_uses_cookie(self):
+        browser = self.client()
+        self.login(browser)
+        header = ("Authorization", "Bearer " + self.secret)
+        for headers in ([header, header], [("Authorization", "")]):
+            result = browser.get("/api/admin/plugins", headers=headers)
+            self.assertEqual(result.status_code, 401)
+            self.assertEqual(result.headers["cache-control"], "no-store")
+            self.assertNotIn("set-cookie", result.headers)
+
+    def test_all_cookie_write_methods_require_one_exact_origin(self):
+        browser = self.client()
+        self.login(browser)
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            for origins in ([], ["http://testserver?"], ["http://testserver#"],
+                            ["http://testserver:0"], ["http://testserver."],
+                            ["http://testserver", "http://testserver"]):
+                response = browser.request(method, "/api/admin/plugins",
+                                           headers=[("Origin", value) for value in origins])
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(response.headers["cache-control"], "no-store")
+                self.assertNotIn("set-cookie", response.headers)
+            local = browser.request(method, "/api/admin/plugins", headers={"Origin": "http://TESTSERVER:80"})
+            self.assertEqual(local.status_code, 405)
+
     def client(self, **options):
         client = TestClient(main.create_app(), **options)
         self.addCleanup(client.close)

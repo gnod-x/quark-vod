@@ -12,6 +12,7 @@ BOOT = tempfile.TemporaryDirectory(prefix="vod-fongmi-provider-")
 os.environ.update(VOD_BASE_DIR=BOOT.name, VOD_DATA_DIR=BOOT.name + "/data",
                   AI_PARSE_ENABLED="0")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from quark_vod.engine.search import search_runtime
 from quark_vod.engine.search import panshare_matrix as matrix, search_plugins as plugins
 
 
@@ -57,7 +58,7 @@ class FongMiProviderTests(unittest.TestCase):
                 row = {"vod_id": "id2", "vod_name": "Sample S02E03"}
             return json.dumps({"pagecount": 2, "list": [row]})
 
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(
                 self.node, "Sample", limit=10, max_pages=3)
 
@@ -87,7 +88,7 @@ class FongMiProviderTests(unittest.TestCase):
             return json.dumps({"pagecount": 1,
                                "list": [{"vod_id": "id1", "vod_name": "Sample"}]})
 
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(
                 self.node, "Sample", limit=10, max_pages=1)
 
@@ -107,7 +108,7 @@ class FongMiProviderTests(unittest.TestCase):
                 ]})
             return json.dumps({"list": [{"vod_id": "id1", "vod_name": "Sample S01E01"}]})
 
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(
                 self.node, "Sample", limit=10, max_pages=1)
 
@@ -125,7 +126,7 @@ class FongMiProviderTests(unittest.TestCase):
                     "private upstream message", http_status=429)
             return json.dumps({"list": [{"vod_id": "id1", "vod_name": "Sample"}]})
 
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(
                 self.node, "Sample", limit=10, max_pages=1)
 
@@ -153,7 +154,7 @@ class FongMiProviderTests(unittest.TestCase):
                     if page == "2" else [])
             return json.dumps({"list": rows})
 
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(
                 self.node, "Sample", limit=10, max_pages=3)
 
@@ -174,7 +175,7 @@ class FongMiProviderTests(unittest.TestCase):
                 {"vod_id": "id1", "vod_name": "Sample"},
             ]})
 
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(
                 self.node, "Sample", limit=10, max_pages=2)
 
@@ -191,7 +192,7 @@ class FongMiProviderTests(unittest.TestCase):
             return json.dumps({"pagecount": 1, "partial": True,
                                "list": [None, {"vod_id": "id1", "vod_name": "Sample"}]})
 
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(
                 self.node, "Sample", limit=10, max_pages=2)
 

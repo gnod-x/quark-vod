@@ -237,6 +237,29 @@ class PublicAPI(unittest.TestCase):
             self.assertEqual(self.runtime.trigger_preheat_task("电影", "Fixture"), (True, "started"))
         pin.assert_called_once_with("电影", "Fixture (2026)", reason="preheated")
 
+    def test_typed_admin_json_errors_never_echo_submitted_values(self):
+        with patch.object(main.config, "set_quark_cookie") as save:
+            for body in ({"cookie": "fixture-private" * 3000}, {"cookie": {"key": "fixture-private"}}):
+                result = self.client.post("/api/admin/cookie", headers=AUTH, json=body)
+                self.assertEqual(result.status_code, 422)
+                self.assertEqual(result.headers["cache-control"], "no-store")
+                self.assertNotIn("fixture-private", result.text)
+            result = self.client.post("/api/admin/cookie", headers=AUTH,
+                                      content=iter([b" " * 131072, b" " * 131073]))
+            self.assertEqual(result.status_code, 413)
+            self.assertEqual(result.headers["cache-control"], "no-store")
+            save.assert_not_called()
+
+    def test_media_rejects_duplicate_ranges_before_admission(self):
+        headers = [("Range", "bytes=0-4"), ("Range", "bytes=10-15")]
+        with patch.object(main.media_api, "_open_registered") as owned, \
+                patch.object(main.media_api, "_clean_stream_open") as direct:
+            for url in ("/media/1", "/clean?url=http://fixture.invalid/d/video"):
+                self.assertEqual(self.client.get(url, headers=headers).status_code, 416)
+            self.assertEqual(self.client.get("/media/9223372036854775808").status_code, 400)
+            owned.assert_not_called()
+            direct.assert_not_called()
+
     def test_rejected_cookie_does_not_disclose_value_or_probe_account(self):
         with patch.object(QuarkDrive, "check_cookie_alive") as probe:
             for cookie in ["synthetic-private-value\nHeader: value", "synthetic-private-value\x00"]:

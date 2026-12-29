@@ -1,5 +1,11 @@
 import type { PlaybackIntent } from '../engine/index.ts';
 
+/** Null revision means this job has not supplied a ready target yet. */
+export interface IntentBinding {
+  readonly job_id: string;
+  readonly media_revision: string | null;
+}
+
 /** Device storage, not the engine's authoritative record of a cloud write. */
 export interface IntentJournal {
   /**
@@ -12,6 +18,13 @@ export interface IntentJournal {
   /** Only the holder of 'created' may call this, strictly before invoking the engine. */
   markUnsent(scope: string, intent: PlaybackIntent): Promise<void>;
   read(scope: string, operationId: string): Promise<PlaybackIntent | null>;
+  /**
+   * For an existing exact intent, atomically claim the first job and fill
+   * its revision once. Never overwrite either value. Return the committed
+   * winner, including on conflict. A null observation only reads the winner.
+   * Reject missing/mismatched reservations, corrupt rows and storage failures.
+   */
+  bind(scope: string, intent: PlaybackIntent, observed: IntentBinding | null): Promise<IntentBinding | null>;
   /** Most recent local operation IDs, not a list of confirmed or pending cloud writes. */
   recent(scope: string): Promise<readonly string[]>;
 }

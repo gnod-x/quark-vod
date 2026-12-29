@@ -23,6 +23,7 @@ from quark_vod.infrastructure.config import config
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import transfer_fixtures as history
 from quark_vod.infrastructure.database import coordination, db
+from quark_vod.engine.transfer import strm_activation
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.integrations.openlist.openlist_client import OpenListClient, OpenListError
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
@@ -754,7 +755,7 @@ class StateTests(unittest.TestCase):
             factory.return_value.remove.assert_not_called()
 
     def test_pending_unready_returns_503_without_play_or_activation(self):
-        with patch.object(self.runtime.backend, 'remote_still_exists', return_value=True), patch.object(self.runtime.backend, 'wait_direct_url_ready', return_value=False), patch.object(strm_manager, 'activate') as activate:
+        with patch.object(self.runtime.backend, 'remote_still_exists', return_value=True), patch.object(self.runtime.backend, 'wait_direct_url_ready', return_value=False), patch.object(strm_activation, 'activate') as activate:
             result = main.media_api.pending(request(), '电影', '样例 (2026)', 0, 0, playback=self.runtime)
         self.assertEqual(result.status_code, 503)
         activate.assert_not_called()
@@ -782,7 +783,8 @@ class StateTests(unittest.TestCase):
         tr.share_files = Mock(return_value=[item])
         tr.drive._request = Mock(return_value={'code':0,'data':{'task_id':'task'}})
         tr.drive.wait_task = Mock()
-        tr.drive.list_folder = Mock(side_effect=[[],[{'name':'Fixture.mkv','size':1024**3,'is_dir':False,'fid':'saved'}]])
+        saved = [{'name': 'Fixture.mkv', 'size': 1024**3, 'is_dir': False, 'fid': 'saved'}]
+        tr.drive.list_folder = Mock(side_effect=[[], [], saved, saved])
         tr.prefetch_episodes = Mock(return_value={})
         return tr,item
 
@@ -837,7 +839,8 @@ class StateTests(unittest.TestCase):
         self.assertEqual(failed['status'],'failed')
         self.assertEqual(failed['save_task_id'],'task')
         tr.drive.wait_task.side_effect=None
-        tr.drive.list_folder.side_effect=[[],[{'name':'Fixture.mkv','size':1024**3,'is_dir':False,'fid':'saved'}]]
+        saved = [{'name': 'Fixture.mkv', 'size': 1024**3, 'is_dir': False, 'fid': 'saved'}]
+        tr.drive.list_folder.side_effect = [[], saved, saved]
         tid,remote=tr._do_transfer('电影','Fixture (2026)',0,0,'https://pan.quark.cn/s/fixture')
         self.assertEqual(tr.drive._request.call_count,1)
         self.assertEqual(db.get_transfer_by_id(tid)['status'],'done')
@@ -853,7 +856,7 @@ class StateTests(unittest.TestCase):
 
     def test_existing_selected_file_is_not_saved_again(self):
         tr,item=self.transfer_fixture()
-        tr.drive.list_folder.side_effect=[[{'name':'Fixture.mkv','size':1024**3,'is_dir':False,'fid':'saved'}]]
+        tr.drive.list_folder.side_effect = [[{'name':'Fixture.mkv','size':1024**3,'is_dir':False,'fid':'saved'}]] * 2
         tid,remote=tr._do_transfer('电影','Fixture (2026)',0,0,'https://pan.quark.cn/s/fixture')
         tr.drive._request.assert_not_called()
         self.assertEqual(db.get_transfer_by_id(tid)['status'],'done')
@@ -863,7 +866,7 @@ class StateTests(unittest.TestCase):
         tr.drive.wait_task.side_effect=TransferFailed('temporary')
         with self.assertRaises(TransferFailed):tr._do_transfer('电影','Fixture (2026)',0,0,'https://pan.quark.cn/s/fixture')
         tr.drive.resolve_share.side_effect=TransferFailed('share removed')
-        tr.drive.list_folder.side_effect=[[{'name':'Fixture.mkv','size':1024**3,'is_dir':False,'fid':'saved'}]]
+        tr.drive.list_folder.side_effect = [[{'name':'Fixture.mkv','size':1024**3,'is_dir':False,'fid':'saved'}]] * 2
         tid,remote=tr._do_transfer('电影','Fixture (2026)',0,0,'https://pan.quark.cn/s/fixture')
         self.assertEqual(db.get_transfer_by_id(tid)['status'],'done')
         self.assertEqual(tr.drive.resolve_share.call_count,1)
@@ -935,7 +938,7 @@ class StateTests(unittest.TestCase):
         history.seed('电影', '样例 (2026)', 0, 0, row_id=staged, status='found',
                            remote_path='/夸克网盘/点播/样例/video.mkv')
         with patch.object(strm_manager, 'trigger_jellyfin_refresh_item'):
-            strm_manager.activate('电影', '样例 (2026)', 0, 0,
+            strm_activation.activate('电影', '样例 (2026)', 0, 0,
                                   config.OPENLIST_PUBLIC + '/d/夸克/点播/样例/video.mkv')
         self.assertEqual(db.get_transfer_by_id(staged)['status'], 'found')
         for tid in (other, conflicting):
@@ -1027,9 +1030,11 @@ class StateTests(unittest.TestCase):
         self.assertEqual(db.get_transfer_by_id(self.tid)['status'], 'done')
 
     def test_protection_database_failure_aborts_cleanup(self):
-        with patch.object(cleanup.os.path, 'exists', return_value=True), patch.object(cleanup.sqlite3, 'connect', side_effect=sqlite3.OperationalError('fixture unavailable')):
-            with self.assertRaises(RuntimeError):
+        with (patch.object(cleanup.os.path, 'isfile', return_value=True),
+              patch.object(cleanup.sqlite3, 'connect', side_effect=sqlite3.OperationalError('fixture unavailable')) as connect):
+            with self.assertRaisesRegex(RuntimeError, '无法读取 Jellyfin 保护状态'):
                 cleanup.get_protected_titles()
+        connect.assert_called_once()
 
     def test_missing_protection_database_aborts_cleanup_and_dry_run(self):
         missing = Path(TMP.name)/'missing-protection'/ 'jellyfin.db'

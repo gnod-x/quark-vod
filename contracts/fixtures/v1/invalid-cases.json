@@ -1,0 +1,769 @@
+{
+  "invalid": {
+    "DeviceCapabilities": [
+      { "contract_version": 1, "browse_saved": true, "exact_choice": false },
+      { "contract_version": 1, "scope": "", "browse_saved": true, "exact_choice": false },
+      { "contract_version": 1, "scope": "device\n", "browse_saved": true, "exact_choice": false },
+      { "contract_version": 1, "scope": "invalid/path", "browse_saved": true, "exact_choice": false },
+      {
+        "contract_version": 1,
+        "scope": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "browse_saved": true,
+        "exact_choice": false
+      },
+      {
+        "contract_version": true,
+        "scope": "example_device",
+        "browse_saved": true,
+        "exact_choice": false
+      },
+      {
+        "contract_version": 2,
+        "scope": "example_device",
+        "browse_saved": true,
+        "exact_choice": false
+      },
+      { "contract_version": 1, "scope": "example_device", "browse_saved": 1, "exact_choice": false },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "browse_saved": true,
+        "exact_choice": "false"
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "browse_saved": true,
+        "exact_choice": false,
+        "admin": true
+      }
+    ],
+    "EngineCapabilities": [
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "browse_saved": true,
+        "exact_choice": false
+      },
+      { "contract_version": 1, "browse_saved": 0, "exact_choice": false }
+    ],
+    "MediaSpec": [
+      { "resolution": null },
+      { "resolution": null, "dynamic_range": null, "video_codec": null, "source": "private" },
+      { "resolution": "", "dynamic_range": null, "video_codec": null },
+      {
+        "resolution": null,
+        "dynamic_range": { "value": "HDR", "evidence": "unknown" },
+        "video_codec": null
+      },
+      {
+        "resolution": null,
+        "dynamic_range": null,
+        "video_codec": { "value": "4K", "evidence": "filename", "extra": "tag" }
+      },
+      {
+        "resolution": { "value": null, "evidence": "filename" },
+        "dynamic_range": null,
+        "video_codec": null
+      },
+      {
+        "resolution": { "value": "", "evidence": "filename" },
+        "dynamic_range": null,
+        "video_codec": null
+      },
+      {
+        "resolution": { "value": "   ", "evidence": "filename" },
+        "dynamic_range": null,
+        "video_codec": null
+      },
+      {
+        "resolution": { "value": "﻿", "evidence": "filename" },
+        "dynamic_range": null,
+        "video_codec": null
+      },
+      {
+        "resolution": { "value": "dir/file", "evidence": "filename" },
+        "dynamic_range": null,
+        "video_codec": null
+      },
+      {
+        "resolution": { "value": "dir\\file", "evidence": "filename" },
+        "dynamic_range": null,
+        "video_codec": null
+      },
+      {
+        "resolution": { "value": "a\n", "evidence": "filename" },
+        "dynamic_range": null,
+        "video_codec": null
+      },
+      {
+        "resolution": { "value": "a", "evidence": "filename" },
+        "dynamic_range": null,
+        "video_codec": null
+      },
+      {
+        "resolution": { "value": "a", "evidence": "filename" },
+        "dynamic_range": null,
+        "video_codec": null
+      },
+      {
+        "resolution": { "value": "a b", "evidence": "filename" },
+        "dynamic_range": null,
+        "video_codec": null
+      }
+    ],
+    "WorkIdentity": [
+      { "category": "剧集", "title": "示例剧", "season": 1, "variant": "sdr" },
+      { "category": "  ", "title": "示例剧", "season": 1, "episode": 3, "variant": "sdr" },
+      { "category": "剧集", "title": "", "season": 1, "episode": 3, "variant": "sdr" },
+      { "category": "剧集", "title": "　", "season": 1, "episode": 3, "variant": "sdr" },
+      {
+        "category": "剧集",
+        "title": "示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示示",
+        "season": 1,
+        "episode": 3,
+        "variant": "sdr"
+      },
+      { "category": "剧集", "title": "a\u0000b", "season": 1, "episode": 3, "variant": "sdr" },
+      { "category": "剧集", "title": "/private", "season": 1, "episode": 3, "variant": "sdr" },
+      { "category": "剧集", "title": "a\\b", "season": 1, "episode": 3, "variant": "sdr" },
+      { "category": "剧集", "title": "示例剧", "season": true, "episode": 3, "variant": "sdr" },
+      { "category": "剧集", "title": "示例剧", "season": -1, "episode": 3, "variant": "sdr" },
+      { "category": "剧集", "title": "示例剧", "season": 1, "episode": 1.25, "variant": "sdr" },
+      { "category": "剧集", "title": "示例剧", "season": 1, "episode": 2147483648, "variant": "sdr" },
+      { "category": "剧集", "title": "示例剧", "season": 1, "episode": 3, "variant": "HDR" },
+      {
+        "category": "剧集",
+        "title": "示例剧",
+        "season": 1,
+        "episode": 3,
+        "variant": "sdr",
+        "fid": "opaque"
+      }
+    ],
+    "SavedEntry": [
+      {
+        "entry_ref": " ",
+        "category": "剧集",
+        "title": "示例剧",
+        "season": 1,
+        "episode": 3,
+        "variant": "sdr",
+        "size_bytes": null,
+        "spec": { "resolution": null, "dynamic_range": null, "video_codec": null }
+      },
+      {
+        "entry_ref": "saved_B",
+        "category": "剧集",
+        "title": " \t ",
+        "season": 1,
+        "episode": 3,
+        "variant": "sdr",
+        "size_bytes": null,
+        "spec": { "resolution": null, "dynamic_range": null, "video_codec": null }
+      },
+      {
+        "entry_ref": "saved_B",
+        "category": "剧集",
+        "title": "示例剧",
+        "season": 1,
+        "episode": 3,
+        "variant": "sdr",
+        "size_bytes": 0,
+        "spec": { "resolution": null, "dynamic_range": null, "video_codec": null }
+      },
+      {
+        "entry_ref": "saved_B",
+        "category": "剧集",
+        "title": "示例剧",
+        "season": 1,
+        "episode": 3,
+        "variant": "sdr",
+        "size_bytes": 9007199254740992,
+        "spec": { "resolution": null, "dynamic_range": null, "video_codec": null }
+      },
+      {
+        "entry_ref": "saved_B",
+        "category": "剧集",
+        "title": "示例剧",
+        "season": 1,
+        "episode": 3,
+        "variant": "sdr",
+        "size_bytes": true,
+        "spec": { "resolution": null, "dynamic_range": null, "video_codec": null }
+      },
+      {
+        "entry_ref": "saved_B",
+        "category": "剧集",
+        "title": "示例剧",
+        "season": 1,
+        "episode": 3,
+        "variant": "sdr",
+        "size_bytes": null,
+        "spec": { "resolution": null, "dynamic_range": null, "video_codec": null },
+        "remote_path": "/private"
+      }
+    ],
+    "LibraryPage": [
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": null,
+        "next_offset": null,
+        "items": []
+      },
+      {
+        "contract_version": 0,
+        "scope": "example_device",
+        "offset": 0,
+        "next_offset": null,
+        "next_cursor": null,
+        "items": []
+      },
+      {
+        "contract_version": 1,
+        "scope": "",
+        "offset": 0,
+        "next_offset": null,
+        "next_cursor": null,
+        "items": []
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": false,
+        "next_offset": null,
+        "next_cursor": null,
+        "items": []
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": -1,
+        "next_offset": null,
+        "next_cursor": null,
+        "items": []
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": 2147483648,
+        "next_offset": null,
+        "next_cursor": null,
+        "items": []
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": 0,
+        "next_offset": 2147483648,
+        "next_cursor": null,
+        "items": []
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": 0,
+        "next_offset": 50,
+        "next_cursor": null,
+        "items": []
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": 0,
+        "next_offset": null,
+        "next_cursor": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "items": []
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": 0,
+        "next_offset": 50,
+        "next_cursor": "bad",
+        "items": []
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": 0,
+        "next_offset": null,
+        "next_cursor": null,
+        "items": null
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": 0,
+        "next_offset": null,
+        "next_cursor": null,
+        "items": [],
+        "path": "unexpected"
+      },
+      { "contract_version": 1, "scope": "example_device", "offset": 0, "next_offset": 1, "items": [] },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": 0,
+        "next_offset": 0,
+        "items": [
+          {
+            "entry_ref": "saved_B",
+            "category": "剧集",
+            "title": "示例剧",
+            "season": 1,
+            "episode": 3,
+            "variant": "sdr",
+            "size_bytes": null,
+            "spec": { "resolution": null, "dynamic_range": null, "video_codec": null }
+          }
+        ]
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": 0,
+        "next_offset": 1,
+        "items": [
+          {
+            "entry_ref": "saved_B",
+            "category": "剧集",
+            "title": "示例剧",
+            "season": 1,
+            "episode": 3,
+            "variant": "sdr",
+            "size_bytes": null,
+            "spec": { "resolution": null, "dynamic_range": null, "video_codec": null }
+          }
+        ],
+        "next_cursor": null
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": 0,
+        "next_offset": 1,
+        "items": [
+          {
+            "entry_ref": "saved_B",
+            "category": "剧集",
+            "title": "示例剧",
+            "season": 1,
+            "episode": 3,
+            "variant": "sdr",
+            "size_bytes": null,
+            "spec": { "resolution": null, "dynamic_range": null, "video_codec": null }
+          }
+        ],
+        "next_cursor": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": null,
+        "next_offset": 1,
+        "next_cursor": null,
+        "items": []
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": null,
+        "next_offset": null,
+        "next_cursor": "",
+        "items": []
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": null,
+        "next_offset": null,
+        "next_cursor": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "items": []
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": null,
+        "next_offset": null,
+        "next_cursor": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/",
+        "items": []
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": null,
+        "next_offset": null,
+        "next_cursor": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "items": []
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": null,
+        "next_offset": null,
+        "next_cursor": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "items": []
+      }
+    ],
+    "Choice": [
+      {
+        "choice_ref": "/path",
+        "display_name": "示例剧.S01E03.1080p.mkv",
+        "size_bytes": 1,
+        "spec": { "resolution": null, "dynamic_range": null, "video_codec": null },
+        "availability": "needs_confirmation"
+      },
+      {
+        "choice_ref": "example-choice-C",
+        "display_name": "",
+        "size_bytes": 1,
+        "spec": { "resolution": null, "dynamic_range": null, "video_codec": null },
+        "availability": "needs_confirmation"
+      },
+      {
+        "choice_ref": "example-choice-C",
+        "display_name": "a\r",
+        "size_bytes": 1,
+        "spec": { "resolution": null, "dynamic_range": null, "video_codec": null },
+        "availability": "needs_confirmation"
+      },
+      {
+        "choice_ref": "example-choice-C",
+        "display_name": "示例剧.S01E03.1080p.mkv",
+        "size_bytes": -1,
+        "spec": { "resolution": null, "dynamic_range": null, "video_codec": null },
+        "availability": "needs_confirmation"
+      },
+      {
+        "choice_ref": "example-choice-C",
+        "display_name": "示例剧.S01E03.1080p.mkv",
+        "size_bytes": 1,
+        "spec": { "resolution": null, "dynamic_range": null, "video_codec": null },
+        "availability": "unknown"
+      },
+      {
+        "choice_ref": "example-choice-C",
+        "display_name": "示例剧.S01E03.1080p.mkv",
+        "size_bytes": 1,
+        "spec": { "resolution": null, "dynamic_range": null, "video_codec": null },
+        "availability": "needs_confirmation",
+        "file_id": "private"
+      }
+    ],
+    "ChoicePage": [
+      {
+        "contract_version": 1,
+        "source_ref": "example-source-1",
+        "inventory_complete": false,
+        "has_more": true,
+        "next_cursor": "next_2",
+        "choices": [],
+        "extra": 0
+      },
+      {
+        "contract_version": 1,
+        "source_ref": null,
+        "inventory_complete": false,
+        "has_more": true,
+        "next_cursor": "next_2",
+        "choices": []
+      },
+      {
+        "contract_version": 1,
+        "source_ref": "example-source-1",
+        "inventory_complete": 1,
+        "has_more": true,
+        "next_cursor": "next_2",
+        "choices": []
+      },
+      {
+        "contract_version": 1,
+        "source_ref": "example-source-1",
+        "inventory_complete": false,
+        "has_more": 0,
+        "next_cursor": "next_2",
+        "choices": []
+      },
+      {
+        "contract_version": 1,
+        "source_ref": "example-source-1",
+        "inventory_complete": false,
+        "has_more": false,
+        "next_cursor": "next_2",
+        "choices": []
+      },
+      {
+        "contract_version": 1,
+        "source_ref": "example-source-1",
+        "inventory_complete": false,
+        "has_more": true,
+        "next_cursor": null,
+        "choices": []
+      },
+      {
+        "contract_version": 1,
+        "source_ref": "example-source-1",
+        "inventory_complete": false,
+        "has_more": true,
+        "next_cursor": "",
+        "choices": []
+      },
+      {
+        "contract_version": 1,
+        "source_ref": "example-source-1",
+        "inventory_complete": false,
+        "has_more": true,
+        "next_cursor": " ",
+        "choices": []
+      },
+      {
+        "contract_version": 1,
+        "source_ref": "example-source-1",
+        "inventory_complete": false,
+        "has_more": true,
+        "next_cursor": "private/path",
+        "choices": []
+      },
+      {
+        "contract_version": 1,
+        "source_ref": "example-source-1",
+        "inventory_complete": false,
+        "has_more": true,
+        "next_cursor": "next_2",
+        "choices": [
+          {
+            "choice_ref": "example-choice-C",
+            "display_name": "示例剧.S01E03.1080p.mkv",
+            "size_bytes": 1,
+            "spec": { "resolution": null, "dynamic_range": null, "video_codec": null },
+            "availability": "needs_confirmation"
+          },
+          {
+            "choice_ref": "example-choice-C",
+            "display_name": "示例剧.S01E03.1080p.mkv",
+            "size_bytes": 1,
+            "spec": { "resolution": null, "dynamic_range": null, "video_codec": null },
+            "availability": "needs_confirmation"
+          }
+        ]
+      }
+    ],
+    "PlaybackIntent": [
+      { "operation_id": "op" },
+      { "operation_id": "example-op-1", "choice_ref": 2 },
+      { "operation_id": "example-op-1", "choice_ref": "example-choice-B", "fid": "private" }
+    ],
+    "PlaybackJob": [
+      { "operation_id": "example-op-1", "choice_ref": "example-choice-B", "job_id": "example-job-1" },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "unexpected"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": 1
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "saved",
+        "reason": "x"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "saving",
+        "media_revision": "x"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "failed"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "failed",
+        "reason": "  "
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "preserved"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "preserved",
+        "reason": "  "
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "needs_review"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "needs_review",
+        "reason": "  "
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "failed",
+        "reason": ""
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "failed",
+        "reason": null
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "failed",
+        "reason": false
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "failed",
+        "reason": "a/b"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "failed",
+        "reason": "a\nb"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "ready"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "ready",
+        "media_revision": ""
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "ready",
+        "media_revision": " "
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "ready",
+        "media_revision": 1
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "",
+        "state": "ready",
+        "media_revision": "rev_B"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "link/fid",
+        "job_id": "example-job-1",
+        "state": "ready",
+        "media_revision": "rev_B"
+      },
+      {
+        "operation_id": null,
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "ready",
+        "media_revision": "rev_B"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "ready",
+        "media_revision": "rev_B",
+        "reason": "x"
+      },
+      {
+        "operation_id": "example-op-1",
+        "choice_ref": "example-choice-B",
+        "job_id": "example-job-1",
+        "state": "ready",
+        "media_revision": "rev_B",
+        "url": "private"
+      }
+    ],
+    "PlaybackTarget": [
+      { "job_id": "", "media_revision": "example-revision-B" },
+      { "job_id": "example-job-1", "media_revision": "\n" },
+      { "job_id": "example-job-1", "media_revision": "example-revision-B", "fid": "unexpected" }
+    ],
+    "PlaybackSession": [
+      { "job_id": 0, "media_revision": "example-revision-B", "session_ref": "example-session-1" },
+      { "job_id": "example-job-1", "media_revision": "x/y", "session_ref": "example-session-1" },
+      { "job_id": "example-job-1", "media_revision": "example-revision-B", "session_ref": "" },
+      {
+        "job_id": "example-job-1",
+        "media_revision": "example-revision-B",
+        "session_ref": "example-session-1",
+        "url": "private"
+      }
+    ],
+    "ContractError": [
+      { "code": "unexpected", "recovery_action": "fail_closed", "retryable": false },
+      { "code": "toString", "recovery_action": "fail_closed", "retryable": false },
+      { "code": "device_unauthorized", "recovery_action": "fail_closed", "retryable": false },
+      { "code": "invalid_response", "recovery_action": "unknown", "retryable": false },
+      { "code": "invalid_response", "recovery_action": "fail_closed", "retryable": true },
+      { "code": "invalid_response", "recovery_action": "fail_closed", "retryable": 0 },
+      {
+        "code": "invalid_response",
+        "recovery_action": "fail_closed",
+        "retryable": false,
+        "path": "/private"
+      },
+      {
+        "code": "invalid_response",
+        "recovery_action": "fail_closed",
+        "retryable": false,
+        "message": "upstream"
+      },
+      {
+        "code": "invalid_response",
+        "recovery_action": "fail_closed",
+        "retryable": false,
+        "credentials": "redacted"
+      }
+    ],
+    "DeviceErrorResponse": [{ "detail": "unexpected" }, { "detail": "invalid_cursor", "body": "private" }]
+  }
+}

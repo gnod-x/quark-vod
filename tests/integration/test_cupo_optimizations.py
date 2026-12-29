@@ -28,6 +28,7 @@ os.environ.update(VOD_BASE_DIR=BOOT.name, VOD_DATA_DIR=BOOT.name + "/data",
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "apps/server/src"))
 from quark_vod.infrastructure.drives.catalogue import canonical_share
+from quark_vod.engine.search import search_runtime
 from quark_vod.engine.search import panshare_matrix as matrix, search_plugins as plugins
 from quark_vod.engine.search import search_providers as providers, search_spiders as spiders
 from quark_vod.application.cinema import catalog as portal
@@ -243,7 +244,7 @@ class HtmlSpiderTests(OfflineTests):
 
 class SearchRouteTests(OfflineTests):
     def search(self, handle, keyword="首个关键词", **values):
-        with patch.object(matrix, "_http_request", side_effect=handle):
+        with patch.object(search_runtime, "_http_request", side_effect=handle):
             return spiders.fetch_spider(node(**values), keyword, 10, 1)
 
     def test_specs_deduplicate_and_keep_configured_path_first(self):
@@ -373,12 +374,12 @@ class SearchRouteTests(OfflineTests):
             adapter = cls()
             adapter.init(node(), matrix.time.monotonic() + 30)
             self.assertFalse(adapter._allow_path_fallback)
-            with patch.object(matrix, "_http_request", side_effect=http_error(404)) as request:
+            with patch.object(search_runtime, "_http_request", side_effect=http_error(404)) as request:
                 with self.assertRaises(httpx.HTTPStatusError):
                     adapter.searchContent("合成作品", False, "1")
             request.assert_called_once()
         for fetch in (spiders.fetch_spider, matrix._fetch_provider):
-            with patch.object(matrix, "_http_request", side_effect=http_error(404)) as request:
+            with patch.object(search_runtime, "_http_request", side_effect=http_error(404)) as request:
                 _, report = fetch(node(_allow_path_fallback=False), "合成作品", 10, 1)
             request.assert_called_once()
             self.assertEqual(report["error_class"], "http_404")
@@ -462,7 +463,7 @@ class ErrorAndHealthTests(OfflineTests):
             for exc, expected in cases:
                 with self.subTest(provider=provider, expected=expected), ExitStack() as stack:
                     stack.enter_context(patch.object(matrix, "_fetch_html", side_effect=exc))
-                    stack.enter_context(patch.object(matrix, "_http_request", side_effect=exc))
+                    stack.enter_context(patch.object(search_runtime, "_http_request", side_effect=exc))
                     _, report = matrix._fetch_provider(node(provider=provider, channels=["fixture"]), "合成作品", 2, 1)
                 self.assertEqual(report["error_class"], expected)
                 public = json.dumps(report)
@@ -533,7 +534,7 @@ class ErrorAndHealthTests(OfflineTests):
             else:
                 body = {"list": rows[:3], "pagecount": 2}
             with self.subTest(provider=provider), ExitStack() as stack:
-                stack.enter_context(patch.object(matrix, "_http_request", return_value=json.dumps(body)))
+                stack.enter_context(patch.object(search_runtime, "_http_request", return_value=json.dumps(body)))
                 if provider == "spider":
                     stack.enter_context(patch.object(spiders.PanWebShareSpider, "searchContent", return_value=
                         spiders.SpiderPage(rows[:3], page_count=2)))
@@ -561,7 +562,7 @@ class ErrorAndHealthTests(OfflineTests):
             self.assertEqual(matrix.node_health()[0]["state"], "OPEN")
         for provider in ("spider", "fongmi"):
             with self.subTest(provider=provider), ExitStack() as stack:
-                stack.enter_context(patch.object(matrix, "_http_request", return_value=json.dumps({
+                stack.enter_context(patch.object(search_runtime, "_http_request", return_value=json.dumps({
                     "list": [{"vod_id": "7", "vod_name": "合成作品", "vod_play_url": SHARE}],
                     "pagecount": 1, "partial": True})))
                 if provider == "spider":

@@ -236,9 +236,9 @@ def create_router(require_admin):
                     return JSONResponse({'error': 'cinema_request_too_large'}, status_code=413)
                 raw = bytearray()
                 async for chunk in request.stream():
-                    raw.extend(chunk)
-                    if len(raw) > 16384:
+                    if len(chunk) > 16384 - len(raw):
                         return JSONResponse({'error': 'cinema_request_too_large'}, status_code=413)
+                    raw.extend(chunk)
                 payload = json.loads(raw)
             except (ValueError, UnicodeDecodeError, RecursionError):
                 return JSONResponse({'error': 'cinema_invalid_request'}, status_code=400)

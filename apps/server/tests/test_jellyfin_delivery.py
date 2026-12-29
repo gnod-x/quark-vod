@@ -15,7 +15,7 @@ from quark_vod.application.playback import coordinator
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.application.cinema import library
-from quark_vod.integrations.hometheater import vod_automation as automation
+from quark_vod.application.automation import vod_automation as automation
 
 
 class SeriesDelivery(unittest.TestCase):

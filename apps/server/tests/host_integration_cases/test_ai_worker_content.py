@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 TEMP = tempfile.TemporaryDirectory(prefix='cinema-worker-content-import-')
 os.environ.update(HOMETHEATER_BASE_DIR=TEMP.name, VOD_BASE_DIR=TEMP.name,
                   VOD_DATA_DIR=TEMP.name+'/data', AI_PARSE_ENABLED='0')
-from quark_vod.integrations.hometheater import ai_night_worker as worker
+from quark_vod.workers.automation import ai_night_worker as worker
 from quark_vod.integrations.hometheater import tmdb_populate
 class ContentTests(unittest.TestCase):
     def setUp(self):

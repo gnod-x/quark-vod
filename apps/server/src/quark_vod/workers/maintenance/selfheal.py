@@ -14,7 +14,7 @@ from quark_vod.engine.drives import drive_owners
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.infrastructure.database.coordination import maintenance_window, strm_write_lock, Busy
 from quark_vod.engine.drives.sessions import DriveSession
-from quark_vod.infrastructure.drives.runtime import protect_service, DrivePluginError
+from quark_vod.infrastructure.drives.runtime import operation, protect_service, DrivePluginError
 
 
 def _iter_live_strms():
@@ -103,12 +103,11 @@ def _services(rows, initial=None):
     return services
 
 
-@protect_service
 def _restore_missing_batch(tr, groups, *, rows_by_remote):
     """A missing object can only trigger local repair, never a cloud deletion."""
     restored = failed = 0
     drive_id = tr.drive_id
-    with maintenance_window():
+    with maintenance_window(), operation(tr):
         current_rows = db._conn().execute(
             "SELECT * FROM transfers WHERE status='done' AND remote_path IS NOT NULL").fetchall()
         services = _services(current_rows, {drive_id: tr})

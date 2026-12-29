@@ -1,10 +1,10 @@
 # 分享画像与递归验源
 
-本功能只读取夸克分享目录，为搜索候选提供文件与画质证据。它不转存、删除或下载媒体，不改变主状态数据库 schema 4、共享任务队列、鉴权、作品锁或 save intent 协议。画像命中不等于实际解码或播放就绪。
+本功能只读取夸克分享目录，为搜索候选提供文件与画质证据。它不转存、删除或下载媒体，不改变主状态数据库结构、共享任务队列、鉴权、作品锁或 save intent 协议。画像命中不等于实际解码或播放就绪。
 
 ## 递归扫描与完整性
 
-`TransferService.walk_share_tree` 使用优先队列，先展开匹配作品/别名、目标季或清晰度标签的目录；完整画像仍扫描其它季和花絮。默认上限为 5000 条目、8 层目录、120 个目录，且服从当前线程的绝对请求 deadline。返回视频/字幕、完整相对路径、父目录 fid、原生视频元数据、压缩包/图片/其它计数，以及目录数、深度和截断原因。
+`ShareInspection.walk_share_tree` 由 `TransferService` 继承，使用优先队列，先展开匹配作品/别名、目标季或清晰度标签的目录；完整画像仍扫描其它季和花絮。默认上限为 5000 条目、8 层目录、120 个目录，且服从当前线程的绝对请求 deadline。返回视频/字幕、完整相对路径、父目录 fid、原生视频元数据、压缩包/图片/其它计数，以及目录数、深度和截断原因。
 
 季限定扫描仅在目录季号覆盖集合明确且不包含目标季时剪枝；`S01-S05`、`第一季-第五季`、`第1-5季`、`全五季` 等按集合解析。`S05（4点后上传）`、`S05（持续更新）`、`第五季（完结）` 是第五季；尾部备注若含其它季号、番外或改编类型则拒绝。完整画像不剪掉其它季，花絮可供只读浏览，但不会成为正季匹配文件。
 
@@ -34,7 +34,7 @@
 
 在正式综艺期数上下文内，精确父目录识别允许剥除符号、单字母方括号包装，并进行 `亻扁→偏`、`愛→爱`、`戀→恋` 的有限字形转换。转换后仍须完整匹配作品，剩余季号、年份与版本沿用严格校验；不接受片名缩写、拼音近似或混包内其它作品目录。实际转存重新枚举并核对精确 fid，不使用画像推断代替云端身份。
 
-当前季 NFO 的日期与分集名读取不依赖前季文件是否存在；前季不完整只会关闭绝对集数偏移。重复 NFO 对当前分集提供冲突证据时拒绝提供映射。预检、人工查包、后台择源、同季占位、审计和最终转存共享以上规则，主库 schema 为 4。
+当前季 NFO 的日期与分集名读取不依赖前季文件是否存在；前季不完整只会关闭绝对集数偏移。重复 NFO 对当前分集提供冲突证据时拒绝提供映射。预检、人工查包、后台择源、同季占位、审计和最终转存共享以上规则。
 
 ## 画质证据
 
@@ -119,7 +119,7 @@ HTTP 的 `summary` 不包含 `matched_files`、原始 `share` 或重复的 `tree
 
 ## 离线验证
 
-回归入口为 `apps/server/tests/test_share_profile_and_recursion.py` 与 `apps/server/tests/test_variety_episode_identity.py`，使用合成目录、元数据、账号字符串、临时 SQLite 和内存 ASGI 客户端，不访问真实云账号、TMDB 或 AI 服务。综艺回归覆盖期数/分段映射、日期误拆、同日附加内容、精确目录/fid、预检与检查器一致性及缺失前季/冲突 NFO。全量按 `Makefile` 的逐文件方式运行 `tests/test_*.py`（排除两项旧宿主测试），另运行 `tests/e2e/verify_cinema_wiring.py`。源码测试设置 `PYTHONPATH` 指向本仓库 `app` 并使用 `-B`，不能用会忽略 `PYTHONPATH` 的 `-I`。
+回归入口为 `apps/server/tests/test_share_profile_and_recursion.py` 与 `apps/server/tests/test_variety_episode_identity.py`，使用合成目录、元数据、账号字符串、临时 SQLite 和内存 ASGI 客户端，不访问真实云账号、TMDB 或 AI 服务。综艺回归覆盖期数/分段映射、日期误拆、同日附加内容、精确目录/fid、预检与检查器一致性及缺失前季/冲突 NFO。服务端与集成、契约回归在仓库根目录运行 `make test PYTHON=python`，由各文件显式加载仓库源码。影院接线另见 `tests/e2e/verify_cinema_wiring.py`。
 
 前端使用隔离 `node:22-bookworm-slim` 执行 `npm ci`、typecheck、Vitest、lint-format、build/check，依赖和 npm 缓存留在任务临时目录，仓库不保留 `node_modules`。`tests/e2e/verify_share_profile_ui.py` 使用生产静态资源与 CSP、回环合成后端检查六宽度浅深主题的候选、匹配、目录树和直搜弹窗。实测结果见[阶段验收](../archive/verification/share-profile-validation.md)。
 

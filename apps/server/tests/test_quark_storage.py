@@ -154,10 +154,11 @@ class StorageContractTests(unittest.TestCase):
         transfer.drive.list_share_children = Mock(
             return_value=[transfer.select_share_video.return_value["share"]]
         )
-        transfer.drive.list_folder = Mock(side_effect=[[], [{
+        saved = [{
             "name": "Fixture.mkv", "size": 400 * 1024**2,
             "is_dir": False, "fid": "saved-fid",
-        }]])
+        }]
+        transfer.drive.list_folder = Mock(side_effect=[[], [], saved, saved])
         transfer.drive.check_capacity = Mock(return_value=(True, 10**12))
         transfer.drive._request = Mock(return_value={"code": 0, "data": {"task_id": "task"}})
         transfer.drive.wait_task = Mock()

@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 TEMP = tempfile.TemporaryDirectory(prefix='wishlist-explicit-')
 os.environ.update(VOD_BASE_DIR=TEMP.name, VOD_DATA_DIR=TEMP.name, VOD_STATE_DB=TEMP.name+'/state.db', AI_PARSE_ENABLED='0')
-from quark_vod.integrations.hometheater import wishlist_bot as bot
+from quark_vod.workers.automation import wishlist_bot as bot
 from quark_vod.infrastructure.config import config
 
 

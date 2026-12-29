@@ -10,7 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from quark_vod.application.automation import automation_events
-from quark_vod.integrations.hometheater import airing_chase as child
+from quark_vod.workers.automation import airing_chase as child
 
 
 class AiringDiagnosticsTests(unittest.TestCase):

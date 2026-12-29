@@ -282,6 +282,23 @@ class P115ProtocolTests(unittest.TestCase):
         self.assertEqual(self.transport.mutations()[-1][2],
                          {"file_id": ident, "file_name": "vod_renamed"})
 
+    def test_mutations_require_the_same_object_in_the_receipt(self):
+        self.transport.folders["8"] = [
+            {"fid": "99", "pid": "8", "fc": 1, "fn": NAME, "fs": SIZE}]
+        original = self.transport.request
+        for reply in ({"state": True}, {"state": True, "data": {}},
+                      {"state": True, "data": {"file_id": "98"}},
+                      {"state": True, "data": ["98"]}, {"state": True, "code": False}):
+            def peer(method, url, **kwargs):
+                if method == "POST":
+                    return reply
+                return original(method, url, **kwargs)
+            with patch.object(self.transport, "request", side_effect=peer):
+                with self.assertRaises(TransferNotReady):
+                    self.drive.rename_file("99", "new.mkv")
+                with self.assertRaises(TransferNotReady):
+                    self.drive.remove_file("99", "8")
+
     def test_capacity_uses_verified_official_uid_and_explicit_free_bytes(self):
         enough, free = self.drive.check_capacity(SIZE)
         self.assertTrue(enough)

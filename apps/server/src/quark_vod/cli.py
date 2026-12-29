@@ -106,10 +106,10 @@ def _locks(values):
     args = parser.parse_args(values[1:])
     if args.apply and not args.writers_stopped:
         parser.error("--apply requires --writers-stopped")
-    from quark_vod.infrastructure.database import coordination
+    from quark_vod.infrastructure.database import coordination, lock_maintenance
 
     try:
-        result = coordination.prune_lock_files(
+        result = lock_maintenance.prune_lock_files(
             dry_run=not args.apply, writers_stopped=args.writers_stopped,
         )
     except (coordination.Busy, OSError):

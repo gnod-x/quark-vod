@@ -21,7 +21,8 @@ from quark_vod.infrastructure.http import api_http
 from quark_vod.infrastructure.config import config
 from quark_vod.engine.matching import name_parser
 from quark_vod.engine.search import search_ai
-from quark_vod.integrations.hometheater import ai, ai_night_worker as night
+from quark_vod.integrations.hometheater import ai
+from quark_vod.workers.automation import ai_night_worker as night
 from quark_vod.application.cinema import gateway as portal, library
 
 
@@ -53,11 +54,41 @@ class ApiHttpTests(unittest.TestCase):
             http_open = open_response
             https_open = open_response
 
-        build = urllib.request.build_opener
+        build = api_http.direct_opener
+        def with_transport(*handlers):
+            opener = build(*handlers)
+            opener.add_handler(Transport())
+            return opener
+
         self.build = self.stack.enter_context(patch.object(
-            api_http.urllib.request, "build_opener",
-            side_effect=lambda *handlers: build(
-                urllib.request.ProxyHandler({}), Transport(), *handlers)))
+            api_http, "direct_opener", side_effect=with_transport))
+
+    def test_invalid_targets_rejected_before_open(self):
+        for target in (
+            "file:///fixture", "ftp://fixture.test/item", "data:text/plain,fixture",
+            "http:///missing", "https://.", "https://fixture.test:",
+            "https://fixture.test:0/", "http://fixture.test:65536", "http://fixture.test:bad",
+            "https://[::1", "http://[::1]extra/", "http://fixture%20.test",
+            "https://u:p@fixture.test/", "https://@fixture.test/", "https://fixture.test/#",
+            "https://fixture.test/#fragment", "http://fixture.test/\n", "\thttp://fixture.test",
+            "https://fixture.test/a b", "http://fixture.test/\x00", "https://fixture.test/\x7f",
+            urllib.request.Request("ftp://fixture.test/item"),
+            urllib.request.Request("https://fixture.test/a\rb"),
+        ):
+            with self.subTest(target=target), self.assertRaises(urllib.error.URLError):
+                api_http.urlopen(target)
+        self.build.assert_not_called()
+        self.assertFalse(self.requests)
+
+    def test_direct_http_only_even_with_environment_proxy(self):
+        with patch.dict(os.environ, {"HTTPS_PROXY": "http://proxy.invalid", "NO_PROXY": ""}):
+            with api_http.urlopen("https://Fixture.test:443/ok") as response:
+                self.assertEqual(response.status, 200)
+        self.assertFalse(self.requests[0].has_proxy())
+        self.assertEqual(self.requests[0].host.lower(), "fixture.test:443")
+        opener = self.build.side_effect(*self.build.call_args.args)
+        self.assertFalse({"ftp", "file", "data"} & set(opener.handle_open))
+        self.assertFalse(any(isinstance(h, urllib.request.ProxyHandler) for h in opener.handlers))
 
     def test_success_preserves_request_body_headers_and_response(self):
         request = urllib.request.Request(

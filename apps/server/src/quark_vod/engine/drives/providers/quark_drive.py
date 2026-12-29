@@ -10,7 +10,9 @@ import urllib.request
 from quark_vod.infrastructure.http import api_http
 from quark_vod.engine.drives.providers import quark_accounts
 from quark_vod.infrastructure.config import config
-from quark_vod.engine.drives.drive_common import safe_name
+from quark_vod.engine.drives.drive_common import drive_url, safe_name
+from quark_vod.domain.transfer_state import valid_remote_id
+from quark_vod.infrastructure.storage import private
 from quark_vod.domain.shares import DriveError
 from quark_vod.infrastructure.drives.catalogue import parse_share as parse_drive_share
 from quark_vod.engine.drives.admission import require_drive
@@ -90,10 +92,7 @@ class QuarkDrive(LeasedOperations):
 
 
     def _request(self, url, payload=None, method="GET", timeout=60):
-        parsed = urllib.parse.urlsplit(url)
-        if (parsed.scheme != 'https' or parsed.hostname != 'drive.quark.cn'
-                or parsed.username or parsed.password or parsed.port not in (None, 443)):
-            raise TransferFailed('夸克接口地址未通过校验')
+        url = drive_url(url, {"drive.quark.cn"})
         deadline = getattr(_request_context, 'deadline', None)
         if deadline is not None:
             remaining = deadline-time.monotonic()
@@ -138,7 +137,7 @@ class QuarkDrive(LeasedOperations):
                     raise TransferFailed('上游响应超过大小限制')
                 if source_generation != quark_accounts.pool.generation(config.get_quark_cookie()):
                     raise TransferNotReady('夸克凭据已更新，请重新解析分享')
-                result=json.loads(body.decode('utf-8'))
+                result = private.parse_json(body, 8 * 1024**2)
                 if result.get('code')==14018:
                     emit('quark_risk_control')
                 elif result.get('code') in (401,403) and cookie==self.get_cookie():
@@ -172,8 +171,8 @@ class QuarkDrive(LeasedOperations):
             if isinstance(result, dict) and type(result.get('code')) is int:
                 failure.business_code = result['code']
             raise failure from None
-        except Exception as e:
-            raise TransferFailed(type(e).__name__) from None
+        except Exception:
+            raise TransferFailed("夸克请求未得到可确认响应") from None
 
 
     @staticmethod
@@ -205,8 +204,10 @@ class QuarkDrive(LeasedOperations):
             method="POST",
             timeout=20
         )
-        if resp.get("code") != 0:
-            raise TransferFailed("解析分享失败: " + str(resp.get("code")))
+        if type(resp.get("code")) is not int or not isinstance(resp.get("data", {}), dict):
+            raise TransferFailed("夸克分享响应无法确认")
+        if resp["code"] != 0:
+            raise TransferFailed("解析分享失败: " + str(resp["code"]))
         stoken = (resp.get("data") or {}).get("stoken")
         if not stoken:
             raise TransferFailed("分享解析未返回 stoken")
@@ -279,11 +280,12 @@ class QuarkDrive(LeasedOperations):
         返回 [{"name", "is_dir", "size", "fid"}]，字段已归一化，
         与 OpenList 的 fs/list 返回结构保持一致的语义。
         """
+        if type(size) is not int or not 1 <= size <= 200:
+            raise TransferFailed("夸克分页大小超出上限")
         out, names, fids = [], set(), set()
         expected_total = None
-        page = 1
-        while True:
-            url = (f"{self.QUARK_FILE_SORT}&pdir_fid={fid}"
+        for page in range(1, 51):
+            url = (f"{self.QUARK_FILE_SORT}&pdir_fid={urllib.parse.quote(str(fid), safe='')}"
                    f"&_page={page}&_size={size}&_fetch_total=1"
                    f"&_fetch_sub_dirs=0"
                    f"&_sort=file_type:asc,updated_at:desc")
@@ -296,6 +298,8 @@ class QuarkDrive(LeasedOperations):
                     if str(self._vod_fid)==str(fid):self._vod_fid=None
                 raise
             lst, total = self._inventory_page(resp, expected_total, names, fids)
+            if len(lst) > size or total > 50 * size:
+                raise TransferFailed("夸克目录超过分页上限")
             expected_total = total
             for f in lst:
                 out.append({
@@ -310,7 +314,6 @@ class QuarkDrive(LeasedOperations):
                 break
             if not lst or page >= 50:
                 raise TransferFailed('夸克目录分页未完整返回，无法判定文件缺失')
-            page += 1
         return out
 
 
@@ -343,9 +346,7 @@ class QuarkDrive(LeasedOperations):
             if not isinstance(entry, dict):
                 raise TransferFailed('夸克目录条目无法确认')
             name, fid, kind = entry.get('file_name'), entry.get('fid'), entry.get('dir')
-            valid_fid = (isinstance(fid, str) and bool(fid.strip())
-                         or type(fid) is int and fid > 0)
-            if (not safe_name(name) or not valid_fid or str(fid) in fids or name in names
+            if (not safe_name(name) or not valid_remote_id(fid) or str(fid) in fids or name in names
                     or not (type(kind) is bool or type(kind) is int and kind in (0, 1))
                     or type(entry.get('size', 0)) is not int or entry.get('size', 0) < 0
                     or not kind and 'size' not in entry):
@@ -397,10 +398,17 @@ class QuarkDrive(LeasedOperations):
 
     def rename_file(self, fid, new_name):
         """调用夸克官方接口重命名文件。"""
+        if not valid_remote_id(fid) or not safe_name(new_name):
+            return False
         payload = {"fid": fid, "file_name": new_name}
         try:
             resp = self._request(QUARK_FILE_RENAME, payload=payload, method="POST")
-            return resp.get("status") == 200 or resp.get("code") == 0
+            data = resp.get("data", {})
+            return (type(resp.get("code")) is int and resp["code"] == 0
+                    and type(resp.get("status", 200)) is int and resp.get("status", 200) == 200
+                    and isinstance(data, dict) and str(data.get("fid", fid)) == str(fid)
+                    and data.get("file_name", new_name) == new_name
+                    and not data.get("task_id") and not resp.get("error"))
         except Exception as e:
             print(f"[QuarkDrive] 重命名失败 {type(e).__name__}", flush=True)
             return False
@@ -442,6 +450,8 @@ class QuarkDrive(LeasedOperations):
                                            '_page':page,'_size':100,'_fetch_total':1})
             response = self._request(QUARK_SHARE_DETAIL + '&' + query, timeout=20)
             part, total = self._inventory_page(response, expected_total, names, fids)
+            if len(part) > 100 or total > 5000:
+                raise TransferFailed("夸克分享目录超过分页上限")
             expected_total = total
             items.extend(part)
             if len(items) > total:
@@ -469,8 +479,12 @@ class QuarkDrive(LeasedOperations):
                     raise TransferTaskFailed(str(exc)) from exc
                 raise TransferNotReady("官方转存任务状态尚未确认，请勿重复提交") from exc
         from quark_vod.engine.drives.providers.quark_official import _task_identifier
+        if not _task_identifier(task_id):
+            raise TransferNotReady("夸克任务标识无效")
         deadline = time.monotonic() + config.TRANSFER_TIMEOUT
-        while time.monotonic() < deadline:
+        for _ in range(180):
+            if time.monotonic() >= deadline:
+                break
             response = self._request(QUARK_TASK + '&task_id=' + urllib.parse.quote(task_id), timeout=15)
             data = response.get('data')
             if (type(response.get('code')) is not int or response['code'] != 0

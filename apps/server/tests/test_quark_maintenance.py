@@ -15,7 +15,7 @@ from quark_vod.workers.cleanup import cleanup
 from quark_vod.infrastructure.config import config
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import transfer_fixtures as history
-from quark_vod.infrastructure.database import coordination, db
+from quark_vod.infrastructure.database import coordination, db, lock_maintenance
 from quark_vod.engine.drives import drive_owners
 from quark_vod.workers.maintenance import quark_owner_backfill as backfill
 from quark_vod.domain.transfer_errors import TransferNotReady
@@ -230,7 +230,7 @@ class LockTests(fixtures.IsolatedState):
         root.mkdir()
         unknown = root / "another-service.lock"
         unknown.touch()
-        result = coordination.prune_lock_files(dry_run=False, writers_stopped=True)
+        result = lock_maintenance.prune_lock_files(dry_run=False, writers_stopped=True)
         self.assertEqual(result["pruned"], 0)
         self.assertTrue(unknown.exists())
 
@@ -262,7 +262,7 @@ class LockTests(fixtures.IsolatedState):
                 lock.touch()
 
         with patch.object(fcntl, "flock", side_effect=replace), self.assertRaises(coordination.Busy):
-            coordination.prune_lock_files(dry_run=False, writers_stopped=True)
+            lock_maintenance.prune_lock_files(dry_run=False, writers_stopped=True)
 
     def test_replaced_directory_invalidates_the_library_lock(self):
         directory = self.root / "locks"
@@ -275,7 +275,7 @@ class LockTests(fixtures.IsolatedState):
                 directory.mkdir()
 
         with patch.object(fcntl, "flock", side_effect=replace), self.assertRaises(coordination.Busy):
-            coordination.prune_lock_files(dry_run=False, writers_stopped=True)
+            lock_maintenance.prune_lock_files(dry_run=False, writers_stopped=True)
 
 
 if __name__ == "__main__":

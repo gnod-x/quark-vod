@@ -27,7 +27,7 @@ from quark_vod.engine.search import search
 from quark_vod.application.automation import season_queue
 from quark_vod.engine.matching import source_selection as selector
 from quark_vod.integrations.hometheater import tmdb_populate as tm
-from quark_vod.integrations.hometheater import vod_automation as jobs
+from quark_vod.application.automation import vod_automation as jobs
 from quark_vod.engine.matching.source_identity import WorkContext, resolve_inventory
 from quark_vod.engine.matching.source_selection import ScanPosition
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
@@ -281,7 +281,7 @@ class RotationTests(unittest.TestCase):
                 return_value={"configured": True, "partial": False, "results": rows},
             )
         )
-        self.enterContext(patch.object(search, "rank_candidates", return_value=rows))
+        self.enterContext(patch("quark_vod.engine.search.ranking.rank_candidates", return_value=rows))
         self.enterContext(
             patch.object(selector, "season_candidates", return_value=rows[:2])
         )
@@ -293,7 +293,7 @@ class RotationTests(unittest.TestCase):
         )
         service = TransferService(QuarkDrive(None))
         self.enterContext(
-            patch("quark_vod.engine.transfer.transfer.TransferService.for_share", return_value=service)
+            patch("quark_vod.engine.transfer.share_inspection.ShareInspection.for_share", return_value=service)
         )
         calls = []
         service.drive.resolve_share = lambda url: (url, "", [])

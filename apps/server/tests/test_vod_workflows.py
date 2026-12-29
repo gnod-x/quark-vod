@@ -26,9 +26,11 @@ import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
 from quark_vod.infrastructure.config import config
 from quark_vod.engine.search import search
+from quark_vod.engine.transfer import library_context
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.application.automation import season_queue
-from quark_vod.integrations.hometheater import vod_automation as jobs, tmdb_populate as tm
+from quark_vod.application.automation import vod_automation as jobs
+from quark_vod.integrations.hometheater import tmdb_populate as tm
 from quark_vod.application.cinema import sources as portal
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
 from quark_vod.engine.transfer.transfer import TransferService
@@ -38,7 +40,7 @@ from quark_vod.engine.matching import variety
 from quark_vod.engine.quality import share_profile
 from quark_vod.application.automation import season_preferences
 from quark_vod.application.cinema import catalog
-from quark_vod.integrations.hometheater import programme_updates
+from quark_vod.application.automation import programme_updates
 from quark_vod.engine.matching.source_identity import WorkContext
 
 TITLE = '偏爱样例 (2025)'
@@ -76,13 +78,13 @@ class WorkflowTests(unittest.TestCase):
         service = TransferService(QuarkDrive(None))
         service.drive.resolve_share = lambda url: ('fixture', 'share', [])
         service.share_files = lambda *_args: files
-        self.enterContext(patch('quark_vod.engine.transfer.transfer.TransferService.for_share', return_value=service))
+        self.enterContext(patch('quark_vod.engine.transfer.share_inspection.ShareInspection.for_share', return_value=service))
         self.enterContext(patch('quark_vod.infrastructure.drives.runtime.operation', side_effect=lambda *_: nullcontext()))
         self.enterContext(patch.object(jobs, 'OpenListClient', return_value=None))
         candidate = search.SearchResult('panshare', 'fixture', TITLE, '', '', [], share_url=URL)
         self.enterContext(patch.object(search, 'search_report', return_value={
             'configured': True, 'partial': partial, 'results': [candidate]}))
-        self.enterContext(patch.object(search, 'rank_candidates', return_value=[candidate]))
+        self.enterContext(patch("quark_vod.engine.search.ranking.rank_candidates", return_value=[candidate]))
         return service
 
     def programme(self):
@@ -425,7 +427,7 @@ class WorkflowTests(unittest.TestCase):
             'episode_data': EP, 'episode_table': ((11, EP['name'], EP['air_date']),)})
         manual = service.select_share_video(files, TITLE, 2, 11, work_context=context)
         self.assertEqual(manual['share']['fid'], '上')
-        self.assertFalse(strm_manager.episode_metadata('综艺', TITLE, 2, 11))
+        self.assertFalse(library_context.episode_metadata('综艺', TITLE, 2, 11))
         with patch.object(service, 'select_share_video', wraps=service.select_share_video) as select:
             result = jobs.publish_staged(row)
         self.assertEqual(result['published'], 1)

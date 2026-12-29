@@ -13,10 +13,16 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from quark_vod.infrastructure.config import config
-from quark_vod.engine.drives import drive_plugin_bundle as plugins
+from quark_vod import drive_common, drive_protocol, drives, plugin_api, transfer_runtime
+from quark_vod.domain import transfer_errors
+from quark_vod.engine.drives import drive_owners, drive_plugin_bundle as plugins, drive_plugins, drive_settings
 from quark_vod.engine.drives.drive_common import MountedDrive
+from quark_vod.engine.drives.drive_protocol import LeasedOperations
+from quark_vod.engine.drives.sessions import DriveSession
+from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.drives import runtime
 from quark_vod.infrastructure.drives.manifest import PluginBundleError
+from quark_vod.infrastructure.storage import private
 
 MANIFEST = {
     "schema": 1, "api_version": 1, "id": "fixture_pan", "name": "合成网盘",
@@ -28,7 +34,8 @@ MANIFEST = {
     },
     "capabilities": ["inspect", "save", "resume", "playback", "remove"],
 }
-SOURCE = '''from quark_vod.engine.drives.drive_common import MountedDrive
+# Both adapter strings and their digests are pinned to v4.0.0:tests/test_drive_plugin_bundle.py.
+SOURCE = '''from quark_vod.drive_common import MountedDrive
 
 class FixtureDrive(MountedDrive):
     drive_id = "fixture_pan"
@@ -117,6 +124,57 @@ class PluginBundleTests(unittest.TestCase):
             self.assertEqual(plugins.scan(), {"candidates": [], "errors": []})
         self.assertFalse(path.exists())
         self.assert_invalid(plugins.read_bundle, "absent")
+
+    def test_v400_full_bundle_loads_with_original_digest(self):
+        directory = self.bundle()
+        candidate, = plugins.scan()["candidates"]
+        self.assertEqual(candidate["digest"], "bad9fc9f7e7b706b771f5590e50675e980d56e0d3043b1123667e861a86ac3d0")
+        self.assertTrue(issubclass(plugins.load_class(candidate), MountedDrive))
+        self.assertEqual((directory / "adapter.py").read_bytes(), SOURCE.encode())
+
+    def test_legacy_symbols_are_the_same_classes_and_functions(self):
+        # Pin the old import surface independently of today's __all__ declarations.
+        legacy = {
+            drive_common: ("DriveHttp", "DrivePaths", "LeasedOperations", "MountedDrive", "TransferFailed",
+                           "TransferNotReady", "complete_page", "safe_name"),
+            drive_protocol: ("Drive", "DrivePaths", "LeasedOperations"),
+            drives: ("Drive", "DriveError", "DrivePaths", "ShareRef", "UnsupportedDriveError", "parse_share"),
+            transfer_runtime: ("ConfirmedNonVideo", "SaveRejected", "TransferFailed", "TransferNeedsReview",
+                               "TransferNotReady", "TransferTaskFailed"),
+        }
+        legacy_only = {"LeasedOperations": LeasedOperations, "ConfirmedNonVideo": transfer_errors.ConfirmedNonVideo}
+        for module, names in legacy.items():
+            self.assertCountEqual(module.__all__, names)
+            for name in names:
+                expected = legacy_only[name] if name in legacy_only else getattr(plugin_api, name)
+                self.assertIs(getattr(module, name), expected)
+
+    def test_public_api_runs_adapter_and_preserves_signature_validation(self):
+        manifest = dict(MANIFEST, capabilities=["inspect"])
+        source = '''from quark_vod.plugin_api import MountedDrive, parse_share, safe_name
+
+class FixtureDrive(MountedDrive):
+    drive_id = "fixture_pan"
+    hosts = ("api.fixture.invalid",)
+    credential_fields = ("cookie",)
+
+    def resolve_share(self, share_url, *, account="scout"):
+        ref = parse_share(share_url)
+        assert safe_name(ref.share_id)
+        return "session", ref.share_id, []
+
+    def list_share_children(self, token, share_id, parent):
+        return []
+'''
+        directory = self.bundle(manifest=manifest, source=source)
+        with patch.object(config, "DATA_DIR", str(self.base / "data")):
+            candidate, = plugins.scan()["candidates"]
+            adapter = plugins.load_class(candidate)
+            self.assertTrue(issubclass(adapter, plugin_api.MountedDrive))
+            self.assertEqual(adapter(settings={}).resolve_share("https://pan.quark.cn/s/test"),
+                             ("session", "test", []))
+        (directory / "adapter.py").write_text(source.replace("*, account=", "*, other="))
+        self.assert_invalid(plugins.load_class, plugins.read_bundle("fixture"))
 
     def test_scan_is_static_and_digest_uses_canonical_manifest_and_exact_code(self):
         marker = self.base / "executed"
@@ -291,6 +349,10 @@ class PluginBundleTests(unittest.TestCase):
             {"name": "synthetic-private\nlabel"}, {"name": ""},
             {"share_prefix": "/"}, {"share_prefix": "/s/../"},
             {"entry": "os:system"}, {"entry": "adapter:FixtureDrive.child"},
+            {"entry": "adapter:class"}, {"name": "hidden\u200blabel"},
+            {"api_hosts": ["plugin.123"]},
+            {"fields": {"account_id": {"label": "reserved", "secret": False, "help": ""}}},
+            {"fields": {"cookie": {"label": "credential", "secret": False, "help": ""}}},
             {"entry": "adapter:__dict__"},
             {"capabilities": []}, {"capabilities": ["upload"]},
             {"capabilities": ["save", "save"]}, {"capabilities": "save"},
@@ -341,6 +403,39 @@ class PluginBundleTests(unittest.TestCase):
                 (directory / "adapter.py").write_bytes(raw)
                 self.assert_invalid(plugins.read_bundle, "fixture")
 
+
+    def test_semantic_errors_fail_during_discovery_and_async_generators_fail_on_load(self):
+        directory = self.bundle(source="return 1\n")
+        self.assert_invalid(plugins.read_bundle, "fixture")
+        source = SOURCE.replace("def list_share_children", "async def list_share_children")
+        source = source.replace("        return []", "        yield []")
+        (directory / "adapter.py").write_text(source)
+        self.assert_invalid(plugins.load_class, plugins.read_bundle("fixture"))
+        self.assertFalse(plugins._CACHE)
+
+    def test_root_name_and_digest_rechecked_before_publication(self):
+        self.bundle()
+        original = plugins._read_at
+        def moved(root, bundle):
+            item = original(root, bundle)
+            self.root.rename(self.base / "previous")
+            self.root.mkdir(mode=0o700)
+            return item
+
+        with patch.object(plugins, "_read_at", side_effect=moved):
+            self.assert_invalid(plugins.read_bundle, "fixture")
+        directory = self.bundle()
+        candidate = plugins.read_bundle("fixture")
+        validate = plugins._validate_class
+        def changed(module, manifest):
+            adapter = validate(module, manifest)
+            (directory / "adapter.py").write_text(SOURCE + "\nVERSION = 2\n")
+            return adapter
+
+        with patch.object(plugins, "_validate_class", side_effect=changed):
+            self.assert_invalid(plugins.load_class, candidate)
+        self.assertFalse(plugins._CACHE)
+        self.assertFalse(any(candidate["digest"] in key for key in sys.modules))
 
     def test_constructor_contract_is_checked_without_instantiating(self):
         original = "def __init__(self, *args, **kwargs):"
@@ -447,10 +542,10 @@ class PluginBundleTests(unittest.TestCase):
                 self.assert_invalid(plugins.load_class, plugins.read_bundle("fixture"))
                 self.assertFalse(plugins._CACHE)
 
-    def test_capability_subset_checks_only_its_required_concrete_interfaces(self):
+    def test_v400_inspect_only_adapter_runs_with_original_owner_after_reload(self):
         manifest = deepcopy(MANIFEST)
         manifest["capabilities"] = ["inspect"]
-        source = '''from quark_vod.engine.drives.drive_common import MountedDrive
+        source = '''from quark_vod.drive_common import MountedDrive
 class FixtureDrive(MountedDrive):
     drive_id = "fixture_pan"
     hosts = ("api.fixture.invalid",)
@@ -460,9 +555,43 @@ class FixtureDrive(MountedDrive):
     def list_share_children(self, token, share_id, parent):
         return []
 '''
-        self.bundle(manifest=manifest, source=source)
-        adapter = plugins.load_class(plugins.read_bundle("fixture"))
-        self.assertTrue(issubclass(adapter, MountedDrive))
+        directory = self.bundle(manifest=manifest, source=source)
+        digest = "9eafa8330501c2d57c1159d5e9ebaa283c2871dce98f3296203a548ceb2401f5"
+        ident = manifest["id"]
+        self.enterContext(patch.multiple(config, DATA_DIR=str(self.base / "data"),
+                                         STATE_DB=str(self.base / "state.db")))
+        self.enterContext(patch.dict(os.environ, {"VOD_DRIVE_PLUGIN_DIR": str(self.root)}, clear=True))
+        candidate, = plugins.scan()["candidates"]
+        self.assertEqual(candidate["digest"], digest)
+        self.assertFalse(plugins._CACHE)
+        drive_plugins.update(ident, {"revision": 0, "action": "load", "bundle": "fixture", "digest": digest})
+        drive_settings.update(ident, {"revision": 0, "enabled": True, "values": {
+            "account_id": "legacy-user", "root_id": "root", "cookie": "synthetic",
+        }})
+        # Independently reconstruct the historical owner, never bind with today's implementation.
+        row = {"id": 17, "pan_type": ident, "remote_path": "/fixture_pan/点播/vod_slot/sample.mkv"}
+        owner = {
+            "drive_id": ident, "implementation": digest,
+            "account": hashlib.sha256(repr((ident, "legacy-user")).encode()).hexdigest(),
+            "native_drive": "", "root_id": "root",
+            "write_mount": "/fixture_pan", "write_root": "/fixture_pan/点播",
+            "play_mount": "/fixture_pan", "play_root": "/fixture_pan/点播",
+        }
+        path, name = drive_owners._location(row["id"])
+        with private.locked(path) as fd:
+            private.write_json(fd, name, owner, 8192)
+        before = (Path(path) / name).read_bytes()
+        plugins.forget(ident)
+        session = DriveSession.for_row(row)
+        self.assertEqual(session.resolve_share("https://share.fixture.invalid/s/share"), ("session", "share", []))
+        self.assertEqual(drive_owners.require(row, session), owner)
+        self.assertEqual(runtime.implementation(ident), digest)
+        self.assertEqual((Path(path) / name).read_bytes(), before)
+        self.assertEqual((directory / "adapter.py").read_bytes(), source.encode())
+        with private.locked(path) as fd:
+            private.write_json(fd, name, dict(owner, implementation="0" * 64), 8192)
+        with self.assertRaises(plugin_api.TransferNotReady):
+            DriveSession.for_row(row)
 
     def test_same_class_names_from_other_ids_and_digests_remain_isolated(self):
         self.bundle()
@@ -503,6 +632,7 @@ class FixtureDrive(MountedDrive):
         directory = self.bundle()
         for source in ('raise RuntimeError("synthetic-private")\n',
                        'raise SystemExit("synthetic-private")\n',
+                       'import sys\nsys.modules[__name__] = None\n',
                        'from synthetic_missing_dependency import value\n'):
             with self.subTest(source=source):
                 (directory / "adapter.py").write_text(source + SOURCE)

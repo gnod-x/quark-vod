@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """TMDB discovery and NFO/STRM generation for the configured Jellyfin library. Existing active entries are preserved. Credentials come from explicit TMDB_API_KEY[_FILE] or VOD_HOST_TMDB_XML."""
 
+from quark_vod.domain.identity import aliases_from_detail
 from quark_vod.integrations.hometheater import paths
 from quark_vod.infrastructure.config import config as host_config
 
@@ -11,7 +12,6 @@ from enum import Enum
 import json
 import os
 import re
-import sys
 import time
 import urllib.parse
 import urllib.request
@@ -217,7 +217,7 @@ def tmdb_object(url, list_field=None):
 
 def sanitize(name):
     """清理文件名非法字符。"""
-    from quark_vod.application.library.work_metadata import storage_name
+    from quark_vod.infrastructure.library.work_metadata import storage_name
     return storage_name(name)
 
 
@@ -493,7 +493,6 @@ def gen_movie_nfo(dir_path, item, detail):
         fields.append(("thumb", f"{IMG_BASE}/w500{item['poster_path']}"))
     if item.get("backdrop_path"):
         fields.append(("fanart", f"{IMG_BASE}/w1280{item['backdrop_path']}"))
-    from quark_vod.integrations.hometheater.vod_automation import aliases_from_detail
     fields.extend(("aka", name) for name in aliases_from_detail(detail))
     write_xml(os.path.join(dir_path, "movie.nfo"), "movie", fields)
 
@@ -518,7 +517,6 @@ def gen_tv_nfo(dir_path, item, detail):
         fields.append(("thumb", f"{IMG_BASE}/w500{item['poster_path']}"))
     if item.get("backdrop_path"):
         fields.append(("fanart", f"{IMG_BASE}/w1280{item['backdrop_path']}"))
-    from quark_vod.integrations.hometheater.vod_automation import aliases_from_detail
     fields.extend(("aka", name) for name in aliases_from_detail(detail))
     write_xml(os.path.join(dir_path, "tvshow.nfo"), "tvshow", fields)
 
@@ -692,16 +690,17 @@ def save_state(st):
     os.replace(tmp, STATE_FILE)
 
 
-def main(argv=None):
+def discover(argv=None, *, gate_media):
+    """Run discovery with the scheduler’s mandatory exact-source gate."""
     from quark_vod.infrastructure.http.request_context import request_context as _request_context
     original = getattr(_request_context, 'deadline', None)
     try:
-        return _discover(argv, _request_context, original)
+        return _discover(argv, _request_context, original, gate_media)
     finally:
         _request_context.deadline = original
 
 
-def _discover(argv, context, original_deadline):
+def _discover(argv, context, original_deadline, gate_media):
     ap = argparse.ArgumentParser()
     ap.add_argument("--full", action="store_true", help="在数量/分页上限内更新已有元数据，保留 live")
     ap.add_argument("--limit", type=int, default=60, help="每个专区拉取条数")
@@ -950,7 +949,6 @@ def _discover(argv, context, original_deadline):
                         next_page = page
                         next_item_offset = item_index
                         break
-                    from quark_vod.integrations.hometheater.vod_automation import gate_media
                     targets = {0: [0]} if kind == 'movie' else {
                         number: sorted(e for e, data in mapping.items()
                                        if (not is_updating and not data.get('air_date'))
@@ -1105,4 +1103,4 @@ def _discover(argv, context, original_deadline):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit("请通过 python -m quark_vod.workers.scheduler.tmdb_discovery 执行入库核验")

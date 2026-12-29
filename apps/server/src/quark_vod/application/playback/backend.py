@@ -5,7 +5,7 @@ import time
 import urllib.request
 from contextlib import contextmanager
 
-from quark_vod.application.playback import media_probe
+from quark_vod.engine.transfer import media_probe
 from quark_vod.domain.identity import Work, same_title
 from quark_vod.domain.playback import PlaybackUnavailable
 from quark_vod.infrastructure.drives import runtime as drive_runtime
@@ -52,10 +52,12 @@ class PlaybackBackend:
 
     def __init__(self):
         self._lock = threading.RLock()
+        self._login_lock = threading.RLock()
         self._closed = False
         self._reset()
 
     def _reset(self):
+        self._revision = object()
         self._settings = None
         self._openlist = None
         self._transfer = None
@@ -66,7 +68,8 @@ class PlaybackBackend:
 
     def reset(self):
         with self._lock:
-            self._reset()
+            if not self._closed:
+                self._reset()
 
     def close(self):
         with self._lock:
@@ -74,54 +77,80 @@ class PlaybackBackend:
             self._reset()
 
     @contextmanager
-    def _client_lock(self):
+    def _client_lock(self, lock):
         deadline = getattr(_request_context, "deadline", None)
         timeout = -1 if deadline is None else max(0, deadline - time.monotonic())
-        if not self._lock.acquire(timeout=timeout):
+        if not lock.acquire(timeout=timeout):
             raise PlaybackUnavailable("播放后端检查预算耗尽")
         try:
-            if self._closed:
-                raise PlaybackUnavailable("播放服务已关闭", "busy")
             yield
         finally:
-            self._lock.release()
+            lock.release()
+
+    def _require_current(self, revision=None):
+        if self._closed:
+            raise PlaybackUnavailable("播放服务已关闭", "busy")
+        if revision is not None and revision is not self._revision:
+            raise PlaybackUnavailable("播放配置已变化", "transfer_result_changed")
 
     def get_openlist(self):
-        with self._client_lock():
-            settings = config.playback_settings()
-            if self._settings != settings:
-                if self._settings is not None:
-                    self._reset()
-                self._settings = settings
-            if self._openlist is not None:
-                return self._openlist
-            if time.monotonic() < self._retry_at:
-                return None
+        with self._client_lock(self._login_lock):
+            # A slow login serializes other logins, never reset or shutdown.
+            with self._client_lock(self._lock):
+                self._require_current()
+                settings = config.playback_settings()
+                if self._settings != settings:
+                    if self._settings is not None:
+                        self._reset()
+                    self._settings = settings
+                if self._openlist is not None:
+                    return self._openlist
+                if time.monotonic() < self._retry_at:
+                    return None
+                revision = self._revision
             try:
                 client = OpenListClient(settings.api, settings.user, settings.password)
             except Exception as exc:
                 operational_events.emit("playback_backend_failed", exc)
-                self.login_error = type(exc).__name__
-                self._retry_at = time.monotonic() + 10
+                with self._client_lock(self._lock):
+                    self._require_current(revision)
+                    self.login_error = type(exc).__name__
+                    self._retry_at = time.monotonic() + 10
                 return None
-            if settings != config.playback_settings():
-                raise PlaybackUnavailable("播放配置已变化", "transfer_result_changed")
-            self._openlist = client
-            self.login_error = ""
-            return client
+            with self._client_lock(self._lock):
+                self._require_current(revision)
+                if settings != config.playback_settings():
+                    raise PlaybackUnavailable("播放配置已变化", "transfer_result_changed")
+                self._openlist = client
+                self.login_error = ""
+                return client
 
     def get_transfer(self):
-        with self._client_lock():
+        with self._client_lock(self._login_lock):
+            with self._client_lock(self._lock):
+                self._require_current()
+                before_login = self._revision
             client = self.get_openlist()
             if client is None:
                 return None
+            with self._client_lock(self._lock):
+                revision = self._revision
+                self._require_current(revision)
+                if before_login is not revision and client is not self._openlist:
+                    raise PlaybackUnavailable("播放配置已变化", "transfer_result_changed")
             try:
                 drive_runtime.require_active("quark")
                 generation = drive_runtime.token("quark")
-                if self._transfer is None or self._generation != generation:
-                    self._transfer = TransferService.for_row({"pan_type": "quark"}, client)
+                with self._client_lock(self._lock):
+                    self._require_current(revision)
+                    if self._transfer is not None and self._generation == generation:
+                        return self._transfer
+                transfer = TransferService.for_row({"pan_type": "quark"}, client)
+                with self._client_lock(self._lock):
+                    self._require_current(revision)
+                    self._transfer = transfer
                     self._generation = generation
-                return self._transfer
+                    return transfer
             except (DriveError, DrivePluginError):
                 # A stopped Quark drive must not block other drives.
                 return None

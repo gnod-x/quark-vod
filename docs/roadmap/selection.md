@@ -98,12 +98,12 @@
 
 ### 4.1 客户端只调用用例
 
-下表是目标用例清单。[v1 接口](../../contracts/v1/engine.ts)把基础能力、浏览和点播拆开。远程适配器只实现 `capabilities` 和 `listSaved`；点播接口由合成引擎验证。右栏是业务接入点，不是让客户端直接调用管理员路由。
+下表是目标用例清单。[v1 接口](../../contracts/v1/engine.ts)把基础能力、浏览和点播拆开。远程适配器只实现 `capabilities`、`listSaved` 和 `listSavedAfter`；点播接口由合成引擎验证。右栏是业务接入点，不是让客户端直接调用管理员路由。
 
 | 用例 | 返回内容与副作用 | 现有服务端的对应能力 |
 | --- | --- | --- |
 | `capabilities()` | 契约版本、已启用网盘、可用操作、媒体能力限制；只读 | 从实际配置、驱动加载状态和用户权限组合，不直接复用管理员诊断响应 |
-| `listSaved(offset)` | 只读、每页最多 50 条；同集不同保存记录分开显示。文件名证据与旧版本槽位分开，未知规格为空 | [只读状态库查询](../../apps/server/src/quark_vod/infrastructure/database/db.py) 与 [规格提示](../../apps/server/src/quark_vod/engine/quality/quality.py)；不访问网盘 |
+| `listSaved(offset)` / `listSavedAfter(cursor)` | 只读、每页最多 50 条；同集不同保存记录分开显示。文件名证据与旧版本槽位分开，未知规格为空 | [只读状态库查询](../../apps/server/src/quark_vod/infrastructure/database/db.py) 与 [规格提示](../../apps/server/src/quark_vod/engine/quality/quality.py)；不访问网盘 |
 | `searchWorks(query)` / `catalogue(work)` | 作品、电影/剧集、可选季集、已存与订阅状态；只读 | 影院 `search`、`catalogue`、`library` |
 | `findSources(work, policy)` | 分享候选、已保存候选、搜索是否完整、能否深搜；只读 | `source_search`，区分 `prefer_saved` 和手动查源 |
 | `listChoices({ source_ref, cursor })` | 文件、规格、身份状态、分页与短期引用；只读 | `inspect_batch`、`list_source_files`、[分享画像](../../apps/server/src/quark_vod/engine/quality/share_profile.py) |
@@ -112,9 +112,9 @@
 | `getOperation(operationId)` / `openPlayback({ job_id, media_revision })` | 查原任务；打开指定修订的媒体会话，不重选文件 | 新增持久映射；复用[播放协调](../../apps/server/src/quark_vod/application/playback/coordinator.py)的核验能力，不能只读旧 `job_status` |
 | `saveProgress(event)` / `subscribe(season)` | 分别写进度、变更订阅，按权限处理 | 已有订阅业务；播放进度事件与冲突解决是新增能力 |
 
-**最小用例如何运行**：宿主为一次用户确认分配并复用同一个操作号。`preview` 只读取能力与候选；`confirm` 核对本次预览中的文件引用，先记录意图再请求受理。仅当预览失效且日志明确记录尚未调用引擎时，用户可在新预览中用同号同项重新确认提交。其余重复确认只查原任务，换项冲突。`recover` 只查原号，查不到是 `unconfirmed`，不是重新转存的许可。只有 `ready` 结果才提供申请会话的 `open`；会话不等于已经播放。切模式或退出时关闭旧用例，丢弃迟到响应，不能撤销已发出的写入。
+**最小用例如何运行**：宿主为一次用户确认分配并复用同一个操作号。`preview` 只读取能力与候选；`confirm` 核对本次预览中的文件引用，先记录意图再请求受理。仅当预览失效且日志明确记录尚未调用引擎时，用户可在新预览中用同号同项重新确认提交。其余重复确认只查原任务，换项冲突。`recover` 只查原号。未绑定任务时查不到返回 `unconfirmed`。已绑定的任务消失、换号或就绪目标漂移时停止恢复，详见[设备操作日志](../../packages/sdk/README.md#操作恢复)。只有 `ready` 结果才提供申请会话的 `open`；会话不等于已经播放。切模式或退出时关闭旧用例，丢弃迟到响应，不能撤销已发出的写入。
 
-**接口与实现的区别**：远程只读适配器校验版本、作用域、分页和字段类型；设备端日志利用 SQLite 唯一键预留操作号，重新打开数据库后可以列出最近 50 个操作号，再按原号核对。旧记录不会因这条展示上限被删除。服务端持久受理、网盘核验和跨设备写入互斥仍未实现。
+**当前验证范围**见 [v1 数据边界](../../contracts/README.md#v1-数据边界)。Python 与 SDK 共用选片、任务、会话及错误样例。Rust 目前只核对 `PlaybackIntent`，其余 Schema 和样例待在有 Cargo 的环境接入。设备日志用 SQLite 唯一键预留操作号，重开后列出最近 50 个操作号，旧号仍可查询。服务端持久受理、网盘核验和跨设备写入互斥仍未实现。
 
 ### 4.2 本地模式
 
@@ -143,7 +143,7 @@
 | 6 | `POST /playback-sessions`，携带已就绪任务 ID 和预期媒体修订 | 只针对该已核验媒体签发会话。播放器用设备授权或受限媒体凭证读取，不会再触发自动搜源 |
 | 7 | `HEAD /playback-sessions/{id}/media` 或 `GET` 加单段 Range | 每次校验当前设备、会话和目标。只提供已绑定媒体字节，不重定向到旧路由或网盘直链 |
 
-**错误处理**：统一返回阶段、稳定原因码、用户可执行的下一步和可选的重试等待时间。`selection_stale` 重新查包；`inventory_incomplete` 只重试读取；`save_intent_unconfirmed` 查原任务；已有不同文件则显示“播放已存”与可用的“仅此集切版本”，不触发故障换源。设备失效回到配对，解码失败回到版本选择。HTTP 超时不证明云写失败；若尚未拿到任务 ID，按同一 `operation_id` 查询受理结果，不生成新的提交 ID。
+**错误处理**遵循 [v1 错误分类](../../contracts/schemas/v1/contract-error.schema.json)。`selection_stale` 重新查包，`inventory_incomplete` 只重试读取，`save_intent_unconfirmed` 查原任务。HTTP 超时不能证明云写失败，未拿到任务 ID 时仍按同一 `operation_id` 查回。已有不同文件时展示“播放已存”与可用的“仅此集切版本”，不触发故障换源。设备失效回到配对，解码失败回到版本选择。
 
 ### 4.4 切换模式的规则
 

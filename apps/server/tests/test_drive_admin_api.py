@@ -485,6 +485,14 @@ class PlaybackBoundaryTests(Case):
 
 
 class InventoryBoundaryTests(unittest.TestCase):
+    def test_page_bound_and_empty_progress(self):
+        for items, total, offset in (([], 1, 0), ([], 5, 1), ([{}], 10001, 0),
+                                     ([], 0, False), ([{}], 0, -1), ([], "1" * 5000, 0)):
+            with self.assertRaises(TransferNotReady):
+                complete_page(items, total, offset)
+        for value in ("  ", " .. ", "\u0080", "\ud800"):
+            self.assertFalse(safe_name(value))
+
     def test_non_integer_total_cannot_prove_a_share_page_is_complete(self):
         first_file = {"fid": "first", "name": "剧集01.mkv"}
         for total in (

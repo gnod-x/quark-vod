@@ -13,28 +13,12 @@ from quark_vod.domain.identity import Work, normalize, split_title
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.storage import private
 from quark_vod.engine.matching import source_bindings
-from quark_vod.engine.matching.source_identity import PARSER_VERSION, REASONS, fingerprint
-from quark_vod.domain.transfer_errors import TransferFailed
+from quark_vod.engine.matching.source_identity import PARSER_VERSION, fingerprint
+from quark_vod.domain.transfer_errors import MESSAGES, SelectionError
 
 _LIMIT = 1024 * 1024
 _TTL = 300
 _NAME = "selection-snapshots.json"
-
-MESSAGES = {
-    **{code: row[1] for code, row in REASONS.items()},
-    "context_incomplete": "缺少核验所需的作品资料，请刷新片目后重试",
-    "target_missing": "分享内没有匹配的正片或目标集",
-    "inventory_incomplete": "未能完整核对分享，请重新查包",
-    "selection_busy": "暂时无法保存选片记录，请稍后重试",
-    "save_intent_unconfirmed": "原转存尚未确认，本次选择未保存。请先核对原任务，再使用换源。",
-}
-
-
-class SelectionError(TransferFailed):
-    def __init__(self, code):
-        self.code = code
-        super().__init__(MESSAGES[code])
-
 
 def _request(work, url, label, fid, operation):
     scope = source_bindings.share_scope(url)  # Includes account and active drive generation.

@@ -27,14 +27,15 @@ from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.storage import private
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import transfer_fixtures as history
-from quark_vod.infrastructure.database import coordination, db
+from quark_vod.infrastructure.database import coordination, db, lock_maintenance
 from quark_vod.engine.drives.sessions import DriveSession
 from quark_vod.engine.drives import drive_owners
 from quark_vod.infrastructure.drives import runtime as drive_runtime
 from quark_vod.workers.maintenance import quark_owner_backfill as backfill
 from quark_vod.api.admin import transfer_admin_api as api
-from quark_vod.integrations.hometheater import airing_chase as child, daily_update_and_prune as daily
-from quark_vod.integrations.hometheater import episode_artwork, tmdb_populate as tm, vod_automation as vod
+from quark_vod.workers.automation import airing_chase as child, daily_update_and_prune as daily
+from quark_vod.application.automation import episode_artwork, vod_automation as vod
+from quark_vod.integrations.hometheater import tmdb_populate as tm
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
 from quark_vod.engine.transfer.transfer import TransferService
 from quark_vod.domain.transfer_errors import TransferNotReady
@@ -203,7 +204,8 @@ class PinTests(IsolatedState):
         rows = api.admin_lifecycle()["protected"]
         self.assertEqual([row["cat"] for row in rows if "pinned" in row["protections"]], [self.cat])
 
-        self.mock(cleanup, "get_protected_titles", db.get_all_pinned_titles())
+        from quark_vod.infrastructure.library import protection
+        self.mock(protection, "get_protected_titles", db.get_all_pinned_titles())
         movie = dict(cat="电影", title=title, season=0, episode=0, variant="")
         workbench_operations._protected([movie])
         with self.assertRaises(coordination.Busy):
@@ -661,6 +663,22 @@ class CoordinationTests(IsolatedState):
             daily.run_inline_cleanup()
         sleep.assert_not_called()
 
+    def test_blocking_lock_inversions_and_nonfinite_waits_fail_before_contention(self):
+        key = coordination.work_lock_name("　ＴＶ", "测试　(2026)", 1)
+        self.assertEqual(key, coordination.work_lock_name("TV", "测试 (2026)", 1))
+        with coordination.strm_write_lock("/fixture"):
+            with self.assertRaises(RuntimeError), coordination.file_lock(key, timeout=1):
+                self.fail("inverted STRM/work order")
+        with coordination.file_lock(key):
+            with self.assertRaises(RuntimeError), coordination.playback_lease():
+                self.fail("inverted work/library order")
+        for invalid in (True, -1, float("nan"), float("inf")):
+            with self.assertRaises(ValueError), coordination.file_lock(key, timeout=invalid):
+                self.fail("invalid timeout")
+        with coordination.playback_lease(), coordination.file_lock(key, timeout=1):
+            with coordination.playback_lease(), coordination.strm_write_lock("/fixture"):
+                pass
+
     def test_defaults_nested_locks_and_no_unlink_on_unlock(self):
         idle = self.mock(coordination, "ensure_idle")
 
@@ -694,7 +712,7 @@ class CoordinationTests(IsolatedState):
         self.invalid_cli("locks", "prune", "--apply")
         self.invalid_cli("locks", "prune", "--apply", "--dry-run", "--writers-stopped")
         with self.assertRaises(ValueError):
-            coordination.prune_lock_files(dry_run=False)
+            lock_maintenance.prune_lock_files(dry_run=False)
         with coordination.file_lock("work:active"):
             dry = self.cli_json("locks", "prune")
             before = {p.name for p in self.locks.iterdir()}
@@ -714,7 +732,7 @@ class CoordinationTests(IsolatedState):
         with self.lock_path("library").open("wb") as stream:
             fcntl.flock(stream, fcntl.LOCK_SH)
             with self.assertRaises(coordination.Busy):
-                coordination.prune_lock_files(dry_run=False, writers_stopped=True)
+                lock_maintenance.prune_lock_files(dry_run=False, writers_stopped=True)
         self.assertTrue(victim.is_file())
 
     def test_pruning_does_not_unlink_replaced_inode(self):
@@ -731,7 +749,7 @@ class CoordinationTests(IsolatedState):
                 victim.touch()
 
         with patch.object(fcntl, "flock", side_effect=replace_after_lock):
-            result = coordination.prune_lock_files(dry_run=False, writers_stopped=True)
+            result = lock_maintenance.prune_lock_files(dry_run=False, writers_stopped=True)
         self.assertEqual(result["pruned"], 0)
         self.assertNotEqual(victim.stat().st_ino, inode)
 

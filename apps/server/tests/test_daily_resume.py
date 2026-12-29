@@ -21,7 +21,8 @@ from quark_vod.infrastructure.storage import job_store, private
 from quark_vod.workers.cleanup import cleanup
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import coordination, db
-from quark_vod.integrations.hometheater import daily_update_and_prune as daily, vod_automation as vod
+from quark_vod.workers.automation import daily_update_and_prune as daily
+from quark_vod.application.automation import vod_automation as vod
 from quark_vod.integrations.hometheater import tmdb_populate as tm
 from quark_vod.engine.matching.source_selection import ScanPosition
 
@@ -284,6 +285,18 @@ class StagingScanTests(IsolatedData):
                     self.assertEqual(vod.publish_staged(row)['published'], 0)
                 saved, = db.list_staging_media()
                 self.assertEqual(saved['next_check_at'], 500 + delay)
+
+    def test_retry_count_saturates_for_missing_and_failed_staging(self):
+        cap = 2**31 - 1
+        self.mock(vod, 'source_evidence', {'found': {}, 'complete': True})
+        row = db.update_staging_media(41, 'tv', retry_count=cap, next_check_at=1)
+        self.assertEqual(vod.publish_staged(row)['published'], 0)
+        saved, = db.list_staging_media()
+        self.assertEqual(saved['retry_count'], cap)
+        db.defer_failed_staging(saved, saved['next_check_at'] + 1)
+        failed, = db.list_staging_media()
+        self.assertEqual(failed['retry_count'], cap)
+        self.assertEqual(failed['next_check_at'], saved['next_check_at'] + 1)
 
 
 class DailyWorkerTests(IsolatedData):

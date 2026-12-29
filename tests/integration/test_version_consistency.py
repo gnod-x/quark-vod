@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 from html.parser import HTMLParser
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -76,13 +77,44 @@ class VersionConsistency(unittest.TestCase):
         self.assertNotIn("../../", bundle)
         self.assertEqual(bundle.count("- path: .env"), 2)
         self.assertIn("${QUARK_VOD_IMAGE_VERSION:-" + __version__ + "}", bundle)
-        self.assertIn("quark_vod.infrastructure.database.init_volumes", bundle)
+        self.assert_all_in_one_defaults(bundle)
+
+    def assert_all_in_one_defaults(self, bundle):
+        # The released v4.0.0 image only has this top-level module. Checking
+        # the source build alone would let its newer private path slip in.
+        self.assertIn('x-vod-image: &vod-image "${QUARK_VOD_IMAGE:-ghcr.io/gnod-x/quark-vod}:'
+                      '${QUARK_VOD_IMAGE_VERSION:-' + __version__ + '}"', bundle)
+        for service in ("init-volumes", "quark-vod", "quark-vod-worker"):
+            section = bundle.split(f"\n  {service}:\n", 1)[1].split("\n\n", 1)[0]
+            self.assertIn("    image: *vod-image", section.splitlines())
+        init = bundle.split("\n  init-volumes:\n", 1)[1].split("\n\n", 1)[0]
+        for line in (
+            'entrypoint: ["python", "-IB", "-m", "quark_vod.init_volumes"]',
+            'user: "0:0"', "network_mode: none", "read_only: true",
+            "cap_drop: [ALL]", "cap_add: [CHOWN]", 'security_opt: ["no-new-privileges:true"]',
+            "mem_limit: 48m", "pids_limit: 8",
+        ):
+            self.assertIn("    " + line, init.splitlines())
 
     def test_fastapi_and_health_use_package_version(self):
         self.assertEqual(api.create_app().version, __version__)
-        self.assertEqual(api.create_app().openapi()["info"]["version"], __version__)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message="Duplicate Operation ID", category=UserWarning)
+            schema = api.create_app().openapi()
+        self.assertEqual(schema["info"]["version"], __version__)
+        methods = schema["paths"]
+        for path in ("/admin", "/play", "/pending", "/media/{transfer_id}", "/clean", "/preheat"):
+            self.assertEqual(set(methods[path]), {"get", "post" if path == "/preheat" else "head"})
+        ids = [op["operationId"] for route in methods.values() for op in route.values()]
+        self.assertEqual(len(ids), len(set(ids)))
         with TestClient(api.create_app()) as client:
             self.assertEqual(client.get("/health").json()["version"], __version__)
+            with patch.object(api.config, "get_admin_token", return_value="fixture"):
+                for path in ("/admin", "/play", "/pending", "/media/1", "/clean", "/preheat"):
+                    response = client.put(path, headers={"Authorization": "Bearer " + "fixture"})
+                    self.assertEqual(response.status_code, 405, path)
+                    self.assertEqual(set(response.headers["allow"].split(", ")),
+                                     {"GET", "POST" if path == "/preheat" else "HEAD"})
 
     def test_admin_footer_displays_health_version(self):
         with TestClient(api.create_app()) as client:
@@ -123,14 +155,23 @@ class VersionConsistency(unittest.TestCase):
     def test_container_and_compose_version_defaults_match_package(self):
         dockerfile = (ROOT / "deploy/docker/Dockerfile").read_text()
         compose = (ROOT / "deploy/compose/docker-compose.yml").read_text()
-        self.assertIn(f"ARG VOD_VERSION={__version__}", dockerfile)
-        self.assertIn(f"QUARK_VOD_IMAGE_VERSION:-{__version__}", compose)
-        self.assertIn('VOD_VERSION: "${QUARK_VOD_IMAGE_VERSION:-' + __version__ + '}"', compose)
+        self.assertIn(f"ARG VOD_VERSION={__version__}", dockerfile.splitlines())
+        self.assertIn('COPY apps/server/src/ ./src/', dockerfile)
+        self.assertIn('COPY --from=builder /wheels /wheels', dockerfile)
+        self.assertRegex(dockerfile, r'test .*quark_vod.*__version__.* = "\$VOD_VERSION"')
+        image = "quark-vod:${QUARK_VOD_IMAGE_VERSION:-" + __version__ + "}"
+        self.assertEqual(compose.splitlines().count("    image: " + image), 2)
         self.assertIn("org.opencontainers.image.version=", dockerfile)
         bundle = (ROOT / "deploy/compose/compose.all-in-one.yml").read_text()
         installer = (ROOT / "deploy/scripts/install-compose.sh").read_text()
-        self.assertIn(f"QUARK_VOD_IMAGE_VERSION:-{__version__}", bundle)
+        for spec in (compose, bundle):
+            self.assertIn("      dockerfile: deploy/docker/Dockerfile", spec.splitlines())
+            self.assertIn('        VOD_VERSION: "${QUARK_VOD_IMAGE_VERSION:-' + __version__ + '}"',
+                          spec.splitlines())
+        self.assert_all_in_one_defaults(bundle)
         self.assertIn(f"\nversion={__version__}\n", installer)
+        self.assertIn('image="ghcr.io/gnod-x/quark-vod:$version"', installer)
+        self.assertIn('verified_download compose.all-in-one.yml', installer)
 
 
 if __name__ == "__main__":

@@ -61,7 +61,7 @@
 
 ## F02：追更失败项占满固定批次
 
-位置：[db.py:1100](../../../apps/server/src/quark_vod/infrastructure/database/db.py#L1100)、[vod_automation.py:373](../../../apps/server/src/quark_vod/integrations/hometheater/vod_automation.py#L373)、同文件 407、414 行。
+位置：[db.py:1100](../../../apps/server/src/quark_vod/infrastructure/database/db.py#L1100)、[vod_automation.py:373](https://github.com/gnod-x/quark-vod/blob/2ce930781e50ec5c863353338224aec71e3c0dc6/apps/server/src/quark_vod/integrations/hometheater/vod_automation.py#L373)、同文件 407、414 行。
 
 每轮只处理按 `is_user_watching DESC,next_air_date` 排序的前 20 条到期记录。partial 和 exception 不推进单独重试时间、游标或公平顺序；`updated_at` 不参与选择。保留失败重试是必要保护，但当前实现会反复选择相同失败批次。
 
@@ -73,10 +73,10 @@
 
 ## F03、F04：年份身份判断同时存在误拒绝与漏拒绝
 
-F03 位置：[source_identity.py:534](../../../apps/server/src/quark_vod/engine/matching/source_identity.py#L534) 与 105 行。
+F03 位置：归档时的 `source_identity.py` 第 534 行 与 105 行。
 对完整文件名先抽取全部 `19xx/20xx`，未扣除可信片名本身，导致《1917 (2019)》《2012 (2009)》《2001: A Space Odyssey (1968)》《请回答1988 (2015)》《1923 (2022)》的正确合成命名全为 `conflict/year`。精确人工绑定同样失败；《1917》查包路由返回零文件、零确认选项，确认预览也报 hard conflict。修复需先消费完整标题/别名，再提取独立上映年，并保持翻拍作品真正年份冲突的拒绝。
 
-F04 位置：[source_identity.py:411](../../../apps/server/src/quark_vod/engine/matching/source_identity.py#L411) 与 682 行。
+F04 位置：归档时的 `source_identity.py` 第 411 行 与 682 行。
 父目录年份检查在 `if binding` 内。目标为 `目标电影 (2026)`，同名父目录标为 2025、basename 标为 2026时，无绑定自动结果 matched，相同清单增加人工绑定却 conflict/year；剧集也有同样不一致。只针对有作品身份语义的同名目录，不能将“2025年度合集”等容器年份全部当成冲突。
 
 查包和云写前都经过同一个 selector；后续 `prepare_save` 只核 fid/name/size/parent，不补作品年份语义。该漏检与 `docs/source-identity.md`、`docs/share-profile.md` 的明确年份冲突契约不一致。已证明矛盾清单会被选择，未执行真实转存或证明已发生错片。
@@ -145,7 +145,7 @@ Jellyfin 和 AI 检测使用默认 `urllib.request.urlopen`，跨 scheme/host/po
 
 ## F10：普通自动任务没有可定位的安全失败结果
 
-位置：[vod_automation.py:414](../../../apps/server/src/quark_vod/integrations/hometheater/vod_automation.py#L414)、[airing_chase.py:16](../../../apps/server/src/quark_vod/integrations/hometheater/airing_chase.py#L16)、[automation_runner.py:548](../../../apps/server/src/quark_vod/workers/scheduler/automation_runner.py#L548)。
+位置：[vod_automation.py:414](https://github.com/gnod-x/quark-vod/blob/2ce930781e50ec5c863353338224aec71e3c0dc6/apps/server/src/quark_vod/integrations/hometheater/vod_automation.py#L414)、[airing_chase.py:16](https://github.com/gnod-x/quark-vod/blob/2ce930781e50ec5c863353338224aec71e3c0dc6/apps/server/src/quark_vod/integrations/hometheater/airing_chase.py#L16)、[automation_runner.py:548](../../../apps/server/src/quark_vod/workers/scheduler/automation_runner.py#L548)。
 
 追更逐条 catch Exception 只累计 errors，不记录原因或安全作用域；最后 JSON 摘要写普通 stdout。runner 只接受 workbench_operation 的带前缀事件，其他 stdout/stderr 计数后丢弃。最终追更记录只是 partial、exit_code=1、error=null，事件只有 starting/finished，通知却提示去看调度日志。
 

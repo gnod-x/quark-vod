@@ -7,6 +7,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from quark_vod import init_volumes as public
+from quark_vod.infrastructure.database import init_volumes as implementation
 from quark_vod.infrastructure.database.init_volumes import prepare
 
 
@@ -18,6 +20,16 @@ class VolumeTests(unittest.TestCase):
         self.first, self.second = self.root / "first", self.root / "second"
         self.first.mkdir()
         self.second.mkdir()
+
+    def test_compose_entrypoint_shares_one_implementation_and_failure_policy(self):
+        self.assertIs(public.prepare, prepare)
+        self.assertIs(public.main, implementation.main)
+        self.assertIs(public.VOLUMES, implementation.VOLUMES)
+        self.assertEqual(public.VOLUMES, (("/init/openlist", 1001), ("/init/cinema", 10001)))
+        with patch.object(implementation, "prepare", side_effect=ValueError("keep existing data")) as check:
+            with self.assertRaisesRegex(SystemExit, "Volume initialization stopped: keep existing data"):
+                public.main()
+            check.assert_called_once_with(public.VOLUMES)
 
     def test_existing_owner_preserves_private_content(self):
         marker = self.first / ".private"

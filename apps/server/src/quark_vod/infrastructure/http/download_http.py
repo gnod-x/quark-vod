@@ -14,6 +14,12 @@ import urllib.parse
 import urllib.request
 
 from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.http.api_http import direct_opener, parse_http_url
+
+_READ_HEADERS = ("accept", "accept-encoding", "range", "if-range", "user-agent")
+_GLOBAL_V6 = "2000::/3"
+_SPECIAL_V6 = ("2001::/23", "2002::/16", "3fff::/20")
+_SPECIAL_V4 = ("192.0.0.0/24", "192.88.99.0/24")
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,54 +44,58 @@ def _origin(value):
     )
 
 
-def _parse(url):
-    value = urllib.parse.urlsplit(url)
-    if (
-        value.scheme not in {"http", "https"}
-        or not value.hostname
-        or value.username is not None
-        or value.password is not None
-        or value.fragment
-        or any(ord(c) < 33 for c in url)
-    ):
-        raise ValueError("invalid download URL")
-    _origin(value)  # Validate port before opening a connection.
-    return value
-
-
 def _configured_origin(value, routes):
-    return any(base and _origin(value) == _origin(_parse(base)) for base in {routes.public, routes.internal})
+    return any(base and _origin(value) == _origin(parse_http_url(base))
+               for base in (routes.public, routes.internal))
 
 
 def allowed_openlist_url(url):
     return _allowed(url, DownloadRoutes.current())
 
 
+def _download_suffix(value, base):
+    if not base:
+        return None
+    configured = parse_http_url(base)
+    prefix = configured.path.rstrip("/") + "/d/"
+    if _origin(value) != _origin(configured) or not value.path.startswith(prefix):
+        return None
+    decoded = urllib.parse.unquote(value.path, errors="strict")
+    if ("\\" in decoded or any(part in {".", ".."} for part in decoded.split("/"))
+            or any(ord(c) < 32 or ord(c) == 127 for c in decoded)):
+        return None
+    return value.path[len(prefix):]
+
+
 def _allowed(url, routes):
     try:
-        value = _parse(url)
-        decoded = urllib.parse.unquote(value.path)
-        if "\\" in decoded or any(part in {".", ".."} for part in decoded.split("/")):
-            return False
-        for base in {routes.public, routes.internal}:
-            configured = _parse(base)
-            if _origin(value) == _origin(configured):
-                if decoded.startswith(urllib.parse.unquote(configured.path).rstrip("/") + "/d/"):
-                    return True
-    except (ValueError, AttributeError):
-        pass
-    return False
+        value = parse_http_url(url)
+        return any(_download_suffix(value, base) is not None for base in (routes.public, routes.internal))
+    except ValueError:
+        return False
+
+
+def _public_unicast(address):
+    # is_global varies by Python release and includes some multicast and
+    # transition ranges. Restrict v6 to native global unicast allocations.
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_link_local:
+        return False
+    if ip.version == 6 and (ip.scope_id or ip not in ipaddress.ip_network(_GLOBAL_V6)):
+        return False
+    ranges = _SPECIAL_V6 if ip.version == 6 else _SPECIAL_V4
+    return not any(ip in ipaddress.ip_network(net) for net in ranges)
 
 
 def _public_addresses(host, port):
     records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     addresses = list(dict.fromkeys(record[4][0] for record in records))
-    # Reject mixed public/private answers rather than falling back to a private
-    # address if a CDN connection fails. IPv4-mapped IPv6 is checked as IPv4.
+    # All answers must independently qualify before attempting any connection.
     for address in addresses:
-        parsed = ipaddress.ip_address(address)
-        checked = getattr(parsed, "ipv4_mapped", None) or parsed
-        if not checked.is_global:
+        if not _public_unicast(address):
             raise OSError("download redirect address is not public")
     if not addresses:
         raise OSError("download host has no addresses")
@@ -145,47 +155,74 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(partial(_HTTPSConnection, routes=self.routes), request, context=self._context)
 
 
-class _RedirectHandler(urllib.request.HTTPRedirectHandler):
+def _read_request(request, target):
+    method = request.get_method()
+    if method not in ("GET", "HEAD") or request.data is not None:
+        raise urllib.error.URLError("download requires a read request")
+    headers = {}
+    for name, value in request.header_items():
+        if name.lower() not in _READ_HEADERS:
+            continue
+        if not isinstance(value, str) or any(ord(c) < 32 or ord(c) == 127 for c in value):
+            raise urllib.error.URLError("invalid download header")
+        headers[name] = value
+    return urllib.request.Request(target, headers=headers, method=method)
+
+
+class _RedirectHandler(urllib.request.BaseHandler):
+    max_redirections = 5
+
     def __init__(self, routes):
         self.routes = routes
         super().__init__()
+        for code in (301, 302, 303, 307, 308):
+            setattr(self, f"http_error_{code}", self._redirect)
 
     def redirect_request(self, request, fp, code, message, headers, newurl):
         try:
-            value = _parse(newurl)
+            value = parse_http_url(newurl)
             if _configured_origin(value, self.routes) and not _allowed(newurl, self.routes):
                 raise ValueError("OpenList redirect is outside download paths")
-        except (ValueError, AttributeError):
+        except ValueError:
             raise urllib.error.URLError("download redirect is not allowed") from None
-        return super().redirect_request(request, fp, code, message, headers, newurl)
+        hops = getattr(request, "_download_hops", 0)
+        if hops >= self.max_redirections:
+            raise urllib.error.URLError("too many download redirects")
+        redirected = _read_request(request, newurl)
+        redirected._download_hops = hops + 1
+        return redirected
+
+    def _redirect(self, request, fp, code, message, headers):
+        # urllib's default redirect implementation drains the entire response.
+        # These connections are not reused, so close without reading the body.
+        fp.close()
+        location = headers.get("Location")
+        if not location or not location.isprintable() or "#" in location or " " in location:
+            raise urllib.error.URLError("invalid download redirect")
+        try:
+            target = urllib.parse.urljoin(request.full_url, location)
+        except ValueError:
+            raise urllib.error.URLError("invalid download redirect") from None
+        redirected = self.redirect_request(request, fp, code, message, headers, target)
+        return self.parent.open(redirected, timeout=request.timeout)
 
 
-def _server_request(request, url, routes):
+def _server_request(request, url, routes=None):
     """Use the configured service network for reads, keeping player URLs public."""
-    public = routes.public.rstrip("/")
-    internal = routes.internal.rstrip("/")
-    if not routes.use_internal or public == internal or not url.startswith(public + "/d/"):
+    routes = routes or DownloadRoutes.current()
+    if not routes.use_internal or routes.public == routes.internal:
         return request
-    target = internal + url[len(public) :]
+    value = parse_http_url(url)
+    suffix = _download_suffix(value, routes.public)
+    if suffix is None:
+        return request
+    internal = parse_http_url(routes.internal)
+    target = internal._replace(path=internal.path.rstrip("/") + "/d/" + suffix, query=value.query).geturl()
     if not _allowed(target, routes):
         raise urllib.error.URLError("invalid OpenList download address")
     if isinstance(request, str):
         return target
-    if request.get_method() not in ("GET", "HEAD") or request.data is not None:
-        raise urllib.error.URLError("OpenList download requires a read request")
-    headers = {
-        k: v
-        for k, v in request.header_items()
-        if k.lower()
-        in {
-            "accept",
-            "accept-encoding",
-            "range",
-            "if-range",
-            "user-agent",
-        }
-    }
-    return urllib.request.Request(target, headers=headers, method=request.get_method())
+    return _read_request(request, target)
 
 
 def urlopen(request, timeout=20):
@@ -193,10 +230,9 @@ def urlopen(request, timeout=20):
     routes = DownloadRoutes.current()
     if not _allowed(url, routes):
         raise urllib.error.URLError("download origin is not allowed")
-    opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        _HTTPHandler(routes),
-        _HTTPSHandler(routes),
-        _RedirectHandler(routes),
-    )
-    return opener.open(_server_request(request, url, routes), timeout=timeout)
+    if isinstance(request, str):
+        request = urllib.request.Request(url)
+    safe = _read_request(request, url)
+    mapped = _server_request(safe, url, routes)
+    opener = direct_opener(_HTTPHandler(routes), _HTTPSHandler(routes), _RedirectHandler(routes))
+    return opener.open(mapped, timeout=timeout)

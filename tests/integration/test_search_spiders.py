@@ -14,6 +14,7 @@ BOOT = tempfile.TemporaryDirectory(prefix="vod-search-spiders-")
 os.environ.update(VOD_BASE_DIR=BOOT.name, VOD_DATA_DIR=BOOT.name + "/data",
                   AI_PARSE_ENABLED="0")
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps/server/src"))
+from quark_vod.engine.search import search_runtime
 from quark_vod.engine.search import panshare_matrix as matrix, search_plugins as plugins
 from quark_vod.engine.search.search_spiders import (
     CmsJsonSpider,
@@ -415,7 +416,7 @@ class SearchSpiderTests(unittest.TestCase):
                 "vod_id": identifier, "vod_name": "Series S01E0" + ("1" if page == "1" else "2")
             }]})
 
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(
                 self.node(), "Series", limit=10, max_pages=3)
 
@@ -449,7 +450,7 @@ class SearchSpiderTests(unittest.TestCase):
                 "vod_id": f"page{page}", "vod_name": f"Series S01E0{page}"
             }]})
 
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(
                 self.node(), "Series", limit=10, max_pages=2)
 
@@ -473,7 +474,7 @@ class SearchSpiderTests(unittest.TestCase):
                 {"vod_id": "two", "vod_name": "Series S01E02"},
             ]})
 
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(
                 {**self.node().copy(), "key": "spider_fixture"},
                 "Series", limit=1, max_pages=3)
@@ -495,7 +496,7 @@ class SearchSpiderTests(unittest.TestCase):
                 {"vod_id": "wanted", "vod_name": "Series S01E01"}
             ]})
 
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(
                 self.node(), "Series", limit=10, max_pages=1)
 
@@ -518,7 +519,7 @@ class SearchSpiderTests(unittest.TestCase):
                 {"vod_id": "wanted", "vod_name": "Series S01E01"},
             ]})
 
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(
                 self.node(), "Series", limit=10, max_pages=1)
 
@@ -540,7 +541,7 @@ class SearchSpiderTests(unittest.TestCase):
                 {"vod_id": "wanted", "vod_name": "Series"}
             ]})
 
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(self.node(), "Series", 4, 1)
         self.assertEqual(len(rows), 1)
         self.assertTrue(report["partial"])
@@ -567,7 +568,7 @@ class SearchSpiderTests(unittest.TestCase):
         spider_node = self.node(
             "panwebshare", base="https://spider.example.invalid",
             path="/index.php/vod/search.html", query_param="wd")
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(spider_node, "Series", 10, 3)
         self.assertEqual(len(calls), 4)
         self.assertTrue(any("page=2" in call for call in calls))
@@ -601,7 +602,7 @@ class SearchSpiderTests(unittest.TestCase):
                 return detail_page
             self.fail("HJ Spider requested a URL outside the synthetic fixture paths")
 
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(spider_node, "Sample", 4, 1)
         self.assertEqual([row["share_url"] for row in rows], [
             "https://pan.quark.cn/s/hjfixture#pwd=hj42"])
@@ -653,7 +654,7 @@ class SearchSpiderTests(unittest.TestCase):
                         '<a href="https://pan.quark.cn/s/firstpage123">share</a></div>')
             return ('<a href="/index.php/vod/detail/id/9.html">Sample S01E01</a>'
                     '<a rel="next" href="/index.php/vod/search.html?wd=Sample&amp;page=2">下一页</a>')
-        with patch.object(matrix, "_http_request", side_effect=request):
+        with patch.object(search_runtime, "_http_request", side_effect=request):
             rows, report = matrix._fetch_provider(node, "Sample", 4, 3)
         self.assertEqual([row["share_url"] for row in rows],
                          ["https://pan.quark.cn/s/firstpage123"])
@@ -714,7 +715,7 @@ class SearchSpiderTests(unittest.TestCase):
             self.assertTrue(public)
             raise matrix.ProviderRateLimited("redirect", http_status=302, redirect=True)
 
-        with patch.object(matrix, "_http_request", side_effect=redirect_request):
+        with patch.object(search_runtime, "_http_request", side_effect=redirect_request):
             rows, report = matrix._fetch_provider(self.node(), "Series", 10, 1)
         self.assertEqual(rows, [])
         self.assertEqual(report["http_status"], 302)
@@ -735,7 +736,7 @@ class SearchSpiderTests(unittest.TestCase):
                 '<a href="/index.php/vod/detail/id/2.html">Series</a>'
                 '<a href="/index.php/vod/detail/id/3.html">Series</a>')
 
-        with patch.object(matrix, "_http_request", side_effect=throttled_detail):
+        with patch.object(search_runtime, "_http_request", side_effect=throttled_detail):
             rows, report = matrix._fetch_provider(pan_node, "Series", 10, 1)
         self.assertEqual([row["share_url"] for row in rows], [
             "https://pan.quark.cn/s/valid"])
@@ -746,7 +747,7 @@ class SearchSpiderTests(unittest.TestCase):
 
     def test_panwebshare_challenge_page_is_not_a_successful_empty_search(self):
         pan_node = self.node("panwebshare")
-        with patch.object(matrix, "_http_request", return_value="安全验证，请稍后重试"):
+        with patch.object(search_runtime, "_http_request", return_value="安全验证，请稍后重试"):
             rows, report = matrix._fetch_provider(pan_node, "Series", 10, 1)
         self.assertEqual(rows, [])
         self.assertTrue(report["partial"])
@@ -767,7 +768,7 @@ class SearchSpiderTests(unittest.TestCase):
                     with self.subTest(adapter=adapter, marker=marker, method=method):
                         spider = factory()
                         spider.init(self.node(adapter), 9999999999)
-                        with patch.object(matrix, "_http_request", return_value=marker + content) as request:
+                        with patch.object(search_runtime, "_http_request", return_value=marker + content) as request:
                             with self.assertRaises(matrix.ProviderRateLimited):
                                 getattr(spider, method)(*arguments)
                         request.assert_called_once()
@@ -782,7 +783,7 @@ class SearchSpiderTests(unittest.TestCase):
             '<a rel="next" href="/index.php/vod/search.html?wd=Series&amp;page=2">下一页</a>')
         for adapter in ("panwebshare", "panwebshare_hj"):
             with self.subTest(adapter=adapter):
-                with patch.object(matrix, "_http_request", return_value=response) as request:
+                with patch.object(search_runtime, "_http_request", return_value=response) as request:
                     rows, report = matrix._fetch_provider(self.node(adapter), "Series", 10, 3)
                 self.assertEqual(rows, [])
                 self.assertTrue(report["partial"])
@@ -798,7 +799,7 @@ class SearchSpiderTests(unittest.TestCase):
             '<a href="https://pan.quark.cn/s/syntheticChallenge">合成分享</a></div>')
         for adapter in ("panwebshare", "panwebshare_hj"):
             with self.subTest(adapter=adapter):
-                with patch.object(matrix, "_http_request", side_effect=[search_html, challenged_detail]) as request:
+                with patch.object(search_runtime, "_http_request", side_effect=[search_html, challenged_detail]) as request:
                     rows, report = matrix._fetch_provider(self.node(adapter), "Series", 10, 1)
                 self.assertEqual(rows, [])
                 self.assertTrue(report["partial"])
@@ -808,7 +809,7 @@ class SearchSpiderTests(unittest.TestCase):
 
     def test_successful_empty_search_is_not_found_not_unavailable(self):
         node = self.node("cms_json")
-        with patch.object(matrix, "_http_request", return_value=json.dumps({
+        with patch.object(search_runtime, "_http_request", return_value=json.dumps({
                 "pagecount": 1, "list": []})):
             rows, report = matrix._fetch_provider(node, "No match", 10, 1)
         self.assertEqual(rows, [])
@@ -817,7 +818,7 @@ class SearchSpiderTests(unittest.TestCase):
 
     def test_request_exception_is_reported_as_unavailable(self):
         node = self.node("cms_json")
-        with patch.object(matrix, "_http_request", side_effect=OSError("offline")):
+        with patch.object(search_runtime, "_http_request", side_effect=OSError("offline")):
             rows, report = matrix._fetch_provider(node, "Series", 10, 1)
         self.assertEqual(rows, [])
         self.assertTrue(report["partial"])
@@ -853,7 +854,7 @@ class SearchSpiderTests(unittest.TestCase):
         with patch.object(spider_registry, "REGISTRY", registry):
             node = self.node("dsl_html", base="https://spider.example.invalid/prefix",
                              spider_rule="fixture_cards", spider_rule_version=1)
-            with patch.object(matrix, "_http_request", side_effect=fake_request):
+            with patch.object(search_runtime, "_http_request", side_effect=fake_request):
                 rows, report = matrix._fetch_provider(node, "爱你 & me", 10, 3)
 
         self.assertFalse(report["partial"])
@@ -891,7 +892,7 @@ class SearchSpiderTests(unittest.TestCase):
             spider.init(node, 9999999999)
             with self.assertRaises(ValueError):
                 spider._detail("../outside")
-            with patch.object(matrix, "_http_request", side_effect=fake_request):
+            with patch.object(search_runtime, "_http_request", side_effect=fake_request):
                 rows, report = matrix._fetch_provider(node, "Sample", 4, 1)
 
         self.assertEqual(rows, [])
@@ -907,14 +908,14 @@ class SearchSpiderTests(unittest.TestCase):
         with patch.object(spider_registry, "REGISTRY", registry):
             expired = DslHtmlSpider()
             expired.init(node, 0)
-            with patch.object(matrix, "_http_request") as request:
+            with patch.object(search_runtime, "_http_request") as request:
                 with self.assertRaises(TimeoutError):
                     expired.searchContent("Sample", False, 1)
                 request.assert_not_called()
 
             spider = DslHtmlSpider()
             spider.init(node, 9999999999)
-            with patch.object(matrix, "_http_request") as request:
+            with patch.object(search_runtime, "_http_request") as request:
                 for target in (
                     "https://elsewhere.example.invalid/search",
                     "//elsewhere.example.invalid/search",
@@ -942,7 +943,7 @@ class SearchSpiderTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "Quark share origin is forbidden"):
             matrix._http_request("https://pan.quark.cn/s/fixture", 1)
-        with patch.object(matrix, "_http_request") as request:
+        with patch.object(search_runtime, "_http_request") as request:
             with self.assertRaisesRegex(ValueError, "Quark share origin is forbidden"):
                 spider.request("/s/fixture")
             request.assert_not_called()
@@ -973,7 +974,7 @@ class SearchSpiderTests(unittest.TestCase):
 
         node = self.node("cms_json", base="https://spider.example.invalid/prefix",
                          spider_rule="fixture_json_cards", spider_rule_version=1)
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(node, "Sample 2024", 10, 3)
 
         self.assertFalse(report["partial"])
@@ -998,7 +999,7 @@ class SearchSpiderTests(unittest.TestCase):
             return json.dumps({"list": [{"id": "post-1", "name": "Sample"}],
                                "pagecount": 4})
 
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             result = spider.searchContent("Sample", False, "2")
 
         self.assertEqual(result.rows[0]["vod_id"], "post-1")
@@ -1021,7 +1022,7 @@ class SearchSpiderTests(unittest.TestCase):
             return httpx.Response(200, content=b"ok")
 
         client = httpx.Client(transport=httpx.MockTransport(handle), trust_env=False)
-        with patch.object(matrix, "_clients", {
+        with patch.object(search_runtime, "_clients", {
                 ("https", "spider.example.invalid"): client}):
             result = matrix._http_request(
                 "https://spider.example.invalid/search", 1,
@@ -1051,7 +1052,7 @@ class SearchSpiderTests(unittest.TestCase):
             return wrong_detail
 
         node = self.node("cms_json", spider_rule="fixture_json_cards", spider_rule_version=1)
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(node, "Sample 2024", 4, 1)
         self.assertEqual(rows, [])
         self.assertTrue(report["partial"])
@@ -1083,7 +1084,7 @@ class SearchSpiderTests(unittest.TestCase):
 
         node = self.node("cms_xml", base="https://spider.example.invalid/prefix",
                          spider_rule="fixture_xml_cards", spider_rule_version=1)
-        with patch.object(matrix, "_http_request", side_effect=fake_request):
+        with patch.object(search_runtime, "_http_request", side_effect=fake_request):
             rows, report = matrix._fetch_provider(node, "Sample 2024", 10, 3)
 
         self.assertFalse(report["partial"])
@@ -1105,7 +1106,7 @@ class SearchSpiderTests(unittest.TestCase):
         for adapter, rule, spider_type, malformed in configs:
             with self.subTest(adapter=adapter):
                 node = self.node(adapter, spider_rule=rule, spider_rule_version=1)
-                with patch.object(matrix, "_http_request", return_value=malformed):
+                with patch.object(search_runtime, "_http_request", return_value=malformed):
                     rows, report = matrix._fetch_provider(node, "Sample", 4, 1)
                 self.assertTrue(report["partial"])
                 self.assertEqual(report["result_state"], "unavailable")
@@ -1113,14 +1114,14 @@ class SearchSpiderTests(unittest.TestCase):
 
                 expired = spider_type()
                 expired.init(node, 0)
-                with patch.object(matrix, "_http_request") as request:
+                with patch.object(search_runtime, "_http_request") as request:
                     with self.assertRaises(TimeoutError):
                         expired.searchContent("Sample", False, 1)
                     request.assert_not_called()
 
                 live = spider_type()
                 live.init(node, 9999999999)
-                with patch.object(matrix, "_http_request") as request:
+                with patch.object(search_runtime, "_http_request") as request:
                     with self.assertRaisesRegex(ValueError, "outside configured origin"):
                         live.request("https://elsewhere.example.invalid/search")
                     request.assert_not_called()
@@ -1150,7 +1151,7 @@ class SearchSpiderTests(unittest.TestCase):
                 node = self.node(adapter, spider_rule=rule, spider_rule_version=1)
                 spider = spider_type()
                 spider.init(node, 9999999999)
-                with patch.object(matrix, "_http_request", return_value=partial_body):
+                with patch.object(search_runtime, "_http_request", return_value=partial_body):
                     partial = spider.searchContent("Sample 2024", False, 1)
                 self.assertTrue(partial.partial)
 
@@ -1158,7 +1159,7 @@ class SearchSpiderTests(unittest.TestCase):
                     self.assertTrue(public)
                     return search_body if urlsplit(url).path == search_path else detail_body
 
-                with patch.object(matrix, "_http_request", side_effect=wrong_detail):
+                with patch.object(search_runtime, "_http_request", side_effect=wrong_detail):
                     rows, report = matrix._fetch_provider(node, "Sample 2024", 4, 1)
                 self.assertEqual(rows, [])
                 self.assertTrue(report["partial"])

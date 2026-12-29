@@ -13,7 +13,8 @@ import time
 from urllib.parse import urlencode
 
 from quark_vod.infrastructure.config import config
-from quark_vod.engine.drives.drive_common import MountedDrive, safe_name
+from quark_vod.engine.drives.drive_common import MountedDrive, PageEvidence, inventory_size, page_finished, safe_name
+from quark_vod.domain.transfer_state import valid_remote_id
 from quark_vod.infrastructure.drives.catalogue import parse_share
 from quark_vod.domain.transfer_errors import TransferFailed, TransferNotReady, TransferTaskFailed
 
@@ -62,16 +63,12 @@ class Cloud189Drive(MountedDrive):
     def _entry(item, *, folder=False, share=False):
         if not isinstance(item, dict):
             raise TransferNotReady("天翼目录条目无法确认")
-        ident = str(item.get("id") or item.get("fileId") or "")
+        ident = item.get("id", item.get("fileId"))
         name = item.get("name") or item.get("fileName") or ""
-        if not ident or not safe_name(name):
+        if not valid_remote_id(ident) or not safe_name(name):
             raise TransferNotReady("天翼文件身份或名称无法确认")
-        try:
-            size = int(item.get("size", item.get("fileSize", 0)) or 0)
-        except (TypeError, ValueError):
-            raise TransferNotReady("天翼文件大小无法确认") from None
-        if size < 0:
-            raise TransferNotReady("天翼文件大小无法确认")
+        ident = str(ident)
+        size = 0 if folder else inventory_size(item.get("size", item.get("fileSize")))
         if share:
             result = {"fid": ident, "file_name": name, "size": size, "dir": folder}
             if item.get("md5"):
@@ -82,13 +79,15 @@ class Cloud189Drive(MountedDrive):
     def _listing(self, path, params, *, share=False):
         collected = []
         seen = set()
+        evidence = PageEvidence(5000)
         for page in range(1, 51):
             result = self._api(path, params=dict(params, pageNum=page, pageSize=100))
             ao = result.get("fileListAO")
             if not isinstance(ao, dict):
                 raise TransferNotReady("天翼目录响应不完整")
             files, folders = ao.get("fileList"), ao.get("folderList")
-            if not isinstance(files, list) or not isinstance(folders, list):
+            if (not isinstance(files, list) or not isinstance(folders, list)
+                    or len(files) + len(folders) > 100):
                 raise TransferNotReady("天翼目录分页不完整")
             part = [self._entry(item, folder=True, share=share) for item in folders]
             part += [self._entry(item, share=share) for item in files]
@@ -100,7 +99,10 @@ class Cloud189Drive(MountedDrive):
                     raise TransferNotReady("天翼分页重复，不能证明枚举完整")
                 seen.add(item["fid"])
             collected.extend(part)
-            if len(part) < 100:
+            finished = page_finished(ao, len(part), "hasMore")
+            evidence.check(ao, len(collected), finished=finished, keys=("total", "totalCount"))
+            evidence.check(result, len(collected), finished=finished, keys=("total", "totalCount"))
+            if finished:
                 return collected
         raise TransferNotReady("天翼目录超过分页上限")
 
@@ -118,7 +120,8 @@ class Cloud189Drive(MountedDrive):
                       params={"shareCode": ref.share_id, "accessCode": ref.password})
         native = str(info.get("shareId") or "")
         file_id = str(info.get("fileId") or "")
-        if not native or not file_id or "isFolder" not in info:
+        if (not valid_remote_id(info.get("shareId")) or not valid_remote_id(info.get("fileId"))
+                or str(info.get("isFolder")).lower() not in ("false", "true", "0", "1")):
             raise TransferNotReady("天翼分享身份不完整")
         token = {"share_id": native, "access_code": ref.password,
                  "mode": info.get("shareMode", 1), "scope": ref.scope_key,
@@ -230,7 +233,7 @@ class Cloud189Drive(MountedDrive):
         result = self._api("/api/open/file/createFolder.action",
                            data={"parentFolderId": str(parent_id), "folderName": name})
         ident = result.get("id") or result.get("folderId")
-        if not ident:
+        if not valid_remote_id(ident):
             raise TransferNotReady("天翼未返回目录身份")
         self._owned_folders.add(str(ident))
         return str(ident)
@@ -264,28 +267,30 @@ class Cloud189Drive(MountedDrive):
             "targetFolderId": str(destination_id), "shareId": token["share_id"],
         })
         task_id = result.get("taskId")
-        if not task_id:
+        if not valid_remote_id(task_id):
             # The server may still execute the submission; never clear its intent.
             raise TransferNotReady("天翼未返回任务 ID，请核验原保存意图")
         return "cloud189:SHARE_SAVE:" + str(task_id)
 
     def wait_task(self, task_id):
         parts = str(task_id).split(":", 2)
-        if len(parts) != 3 or parts[:2] not in (
+        if len(parts) != 3 or not valid_remote_id(parts[2]) or parts[:2] not in (
                 ["cloud189", "SHARE_SAVE"], ["cloud189", "DELETE"]):
             raise TransferNotReady("天翼任务身份无效")
         self._authenticate()
         deadline = time.monotonic() + min(config.TRANSFER_TIMEOUT, 60)
-        while time.monotonic() < deadline:
+        for _ in range(60):
+            if time.monotonic() >= deadline:
+                break
             result = self._api("/api/open/batch/checkBatchTask.action",
                                data={"type": parts[1], "taskId": parts[2]})
             status = result.get("taskStatus")
+            if (type(status) is not int or str(result.get("taskId", parts[2])) != parts[2]
+                    or result.get("type", parts[1]) != parts[1]):
+                raise TransferNotReady("天翼任务状态或身份无法确认")
             if status == 4:
                 failed = result.get("failedCount")
-                if (isinstance(failed, bool) or not isinstance(failed, (int, str))
-                        or not str(failed).isdigit()):
-                    raise TransferNotReady("天翼任务缺少明确的文件失败计数，保留原任务")
-                if int(failed):
+                if inventory_size(failed):
                     raise TransferTaskFailed("天翼任务已终止但有文件失败")
                 return
             if status not in (1, 3):
@@ -301,14 +306,16 @@ class Cloud189Drive(MountedDrive):
         parent, old_name = context
         entries = self.list_folder(parent)
         exact = [item for item in entries
-                 if item["fid"] == str(object_id) and item["name"] == old_name]
+                 if not item["is_dir"] and item["fid"] == str(object_id) and item["name"] == old_name]
         if len(exact) != 1 or any(
                 item["name"] == name and item["fid"] != str(object_id) for item in entries):
             raise TransferNotReady("天翼重命名对象已变化或目标已被占用")
-        self._api("/api/open/file/renameFile.action",
-                  data={"fileId": str(object_id), "destFileName": name})
+        result = self._api("/api/open/file/renameFile.action",
+                           data={"fileId": str(object_id), "destFileName": name})
+        if str(result.get("fileId", object_id)) != str(object_id) or result.get("taskId"):
+            raise TransferNotReady("天翼重命名回执无法确认")
         return len([item for item in self.list_folder(parent)
-                    if item["fid"] == str(object_id) and item["name"] == name]) == 1
+                    if not item["is_dir"] and item["fid"] == str(object_id) and item["name"] == name]) == 1
 
     def remove_file(self, object_id, parent_id):
         self._authenticate()
@@ -322,7 +329,7 @@ class Cloud189Drive(MountedDrive):
             }]),
         })
         task_id = result.get("taskId")
-        if not task_id:
+        if not valid_remote_id(task_id):
             raise TransferNotReady("天翼未确认删除任务")
         self.wait_task("cloud189:DELETE:" + str(task_id))
         if any(item["fid"] == str(object_id) for item in self.list_folder(parent_id)):

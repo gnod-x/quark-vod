@@ -184,7 +184,7 @@ class SeasonConsistencyTests(unittest.TestCase):
              patch.object(sources.search, 'search_report', return_value={'results': [candidate], 'queries': [],
                  'nodes': [], 'partial': False, 'cached': False}), \
              patch.object(sources.search, 'matches_kind', return_value=True), \
-             patch.object(sources.search, 'score_search_result', return_value=90), \
+             patch("quark_vod.engine.search.ranking.score_search_result", return_value=90), \
              patch.object(sources.search_ai, 'is_available', return_value=False):
             rows = sources.source_search({})['candidates']
         self.assertEqual([row['share_url'] for row in rows], [self.URL_B, self.URL_A])
@@ -325,7 +325,7 @@ class SeasonConsistencyTests(unittest.TestCase):
              patch.object(self.runtime.backend, 'remote_still_exists', return_value=True), \
              patch('quark_vod.engine.search.search.search_report', return_value={'results': [candidate_c, candidate_b],
                    'partial': False, 'configured': True, 'queries': [], 'nodes': []}), \
-             patch('quark_vod.engine.search.search.rank_candidates', return_value=[candidate_c, candidate_b]), \
+             patch('quark_vod.engine.search.ranking.rank_candidates', return_value=[candidate_c, candidate_b]), \
              patch.object(share_profile, 'get_cached_profile', side_effect=lambda url:
                    profile_b if url == self.URL_B else profile_c if url == self.URL_C else None), \
              patch.object(strm_manager, 'library_search_identity', return_value=('单身即地狱', ())):
@@ -353,7 +353,7 @@ class SeasonConsistencyTests(unittest.TestCase):
             _request_context.last_selected_video = selected
             return 34 + episode, f'/saved/Show-S01E{episode:02d}-4K.mkv'
         transfer.transfer = save
-        playback = lambda work, tid, remote: playback_outcome.PlaybackResult('https://media', tid, remote)
+        playback = lambda work, tid, remote, *, stamp: playback_outcome.PlaybackResult('https://media', tid, remote)
         report = {'results': [candidate], 'partial': False, 'configured': True, 'queries': [], 'nodes': []}
         with patch.object(self.runtime.backend, 'get_transfer', return_value=transfer), \
              patch.object(self.runtime, 'finish', side_effect=playback), \
@@ -362,7 +362,7 @@ class SeasonConsistencyTests(unittest.TestCase):
              patch.object(share_profile, 'get_cached_profile', return_value=profile), \
              patch.object(strm_manager, 'library_search_identity', return_value=('单身即地狱', ())), \
              patch('quark_vod.engine.search.search.search_report', return_value=report) as search_report, \
-             patch('quark_vod.engine.search.search.rank_candidates', return_value=[candidate]):
+             patch('quark_vod.engine.search.ranking.rank_candidates', return_value=[candidate]):
             first = playback_resolution.resolve_once(self.runtime._plan(), work1)
             pref = season_preferences.get_season_preference(work1.cat, work1.title, 1)
             self.assertEqual(pref['source'], 'auto')
@@ -394,7 +394,7 @@ class SeasonConsistencyTests(unittest.TestCase):
              patch.object(strm_manager, 'library_search_identity', return_value=('单身即地狱', ())), \
              patch.object(share_profile, 'get_cached_profile', return_value={'status': 'ok', 'files': files}), \
              patch('quark_vod.engine.search.search.search_report', return_value={'results': [candidate], 'partial': False}), \
-             patch('quark_vod.engine.search.search.rank_candidates', return_value=[candidate]):
+             patch('quark_vod.engine.search.ranking.rank_candidates', return_value=[candidate]):
             playback_resolution.resolve_once(self.runtime._plan(), work)
         pref = season_preferences.get_season_preference(work.cat, work.title, 1)
         self.assertEqual(pref['preferred_tier'], '1080p')
@@ -432,7 +432,7 @@ class SeasonConsistencyTests(unittest.TestCase):
                      patch.object(share_profile, 'get_cached_profile', side_effect=lambda url: profiles.get(url) if cached else None), \
                      patch.object(share_profile, 'inspect_share_profile', side_effect=lambda tr, url, **kwargs: profiles[url]), \
                      patch('quark_vod.engine.search.search.search_report', return_value={'results': [candidate_c, candidate_b], 'partial': False}), \
-                     patch('quark_vod.engine.search.search.rank_candidates', return_value=[candidate_c, candidate_b]):
+                     patch('quark_vod.engine.search.ranking.rank_candidates', return_value=[candidate_c, candidate_b]):
                     playback_resolution.resolve_once(self.runtime._plan(), work)
                 self.assertEqual([url for url, _ in calls], [self.URL_A, self.URL_B])
                 self.assertEqual(calls[-1][1]['preferred_tier'], '1080p')
@@ -534,9 +534,8 @@ class SeasonConsistencyTests(unittest.TestCase):
         pin.assert_not_called()
         refresh.assert_not_called()
 
-    def test_source_audit_batch_preserves_manual_lock_and_schema_three(self):
-        self.assertEqual(db.SCHEMA_VERSION, 4)
-        self.assertEqual(db._conn().execute('PRAGMA user_version').fetchone()[0], 4)
+    def test_source_audit_batch_preserves_manual_lock_and_current_schema(self):
+        self.assertEqual(db._conn().execute('PRAGMA user_version').fetchone()[0], db.SCHEMA_VERSION)
         db.save_source_audit('综艺', self.TITLE, 1, 2, 1, 1, self.URL_A, 'manual', 'selected_file')
         changed = db.save_source_audit_batch('综艺', self.TITLE, 1, [
             {'episode': 2, 'has_quark_source': 1, 'is_4k': 0,

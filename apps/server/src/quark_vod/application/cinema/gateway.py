@@ -77,6 +77,8 @@ def _core_resolve(selected, replace=False, reason="corrupted", apply_season=Fals
     }
     if replace:
         payload["apply_season"] = bool(apply_season)
+        if selected.get("expected_saved_id") is not None:
+            payload["expected_saved_id"] = selected["expected_saved_id"]
     selection = selected.get("selection")
     if selection:
         from quark_vod.engine.matching.selection_snapshot import issue
@@ -117,7 +119,8 @@ def _core_resolve(selected, replace=False, reason="corrupted", apply_season=Fals
 
 
 def replace_source(
-    cat, title, season, episode, candidate, reason="quality_upgrade", *, variant="", selected_fid="", selection=None
+    cat, title, season, episode, candidate, reason="quality_upgrade", *, variant="", selected_fid="", selection=None,
+    expected_saved_id=None,
 ):
     selected = {
         "work": {
@@ -130,5 +133,6 @@ def replace_source(
         "candidate": candidate,
         "selected_fid": selected_fid,
         "selection": selection,
+        "expected_saved_id": expected_saved_id,
     }
     return _core_resolve(selected, replace=True, reason=reason)

@@ -52,7 +52,7 @@ _ARITY = {
     "rename_file": 3, "remove_file": 3,
 }
 _LOCK = threading.RLock()
-_CACHE: OrderedDict[tuple[str, str], tuple[str, types.ModuleType, type]] = OrderedDict()
+_CACHE: OrderedDict[tuple[str, str], tuple[str, types.ModuleType, type, str | None]] = OrderedDict()
 
 
 def _invalid_constant(_value):
@@ -86,13 +86,15 @@ def _source(raw):
         if isinstance(node, ast.ImportFrom) and node.level:
             raise PluginBundleError()
         pending.extend((child, depth + 1) for child in ast.iter_child_nodes(node))
-    return tree
+    # Semantic errors such as a return outside a function survive ast.parse.
+    # Compile this exact checked tree, without executing it during discovery.
+    return compile(tree, "<drive-plugin>", "exec", dont_inherit=True)
 
 
 def _root_path():
     value = config._secret("VOD_DRIVE_PLUGIN_DIR") or os.path.join(config.BASE_DIR, "drive-plugins")
     if (type(value) is not str or not value or len(value) > 4096 or "\\" in value
-            or "\x00" in value or not os.path.isabs(value)
+            or not value.isprintable() or not os.path.isabs(value) or value.startswith("//")
             or value.rstrip("/") != os.path.normpath(value) or value == "/"):
         raise PluginBundleError()
     return value.rstrip("/")
@@ -117,8 +119,7 @@ def _fingerprint(info):
 
 
 @contextmanager
-def _root(*, missing=False):
-    path = _root_path()
+def _open_root(path, *, missing=False):
     directory = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         parts = PurePath(path).parts[1:]
@@ -137,6 +138,22 @@ def _root(*, missing=False):
         yield directory
     finally:
         os.close(directory)
+
+
+@contextmanager
+def _root(*, missing=False):
+    path = _root_path()
+    with _open_root(path, missing=missing) as root:
+        if root is None:
+            yield None
+            return
+        before = _fingerprint(os.fstat(root))
+        yield root
+        # Rewalk through trusted ancestors. The original FD alone cannot
+        # tell whether the configured name still selects this directory.
+        with _open_root(_root_path()) as current:
+            if _fingerprint(os.fstat(current)) != before:
+                raise PluginBundleError()
 
 
 def _entries(directory, limit):
@@ -187,7 +204,7 @@ def _read_at(root, bundle):
         raw_manifest, manifest_identity = _read_file(directory, "manifest.json", MAX_MANIFEST_BYTES)
         manifest = _decode_manifest(raw_manifest)
         code, code_identity = _read_file(directory, "adapter.py", MAX_CODE_BYTES)
-        tree = _source(code)
+        compiled = _source(code)
         if (_fingerprint(os.stat("manifest.json", dir_fd=directory, follow_symlinks=False))
                 != manifest_identity
                 or _fingerprint(os.stat("adapter.py", dir_fd=directory, follow_symlinks=False))
@@ -199,7 +216,7 @@ def _read_at(root, bundle):
         canonical = json.dumps(manifest, ensure_ascii=False, sort_keys=True,
                                separators=(",", ":"), allow_nan=False).encode("utf-8")
         digest = hashlib.sha256(canonical + code).hexdigest()
-        return {"bundle": bundle, "manifest": manifest, "digest": digest}, tree
+        return {"bundle": bundle, "manifest": manifest, "digest": digest}, compiled
     finally:
         os.close(directory)
 
@@ -263,6 +280,7 @@ def _validate_class(module, manifest):
         method = inspect.getattr_static(adapter, name, None)
         if (not inspect.isfunction(method) or getattr(method, "__isabstractmethod__", False)
                 or inspect.iscoroutinefunction(method) or inspect.isgeneratorfunction(method)
+                or inspect.isasyncgenfunction(method)
                 or method is getattr(MountedDrive, name, None)):
             raise PluginBundleError()
         signature = inspect.signature(method)
@@ -275,12 +293,12 @@ def _validate_class(module, manifest):
 
 
 def _drop(key):
-    name, module, _adapter = _CACHE.pop(key)
+    name, module, _adapter, _generation = _CACHE.pop(key)
     if sys.modules.get(name) is module:
         sys.modules.pop(name, None)
 
 
-def load_class(entry):
+def load_class(entry, *, generation=None):
     """CAS-check {bundle, digest[, manifest]} and return its validated adapter class.
 
     Disk is re-read even for a cache hit. Source executes only on an explicit
@@ -291,20 +309,28 @@ def load_class(entry):
         if (type(entry) is not dict or entry.keys() - {"bundle", "digest", "manifest"}
                 or type(entry.get("digest")) is not str or not _DIGEST.fullmatch(entry["digest"])):
             raise PluginBundleError()
+        if "manifest" in entry:
+            validate_manifest(entry["manifest"])
         with _LOCK:
             with _root() as root:
-                candidate, tree = _read_at(root, entry.get("bundle"))
+                candidate, compiled = _read_at(root, entry.get("bundle"))
             if (not hmac.compare_digest(candidate["digest"], entry["digest"])
                     or ("manifest" in entry and entry["manifest"] != candidate["manifest"])):
                 raise PluginBundleError()
             manifest = candidate["manifest"]
             key = (manifest["id"], candidate["digest"])
             if key in _CACHE:
-                name, module, adapter = _CACHE[key]
+                name, module, adapter, previous = _CACHE[key]
                 if sys.modules.get(name) is not module:
+                    _drop(key)
                     raise PluginBundleError()
-                _CACHE.move_to_end(key)
-                return adapter
+                if generation is None or previous in (None, generation):
+                    if previous is None and generation is not None:
+                        _CACHE[key] = (name, module, adapter, generation)
+                    _CACHE.move_to_end(key)
+                    return adapter
+                # Another process can unload and reload identical bytes.
+                _drop(key)
             name = "_quark_vod_drive_plugin_" + manifest["id"].replace("-", "_") + "_" + key[1]
             if name in sys.modules:
                 raise PluginBundleError()
@@ -313,16 +339,16 @@ def load_class(entry):
             module.__package__ = ""
             sys.modules[name] = module
             try:
-                compiled = compile(tree, module.__file__, "exec", dont_inherit=True)
                 exec(compiled, module.__dict__)
                 adapter = _validate_class(module, manifest)
-                if sys.modules.get(name) is not module:
+                if (sys.modules.get(name) is not module
+                        or read_bundle(candidate["bundle"]) != candidate):
                     raise PluginBundleError()
             except BaseException:
-                if sys.modules.get(name) is module:
-                    sys.modules.pop(name, None)
+                # The private name was unoccupied before this load attempt.
+                sys.modules.pop(name, None)
                 raise PluginBundleError() from None
-            _CACHE[key] = (name, module, adapter)
+            _CACHE[key] = (name, module, adapter, generation)
             while len(_CACHE) > MAX_BUNDLES:
                 _drop(next(iter(_CACHE)))
             return adapter
@@ -330,11 +356,11 @@ def load_class(entry):
         raise PluginBundleError() from None
 
 
-def forget(drive_id):
+def forget(drive_id, *, generation=None):
     """Drop all cached classes/modules for an ID; existing references stay alive."""
     if type(drive_id) is not str or not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", drive_id):
         raise PluginBundleError()
     with _LOCK:
         for key in list(_CACHE):
-            if key[0] == drive_id:
+            if key[0] == drive_id and (generation is None or _CACHE[key][3] == generation):
                 _drop(key)

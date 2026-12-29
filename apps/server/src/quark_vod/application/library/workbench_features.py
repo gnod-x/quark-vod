@@ -186,7 +186,7 @@ def catalog():
         if item['operations']:
             states=[op.get('status','available') for op in item['operations']]
             item.update(status='available' if 'available' in states else 'unconfigured' if all(state=='unconfigured' for state in states) else 'disabled',enabled='available' in states,available=any(op.get('available',False) for op in item['operations']))
-    from quark_vod.application.library.workbench_settings import execution_snapshot
+    from quark_vod.infrastructure.config.workbench_settings import execution_snapshot
     integrations=execution_snapshot()['integrations']
     for feature_id,field in (('iptv','iptv_href'),('danmaku','danmaku_href')):
         item=next(item for item in items if item['id']==feature_id)

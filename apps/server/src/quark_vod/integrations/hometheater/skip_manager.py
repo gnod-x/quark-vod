@@ -8,7 +8,9 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -234,10 +236,42 @@ def get_skip_status_json():
         return {"code": 1, "msg": type(exc).__name__, "data": [], "coverage_pct": 0, "server": SERVER}
 
 
+def sync_series(series_name):
+    from quark_vod.integrations.hometheater.aniskip import (
+        fetch_aniskip_single, map_seasons_to_mal, query_anilist_media, resolve_japanese_title,
+    )
+
+    episodes = episode_items(series_name)
+    clean_name = re.sub(r'\s*\(\d{4}\)$', '', series_name).strip()
+    japanese = resolve_japanese_title(clean_name)
+    media = query_anilist_media(japanese)
+    if not media and japanese != clean_name:
+        media = query_anilist_media(clean_name)
+    mapping = map_seasons_to_mal(media)
+    tagged = 0
+    for item in episodes:
+        season = item.get("ParentIndexNumber")
+        ep = item.get("IndexNumber")
+        if not season or not ep or season not in mapping:
+            continue
+        if _segments(item["Id"]) and "--force" not in sys.argv:
+            continue
+        intervals = fetch_aniskip_single(mapping[season], ep)
+        if intervals:
+            write_episode_timestamps(item["Id"], intervals.get("op"), intervals.get("ed"), provider="AniSkip")
+            tagged += 1
+    return tagged
+
+
+def scan_all_anime():
+    series = sorted({x["SeriesName"] for x in episode_items()
+                     if "/日本动漫/" in (x.get("Path") or "") and x.get("SeriesName")})
+    return sum(sync_series(name) for name in series)
+
+
 def auto_tag_all():
     if not writes_enabled():
         return disabled_result()
-    from quark_vod.integrations.hometheater.sync_aniskip import scan_all_anime
     anime = scan_all_anime()
     return {"anime": anime, "presets": apply_all_presets()}
 

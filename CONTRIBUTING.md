@@ -97,7 +97,7 @@ PYTHONPATH=apps/server/src python tests/e2e/verify_workbench_live.py
 
 ## 包、CI 与版本
 
-`apps/server/src/quark_vod/__init__.py` 是版本唯一来源，Setuptools、CLI、health/OpenAPI 使用该值。修改版本时同步 deploy/docker/Dockerfile 与 Compose fallback；构建传入 `VOD_VERSION` 和源码 `VCS_REF`，OCI label 应与包一致。
+`apps/server/src/quark_vod/__init__.py` 是版本唯一来源，Setuptools、CLI、health/OpenAPI 使用该值。修改版本时同步 deploy/docker/Dockerfile 与 Compose fallback；构建传入 `VOD_VERSION` 和源码 `VCS_REF`，OCI label 应与包一致。开发构建按[源码安装说明](docs/quickstart.md#从源码构建全家桶)使用独立镜像名。保留[卷初始化公共入口](docs/architecture/runtime.md#容器与元数据边界)，对已有的源码构建镜像可单独运行 `python3 -B tests/e2e/verify_all_in_one.py --image quark-vod:ci --init-only`，只在无网络容器的临时内存目录核对两个入口。
 
 运行依赖使用 `apps/server/pyproject.toml` 的兼容范围。sdist 只分发服务端源码、测试、预构建的管理台资源和包元数据。前端源码和工作区锁文件从 Git 获取，在仓库根目录执行 `npm ci` 后运行前端门禁。
 
@@ -142,4 +142,4 @@ CI 分别运行前端锁定安装/类型/单测/确定性检查、三版 Python 
 - 修复优先增加能复现问题的测试。没有长期价值的过程总结留在提交或评审中，不按轮次新增现行文档。
 - 方案完成时，把仍有效的规则并入对应主题；未解决项注明状态和后续入口。需要保留的原始报告移入归档，标注时间或版本与适用环境。不要把一次离线通过写成线上承诺。
 - 新增现行主题要能从[文档导航](docs/README.md)找到。移动文件时检查入站链接、页内锚点、脚本和发行工作流引用。根目录的产品、设计文件保留工具可读取的格式。
-- 从仓库根目录执行 `node tools/check-doc-links.mjs`。它离线检查 Markdown 行内相对链接及常规标题锚点，不验证外部站点、业务结论或历史行号。
+- 从仓库根目录执行 `node tools/check-doc-links.mjs`。它离线检查 Markdown 行内相对链接及常规标题锚点，支持路径中的配对括号，跳过行内代码、围栏代码块和 HTML 注释。外部站点、业务结论和历史行号另行核实。修改检查器后运行 `node --test tools/check-doc-links.test.mjs`。

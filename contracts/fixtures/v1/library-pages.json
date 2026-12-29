@@ -1,0 +1,119 @@
+{
+  "valid": {
+    "DeviceCapabilities": [
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "browse_saved": true,
+        "exact_choice": false
+      },
+      { "contract_version": 1, "scope": "other", "browse_saved": false, "exact_choice": true }
+    ],
+    "WorkIdentity": [
+      { "category": "剧集", "title": "示例剧", "season": 1, "episode": 3, "variant": "sdr" },
+      { "category": "", "title": "  示例电影 🎬  ", "season": 0, "episode": 0, "variant": "" }
+    ],
+    "SavedEntry": [
+      {
+        "entry_ref": "saved_B",
+        "category": "剧集",
+        "title": "示例剧",
+        "season": 1,
+        "episode": 2147483647,
+        "variant": "sdr",
+        "size_bytes": 9007199254740991,
+        "spec": { "resolution": null, "dynamic_range": null, "video_codec": null }
+      }
+    ],
+    "LibraryPage": [
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": 0,
+        "next_offset": null,
+        "next_cursor": null,
+        "items": [
+          {
+            "entry_ref": "saved_B",
+            "category": "剧集",
+            "title": "示例剧",
+            "season": 1,
+            "episode": 3,
+            "variant": "sdr",
+            "size_bytes": null,
+            "spec": { "resolution": null, "dynamic_range": null, "video_codec": null }
+          }
+        ]
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": 2147483647,
+        "next_offset": null,
+        "next_cursor": null,
+        "items": []
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": null,
+        "next_offset": null,
+        "next_cursor": null,
+        "items": [
+          {
+            "entry_ref": "saved_B",
+            "category": "剧集",
+            "title": "示例剧",
+            "season": 1,
+            "episode": 3,
+            "variant": "sdr",
+            "size_bytes": null,
+            "spec": { "resolution": null, "dynamic_range": null, "video_codec": null }
+          }
+        ]
+      }
+    ]
+  },
+  "legacy-compat": {
+    "EngineCapabilities": [{ "contract_version": 1, "browse_saved": true, "exact_choice": false }],
+    "SavedEntry": [
+      {
+        "entry_ref": "saved_B",
+        "category": "",
+        "title": "示例剧",
+        "season": 1,
+        "episode": 3,
+        "variant": "",
+        "size_bytes": null,
+        "spec": { "resolution": null, "dynamic_range": null, "video_codec": null }
+      }
+    ],
+    "LibraryPage": [
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": 0,
+        "next_offset": 1,
+        "items": [
+          {
+            "entry_ref": "saved_B",
+            "category": "剧集",
+            "title": "示例剧",
+            "season": 1,
+            "episode": 3,
+            "variant": "sdr",
+            "size_bytes": null,
+            "spec": { "resolution": null, "dynamic_range": null, "video_codec": null }
+          }
+        ]
+      },
+      {
+        "contract_version": 1,
+        "scope": "example_device",
+        "offset": 1,
+        "next_offset": null,
+        "items": []
+      }
+    ]
+  }
+}

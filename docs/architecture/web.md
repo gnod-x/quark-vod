@@ -22,4 +22,4 @@ V4 使用全宽影院与管理工作台双模式壳层；桌面管理侧栏、�
 
 集成、任务、通知和识别记忆保持独立 revision。Sources 的 revision 为 snapshot fingerprint：GET 返回、V2 PUT 提交，在注册表 RLock 与配置旁共享 flock 内重新读取、比较并原子替换；409 保留编辑输入。旧省略 revision 的调用仍兼容，磁盘配置仍 `{version,nodes}`。该 CAS 不改变媒体锁、队列或 SQLite schema。通知 token 只写，成功保存清空新输入；测试 429 保留 Retry-After，不自动重试。
 
-工作台设置与识别记忆文件独立于 SQLite schema 4；记忆编辑只影响未来识别。`auto_sync` 永久退役，人工单次运行不启用计划。实现细节见[前端开发](../../apps/admin/README.md)、[统一职责](../domains/unified-cinema.md)、[能力覆盖](../web/workbench-coverage.md)、[维护操作](../web/workbench-operations.md)和[偏好](../web/workbench-preferences.md)。隔离、发行包、容器、实际代理和设备播放各自验证，不能以 UI 或 fixture 成功推断部署完成。
+工作台设置与识别记忆文件独立于 SQLite 主状态库；记忆编辑只影响未来识别。`auto_sync` 永久退役，人工单次运行不启用计划。实现细节见[前端开发](../../apps/admin/README.md)、[统一职责](../domains/unified-cinema.md)、[能力覆盖](../web/workbench-coverage.md)、[维护操作](../web/workbench-operations.md)和[偏好](../web/workbench-preferences.md)。隔离、发行包、容器、实际代理和设备播放各自验证，不能以 UI 或 fixture 成功推断部署完成。

@@ -1,6 +1,6 @@
 # 网盘驱动插件与热插拔
 
-Quark-VOD 4.0.0 可从管理员维护的本机目录发现并加载网盘驱动。外部驱动继承 `MountedDrive`，与内建五盘共用 `TransferService`、账号配置、保存意图、恢复和删除保护；SQLite schema 为 4。网盘驱动与[搜索插件](domains/plugins.md)使用不同接口，搜索配置不能安装驱动或执行保存。
+Quark-VOD 4.0.0 可从管理员维护的本机目录发现并加载网盘驱动。外部驱动继承 `MountedDrive`，与内建五盘共用 `TransferService`、账号配置、保存意图、恢复和删除保护。网盘驱动与[搜索插件](domains/plugins.md)使用不同接口，搜索配置不能安装驱动或执行保存。
 
 插件是以服务进程权限执行的可信 Python 代码，格式、摘要和接口检查不提供沙箱。仅安装已审阅的本机代码；不提供 Web 上传、远程 URL 安装、远程 pip 或自动下载依赖。这里描述源码协议，验证状态以本轮实际报告为准，不代表任何外部驱动或真实账号已经通过保存、删除与播放验收。
 
@@ -28,6 +28,20 @@ drive-plugins/
 扫描最多 64 个安装包；每个 manifest 上限 16 KiB，adapter 上限 512 KiB。扫描会检查 JSON、Python 语法树、文件身份与摘要，**不 import、执行或实例化 adapter**。无效安装包显示为发现错误，不能点击加载。
 
 ## Manifest 与适配器接口
+
+### 公共导入与旧包兼容
+
+新驱动在支持[公共插件 API](../apps/server/src/quark_vod/plugin_api.py) 的服务端使用以下导入。清单仍声明 `api_version=1`。
+
+```python
+from quark_vod.plugin_api import MountedDrive, TransferNotReady, complete_page, parse_share, safe_name
+```
+
+公共导出以 `plugin_api.__all__` 为准，包括 `Drive`、`DrivePaths`、`DriveHttp`、分享解析与驱动异常。加载器与适配器使用同一组类型和租约。搜索提供方仍使用 [`quark_vod.search` 入口](domains/plugins.md#管理与可信-python-插件)。
+
+从 v4.0.0 升级时保留原包字节。当前源码继续支持 `quark_vod.drive_common.MountedDrive`、`quark_vod.drive_protocol` 的协议类型、`quark_vod.drives` 的分享解析与类型、`quark_vod.transfer_runtime` 的异常。旧版发行镜像没有新导入路径。修改旧包的 import 也会改变实现摘要，导致原任务无法通过归属核验。内部注册表、数据库、配置和缓存不属于插件 API。
+
+### 清单与能力
 
 以下是结构示例，`.invalid` 域名仅作占位，需要配套实现和协议验收：
 
@@ -119,7 +133,7 @@ drive-plugins/
 
 ## 跨进程租约、版本与旧任务
 
-首次接单或状态变更同时保存私密初始化标记 `DATA_DIR/.drive-runtime-initialized`。运行登记位于 `DATA_DIR/drive-runtime/plugins.json`，运行文件 schema 为 2，与 SQLite schema 4 独立。文件使用 0600、原子替换及稳定控制锁；`gates` 记录控制锁与每盘操作锁的设备号和 inode。已初始化后状态文件或目录缺失、已登记锁丢失或被替换，都停止接单并返回 503；不会创建另一个锁来把仍持有旧文件描述符的操作误判为空闲。首次只读发现不会创建运行目录或标记。
+首次接单或状态变更同时保存私密初始化标记 `DATA_DIR/.drive-runtime-initialized`。运行登记位于 `DATA_DIR/drive-runtime/plugins.json`，运行文件 schema 为 2，与 SQLite 主库版本独立。文件使用 0600、原子替换及稳定控制锁；`gates` 记录控制锁与每盘操作锁的设备号和 inode。已初始化后状态文件或目录缺失、已登记锁丢失或被替换，都停止接单并返回 503；不会创建另一个锁来把仍持有旧文件描述符的操作误判为空闲。首次只读发现不会创建运行目录或标记。
 
 API、Worker 和后台恢复共享同一运行状态及每盘 flock。接单检查与停止接单在同一控制锁内串行，接受后的完整业务操作持有共享租约。卸载要求驱动已停止接单且所有在途租约结束；每次 load 生成新的 generation。`LeasedOperations` 在服务和适配器公开方法调用时核验代次，旧实例和提前取得的方法不能绕过门禁。卸载释放本进程的导入缓存，其他进程中的旧引用仍由持久代次阻断。
 

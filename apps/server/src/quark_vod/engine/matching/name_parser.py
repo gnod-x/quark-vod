@@ -64,7 +64,7 @@ def _log(msg):
 
 # 规格词清洗：与 transfer.extract_episode_num 第一步保持完全一致。
 # 注意：两处必须同步修改，否则「规则分级」与「规则结果」会出现口径漂移。
-from quark_vod.engine.matching.episode_rules import (classify_by_rules)
+from quark_vod.domain.season_coverage import (classify_by_rules)
 
 
 # ══════════════════════════════════════════════════════════════════════════

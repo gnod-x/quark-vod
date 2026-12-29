@@ -2,10 +2,10 @@
 
 import re
 import secrets
+from contextlib import contextmanager
 
 from quark_vod.domain.shares import BUILTINS, CAPABILITIES
 from quark_vod.engine.drives import drive_plugin_bundle
-from quark_vod.infrastructure.config.drive_accounts import COMMON
 from quark_vod.infrastructure.drives import runtime
 from quark_vod.infrastructure.drives.runtime import DrivePluginError
 
@@ -31,8 +31,6 @@ def _overlap(left, right):
 
 def _check_manifest(plugins, candidate):
     manifest = candidate["manifest"]
-    if set(manifest["fields"]) & COMMON.keys():
-        raise DrivePluginError("插件字段不能覆盖公共账号与目录字段")
     for ident, other in plugins.items():
         if ident != manifest["id"] and ident not in BUILTINS and any(
                 _overlap(a, b) for a in other["manifest"]["share_hosts"]
@@ -41,13 +39,15 @@ def _check_manifest(plugins, candidate):
 
 
 def update(ident, payload):
-    if (not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", ident) or type(payload) is not dict
+    if (type(ident) is not str or not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", ident) or type(payload) is not dict
             or set(payload) - {"revision", "action", "bundle", "digest"}
             or payload.get("action") not in ("load", "drain", "unload", "resume")):
         raise DrivePluginError()
 
+    payload = dict(payload)
+    action = payload["action"]
+
     def transition(old, plugins, busy):
-        action = payload["action"]
         if action == "load":
             if old and old["state"] != "unloaded":
                 raise DrivePluginError("请先停止接单并卸载当前版本", 409)
@@ -63,7 +63,6 @@ def update(ident, payload):
                         candidate["manifest"][key] != old["manifest"][key]
                         for key in ("share_hosts", "api_hosts", "share_prefix", "fields")):
                     raise DrivePluginError("新版本改变了账号或分享协议，请使用新的驱动 ID")
-                drive_plugin_bundle.load_class(candidate)
                 item.update(candidate)
             elif set(payload) & {"bundle", "digest"}:
                 raise DrivePluginError()
@@ -87,7 +86,20 @@ def update(ident, payload):
                 item["state"] = "active"
         return item
 
-    runtime.commit(ident, payload.get("revision"), transition)
-    if payload["action"] == "unload" and ident not in BUILTINS:
-        drive_plugin_bundle.forget(ident)
+    @contextmanager
+    def stage(item):
+        generation = item["generation"]
+        if action in ("load", "resume"):
+            candidate = {key: item[key] for key in ("bundle", "manifest", "digest")}
+            drive_plugin_bundle.load_class(candidate, generation=generation)
+        try:
+            yield
+        except BaseException:
+            if action == "load":
+                drive_plugin_bundle.forget(ident, generation=generation)
+            raise
+        if action == "unload":
+            drive_plugin_bundle.forget(ident)
+
+    runtime.commit(ident, payload.get("revision"), transition, stage=None if ident in BUILTINS else stage)
     return public_view()

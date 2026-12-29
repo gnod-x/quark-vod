@@ -21,11 +21,11 @@ from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.drives.runtime import protect_service
 from quark_vod.domain.shares import DriveError
 from quark_vod.infrastructure.drives.catalogue import parse_share as parse_drive_share
-from quark_vod.engine.matching.episode_rules import air_date_markers, variety_episode_label
-from quark_vod.engine.quality.quality import TIERS, _positive, matches_variant, parse_media_tags, quality_hint, video_quality_hint
-from quark_vod.engine.search.search import _extract_season_coverage, _extract_season_from_name
+from quark_vod.domain.season_coverage import air_date_markers, variety_episode_label
+from quark_vod.domain.media_quality import TIERS, _positive, matches_variant, parse_media_tags, quality_hint, video_quality_hint
+from quark_vod.domain.season_coverage import season_coverage as _extract_season_coverage, season_number as _extract_season_from_name
 from quark_vod.engine.matching.source_identity import file_key
-from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.engine.transfer.share_inspection import ShareInspection
 from quark_vod.engine.transfer.transfer_runtime import _EXTRAS_RE, is_candidate_video
 from quark_vod.infrastructure.http.request_context import request_context as _request_context
 
@@ -196,7 +196,7 @@ def _touch(share_url):
 def _hints(item):
     path = item.get('relative_path') or item.get('file_name', '')
     if _EXTRAS_RE.search(path):
-        return 0, TransferService.extract_episode_num(item.get('file_name', ''), 0)
+        return 0, ShareInspection.extract_episode_num(item.get('file_name', ''), 0)
     season = _extract_season_from_name(item.get('file_name', ''))
     if season is None:
         for parent in path.split('/')[:-1][::-1]:
@@ -204,7 +204,7 @@ def _hints(item):
             if covered is not None and len(covered) == 1:
                 season = next(iter(covered))
                 break
-    return season or 0, TransferService.extract_episode_num(item.get('file_name', ''), season or 1)
+    return season or 0, ShareInspection.extract_episode_num(item.get('file_name', ''), season or 1)
 
 
 def _clean_file(item, *, share_title=""):
@@ -564,7 +564,7 @@ def summarize_profile(
     valid = [item for item in videos if not _banned(item)]
     truncated = bool(profile.get("truncated"))
     matched, resolution = _match_inventory(
-        transfer or TransferService(None), files, title, season, episode,
+        transfer or ShareInspection(None), files, title, season, episode,
         aliases=aliases, variant=variant, share_title=share_title, aired=aired,
         episode_title=episode_title, work_context=work_context, share_url=share_url, complete=not truncated,
     )

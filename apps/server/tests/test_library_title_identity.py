@@ -22,7 +22,7 @@ from quark_vod.engine.transfer import replacement
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.api.admin import transfer_admin_api
 from quark_vod.domain.identity import Work, normalize
-from quark_vod.integrations.hometheater import daily_update_and_prune as daily
+from quark_vod.workers.automation import daily_update_and_prune as daily
 from quark_vod.application.cinema import catalog, jobs
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
 from quark_vod.engine.transfer.transfer import TransferService

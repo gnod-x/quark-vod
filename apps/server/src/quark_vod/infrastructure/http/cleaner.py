@@ -10,12 +10,14 @@ from collections import OrderedDict
 from dataclasses import dataclass
 
 from quark_vod.infrastructure.config import config
-from quark_vod.infrastructure.http import download_http
+from quark_vod.infrastructure.http import api_http, download_http
 
 # 伪装特征常量
 PNG_MAGIC_HEX = "89504e470d0a1a0a"
 MKV_MAGIC_HEX = "1a45dfa3"
 MP4_FTYP_HEX = "66747970"
+MAX_POSITION = (1 << 63) - 1
+MAX_DISCARD = 2 * 1024**2
 
 
 class CleanStreamError(Exception):
@@ -27,14 +29,30 @@ class CleanStreamError(Exception):
 
 def parse_range_header(value):
     """Only single byte ranges are supported. Ignore malformed/multipart ranges."""
-    match = re.fullmatch(r"bytes=(\d*)-(\d*)", (value or "").strip(), re.I)
+    if not value:
+        return None
+    if not isinstance(value, str) or len(value) > 128 or not value.isascii():
+        raise CleanStreamError(416, "invalid range")
+    match = re.fullmatch(r"bytes=([0-9]*)-([0-9]*)", value.strip(" \t"), re.I)
     if not match:
         return None
     left, right = match.groups()
+    if any(len(n) > 19 or int(n) > MAX_POSITION for n in (left, right) if n):
+        raise CleanStreamError(416, "invalid range")
     if not left:
-        return (None, int(right)) if right and int(right) > 0 else None
+        if right and int(right) > 0:
+            return None, int(right)
+        raise CleanStreamError(416, "invalid suffix range")
     start, end = int(left), int(right) if right else None
-    return (start, end) if end is None or end >= start else None
+    if end is not None and end < start:
+        raise CleanStreamError(416, "invalid range order")
+    return start, end
+
+
+def _length(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,19}", value) or int(value) > MAX_POSITION:
+        raise CleanStreamError(502, "invalid upstream length")
+    return int(value)
 
 
 @dataclass
@@ -71,10 +89,12 @@ class CleanStream:
 
 def open_clean_stream(url, skip, range_header="", request_headers=None, *, opener=None, on_unavailable=None):
     """Open and validate a prefixed stream; body reads are bounded and lazy."""
-    if not isinstance(skip, int) or skip < 0:
+    if type(skip) is not int or not 0 <= skip <= 4096:
         raise CleanStreamError(400, "invalid skip")
-    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
-        raise CleanStreamError(400, "HTTP URL required")
+    try:
+        api_http.parse_http_url(url)
+    except ValueError:
+        raise CleanStreamError(400, "HTTP URL required") from None
     selected = parse_range_header(range_header)
     headers = {"Accept-Encoding": "identity"}
     for key in ("User-Agent", "Accept"):
@@ -87,6 +107,8 @@ def open_clean_stream(url, skip, range_header="", request_headers=None, *, opene
         translated = f"bytes=-{selected[1]}"
     else:
         start, end = selected
+        if start + skip > MAX_POSITION or (end is not None and end + skip > MAX_POSITION):
+            raise CleanStreamError(416, "range offset too large")
         translated = f"bytes={start + skip}-{end + skip if end is not None else ''}"
     headers["Range"] = translated
     try:
@@ -94,8 +116,8 @@ def open_clean_stream(url, skip, range_header="", request_headers=None, *, opene
     except urllib.error.HTTPError as exc:
         try:
             if exc.code == 416:
-                match = re.fullmatch(r"bytes \*/(\d+)", exc.headers.get("Content-Range", ""))
-                out = {"Content-Range": f"bytes */{max(0, int(match[1]) - skip)}"} if match else {}
+                match = re.fullmatch(r"bytes \*/([0-9]{1,19})", exc.headers.get("Content-Range", ""))
+                out = {"Content-Range": f"bytes */{max(0, _length(match[1]) - skip)}"} if match else {}
                 raise CleanStreamError(416, "range not satisfiable", out) from None
             if on_unavailable and (exc.code in (404, 410) or exc.code >= 500):
                 on_unavailable(url)
@@ -108,23 +130,32 @@ def open_clean_stream(url, skip, range_header="", request_headers=None, *, opene
         if response.headers.get("Content-Encoding", "identity").lower() != "identity":
             raise CleanStreamError(502, "encoded upstream cannot be byte translated")
         actual_start = 0
-        actual_end = total = None
+        declared = response.headers.get("Content-Length")
+        if hasattr(response.headers, "get_all") and any(
+            len(response.headers.get_all(key, [])) > 1
+            for key in ("Content-Length", "Content-Range", "Content-Encoding")
+        ):
+            raise CleanStreamError(502, "ambiguous upstream headers")
         if response.status == 206:
-            match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
+            match = re.fullmatch(
+                r"bytes ([0-9]{1,19})-([0-9]{1,19})/([0-9]{1,19})",
+                response.headers.get("Content-Range", ""),
+            )
             if not match:
                 raise CleanStreamError(502, "invalid upstream Content-Range")
-            actual_start, actual_end, total = map(int, match.groups())
+            actual_start, actual_end, total = map(_length, match.groups())
             if not (0 <= actual_start <= actual_end < total):
                 raise CleanStreamError(502, "invalid upstream byte bounds")
-        elif response.headers.get("Content-Length") is not None:
-            total = int(response.headers["Content-Length"])
+            if declared is not None and _length(declared) != actual_end - actual_start + 1:
+                raise CleanStreamError(502, "inconsistent upstream length")
+        else:
+            if response.headers.get("Content-Range") is not None:
+                raise CleanStreamError(502, "unexpected upstream Content-Range")
+            total = _length(declared)
             actual_end = total - 1
-        clean_total = max(0, total - skip) if total is not None else None
-        # If a server ignores Range without declaring a size, a full 200 is valid.
-        if total is None:
-            selected = None
+        clean_total = max(0, total - skip)
         if selected is None:
-            start, end = 0, clean_total - 1 if clean_total is not None else None
+            start, end = 0, clean_total - 1
         elif selected[0] is None:
             start, end = max(0, clean_total - selected[1]), clean_total - 1
         else:
@@ -133,17 +164,18 @@ def open_clean_stream(url, skip, range_header="", request_headers=None, *, opene
         if selected is not None and (clean_total == 0 or start >= clean_total):
             raise CleanStreamError(416, "range not satisfiable", {"Content-Range": f"bytes */{clean_total}"})
         raw_start = skip + start
-        if actual_start > raw_start or (end is not None and actual_end < skip + end):
+        if not 0 <= raw_start - actual_start <= MAX_DISCARD or actual_end < skip + end:
             raise CleanStreamError(502, "upstream returned a different byte range")
-        length = max(0, end - start + 1) if end is not None else None
+        length = max(0, end - start + 1)
+        content_type = response.headers.get("Content-Type", "video/x-matroska").split(";")[0].strip().lower()
         out = {
             "Accept-Ranges": "bytes",
-            "Content-Type": response.headers.get("Content-Type", "video/x-matroska"),
+            "Content-Type": content_type if re.fullmatch(r"(video|audio)/[a-z0-9.+-]{1,48}", content_type)
+            else "application/octet-stream",
+            "Content-Length": str(length),
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
         }
-        if response.headers.get("Content-Disposition"):
-            out["Content-Disposition"] = response.headers["Content-Disposition"]
-        if length is not None:
-            out["Content-Length"] = str(length)
         if selected is not None:
             out["Content-Range"] = f"bytes {start}-{end}/{clean_total}"
         return CleanStream(

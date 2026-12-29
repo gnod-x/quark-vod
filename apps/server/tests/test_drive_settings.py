@@ -16,7 +16,7 @@ from quark_vod.engine.drives.drive_common import DriveHttp, MountedDrive
 from quark_vod.infrastructure.drives.catalogue import parse_share
 from quark_vod.domain.shares import UnsupportedDriveError
 from quark_vod.engine.transfer.transfer import TransferService
-from quark_vod.domain.transfer_errors import TransferNotReady
+from quark_vod.domain.transfer_errors import TransferFailed, TransferNotReady
 
 
 class SettingsTests(unittest.TestCase):
@@ -141,16 +141,23 @@ class SettingsTests(unittest.TestCase):
     def test_owner_survives_token_rotation_but_rejects_account_root_and_mount_changes(self):
         settings={"enabled":True,"account_id":"one","root_id":"root","cookie":"first"}
         service=TransferService(MountedDrive(dict(settings,write_mount="/demo",play_mount="/demo")))
-        row={"id":1,"pan_type":"demo","remote_path":"/demo/vod_fixture/video.mkv"}
-        service.drive.drive_id="demo"
+        row={"id":1,"pan_type":"cloud189","remote_path":"/demo/vod_fixture/video.mkv"}
+        service.drive.drive_id="cloud189"
         drive_owners.bind(1,service)
         service.drive.settings["cookie"]="rotated"
         drive_owners.require(row,service)
-        for key,value in (("account_id","two"),("root_id","different")):
-            changed=TransferService(MountedDrive({**settings,key:value,"write_mount":"/demo","play_mount":"/demo"}))
-            changed.drive.drive_id="demo"
+        for key,value in (("account_id","two"),("root_id","different"),("play_mount","/other")):
+            changed=TransferService(MountedDrive({**settings,"write_mount":"/demo","play_mount":"/demo",key:value}))
+            changed.drive.drive_id="cloud189"
             with self.assertRaises(TransferNotReady):
                 drive_owners.require(row,changed)
+
+    def test_external_owner_requires_a_bound_registration(self):
+        service = TransferService(MountedDrive({"account_id": "fixture", "root_id": "root"}))
+        service.drive.drive_id = "fixture_external"
+        with self.assertRaises(TransferNotReady):
+            drive_owners.bind(1, service)
+        self.assertFalse((self.data / "drive-owners").exists())
 
     def test_missing_owner_never_reinterprets_saved_native_record(self):
         service=TransferService(MountedDrive({"enabled":True,"account_id":"one","root_id":"root"}))
@@ -172,6 +179,42 @@ class SettingsTests(unittest.TestCase):
 
 
 class HttpTests(unittest.TestCase):
+    def test_canonical_endpoint_and_validation_before_transport(self):
+        transport = Mock()
+        transport.request.return_value = {}
+        client = DriveHttp(("Api.Example.Invalid.",), transport)
+        client.request("GET", "https://API.EXAMPLE.invalid.:443/file?q=1")
+        self.assertEqual(transport.request.call_args.args[1], "https://api.example.invalid/file?q=1")
+        for url in ("https://api.example.invalid:0", "https://api.example.invalid:bad",
+                    "https://api.example.invalid/#", "https://api.example.invalid/#x",
+                    "https://api.example.invalid../", "https://@api.example.invalid",
+                    "https://api.example.invalid/\n", " https://api.example.invalid",
+                    "https://api.example.invalid/x y", "https://[invalid"):
+            with self.assertRaises(TransferFailed):
+                client.request("GET", url)
+        transport.request.assert_called_once()
+
+    def test_wire_response_limits_status_and_credentials(self):
+        client = DriveHttp(("api.example.invalid",))
+        with patch("httpx.Client") as factory:
+            stream = factory.return_value.__enter__.return_value.stream
+            response = stream.return_value.__enter__.return_value
+            response.headers = {}
+            for status, chunks in (
+                (302, [b"{}"]), (401, [b"fixture-private"]),
+                (200, [b"x" * 65536] * 129), (200, [b'{"ok":1,"ok":0}']),
+                (200, [b"fixture-private"]),
+            ):
+                response.status_code = status
+                response.iter_raw.return_value = iter(chunks)
+                with self.assertRaises(TransferNotReady) as error:
+                    client.request("POST", "https://api.example.invalid/?item=fixture-private")
+                self.assertNotIn("fixture-private", str(error.exception))
+            self.assertFalse(factory.call_args.kwargs["trust_env"])
+            self.assertFalse(factory.call_args.kwargs["follow_redirects"])
+            response.iter_raw.return_value = iter([b'{"ok":', b'true}'])
+            self.assertEqual(client.request("GET", "https://api.example.invalid/"), {"ok": True})
+
     def test_host_redirect_and_bad_port_rejected_before_credentials_sent(self):
         transport=Mock()
         client=DriveHttp(("api.example.invalid",),transport)

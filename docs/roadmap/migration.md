@@ -42,14 +42,16 @@
 
 ### 6.1 按模块交接，不按语言一次性重写
 
+Python 已将[路径边界](../../apps/server/src/quark_vod/domain/drive_paths.py)、[保存接续与回读规则](../../apps/server/src/quark_vod/domain/transfer_state.py)、[候选排序](../../apps/server/src/quark_vod/domain/candidate_rules.py)、[画质识别](../../apps/server/src/quark_vod/domain/media_quality.py)、[季集标记](../../apps/server/src/quark_vod/domain/season_coverage.py)和[资源身份规则](../../apps/server/src/quark_vod/domain/source_identity_rules.py)收敛到领域层。[领域对照样例](../../apps/server/tests/test_domain_decision_vectors.py)固定身份拒绝顺序、候选排序、回读恢复和挂载边界的输入与预期输出，供后续 Rust 测试复用。本轮的实现仍由 Python 运行。
+
 | 顺序 | 当前主要实现 | 迁移策略及完成标志 |
 | --- | --- | --- |
 | 1 规格识别 | [quality.py](../../apps/server/src/quark_vod/engine/quality/quality.py) | 先冻结旧版筛选、排名与证据样例，在 Python 输出结构化规格。独立版再做 Rust 对照；电视始终消费同一数据结构 |
 | 2 作品与季集 | [名称解析](../../apps/server/src/quark_vod/engine/matching/name_parser.py)、[分集规则](../../apps/server/src/quark_vod/engine/matching/episode_rules.py)、[资源身份](../../apps/server/src/quark_vod/engine/matching/source_identity.py) | 先移可确定规则，再迁目录和全包判断。多语别名、翻拍、电影多正片、特典、综艺日期、人工确认共用判定。未迁移类型明确不支持，不用弱规则猜 |
-| 3 搜索与候选 | [搜索](../../apps/server/src/quark_vod/engine/search/search.py)、[候选选择](../../apps/server/src/quark_vod/engine/matching/source_selection.py)、[影院资源](../../apps/server/src/quark_vod/application/cinema/sources.py) | 将去重、排序、候选预算、部分失败、深搜和目录偏好移至核心；服务端保留现有可信插件入口和句柄生命周期 |
+| 3 搜索与候选 | [搜索](../../apps/server/src/quark_vod/engine/search/search.py)、[排序](../../apps/server/src/quark_vod/engine/search/ranking.py)、[候选选择](../../apps/server/src/quark_vod/engine/matching/source_selection.py)、[影院资源](../../apps/server/src/quark_vod/application/cinema/sources.py) | 将去重、排序、候选预算、部分失败、深搜和目录偏好移至核心；服务端保留现有可信插件入口和句柄生命周期 |
 | 4 夸克与保存 | [驱动协议](../../apps/server/src/quark_vod/engine/drives/drive_protocol.py)、[转存](../../apps/server/src/quark_vod/engine/transfer/transfer.py)、[保存确认](../../apps/server/src/quark_vod/engine/transfer/transfer_confirmation.py) | 先接只读请求，再由单一状态机驱动写入。核心给出下一步动作，宿主执行事务与锁保护；相同账号、目录和已选文件的归属核验不可削弱 |
-| 5 播放与恢复 | [播放就绪](../../apps/server/src/quark_vod/application/playback/playback_ready.py)、[媒体探测](../../apps/server/src/quark_vod/application/playback/media_probe.py)、[恢复](../../apps/server/src/quark_vod/engine/transfer/transfer_recovery.py) | 共享媒体身份、读取能力与恢复决策；服务器继续处理旧媒体路由、代理及 STRM 激活，客户端适配原生播放器 |
-| 6 追更与多盘 | [同季偏好](../../apps/server/src/quark_vod/application/automation/season_preferences.py)、[追更队列](../../apps/server/src/quark_vod/application/automation/season_queue.py)、[驱动注册表](../../apps/server/src/quark_vod/infrastructure/drives/catalogue.py)与[会话](../../apps/server/src/quark_vod/engine/drives/sessions.py) | 共享“下一集选什么、何时允许处理”，不共享 OS 调度；其余网盘逐盘验证授权、只读、转存、读取和恢复，不以一个盘推断其他盘 |
+| 5 播放与恢复 | [播放就绪](../../apps/server/src/quark_vod/application/playback/playback_ready.py)、[媒体探测](../../apps/server/src/quark_vod/engine/transfer/media_probe.py)、[恢复](../../apps/server/src/quark_vod/engine/transfer/transfer_recovery.py) | 共享媒体身份、读取能力与恢复决策；服务器继续处理旧媒体路由、代理及 STRM 激活，客户端适配原生播放器 |
+| 6 追更与多盘 | [同季偏好](../../apps/server/src/quark_vod/engine/matching/season_preferences.py)、[追更队列](../../apps/server/src/quark_vod/application/automation/season_queue.py)、[驱动注册表](../../apps/server/src/quark_vod/infrastructure/drives/catalogue.py)与[会话](../../apps/server/src/quark_vod/engine/drives/sessions.py) | 共享“下一集选什么、何时允许处理”，不共享 OS 调度；其余网盘逐盘验证授权、只读、转存、读取和恢复，不以一个盘推断其他盘 |
 
 **远程版不依赖这次迁移。** 远程设备接口（P2）先复用 Python 规则。独立版（P3）只迁移电影、常规剧集、夸克单账号的必要子集，服务端按模块接入同一实现。P4 收尾移除被替代的旧算法。仅服务端存在的 Python 插件可以保留，不在电视加载。
 

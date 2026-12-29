@@ -3,7 +3,7 @@
 import json
 import sqlite3
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 AIRING_ISSUES = frozenset(
     {
         "source_search_partial",
@@ -28,6 +28,10 @@ AIRING_ISSUES = frozenset(
 )
 CLEANUP_INDEX = """CREATE UNIQUE INDEX idx_cleanup_one_active_per_transfer
                    ON cleanup_queue(transfer_id) WHERE cleaned=0"""
+_LIBRARY_INDEXES_V5 = {
+    "idx_replacement_commits_old_transfer_id": "replacement_commits(old_transfer_id)",
+    "idx_transfers_saved_library": "transfers(id DESC) WHERE status='done' AND trim(remote_path)<>''",
+}
 
 
 class DatabaseUpgradeError(RuntimeError):
@@ -355,6 +359,12 @@ def _validate_schema(con):
     if not index or (index[0] or "").lower().split() != CLEANUP_INDEX.lower().split():
         raise DatabaseUpgradeError("cleanup_queue (missing unique active-transfer constraint)")
 
+    for name, definition in _LIBRARY_INDEXES_V5.items():
+        row = con.execute("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?", (name,)).fetchone()
+        # SQLite omits IF NOT EXISTS in sqlite_schema. Keep literal case significant.
+        if not row or (row[0] or "").split() != f"CREATE INDEX {name} ON {definition}".split():
+            raise DatabaseUpgradeError(f"missing or invalid saved library index: {name}")
+
     definitions = dict(
         con.execute("""
         SELECT name,sql FROM sqlite_schema
@@ -540,7 +550,19 @@ def _migration_4(con):
     )
 
 
-_MIGRATIONS = {1: _migration_1, 2: _migration_2, 3: _migration_3, 4: _migration_4}
+def _migration_5(con):
+    """Index saved transfers in display order and the superseded-transfer lookup."""
+    for name, definition in _LIBRARY_INDEXES_V5.items():
+        con.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {definition}")
+
+
+_MIGRATIONS = {
+    1: _migration_1,
+    2: _migration_2,
+    3: _migration_3,
+    4: _migration_4,
+    5: _migration_5,
+}
 
 
 def _read_version(con):

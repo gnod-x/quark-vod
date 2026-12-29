@@ -25,7 +25,7 @@ class SmartPrefetcher:
         self.stop_event = threading.Event()
         self.thread = None
 
-    def schedule(self, work):
+    def schedule(self, work, *, generation=None):
         if work.episode <= 0 or work.season < 0:
             return False
         key = (work.cat, work.title, work.season, work.episode, getattr(work, "variant", ""))
@@ -33,7 +33,8 @@ class SmartPrefetcher:
             if self.stop_event.is_set():
                 return False
             if key not in self.pending:
-                self.pending[key] = (time.monotonic() + self.delay, time.monotonic() + 4 * 3600, work)
+                now = time.monotonic()
+                self.pending[key] = (now + self.delay, now + 4 * 3600, work, generation)
             while len(self.pending) > 32:
                 self.pending.popitem(last=False)
         self.wakeup.set()
@@ -109,17 +110,23 @@ class SmartPrefetcher:
                 return True
         return False
 
-    def _submit(self, work):
+    def _submit(self, work, *, key=None, reservation=None):
         options = {"variant": work.variant} if getattr(work, "variant", "") else {}
         path = db.get_strm_path(work.cat, work.title, work.season, work.episode + 1, **options)
         if not path:
             return False
+        with self.lock:
+            if self.stop_event.is_set() or (key is not None and self.pending.get(key) is not reservation):
+                return False
+        if reservation is not None and reservation[3] is not None:
+            options["stamp"] = reservation[3]
         self.preheat(work.cat, work.title, work.season, work.episode + 1, **options)
         return True
 
     def reset(self):
         with self.lock:
-            self.pending.clear()
+            if not self.stop_event.is_set():
+                self.pending.clear()
 
     def tick(self):
         now = time.monotonic()
@@ -128,7 +135,7 @@ class SmartPrefetcher:
         for key, reservation in due:
             if self.stop_event.is_set():
                 break
-            _, expires, work = reservation
+            _, expires, work, generation = reservation
             with self.lock:
                 if self.pending.get(key) is not reservation:
                     continue
@@ -140,7 +147,7 @@ class SmartPrefetcher:
                 with self.lock:
                     if self.pending.get(key) is not reservation:
                         continue
-                complete = watching and not self.stop_event.is_set() and self._submit(work)
+                complete = watching and self._submit(work, key=key, reservation=reservation)
             except Exception:
                 complete = False
             with self.lock:
@@ -149,7 +156,7 @@ class SmartPrefetcher:
                 if complete:
                     self.pending.pop(key)
                 else:
-                    self.pending[key] = (now + 30, expires, work)
+                    self.pending[key] = (now + 30, expires, work, generation)
 
     def _loop(self):
         try:
@@ -170,11 +177,14 @@ class SmartPrefetcher:
                 worker.start()
                 self.thread = worker
 
-    def close(self):
+    def stop(self):
         with self.lock:
             self.stop_event.set()
             self.pending.clear()
-            worker = self.thread
         self.wakeup.set()
+
+    def close(self):
+        self.stop()
+        worker = self.thread
         if worker is not None:
             worker.join()

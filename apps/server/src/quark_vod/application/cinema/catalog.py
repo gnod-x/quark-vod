@@ -13,13 +13,13 @@ from pathlib import Path
 from quark_vod.domain.identity import aliases_from_detail, confirmation_aliases, normalize, split_title
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.engine.search import search, search_ai
+import quark_vod.infrastructure.library.work_metadata as library_context
 from quark_vod.integrations.strm import strm_manager
-from quark_vod.engine.matching import programme_labels
-from quark_vod.engine.matching import variety
+from quark_vod.engine.matching import programme_labels, variety
 from quark_vod.application.library import workbench_library
 from quark_vod.integrations.hometheater import paths, tmdb_populate
 from quark_vod.integrations.tmdb.client import fetch as _tmdb
-from quark_vod.application.library.work_metadata import storage_name
+from quark_vod.infrastructure.library.work_metadata import storage_name
 
 from .state import _details, _recall, _remember
 
@@ -377,7 +377,7 @@ def _programme_episodes(data, item, season, folder, variant):
         saved = db.find_done_transfer(cat, folder, season, n, variant=variant)
         if not saved or not remote or saved["remote_path"] != remote:
             continue
-        local = strm_manager.library_work_context(cat, folder, season, n, variant=variant)
+        local = library_context.library_work_context(cat, folder, season, n, variant=variant)
         if (local.tmdb_id != item["id"] or local.library_location != (cat, folder)
                 or not local.aired or local.aired > time.strftime("%Y%m%d")):
             continue
@@ -481,7 +481,7 @@ def _options(work):
 
 
 def catalogue(payload):
-    from quark_vod.application.automation import season_preferences
+    from quark_vod.engine.matching import season_preferences
 
     variant = db.validate_variant(payload.get("variant", ""))
     kind = payload.get("media_type")
@@ -607,11 +607,9 @@ def catalogue(payload):
             )
     season_lock = None
     if kind == "tv":
-        from quark_vod.application.automation import season_preferences as _season_preferences
-
         if pref:
             season_lock = {
-                **_season_preferences.public_season_preference(pref),
+                **season_preferences.public_season_preference(pref),
                 "has_lock": True,
                 "locked_episodes": len(pref.get("locked_episodes") or []),
                 "library_episodes": library_count,

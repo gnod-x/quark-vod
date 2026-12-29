@@ -17,7 +17,9 @@ jobs:
         with:
           node-version: "22"
       - name: Check local documentation links
-        run: node tools/check-doc-links.mjs
+        run: |
+          node --test tools/check-doc-links.test.mjs
+          node tools/check-doc-links.mjs
       - run: npm ci
       - run: make web-typecheck web-test web-check
       - run: npm run lint-format -w @quark-vod/admin

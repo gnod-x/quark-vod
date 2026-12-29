@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from quark_vod.engine.transfer import library_context
 from quark_vod.engine.matching.source_selection import order_ranked_candidates
 from quark_vod.engine.matching import source_selection
 from quark_vod.engine.matching.source_identity import WorkContext
@@ -45,6 +46,21 @@ class CandidateOrderingTests(unittest.TestCase):
         result = order_ranked_candidates([self.low, self.high], [], None)
         self.assertEqual(result, [self.low, self.high])
 
+    def test_upgrade_cannot_treat_unreadable_season_preferences_as_no_preference(self):
+        with patch.object(source_selection.season_preferences, "get_season_preference") as read:
+            read.side_effect = OSError("unavailable")
+            self.assertTrue(source_selection.allows_4k_upgrade("电影", "样例", 0, ""))
+            read.assert_not_called()
+            with self.assertRaises(OSError):
+                source_selection.allows_4k_upgrade("剧集", "样例", 1, "hdr")
+            read.assert_called_once_with("剧集", "样例", 1, variant="hdr")
+            read.side_effect = None
+            for source in ("manual", "replace"):
+                read.return_value = {"source": source, "preferred_tier": "1080p"}
+                self.assertFalse(source_selection.allows_4k_upgrade("剧集", "样例", 1, "hdr"))
+            read.return_value = None
+            self.assertTrue(source_selection.allows_4k_upgrade("剧集", "样例", 1, "hdr"))
+
     def test_dead_shares_do_not_consume_window_and_unmatched_shares_do_not_stop_it(self):
         rows = [
             SimpleNamespace(share_url=f'https://pan.quark.cn/s/dead{i:03d}', name='目标剧')
@@ -65,10 +81,10 @@ class CandidateOrderingTests(unittest.TestCase):
                 patch.object(source_selection, 'preference', return_value=None), \
                 patch.object(source_selection, 'season_candidates', return_value=[]), \
                 patch.object(source_selection.db, 'is_dead_source', side_effect=lambda url: '/dead' in url), \
-                patch('quark_vod.engine.transfer.transfer.TransferService.for_share', return_value=service), \
+                patch('quark_vod.engine.transfer.share_inspection.ShareInspection.for_share', return_value=service), \
                 patch.object(source_selection, 'operation', side_effect=lambda service: nullcontext()), \
                 patch.object(source_selection, 'share_inventory', return_value=[]) as inventory, \
-                patch.object(source_selection.strm_manager, 'library_work_context', return_value=None), \
+                patch.object(library_context, 'library_work_context', return_value=None), \
                 patch.object(source_selection, 'work_context', return_value=WorkContext('目标剧', 1, 1)), \
                 patch.object(source_selection, 'select_file', side_effect=inspect_file), \
                 patch.object(source_selection._request_context, 'deadline', None, create=True):

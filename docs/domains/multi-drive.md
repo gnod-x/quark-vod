@@ -23,7 +23,8 @@ Quark-VOD 使用一套 `TransferService`，由各网盘适配器提供底层授�
 | 层 | 文件 | 职责 |
 | --- | --- | --- |
 | 公共协调 | `application/playback/backend.py`、`coordinator.py`、`resolution.py`、`replacement.py`、`transfer_recovery.py` | 按分享或持久记录选服务、播放并发合并、人工恢复、换源 journal 与发布 receipt |
-| 公共转存 | `transfer.py:TransferService` | 作品锁、完整枚举、作品/季集/版本选择、准备源文件与恢复分发 |
+| 分享检查 | `share_inspection.py:ShareInspection` | 有界遍历、完整清单与作品、季集、版本核验 |
+| 公共转存 | `transfer.py:TransferService` | 持作品锁重新核验源文件、准备保存与分发恢复 |
 | 保存确认 | `transfer_confirmation.py:SaveConfirmation` | 检查其他意图，确认父目录，提交单文件，查询任务并回读目标，向账本提交精确文件证据 |
 | 持久状态 | `domain/transfer_state.py`、`infrastructure/database/transfer_ledger.py` | 解释持久盘类型，[统一写入](../architecture/storage.md#转存账本)意图、接续证据、发布收据和清理队列 |
 | 公共运行状态 | `transfer_runtime.py` | 媒体识别与受限目录缓存；异常定义见 `domain/transfer_errors.py`，请求上下文见 `infrastructure/http/request_context.py` |
@@ -36,7 +37,7 @@ Quark-VOD 使用一套 `TransferService`，由各网盘适配器提供底层授�
 | 私密配置与绑定 | `engine/drives/drive_settings.py`、`infrastructure/config/drive_accounts.py`、`drive_owners.py` | CAS 配置、只写凭据、账号、根目录、父目录和目标对象证据 |
 | 挂载客户端 | `openlist_client.py:OpenListClient` | 由调用方注入适配器，夸克使用写路径创建和删除，用播放路径获取直链与刷新 |
 
-[DriveSession](../../apps/server/src/quark_vod/engine/drives/sessions.py) 的 `for_share` 按分享选盘，`for_row` 按持久记录选盘并核对 owner。[TransferService](../../apps/server/src/quark_vod/engine/transfer/transfer.py) 继承这两个工厂，在会话上增加选片与转存。挂载和公开方法调用都在[运行时租约](../../apps/server/src/quark_vod/infrastructure/drives/runtime.py)下核验，旧实例不能接管新代次。纯本地归属报告不会执行外部驱动。
+[DriveSession](../../apps/server/src/quark_vod/engine/drives/sessions.py) 的 `for_share` 按分享选盘，`for_row` 按持久记录选盘并核对 owner。[ShareInspection](../../apps/server/src/quark_vod/engine/transfer/share_inspection.py) 继承会话工厂，供选片与分享画像复用。[TransferService](../../apps/server/src/quark_vod/engine/transfer/transfer.py) 继承同一套核验逻辑并负责保存。挂载和公开方法调用都在[运行时租约](../../apps/server/src/quark_vod/infrastructure/drives/runtime.py)下核验，旧实例不能接管新代次。纯本地归属报告不会执行外部驱动。
 
 `TransferService` 显式提供 `is_ready`、`resolve_share`、候选选择、转存、远端查询、播放和清理等入口。协议调用走 `service.drive`，路径由 `service.paths` 解释。服务不透传未声明的适配器属性。`QuarkDrive` 只提交单个已核对的文件，即使命中缓存也须从原父目录重新核对文件类型、ID、名称和大小，使用本次读取的文件令牌。OpenList 创建和删除均须返回布尔真值，刷新结果不能作为对象存在性证据。同名目录或无法确认的列举结果不触发自愈。
 
@@ -73,7 +74,7 @@ WebUI「配置与集成」中的「其他网盘」分别编辑四个新增网盘
 
 账号策略每次读取、更新或轮换凭据时取一份驱动目录，传入私密文档读写与字段验证，同一次操作不反复发现插件。保存前在数据目录控制锁内重读当前账号和修订，保存后按同一目录生成只读投影。搜索缓存的账号范围也从单次读取取得，凭据轮换不影响该范围，切换账号或挂载会改变它。驱动接单仍须独立验证实时 generation。账号文件与运行树使用不同目录中的锁，不能互相替代。详见[私密文件](../architecture/storage.md#私密文件与故障恢复)。
 
-这些接口统一使用管理 Bearer 鉴权。配置存入 `DATA_DIR/drive-settings.json`，文件 schema 为 1，使用跨进程锁、`0600` 权限、原子替换和 CAS；它不迁移 SQLite schema 4。revision 不匹配返回 409，浏览器保留非秘密草稿。凭据留空保留旧值，移除必须显式提交 `clear_secrets`；新凭据提交即清空输入，成功或失败都不从响应回填秘密。损坏、权限异常或不合法配置停止执行，不回退成已启用旧状态。
+这些接口统一使用管理 Bearer 鉴权。配置存入 `DATA_DIR/drive-settings.json`，文件 schema 为 1，使用跨进程锁、`0600` 权限、原子替换和 CAS；它不迁移 SQLite 主库。revision 不匹配返回 409，浏览器保留非秘密草稿。凭据留空保留旧值，移除必须显式提交 `clear_secrets`；新凭据提交即清空输入，成功或失败都不从响应回填秘密。损坏、权限异常或不合法配置停止执行，不回退成已启用旧状态。
 
 环境配置前缀为 `VOD_DRIVE_<ID>_`，`ID` 使用 `ALIPAN`、`P115`、`CLOUD189` 或 `BAIDU`：
 

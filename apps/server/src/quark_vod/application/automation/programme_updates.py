@@ -17,14 +17,13 @@ from quark_vod.engine.quality import share_profile
 from quark_vod.engine.matching import programme_labels
 from quark_vod.engine.matching import source_selection, variety
 from quark_vod.integrations.strm import strm_manager
+from quark_vod.integrations.strm.library_entry import present_entry
 from quark_vod.infrastructure.database.coordination import (
     file_lock, playback_lease, strm_write_lock, work_lock_name,
 )
-from quark_vod.engine.matching.episode_rules import variety_episode_label
+from quark_vod.domain.season_coverage import variety_episode_label
 from quark_vod.infrastructure.drives.catalogue import canonical_share
-from quark_vod.engine.search.search import _extract_season_coverage
-from quark_vod.engine.transfer.transfer import TransferService
-from . import tmdb_populate as tm
+from quark_vod.integrations.hometheater import tmdb_populate as tm
 
 
 @dataclass(frozen=True)
@@ -230,16 +229,16 @@ def _proof(evidence, predictions, mapped, present, cat, today):
             or not share_url or db.is_dead_source(share_url)):
         return []
     folder = pref["dir_prefix"].strip("/")
-    if not any(_extract_season_coverage(part) == {context.season} for part in folder.split("/")):
+    if not variety.has_season_folder(folder, context.season):
         return []
     first_issue = predictions[0].issue
     history = [ep for entry in context.episode_table if (ep := _segment(*entry))
                and first_issue - 3 <= ep.issue < first_issue]
     if len(history) < 3 or len({ep.issue for ep in history}) != 3:
         return []
-    service = TransferService(None)
     extended = replace(context, episode_table=context.episode_table
                        + tuple(ep.entry for ep in predictions))
+    match = variety.programme_matcher(profile, extended, pref, folder)
     checked, approved = set(), []
 
     def verify(ep, matches, *, require_local):
@@ -271,12 +270,7 @@ def _proof(evidence, predictions, mapped, present, cat, today):
     # an otherwise plausible forecast.
     for ep in history:
         try:
-            matches = service.match_share_videos(
-                profile["files"], extended.title, extended.season, ep.number,
-                work_context=extended.with_episode(ep.number), share_title=pref.get("share_title", ""),
-                share_url=share_url, preferred_dir=folder,
-                preferred_tier=pref.get("preferred_tier", ""),
-            )
+            matches = match(ep.number)
         except Exception:
             return []
         if verify(ep, matches, require_local=True) is None:
@@ -287,12 +281,7 @@ def _proof(evidence, predictions, mapped, present, cat, today):
     # the whole batch.
     for ep in predictions:
         try:
-            matches = service.match_share_videos(
-                profile["files"], extended.title, extended.season, ep.number,
-                work_context=extended.with_episode(ep.number), share_title=pref.get("share_title", ""),
-                share_url=share_url, preferred_dir=folder,
-                preferred_tier=pref.get("preferred_tier", ""),
-            )
+            matches = match(ep.number)
         except Exception:
             return []
         if len(matches) == 0:
@@ -544,13 +533,8 @@ def reconcile(row, attempted_at, detail):
             str(season_dir), tm.sanitize(tm.fmt_title(detail)), season_number, episode_number
         ))
 
-    from . import vod_automation
-
-    def present(path, cat, title, number_season, number):
-        return vod_automation._present_entry(path, cat, title, number_season, number)
-
     evidence = (context, pref, profile) if pref and profile else None
     added, corrected, delivery = process(
-        work, season, official, seasons[0]["episode_count"], evidence, episode_path, present
+        work, season, official, seasons[0]["episode_count"], evidence, episode_path, present_entry
     )
     return {"added": added, "corrected": corrected, "delivery": delivery}

@@ -25,11 +25,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import transfer_fixtures as history
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.infrastructure.http import download_http
-from quark_vod.application.playback import media_probe
+from quark_vod.engine.transfer import media_probe
 from quark_vod.integrations.strm import strm_manager
+from quark_vod.infrastructure.library import protection
 from quark_vod.application.library import workbench_library as library
-from quark_vod.integrations.hometheater import (daily_update_and_prune as daily,
-                                               tmdb_populate as tm, vod_automation as va, execute)
+from quark_vod.workers.automation import daily_update_and_prune as daily
+from quark_vod.integrations.hometheater import tmdb_populate as tm
+from quark_vod.application.automation import vod_automation as va
+from quark_vod.workers.scheduler import execute
 from quark_vod.integrations.openlist.openlist_client import OpenListClient, OpenListError
 if INSTALLED:
     assert Path(config.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
@@ -150,7 +153,7 @@ class AuditFixTests(unittest.TestCase):
         self.stack.enter_context(patch.object(daily, "CINEMA2", config.CINEMA2_DIR))
         self.stack.enter_context(patch.object(daily, "QUARK_DB", config.STATE_DB))
         self.stack.enter_context(patch.object(daily, "JF_DB", str(self.root / "no-jellyfin")))
-        self.stack.enter_context(patch.object(cleanup, "get_protected_titles", side_effect=set))
+        self.stack.enter_context(patch.object(protection, "get_protected_titles", return_value=set()))
         active = self.pending(cat, "Test？：！ (2020)")
         remake = self.pending(cat, "Test？：！ (2010)")
         legacy = self.pending(cat, "未标年？ (2021)")
@@ -387,7 +390,7 @@ class AuditFixTests(unittest.TestCase):
         folder=Path(config.CINEMA2_DIR)/'series'/'Fixture (2026)'
         (folder/'tvshow.nfo').write_text('<tvshow><tmdbid>123</tmdbid><year>2026</year></tvshow>')
         with patch.object(va,'source_evidence',return_value={'no_source':True}) as evidence, \
-                patch.object(daily,'get_protected_titles',return_value=set()):
+                patch.object(protection, 'pruning_titles', return_value=set()):
             result=va.retire_ghosts()
         self.assertEqual(result['retired'],1);self.assertEqual(result['protected'],0)
         evidence.assert_called_once_with('series','Fixture (2026)',2,[3],require_matrix=True)
@@ -400,6 +403,34 @@ class AuditFixTests(unittest.TestCase):
             result=va.retire_ghosts()
         self.assertEqual(result['unknown'],1);self.assertEqual(result['protected'],0)
         evidence.assert_not_called();self.assertTrue(path.is_file())
+
+    def test_ghost_retirement_rechecks_protection_and_work_identity_after_search(self):
+        from quark_vod.infrastructure.database.coordination import Busy
+
+        path = self.pending()
+        nfo = path.parent / 'movie.nfo'
+        nfo.write_text('<movie><tmdbid>123</tmdbid></movie>')
+        protected = set()
+
+        def mark_protected(*args, **kwargs):
+            protected.add(path.parent.name)
+            return {'no_source': True}
+
+        with patch.object(va, 'source_evidence', side_effect=mark_protected), \
+                patch.object(protection, 'pruning_titles', return_value=protected):
+            self.assertEqual(va.retire_ghosts()['protected'], 1)
+        self.assertTrue(path.is_file())
+
+        def change_identity(*args, **kwargs):
+            nfo.write_text('<movie><tmdbid>456</tmdbid></movie>')
+            return {'no_source': True}
+
+        with patch.object(va, 'source_evidence', side_effect=change_identity), \
+                patch.object(protection, 'pruning_titles', return_value=set()):
+            with self.assertRaises(Busy):
+                va.retire_ghosts()
+        self.assertTrue(path.is_file())
+        self.assertFalse((self.root / 'data/staging_archive').exists())
 
     def test_r04_real_paused_manual_child_completes_without_enabling_schedule(self):
         before=settings.get_settings()
@@ -475,7 +506,9 @@ class AuditFixTests(unittest.TestCase):
 from unittest.mock import patch
 from contextlib import ExitStack
 from quark_vod.workers.scheduler.automation_child import launch_gate
-from quark_vod.integrations.hometheater import daily_update_and_prune as d, vod_automation as v, execute
+from quark_vod.workers.automation import daily_update_and_prune as d
+from quark_vod.application.automation import vod_automation as v
+from quark_vod.workers.scheduler import execute
 code=launch_gate('daily_update_and_prune')
 if code: raise SystemExit(code)
 with ExitStack() as stack:

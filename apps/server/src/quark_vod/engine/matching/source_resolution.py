@@ -66,7 +66,7 @@ def _movie_suggestions(context, files, scope, share_title, bindings):
     from quark_vod.engine.search import search_ai
     from quark_vod.engine.matching.source_identity_ai import _clean_text, _display_relative, _safe_relative
     from quark_vod.engine.transfer.transfer import TransferService
-    from quark_vod.engine.matching.release_tokens import unresolved_reason
+    from quark_vod.domain.source_identity_rules import unresolved_reason
 
     result = resolve_inventory(TransferService, files, context, share_title=share_title, bindings=bindings)
     pending = [

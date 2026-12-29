@@ -1088,7 +1088,7 @@ def main():
         log("====================================================================")
         return 1 if partial or NIGHT_ISSUES or is_timeout() else 0
     except Exception:
-        from quark_vod.application.automation.notifier import notify
+        from quark_vod.infrastructure.logging.notifier import notify
         notify('night_worker_failed', '夜间维护未完成', '夜间任务发生异常，未确认条目保留后续重试。', level='P1')
         raise
     finally:

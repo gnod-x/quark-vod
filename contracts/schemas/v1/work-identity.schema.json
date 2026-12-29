@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quark-vod.invalid/schemas/v1/work-identity.schema.json",
+  "title": "WorkIdentity",
+  "type": "object",
+  "properties": {
+    "category": { "$ref": "#/$defs/Category" },
+    "title": { "$ref": "media-spec.schema.json#/$defs/Label" },
+    "season": { "$ref": "#/$defs/Index" },
+    "episode": { "$ref": "#/$defs/Index" },
+    "variant": { "$ref": "#/$defs/Variant" }
+  },
+  "required": ["category", "title", "season", "episode", "variant"],
+  "additionalProperties": false,
+  "$defs": {
+    "Category": { "oneOf": [{ "const": "" }, { "$ref": "media-spec.schema.json#/$defs/Label" }] },
+    "Index": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+    "Variant": { "enum": ["", "hdr", "sdr", "dubbed", "remux"] },
+    "SavedEntry": {
+      "type": "object",
+      "properties": {
+        "entry_ref": { "$ref": "capabilities.schema.json#/$defs/Reference" },
+        "category": { "$ref": "#/$defs/Category" },
+        "title": { "$ref": "media-spec.schema.json#/$defs/Label" },
+        "season": { "$ref": "#/$defs/Index" },
+        "episode": { "$ref": "#/$defs/Index" },
+        "variant": { "$ref": "#/$defs/Variant" },
+        "size_bytes": { "$ref": "media-spec.schema.json#/$defs/SizeBytes" },
+        "spec": { "$ref": "media-spec.schema.json" }
+      },
+      "required": ["entry_ref", "category", "title", "season", "episode", "variant", "size_bytes", "spec"],
+      "additionalProperties": false
+    }
+  }
+}

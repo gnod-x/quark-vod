@@ -6,7 +6,8 @@ import re
 
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
-from quark_vod.infrastructure.drives.runtime import implementation
+from quark_vod.infrastructure.drives import runtime
+from quark_vod.domain.shares import BUILTINS
 from quark_vod.infrastructure.storage import private
 from quark_vod.engine.drives.drive_common import MountedDrive
 from quark_vod.engine.drives.drive_protocol import DrivePaths, destination_digest, verify_destination
@@ -19,7 +20,7 @@ from quark_vod.domain.transfer_state import persisted_drive_id
 def _location(transfer_id):
     if (isinstance(transfer_id, bool) or not isinstance(transfer_id, (int, str))
             or not str(transfer_id).isascii() or not str(transfer_id).isdecimal()
-            or int(transfer_id) <= 0):
+            or len(str(transfer_id)) > 19 or not 0 < int(transfer_id) < 2**63):
         raise TransferNotReady("原任务缺少稳定记录 ID")
     key = hashlib.sha256(os.path.abspath(config.STATE_DB).encode()).hexdigest()[:24]
     return os.path.join(config.DATA_DIR, "drive-owners", key), str(int(transfer_id)) + ".json"
@@ -56,9 +57,12 @@ def _scope(service):
         "play_mount": drive.paths.play_mount,
         "play_root": drive.paths.play_root,
     }
-    digest = implementation(drive.drive_id)
-    if digest:
-        scope["implementation"] = digest
+    if drive.drive_id not in BUILTINS:
+        handle = runtime.object_token(drive)
+        if (handle is None or handle != runtime.object_token(service) or not handle.digest
+                or handle.ident != drive.drive_id or runtime.token(drive.drive_id) != handle):
+            raise TransferNotReady("原任务的驱动实现无法核验")
+        scope["implementation"] = handle.digest
     return scope
 
 
@@ -67,6 +71,8 @@ def _read(directory, name):
         value = private.read_json(directory, name, 8192)
         if value is None:
             return None
+        if "implementation" in value and not _digest(value["implementation"]):
+            raise TransferNotReady("原任务的驱动摘要无效")
         if "destination" in value and not _digest(value["destination"]):
             raise TransferNotReady("保存目录身份损坏")
         if "object" in value:
@@ -153,10 +159,11 @@ def bind_destination(row, service, parent, folder):
     if dict(db.get_transfer_by_id(row["id"]) or {}) != row:
         raise TransferNotReady("转存记录已变化，停止绑定")
     destination = destination_digest(parent, folder)
+    expected = _scope(service)
     try:
         with private.locked(path) as directory:
             saved = _read(directory, name)
-            if not saved or _binding_scope(saved) != _scope(service) or "object" in saved:
+            if not saved or _binding_scope(saved) != expected or "object" in saved:
                 raise TransferNotReady("保存目标或归属已变化，停止提交")
             if saved.get("destination") != destination:
                 saved["destination"] = destination

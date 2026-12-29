@@ -16,7 +16,7 @@ from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.storage import private
 from quark_vod.infrastructure.database import coordination, db
 from quark_vod.infrastructure.http import download_http
-from quark_vod.api.dependencies import PlaybackDep
+from quark_vod.api.dependencies import PlaybackDep, paired_route
 from quark_vod.application.playback import media
 from quark_vod.application.playback.backend import validate_saved_identity
 from quark_vod.domain.playback import PlaybackUnavailable
@@ -82,8 +82,8 @@ def _web_location(request, url, transfer_id, version):
     )
 
 
-@router.api_route("/play", methods=["GET", "HEAD"], tags=["Core VOD"])
-@router.api_route("/pending", methods=["GET", "HEAD"], tags=["Core VOD"])
+@paired_route(router, "/play", "HEAD", "pending_play", tags=["Core VOD"])
+@paired_route(router, "/pending", "HEAD", "pending_pending", tags=["Core VOD"])
 def pending(
     request: Request,
     cat: str = Query("", description="媒体库分类，如 国产电影 / 国产剧集"),
@@ -154,8 +154,12 @@ def pending(
         )
 
 
-@router.api_route("/media/{transfer_id}", methods=["GET", "HEAD"], tags=["Core VOD"])
+@paired_route(router, "/media/{transfer_id}", "HEAD", "cached_media_media__transfer_id_", tags=["Core VOD"])
 def cached_media(request: Request, transfer_id: int, v: str = "", skip: int = 0, *, playback: PlaybackDep):
+    if not 0 < transfer_id <= cleaner.MAX_POSITION:
+        return Response(status_code=400)
+    if len(request.headers.getlist("range")) > 1:
+        return Response(status_code=416)
     return _open_registered(playback, request, transfer_id, v, skip)
 
 
@@ -219,6 +223,7 @@ def _cached_media_owned(streams, request, v, skip, row, service, *, generation):
             request.headers.get("range", ""),
             known_total=known_total,
             content_type=content_type,
+            epoch=generation.epoch,
         )
         try:
             streams.require_generation(generation)
@@ -235,7 +240,7 @@ def _cached_media_owned(streams, request, v, skip, row, service, *, generation):
         handed_off = True
         return response
     except PlaybackUnavailable as exc:
-        return JSONResponse(status_code=503, content={"error": str(exc), "code": exc.code})
+        return JSONResponse(status_code=503, content={"error": "媒体暂不可用", "code": exc.code})
     except cleaner.CleanStreamError as exc:
         return JSONResponse(status_code=exc.status, content={"error": str(exc)}, headers=exc.headers)
     except (OSError, HTTPClientError):
@@ -278,7 +283,7 @@ async def _preheat_body(request: Request):
     return body
 
 
-@router.api_route("/preheat", methods=["GET", "POST"], tags=["Core VOD"])
+@paired_route(router, "/preheat", "POST", "preheat_preheat", tags=["Core VOD"])
 def preheat(
     cat: str = Query("", description="媒体库分类"),
     t: str = Query("", description="影片标题"),
@@ -320,7 +325,7 @@ def media_url_allowed(url: str) -> bool:
     return download_http.allowed_openlist_url(url)
 
 
-@router.api_route("/clean", methods=["GET", "HEAD"], tags=["Core VOD"])
+@paired_route(router, "/clean", "HEAD", "clean_stream_clean", tags=["Core VOD"])
 def clean_stream(
     request: Request,
     url: str = Query(..., description="原始 OpenList 直链 URL"),
@@ -333,6 +338,10 @@ def clean_stream(
     """流式剥离前导字节，统一处理完整请求、单区间和后缀 Range。"""
     if not url:
         return JSONResponse(status_code=400, content={"error": "missing url"})
+    if type(transfer_id) is int and transfer_id > cleaner.MAX_POSITION:
+        return Response(status_code=400)
+    if len(request.headers.getlist("range")) > 1:
+        return Response(status_code=416)
     generation = playback.media.generation()
     if not media_url_allowed(url):
         return JSONResponse(status_code=403, content={"error": "media_origin_not_allowed"})
@@ -372,10 +381,8 @@ def _clean_stream_open(streams, request, url, skip, *, generation, transfer_id=N
         return response
     except cleaner.CleanStreamError as exc:
         return JSONResponse(status_code=exc.status, content={"error": str(exc)}, headers=exc.headers)
-    except Exception as exc:
-        return JSONResponse(
-            status_code=502, content={"error": "clean proxy stream error", "type": type(exc).__name__}
-        )
+    except Exception:
+        return JSONResponse(status_code=502, content={"error": "clean proxy stream error"})
     finally:
         if not handed_off:
             try:

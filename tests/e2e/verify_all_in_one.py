@@ -8,6 +8,53 @@ import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# Executed only in a disposable tmpfs. Exercise both installed module names
+# with isolated Python, including the preflight error before any owner change.
+INIT_PROBE = r"""
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+roots = (Path("/init/openlist"), Path("/init/cinema"))
+for root in roots:
+    root.mkdir(mode=0o755)
+
+def run(command):
+    result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+    owners = [(root.stat().st_uid, root.stat().st_gid) for root in roots]
+    return result.returncode, result.stdout, result.stderr, owners
+
+commands = (
+    (sys.executable, "-IB", "-m", "quark_vod.init_volumes"),
+    (sys.executable, "-IB", "-m", "quark_vod.infrastructure.database.init_volumes"),
+)
+marker = roots[1] / "existing"
+marker.write_text("preserve")
+first, second = map(run, commands)
+assert first == second and first[0] == 1 and first[3] == [(0, 0), (0, 0)], (first, second)
+assert "needs review" in first[2] and marker.read_text() == "preserve"
+marker.unlink()
+for command in commands:
+    for root in roots:
+        os.chown(root, 0, 0)
+    fresh = run(command)
+    assert fresh == (0, "", "", [(1001, 1001), (10001, 10001)]), fresh
+    assert run(command) == fresh
+print("OK installed volume entry points: preflight, fresh, reused")
+"""
+
+
+def verify_initializers(image, sudo=False):
+    subprocess.run([
+        *(["sudo"] if sudo else []), "docker", "run", "--rm", "--pull=never", "--network", "none",
+        "--read-only", "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "CHOWN",
+        "--security-opt", "no-new-privileges:true", "--memory", "48m", "--pids-limit", "8",
+        "--tmpfs", "/init:rw,size=1m,mode=0755", "--entrypoint", "python", image, "-IBc", INIT_PROBE,
+    ], check=True, timeout=90)
+
+
 PROBE = r"""
 import http.cookiejar
 import json
@@ -115,6 +162,14 @@ def verify(image, sudo=False):
     assert config["networks"]["default"]["name"] == project + "_default"
     config["networks"]["default"]["internal"] = True
     services = config["services"]
+    init = services["init-volumes"]
+    assert init["image"] == services["quark-vod"]["image"] == services["quark-vod-worker"]["image"]
+    assert init["entrypoint"] == ["python", "-IB", "-m", "quark_vod.init_volumes"]
+    assert init["user"] == "0:0" and init["network_mode"] == "none" and init["read_only"]
+    assert init["cap_drop"] == ["ALL"] and init["cap_add"] == ["CHOWN"]
+    assert int(init["mem_limit"]) == 48 * 1024**2 and init["pids_limit"] == 8
+    assert init["security_opt"] == ["no-new-privileges:true"]
+    verify_initializers(image, sudo)
     for name, service in services.items():
         assert all(v["type"] == "volume" and v["source"] in config["volumes"]
                    for v in service.get("volumes", []))
@@ -144,6 +199,10 @@ def verify(image, sudo=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", required=True)
+    parser.add_argument("--init-only", action="store_true", help="Offline checks of both init modules in a source build")
     parser.add_argument("--sudo", action="store_true", help="Use sudo for Docker only")
     args = parser.parse_args()
-    verify(args.image, args.sudo)
+    if args.init_only:
+        verify_initializers(args.image, args.sudo)
+    else:
+        verify(args.image, args.sudo)

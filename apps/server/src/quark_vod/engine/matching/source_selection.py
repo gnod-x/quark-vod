@@ -4,24 +4,25 @@ import inspect
 import re
 import sqlite3
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 
+from quark_vod.domain.candidate_rules import order_ranked_candidates
 from quark_vod.domain.identity import split_title
 from quark_vod.infrastructure.database import db
-from quark_vod.engine.search import search
-from quark_vod.application.automation import season_preferences
-from quark_vod.engine.quality import share_profile
-from quark_vod.integrations.strm import strm_manager
+import quark_vod.engine.search.ranking as ranking
+from quark_vod.engine.matching import season_preferences
+import quark_vod.engine.quality.share_profile as share_profile
+import quark_vod.infrastructure.library.work_metadata as library_context
 from quark_vod.infrastructure.drives.runtime import DrivePluginError, operation
-from quark_vod.engine.drives.drive_settings import DriveSettingsError
+from quark_vod.infrastructure.config.drive_accounts import DriveSettingsError
 from quark_vod.domain.shares import DriveError
 from quark_vod.infrastructure.drives.catalogue import parse_share
-from quark_vod.engine.matching.episode_rules import air_date_markers
+from quark_vod.domain.season_coverage import air_date_markers
 from quark_vod.infrastructure.drives.catalogue import canonical_share
-from quark_vod.engine.quality.quality import video_quality_hint
+from quark_vod.domain.media_quality import video_quality_hint
 from quark_vod.engine.matching.source_identity import WorkContext
-from quark_vod.engine.transfer.transfer import TransferService
+from quark_vod.engine.transfer.share_inspection import ShareInspection
 from quark_vod.domain.transfer_errors import TransferFailed
 from quark_vod.infrastructure.http.request_context import request_context as _request_context
 
@@ -107,7 +108,7 @@ def work_context(
         and target.episode_title
         and local.episode_title != target.episode_title
     ):
-        from quark_vod.engine.matching.episode_rules import variety_episode_label
+        from quark_vod.domain.season_coverage import variety_episode_label
 
         old = variety_episode_label(local.episode_title)
         new = variety_episode_label(target.episode_title)
@@ -132,6 +133,34 @@ def preference(cat, title, season, variant=""):
         return None
 
 
+def allows_4k_upgrade(cat, title, season, variant):
+    """A missing preference permits an upgrade. An unreadable one must abort it."""
+    if season <= 0:
+        return True
+    pref = season_preferences.get_season_preference(cat, title, season, variant=variant)
+    return not (pref and pref.get("source") in ("manual", "replace")
+                and pref.get("preferred_tier") not in ("", "unknown", "4k"))
+
+
+@contextmanager
+def inspect_library_candidate(row, candidate, search_title, aliases, *, factory):
+    """Keep the drive lease through evaluation and capture of the exact local selection."""
+    service = ShareInspection.for_share(candidate.share_url, factory(), capability="inspect")
+    with operation(service):
+        season, episode = row["season"], row["episode"]
+        variant = dict(row).get("variant", "")
+        token, share_id, roots = service.resolve_share(candidate.share_url)
+        files = service.share_files(token, share_id, roots, season=season if episode else None)
+        context = library_context.library_work_context(
+            row["cat"], row["title"], season, episode, variant=variant,
+        )
+        selected = service.select_share_video(
+            files, search_title, season, episode, aliases=aliases, variant=variant,
+            work_context=context, share_title=candidate.name, share_url=candidate.share_url,
+        )
+        yield context, selected
+
+
 def season_candidates(cat, title, season, variant, pref, *, include_history=True):
     """Return hints only. All consumers still check files and drive admission."""
     if not season:
@@ -150,7 +179,7 @@ def season_candidates(cat, title, season, variant, pref, *, include_history=True
             )
     return unique(
         [
-            search.SearchResult(
+            ranking.SearchResult(
                 engine="panshare",
                 source=origin,
                 name=name,
@@ -181,7 +210,7 @@ def unique(candidates):
 
 def supplemental_candidates(candidates, title, season, episode, cat, aliases=()):
     """Reserve at most two recall opportunities. No abbreviation proves a file."""
-    from quark_vod.engine.matching.source_identity_ai import _hard_conflict
+    from quark_vod.engine.matching.source_identity_labels import _hard_conflict
     from quark_vod.engine.search.search_ai import _to_pinyin_tokens
 
     core, year = split_title(title)
@@ -195,11 +224,11 @@ def supplemental_candidates(candidates, title, season, episode, cat, aliases=())
         if len(result) == 2:
             break
         name = candidate.name or ""
-        if (not candidate.share_url or not search.matches_kind(candidate, cat)
+        if (not candidate.share_url or not ranking.matches_kind(candidate, cat)
                 or not re.search(r"(?<!\d)" + year + r"(?!\d)", name)
-                or search._NON_VIDEO_SPAM_RE.search(name) or _hard_conflict(name, context)):
+                or ranking._NON_VIDEO_SPAM_RE.search(name) or _hard_conflict(name, context)):
             continue
-        if episode and season not in (search._extract_season_coverage(name, core, season) or ()):
+        if episode and season not in (ranking._extract_season_coverage(name, core, season) or ()):
             continue
         if not initials and len(chinese) >= 4:
             initials = "".join(part[0] for part in _to_pinyin_tokens(chinese) if part)
@@ -212,7 +241,7 @@ def supplemental_candidates(candidates, title, season, episode, cat, aliases=())
 
 def ranked(report, title, season, episode, cat, aliases):
     results = report.get("results", [])
-    primary = unique(search.rank_candidates(results, title, season, episode, cat, aliases=aliases))
+    primary = unique(ranking.rank_candidates(results, title, season, episode, cat, aliases=aliases))
     if len(primary) >= INSPECTION_LIMIT:
         return primary
     seen = {row.share_url for row in primary}
@@ -224,50 +253,9 @@ def ranked(report, title, season, episode, cat, aliases):
 
 def score_candidate(candidate, title, season, episode, aliases=(), *, year=""):
     """One deterministic title/episode score shared by portal and playback."""
-    return search.score_search_result(
+    return ranking.score_search_result(
         candidate, title, year=year, season=season, episode=episode, aliases=aliases
     )
-
-
-def order_ranked_candidates(candidates, ranked, preference=None):
-    """Promote inspected candidates while retaining deterministic fallbacks.
-
-    ``ranked`` entries are ``(quality_tier, file_score, candidate)``. A season
-    preference changes the tier comparison only. Exact identity and provider
-    admission have already been checked by the caller.
-    """
-    if not ranked:
-        return list(candidates)
-    # Preview futures may finish out of order. Preserve search order for ties.
-    positions = {id(item): index for index, item in enumerate(candidates)}
-    ranked = sorted(ranked, key=lambda row: positions[id(row[2])])
-    if preference and preference.get("preferred_tier") not in ("", "unknown", None):
-        from quark_vod.application.automation.season_preferences import tier_preference_key
-
-        ordered = [
-            candidate
-            for _, _, candidate in sorted(
-                ranked,
-                key=lambda row: (
-                    tier_preference_key(row[0], preference["preferred_tier"]),
-                    row[1],
-                ),
-                reverse=True,
-            )
-        ]
-    else:
-        ordered = [
-            candidate
-            for _, _, candidate in sorted(
-                ranked,
-                key=lambda row: row[1],
-                reverse=True,
-            )
-        ]
-    promoted = {id(candidate) for candidate in ordered}
-    return ordered + [
-        candidate for candidate in candidates if id(candidate) not in promoted
-    ]
 
 
 def complete_search(report):
@@ -364,7 +352,7 @@ _CACHE_ERRORS = (OSError, ValueError, sqlite3.Error, DrivePluginError, DriveSett
 def _strict_tree(service, url, season):
     """Keep directory and archive evidence from the same strict traversal."""
     share = service.resolve_share(url)
-    if season is None and isinstance(service, TransferService):
+    if season is None and isinstance(service, ShareInspection):
         # Match share_files' stricter entry bound, including its failure on
         # incomplete pages. Calling share_files here would discard the counts.
         return service.walk_share_tree(*share, max_entries=3000, season=None, allow_truncated=False)
@@ -492,7 +480,7 @@ def inspect_candidates(
             break
         inspected += 1
         try:
-            service = TransferService.for_share(
+            service = ShareInspection.for_share(
                 candidate.share_url,
                 factory(),
                 capability="inspect",
@@ -516,7 +504,7 @@ def inspect_candidates(
                             aliases,
                             tmdb_id=tmdb_id,
                             table=table,
-                            local=strm_manager.library_work_context(
+                            local=library_context.library_work_context(
                                 cat, title, season, ep
                             ),
                         )

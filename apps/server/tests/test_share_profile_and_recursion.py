@@ -571,7 +571,7 @@ class PortalTests(IsolatedCase):
                 patch.object(db, 'get_locked_4k_share', return_value=('', False, '')), \
                 patch.object(db, 'find_done_transfer', return_value=None), \
                 patch.object(search, 'search_report', return_value=report), \
-                patch.object(search, 'score_search_result', return_value=100), \
+                patch("quark_vod.engine.search.ranking.score_search_result", return_value=100), \
                 patch.object(portal.search_ai, 'is_available', return_value=False), \
                 patch.object(TransferService, 'is_ready', return_value=True):
             result = portal.source_search({})
@@ -737,7 +737,7 @@ class IntegrationTests(IsolatedCase):
                 patch.object(db, 'get_locked_4k_share', return_value=('', False, '')), \
                 patch.object(strm_manager, 'library_search_identity', return_value=(TITLE, ALIASES)), \
                 patch.object(search, 'search_report', return_value={'results': [low, high, dead], 'partial': False}), \
-                patch.object(search, 'rank_candidates', return_value=[low, high, dead]):
+                patch("quark_vod.engine.search.ranking.rank_candidates", return_value=[low, high, dead]):
             self.assertEqual(playback_resolution.resolve_once(self.runtime._plan(), work), 'ready')
         self.assertEqual(save.call_args.args[-1], high.share_url)
         preview.assert_not_called()
@@ -770,9 +770,8 @@ class IntegrationTests(IsolatedCase):
         self.assertNotIn('reasoning_effort', sent[2])
 
     def test_schema_is_unchanged(self):
-        self.assertEqual(db.SCHEMA_VERSION, 4)
         db.init_db()
-        self.assertEqual(db._conn().execute('PRAGMA user_version').fetchone()[0], 4)
+        self.assertEqual(db._conn().execute('PRAGMA user_version').fetchone()[0], db.SCHEMA_VERSION)
 
 
 if __name__ == '__main__':

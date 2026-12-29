@@ -90,7 +90,7 @@ from quark_vod.engine.transfer import replacement
 from quark_vod.workers.maintenance import selfheal
 from quark_vod.domain.identity import Work
 from quark_vod.integrations.hometheater import tmdb_populate as tm
-from quark_vod.integrations.hometheater import vod_automation as va
+from quark_vod.application.automation import vod_automation as va
 from quark_vod.integrations.openlist.openlist_client import OpenListClient
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
 from quark_vod.domain.transfer_errors import TransferFailed

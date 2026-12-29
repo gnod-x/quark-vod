@@ -6,6 +6,8 @@ from functools import lru_cache
 
 from opencc import OpenCC
 
+from quark_vod.domain.candidate_rules import sanitize_title
+
 
 _ZERO_WIDTH = dict.fromkeys((0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF), None)
 _GLYPH_FIXES = str.maketrans({"亰": "京", "裏": "里", "説": "说", "髮": "发"})
@@ -112,3 +114,27 @@ def is_low_information_alias(value):
             "last", "king", "queen", "heart", "city", "dream", "night", "family",
         }
     return False
+
+
+def trusted_initial_alias(title, candidate, *, year=None, season=0, episode=0):
+    """Abbreviation is auxiliary evidence: require exact year and SxxExx."""
+    if not year or episode < 1:
+        return False
+    years = set(re.findall(r"(?<!\d)(?:19|20)\d{2}(?!\d)", candidate))
+    markers = re.findall(r"(?i)(?<![A-Za-z0-9])S(\d{1,2})[ ._-]*E(?:P)?(\d{1,4})(?![A-Za-z0-9])", candidate)
+    if years != {str(year)} or markers != [(str(int(season)).zfill(2), str(int(episode)).zfill(2))]:
+        # Numeric padding is flexible; duplicate/conflicting markers are not.
+        if years != {str(year)} or len(markers) != 1 or tuple(map(int, markers[0])) != (season, episode):
+            return False
+    core = sanitize_title(title)
+    chinese = "".join(re.findall(r"[一-龥]", core))
+    if len(chinese) < 2:
+        return False
+    try:
+        from pypinyin import lazy_pinyin, Style
+        initials = "".join(lazy_pinyin(chinese, style=Style.FIRST_LETTER)).upper()
+    except ImportError:
+        return False
+    prefix = re.split(r"(?i)(?<![A-Za-z0-9])S\d{1,2}[ ._-]*E", candidate, maxsplit=1)[0]
+    prefix = re.sub(r"(?<!\d)(?:19|20)\d{2}(?!\d)", "", prefix).strip(" ._-")
+    return bool(re.fullmatch(re.escape(initials) + (r"(?:" + str(season) + r")?" if season > 1 else ""), prefix, re.I))

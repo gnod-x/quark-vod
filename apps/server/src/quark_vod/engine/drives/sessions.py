@@ -36,7 +36,7 @@ def _adapter(entry: Registration, client):
     else:
         factory = drive_plugin_bundle.load_class({
             "bundle": entry.handle.bundle, "digest": entry.handle.digest, "manifest": json.loads(entry.handle.manifest),
-        })
+        }, generation=entry.handle.generation)
     return factory(openlist_client=client)
 
 

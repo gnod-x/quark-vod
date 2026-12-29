@@ -31,12 +31,14 @@ if os.environ.get("QV_TEST_INSTALLED") != "1":
 
 from quark_vod.engine.search import search
 from quark_vod.engine.matching import source_identity
-from quark_vod.integrations.hometheater import tmdb_populate, vod_automation
+from quark_vod.integrations.hometheater import tmdb_populate
+from quark_vod.application.automation import vod_automation
 from quark_vod.application.library.nfo_aliases import backfill_aliases
 from quark_vod.engine.search.panshare_matrix import source_snapshot
 from quark_vod.engine.matching.source_identity import WorkContext
 from quark_vod.engine.matching.text_normalization import normalize_title_text
 from quark_vod.engine.matching import source_selection
+from quark_vod.engine.transfer import library_context
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
@@ -366,10 +368,10 @@ class DeepIntegrationAndAliasForwardingTests(unittest.TestCase):
                 patch.object(source_selection, "ranked", side_effect=lambda report, *a: report["results"]), \
                 patch.object(db, "is_dead_source", return_value=False), \
                 patch.object(vod_automation, "OpenListClient", return_value=None), \
-                patch("quark_vod.engine.transfer.transfer.TransferService.for_share"), \
+                patch("quark_vod.engine.transfer.share_inspection.ShareInspection.for_share"), \
                 patch.object(source_selection, "operation", side_effect=lambda service: nullcontext()), \
                 patch.object(source_selection, "share_inventory", return_value=[]) as inventory, \
-                patch.object(source_selection.strm_manager, "library_work_context", return_value=None), \
+                patch.object(library_context, "library_work_context", return_value=None), \
                 patch.object(source_selection, "work_context"), \
                 patch.object(source_selection, "select_file", side_effect=match), \
                 patch.object(db, "save_source_audit"):
@@ -576,7 +578,7 @@ class DeepIntegrationAndAliasForwardingTests(unittest.TestCase):
                "episode": 0, "best_share_url": "https://pan.quark.cn/s/old", "variant": ""}
         report = {"partial": False, "results": []}
         with patch.object(vod_automation, "maintenance_window", side_effect=nullcontext), \
-                patch("quark_vod.integrations.hometheater.daily_update_and_prune.get_protected_titles",
+                patch("quark_vod.infrastructure.library.protection.pruning_titles",
                       return_value={row["title"]}), \
                 patch("quark_vod.infrastructure.storage.job_store.locked", side_effect=[nullcontext(None), nullcontext(None)]), \
                 patch("quark_vod.infrastructure.storage.job_store.read_json", return_value={"after_id": 0}), \

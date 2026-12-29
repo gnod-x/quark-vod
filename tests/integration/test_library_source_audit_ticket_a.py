@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import library_source_audit as audit_tool
 from quark_vod.engine.search import search
 from quark_vod.engine.matching import source_selection
+from quark_vod.engine.transfer import library_context
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.infrastructure.drives.catalogue import canonical_share
 from quark_vod.infrastructure.drives.catalogue import parse_share
@@ -98,7 +99,7 @@ class LibraryAuditTicketATests(unittest.TestCase):
                     patch.object(search, 'search_report_with_deep', return_value=deep_report), \
                     patch.object(source_selection, 'ranked', side_effect=lambda report, *args: report['results']), \
                     patch.object(strm_manager, 'library_search_identity', return_value=(context.title, ())), \
-                    patch.object(strm_manager, 'library_work_context', return_value=context), \
+                    patch.object(library_context, 'library_work_context', return_value=context), \
                     patch('quark_vod.engine.matching.source_bindings.get_bindings', return_value={}):
                 result = audit_tool._audit_one(
                     unit, root=Path(directory), cache=cache, offline_only=False,

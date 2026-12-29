@@ -18,6 +18,7 @@ BOOT = tempfile.TemporaryDirectory(prefix="vod-production-rules-")
 os.environ.update(VOD_BASE_DIR=BOOT.name, VOD_DATA_DIR=BOOT.name + "/data",
                   AI_PARSE_ENABLED="0")
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps/server/src"))
+from quark_vod.engine.search import search_runtime
 from quark_vod.engine.search import panshare_matrix as matrix, search_plugins, spider_registry
 from quark_vod.engine.search.search_spiders import DslHtmlSpider, PanWebShareHJSpider
 from quark_vod.engine.search.spider_rules import STATIC_RULE_DEFINITIONS
@@ -63,7 +64,7 @@ class HuajuanProductionRuleTests(unittest.TestCase):
         return self.detail_html
 
     def test_live_rule_extracts_literal_id_title_and_all_download_candidates(self):
-        with patch.object(matrix, "_http_request", side_effect=self.response) as request:
+        with patch.object(search_runtime, "_http_request", side_effect=self.response) as request:
             page = self.spider.searchContent(TITLE, False, 1)
             details = self.spider._detail(page.rows[0]["vod_id"])
         self.assertEqual(page.rows, [{"vod_id": "71001", "vod_name": TITLE}])
@@ -76,7 +77,7 @@ class HuajuanProductionRuleTests(unittest.TestCase):
         self.assertEqual(request.call_count, 2)
 
     def test_integrated_candidate_pipeline_keeps_scope_without_share_or_script_requests(self):
-        with patch.object(matrix, "_http_request", side_effect=self.response) as request:
+        with patch.object(search_runtime, "_http_request", side_effect=self.response) as request:
             rows, report = matrix._fetch_provider(self.node, TITLE, 10, 1)
         self.assertEqual(len(rows), 2)
         self.assertEqual({row["share_url"] for row in rows}, {
@@ -89,7 +90,7 @@ class HuajuanProductionRuleTests(unittest.TestCase):
         self.assertEqual(request.call_count, 2)
 
     def test_empty_search_is_complete_without_detail_request(self):
-        with patch.object(matrix, "_http_request", return_value=self.empty_html) as request:
+        with patch.object(search_runtime, "_http_request", return_value=self.empty_html) as request:
             rows, report = matrix._fetch_provider(self.node, TITLE, 10, 1)
         self.assertEqual(rows, [])
         self.assertFalse(report["partial"])
@@ -110,13 +111,13 @@ class HuajuanProductionRuleTests(unittest.TestCase):
         ):
             with self.subTest(identifier=invalid):
                 search = self.search_html.replace(DETAIL_PATH, invalid)
-                with patch.object(matrix, "_http_request", return_value=search) as request:
+                with patch.object(search_runtime, "_http_request", return_value=search) as request:
                     rows, report = matrix._fetch_provider(self.node, TITLE, 10, 1)
                 self.assertEqual(rows, [])
                 self.assertTrue(report["partial"])
                 self.assertEqual(report["details"], 0)
                 request.assert_called_once()
-        with patch.object(matrix, "_http_request") as request:
+        with patch.object(search_runtime, "_http_request") as request:
             for identifier in ("../71001", "/detail/71001", "https://outside.example/detail/1"):
                 with self.assertRaises(ValueError):
                     self.spider._detail(identifier)
@@ -124,7 +125,7 @@ class HuajuanProductionRuleTests(unittest.TestCase):
 
     def test_wrong_detail_identity_is_partial_and_its_candidates_are_discarded(self):
         wrong = self.detail_html.replace('data-id="71001"', 'data-id="71002"')
-        with patch.object(matrix, "_http_request", side_effect=[self.search_html, wrong]) as request:
+        with patch.object(search_runtime, "_http_request", side_effect=[self.search_html, wrong]) as request:
             rows, report = matrix._fetch_provider(self.node, TITLE, 10, 1)
         self.assertEqual(rows, [])
         self.assertTrue(report["partial"])
@@ -147,7 +148,7 @@ class HuajuanProductionRuleTests(unittest.TestCase):
             self.assertEqual(path, DETAIL_PATH.replace("71001", "71002"))
             return self.detail_html
 
-        with patch.object(matrix, "_http_request", side_effect=swapped_response) as request:
+        with patch.object(search_runtime, "_http_request", side_effect=swapped_response) as request:
             rows, report = matrix._fetch_provider(self.node, TITLE, 10, 1)
         self.assertEqual(request.call_count, 3)
         self.assertEqual(rows, [])
@@ -159,10 +160,10 @@ class HuajuanProductionRuleTests(unittest.TestCase):
         # A malformed upstream document contains two complete detail records.
         duplicate = self.detail_html.replace(
             "</html>", self.detail_html[body_start:body_end] + "</html>")
-        with patch.object(matrix, "_http_request", return_value=duplicate):
+        with patch.object(search_runtime, "_http_request", return_value=duplicate):
             with self.assertRaises(ValueError):
                 self.spider._detail("71001")
-        with patch.object(matrix, "_http_request", side_effect=[self.search_html, duplicate]) as request:
+        with patch.object(search_runtime, "_http_request", side_effect=[self.search_html, duplicate]) as request:
             rows, report = matrix._fetch_provider(self.node, TITLE, 10, 1)
         self.assertEqual(request.call_count, 2)
         self.assertEqual(rows, [])
@@ -170,20 +171,20 @@ class HuajuanProductionRuleTests(unittest.TestCase):
 
     def test_expired_deadline_and_detail_timeout_do_not_return_candidates(self):
         self.spider.deadline = 0
-        with patch.object(matrix, "_http_request") as request:
+        with patch.object(search_runtime, "_http_request") as request:
             with self.assertRaises(TimeoutError):
                 self.spider.searchContent(TITLE, False, 1)
             with self.assertRaises(TimeoutError):
                 self.spider._detail("71001")
             request.assert_not_called()
-        with patch.object(matrix, "_http_request", side_effect=[self.search_html, TimeoutError()]) as request:
+        with patch.object(search_runtime, "_http_request", side_effect=[self.search_html, TimeoutError()]) as request:
             rows, report = matrix._fetch_provider(self.node, TITLE, 10, 1)
         self.assertEqual(rows, [])
         self.assertTrue(report["partial"])
         self.assertEqual(request.call_count, 2)
 
     def test_real_rule_is_origin_pinned_in_both_configuration_and_runtime_init(self):
-        with patch.object(matrix, "_http_request") as request:
+        with patch.object(search_runtime, "_http_request") as request:
             for base in ("https://outside.example", "http://www.huanjuanwp.shop",
                          BASE + "/prefix", BASE + ":443", "https://fixture.example.invalid"):
                 with self.subTest(base=base):
@@ -203,13 +204,13 @@ class HuajuanProductionRuleTests(unittest.TestCase):
 
     def test_challenge_responses_stop_search_and_detail(self):
         challenge = "<html><body>Just a moment... cf-turnstile challenge-platform</body></html>"
-        with patch.object(matrix, "_http_request", return_value=challenge) as request:
+        with patch.object(search_runtime, "_http_request", return_value=challenge) as request:
             rows, report = matrix._fetch_provider(self.node, TITLE, 10, 1)
         self.assertEqual(rows, [])
         self.assertTrue(report["partial"])
         self.assertTrue(report["rate_limited"])
         request.assert_called_once()
-        with patch.object(matrix, "_http_request", side_effect=[self.search_html, challenge]) as request:
+        with patch.object(search_runtime, "_http_request", side_effect=[self.search_html, challenge]) as request:
             rows, report = matrix._fetch_provider(self.node, TITLE, 10, 1)
         self.assertEqual(rows, [])
         self.assertTrue(report["partial"])
@@ -236,7 +237,8 @@ class HuajuanProductionRuleTests(unittest.TestCase):
             with self.subTest(change=change):
                 with self.assertRaises(spider_registry.RegistryError):
                     spider_registry.audit_registry([modified])
-        for module in ("spider_rules.py", "spider_registry.py", "spider_dsl.py", "search_spiders.py"):
+        for module in ("spider_rules.py", "spider_registry.py", "spider_dsl.py",
+                       "spider_adapters.py", "search_runtime.py", "search_spiders.py"):
             tree = ast.parse((Path(__file__).resolve().parents[2] / "apps/server/src" / "quark_vod/engine/search" / module)
                              .read_text(encoding="utf-8"))
             forbidden = [call.func.id for call in ast.walk(tree)
@@ -268,7 +270,7 @@ class HuajuanProductionRuleTests(unittest.TestCase):
         catalog = {"version": 1, "nodes": [{key: value for key, value in self.node.items()
                                              if key not in {"key", "_spider_rule_sha256"}}]}
         with patch.object(canary.time, "sleep"), \
-             patch.object(matrix, "_http_request", side_effect=AssertionError("canary HTTP isolation")):
+             patch.object(search_runtime, "_http_request", side_effect=AssertionError("canary HTTP isolation")):
             report = canary.run_canary(catalog, [self.node["id"]], TITLE,
                                        "synthetic-huajuan-v1", transport=httpx.MockTransport(handle))
         result = report["sites"][0]
@@ -297,7 +299,7 @@ class HuajuanProductionRuleTests(unittest.TestCase):
         native = PanWebShareHJSpider()
         native.init({**self.node, "spider": "panwebshare_hj",
                      "path": "/index.php/vod/search.html"}, time.monotonic() + 10)
-        with patch.object(matrix, "_http_request", return_value=crowded) as request:
+        with patch.object(search_runtime, "_http_request", return_value=crowded) as request:
             result = native.searchContent(TITLE, False, 1)
         self.assertEqual(result.rows, [{"vod_id": DETAIL_PATH, "vod_name": TITLE}])
         request.assert_called_once()

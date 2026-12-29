@@ -19,6 +19,7 @@ from quark_vod.infrastructure.config import config
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import transfer_fixtures as history
 from quark_vod.infrastructure.database import db
+from quark_vod.engine.transfer import library_context, strm_activation
 from quark_vod.integrations.strm import strm_manager
 from quark_vod.workers.cleanup import cleanup
 from quark_vod.workers.maintenance import selfheal
@@ -70,6 +71,25 @@ class EvolutionTests(unittest.TestCase):
         for extension in ('mkv1','mp41','mov1','bin','dat',''):
             self.assertTrue(is_candidate_video('S01E01'+('.'+extension if extension else ''),1024**3))
         self.assertFalse(is_candidate_video('small.dat',10))
+
+    def test_activation_repair_never_publishes_a_replacement_or_unconfirmed_intent(self):
+        work = Work("剧集", "样例 (2026)", 1, 2, "hdr")
+        remote = config.QUARK_VOD_ROOT + "/vod_fixture/episode.mkv"
+        failed = {"id": 42, "status": "failed", "remote_path": remote}
+        with (
+            patch.object(db, "get_transfer", return_value=failed) as lookup,
+            patch.object(strm_activation.replacement_journal, "read", return_value={"candidate_id": 42}) as read,
+            patch.object(DriveSession, "for_row") as mount,
+            patch.object(db.TransferLedger, "repair_activation") as repair,
+        ):
+            strm_activation._repair_activation(*work.args, remote, work.variant)
+            read.assert_called_once_with(work)
+            read.reset_mock()
+            lookup.return_value = dict(failed, save_task_id="unconfirmed")
+            strm_activation._repair_activation(*work.args, remote, work.variant)
+            read.assert_not_called()
+            mount.assert_not_called()
+            repair.assert_not_called()
 
     def test_exact_identity_allows_episode_titles_audio_and_subtitle_groups(self):
         tr=TransferService(QuarkDrive())
@@ -327,7 +347,8 @@ class EvolutionTests(unittest.TestCase):
         tr.drive.resolve_share=Mock(side_effect=[('scout-token','share',[scout]),('main-token','share',[main])])
         tr.share_files=Mock(return_value=[scout])
         tr.drive.list_share_children=Mock(return_value=[main])
-        tr.drive.list_folder=Mock(side_effect=[[],[{'name':scout['file_name'],'fid':'saved','size':scout['size'],'is_dir':False}]])
+        saved = [{'name': scout['file_name'], 'fid': 'saved', 'size': scout['size'], 'is_dir': False}]
+        tr.drive.list_folder = Mock(side_effect=[[], [], saved, saved])
         tr.drive.check_capacity=Mock(return_value=(True,10**12))
         captured=[]
         def request(url,**kwargs):
@@ -349,9 +370,9 @@ class EvolutionTests(unittest.TestCase):
         tr.share_files = Mock(return_value=[row])
         tr.drive.prepare_save = Mock(return_value=('fixture-session', 'fixture-share', row))
         with patch.object(strm_manager, 'library_search_identity', return_value=(context.title, ())), \
-                patch.object(strm_manager, 'library_work_context', return_value=context), \
-                patch.object(strm_manager, 'episode_metadata', return_value={}), \
-                patch.object(strm_manager, 'episode_context', return_value=(0, '')), \
+                patch.object(library_context, 'library_work_context', return_value=context), \
+                patch.object(library_context, 'episode_metadata', return_value={}), \
+                patch.object(library_context, 'episode_context', return_value=(0, '')), \
                 patch('quark_vod.engine.transfer.transfer.SaveConfirmation.confirm', return_value=(99, '/fixture/E01.mkv')), \
                 patch('quark_vod.engine.transfer.companions.queue_companions'):
             result = tr.transfer('剧集', context.title, 1, 1, 'https://pan.quark.cn/s/fixture',
@@ -426,8 +447,8 @@ class EvolutionTests(unittest.TestCase):
              patch.object(playback_resolution.share_profile, 'summarize_profile', side_effect=lambda value, **kwargs: value), \
              patch.object(self.runtime.backend,'get_transfer',return_value=tr),patch.object(self.runtime,'finish',return_value='ready'),patch.object(
                 strm_manager,'library_search_identity',return_value=(work.title,[])),patch.object(
-                search,'search_report',return_value={'results':candidates,'partial':False}),patch.object(
-                search,'rank_candidates',return_value=candidates):
+                search,'search_report',return_value={'results':candidates,'partial':False}),patch(
+                "quark_vod.engine.search.ranking.rank_candidates",return_value=candidates):
             self.assertEqual(playback_resolution.resolve_once(self.runtime._plan(), work),'ready')
         self.assertEqual(inspect.call_count, 3)
         self.assertEqual({call.args[1] for call in inspect.call_args_list}, {c.share_url for c in candidates})
@@ -533,14 +554,14 @@ class EvolutionTests(unittest.TestCase):
                 self.assertIsNone(db.find_done_transfer(work.cat,work.title,1,2,variant=variant))
         with patch.object(strm_manager,'trigger_jellyfin_refresh_item'):
             for variant in ('','dubbed'):
-                strm_manager.activate(*work.args,config.OPENLIST_PUBLIC+'/d'+config.play_path(remotes[variant]),
+                strm_activation.activate(*work.args,config.OPENLIST_PUBLIC+'/d'+config.play_path(remotes[variant]),
                                       variant=variant)
         untouched_text={variant:paths[variant].read_text() for variant in ('','dubbed')}
         untouched_rows={variant:dict(db.get_transfer_by_id(ids[variant])) for variant in ('','dubbed')}
         # Activation repairs only this exact episode/version, even with siblings present.
         history.seed(*work.args,variant='hdr',status='failed',error='activation retry')
         with patch.object(strm_manager,'trigger_jellyfin_refresh_item'):
-            strm_manager.activate(*work.args,config.OPENLIST_PUBLIC+'/d'+config.play_path(remotes['hdr']),
+            strm_activation.activate(*work.args,config.OPENLIST_PUBLIC+'/d'+config.play_path(remotes['hdr']),
                                   variant='hdr')
         self.assertEqual(db.get_transfer_by_id(ids['hdr'])['status'],'done')
         self.assertIn('variant=hdr',paths['hdr'].read_text())
@@ -570,7 +591,7 @@ class EvolutionTests(unittest.TestCase):
         default_tid=history.seed(*work.args,status='failed',remote_path=remote)
         dubbed_tid=history.seed(*work.args,variant='dubbed',status='failed',remote_path=remote)
         with patch.object(strm_manager,'trigger_jellyfin_refresh_item'):
-            strm_manager.activate(*work.args,config.OPENLIST_PUBLIC+'/d'+config.play_path(remote),variant='hdr')
+            strm_activation.activate(*work.args,config.OPENLIST_PUBLIC+'/d'+config.play_path(remote),variant='hdr')
         self.assertIn('variant=hdr',hdr.read_text())
         self.assertNotIn('web=', hdr.read_text())
         self.assertEqual(db.get_transfer_by_id(default_tid)['status'],'failed')

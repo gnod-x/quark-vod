@@ -16,11 +16,11 @@ BOUNDARY = [
 ]
 CONSUMERS = [
     "infrastructure/security/admin_auth.py",
-    "application/automation/season_preferences.py",
+    "engine/matching/season_preferences.py",
     "engine/drives/providers/quark_accounts.py",
     "application/library/workbench_operations.py",
     "application/library/skip_journal.py",
-    "application/library/workbench_settings.py",
+    "infrastructure/config/workbench_settings.py",
     "application/playback/subtitles.py",
     "engine/drives/drive_owners.py",
     "engine/drives/drive_plugins.py",

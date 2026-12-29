@@ -5,7 +5,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from quark_vod.application import connections
-from quark_vod.application.automation import notifier
+from quark_vod.infrastructure.logging import notifier
 from quark_vod.infrastructure.config import drive_accounts, runtime_document
 from quark_vod.infrastructure.storage import private
 from quark_vod.infrastructure.security import admin_auth
@@ -74,12 +74,16 @@ async def _runtime_body(
     *,
     max_bytes: int = runtime_document.MAX_BYTES,
     error_code: str = "runtime_settings_invalid",
+    allow_missing_type: bool = False,
 ):
+    if len(request.headers.getlist("content-length")) > 1 or len(request.headers.getlist("content-type")) > 1:
+        raise runtime_settings.RuntimeSettingsError(error_code, 400)
     length = request.headers.get("content-length")
     if length is not None:
         if not length.isdecimal() or len(length) > 8 or int(length) > max_bytes:
             raise runtime_settings.RuntimeSettingsError(error_code, 400)
-    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+    default_type = "application/json" if allow_missing_type else ""
+    if request.headers.get("content-type", default_type).split(";", 1)[0].strip().lower() != "application/json":
         raise runtime_settings.RuntimeSettingsError(error_code, 400)
     raw = bytearray()
     async for chunk in request.stream():
@@ -114,7 +118,8 @@ async def setup_admin_token(request: Request):
         token = config.get_admin_token()
         if token:
             value, _expires_at = admin_auth.issue_session(token)
-            admin_auth.set_session_cookie(response, value, request)
+            if admin_auth.valid_session(value, token):
+                admin_auth.set_session_cookie(response, value, request)
         response.headers["Cache-Control"] = "no-store"
         return response
     except runtime_settings.RuntimeSettingsError as exc:
@@ -169,12 +174,9 @@ async def admin_drive_plugin_update(drive_id: str, request: Request, *, playback
     from quark_vod.infrastructure.drives import runtime as drive_runtime
 
     try:
-        raw = bytearray()
-        async for chunk in request.stream():
-            raw.extend(chunk)
-            if len(raw) > 8192:
-                raise drive_runtime.DrivePluginError()
-        payload = _settings_object(raw, 8192)
+        payload = await _runtime_body(
+            request, max_bytes=8192, error_code="drive_plugin_invalid", allow_missing_type=True
+        )
         result = await run_in_threadpool(
             connections.update_plugin, drive_id, payload, reset_clients=playback.reset_clients,
         )
@@ -208,12 +210,10 @@ async def admin_drive_update(drive_id: str, request: Request, *, playback: Playb
     from quark_vod.engine.drives import drive_settings
 
     try:
-        raw = bytearray()
-        async for chunk in request.stream():
-            raw.extend(chunk)
-            if len(raw) > drive_accounts.MAX_BYTES:
-                raise drive_settings.DriveSettingsError()
-        payload = _settings_object(raw, drive_accounts.MAX_BYTES)
+        payload = await _runtime_body(
+            request, max_bytes=drive_accounts.MAX_BYTES, error_code="drive_settings_invalid",
+            allow_missing_type=True,
+        )
         return await run_in_threadpool(
             connections.update_drive, drive_id, payload, reset_clients=playback.reset_clients,
         )

@@ -40,7 +40,7 @@ from quark_vod.integrations.strm import strm_manager
 from quark_vod.application.library import workbench_calendar as calendar
 from quark_vod.domain.identity import Work
 from quark_vod.integrations.hometheater import tmdb_populate as tm
-from quark_vod.integrations.hometheater import vod_automation as va
+from quark_vod.application.automation import vod_automation as va
 from quark_vod.integrations.openlist.openlist_client import OpenListClient
 from quark_vod.engine.drives.providers.quark_drive import QuarkDrive
 from quark_vod.engine.transfer.transfer import TransferService
@@ -402,6 +402,8 @@ class PostFixAuditTests(unittest.TestCase):
     def test_redirect_transport_never_reaches_second_host(self):
         seen = []
         class SyntheticHTTP(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
+            handler_order = 100
+
             def http_open(self, request):
                 seen.append(request.full_url)
                 headers = email.message.Message()
@@ -410,9 +412,13 @@ class PostFixAuditTests(unittest.TestCase):
                 response.msg = 'Found'
                 return response
             https_open = http_open
-        original = urllib.request.build_opener
-        with patch.object(api_http.urllib.request, 'build_opener', side_effect=lambda *handlers: original(
-                urllib.request.ProxyHandler({}), SyntheticHTTP(), *handlers)), patch.object(
+        original = api_http.direct_opener
+        def fixture(*handlers):
+            opener = original(*handlers)
+            opener.add_handler(SyntheticHTTP())
+            return opener
+
+        with patch.object(api_http, 'direct_opener', side_effect=fixture), patch.object(
                 quark_accounts.bucket, 'acquire', return_value=True):
             with self.assertRaises(TransferFailed):
                 TransferService(QuarkDrive()).drive._request(quark_drive.QUARK_SHARE_TOKEN, {'pwd_id': 'synthetic'}, 'POST')

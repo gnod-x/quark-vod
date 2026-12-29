@@ -1,4 +1,6 @@
+import { failure } from '../engine/errors.ts';
 import { bindScope, type LibraryEngine, type SavedPage } from '../engine/index.ts';
+import { isEngineCapabilities, isLibraryPage } from '../engine/validation.ts';
 
 export interface LibraryView {
   readonly items: SavedPage['items'];
@@ -15,16 +17,23 @@ export function createLibrary(engine: LibraryEngine) {
 
   function check(expected: number) {
     checkScope();
-    if (expected !== revision) throw new Error('library_stale');
+    if (expected !== revision) throw failure('library_stale');
   }
 
-  async function load(offset: number, expected: number): Promise<LibraryView> {
+  async function load(position: number | string, expected: number): Promise<LibraryView> {
     check(expected);
-    const page = await engine.listSaved(offset);
+    const page = typeof position === 'number'
+      ? await engine.listSaved(position)
+      : await engine.listSavedAfter?.(position);
     check(expected);
-    if (page.scope !== scope) throw new Error('scope_changed');
-    if (page.contract_version !== 1 || page.offset !== offset) throw new Error('library_stale');
-    const next = page.next_offset;
+    if (!page) throw failure('library_unavailable');
+    if (!isLibraryPage(page) || page.next_cursor === position) throw failure('invalid_response');
+    if (page.scope !== scope) throw failure('scope_changed');
+    if (page.offset !== (typeof position === 'number' ? position : null)) {
+      throw failure('library_stale');
+    }
+    const next = engine.listSavedAfter && page.next_cursor !== undefined
+      ? page.next_cursor : page.next_offset;
     return {
       items: page.items,
       more: next === null ? null : () => load(next, expected),
@@ -36,7 +45,7 @@ export function createLibrary(engine: LibraryEngine) {
     check(expected);
     const caps = await engine.capabilities();
     check(expected);
-    if (caps.contract_version !== 1 || !caps.browse_saved) throw new Error('library_unavailable');
+    if (!isEngineCapabilities(caps) || !caps.browse_saved) throw failure('library_unavailable');
     return load(0, expected);
   }
 

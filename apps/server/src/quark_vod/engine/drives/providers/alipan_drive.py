@@ -16,7 +16,7 @@ import time
 import uuid
 
 from quark_vod.infrastructure.config import config
-from quark_vod.engine.drives.drive_common import MountedDrive, safe_name
+from quark_vod.engine.drives.drive_common import MountedDrive, PageEvidence, safe_name
 from quark_vod.domain.shares import DriveError
 from quark_vod.infrastructure.drives.catalogue import parse_share
 from quark_vod.domain.transfer_errors import SaveRejected, TransferFailed, TransferNotReady, TransferTaskFailed
@@ -152,6 +152,9 @@ class AlipanDrive(MountedDrive):
     @staticmethod
     def _check_result(result, *, mutation=False):
         code = result.get("code")
+        if (code is not None and type(code) not in (str, int)
+                or result.get("success", True) is not True or result.get("error")):
+            raise TransferNotReady("阿里云盘接口结果无法确认")
         if code not in (None, "", 0):
             if mutation:
                 rejected = code in {
@@ -379,6 +382,7 @@ class AlipanDrive(MountedDrive):
 
     def _pages(self, path, payload, *, session=None):
         marker, markers, seen, entries = "", set(), set(), []
+        evidence = PageEvidence(_MAX_ITEMS)
         for _ in range(_MAX_PAGES):
             body = dict(payload, marker=marker, limit=200, order_by="name", order_direction="ASC")
             if session is None:
@@ -391,12 +395,20 @@ class AlipanDrive(MountedDrive):
                 self._check_result(result)
             raw_items = result.get("items")
             next_marker = result.get("next_marker")
-            if not isinstance(raw_items, list) or not isinstance(next_marker, str):
+            if (not isinstance(raw_items, list) or len(raw_items) > 200
+                    or not isinstance(next_marker, str) or len(next_marker) > 4096
+                    or next_marker != next_marker.strip() or not next_marker.isprintable()):
                 raise TransferNotReady("阿里云盘目录分页完整性无法确认")
+            evidence.check(result, len(entries) + len(raw_items), finished=not next_marker,
+                           keys=("total", "total_count"))
+            if marker and not raw_items:
+                raise TransferNotReady("阿里云盘游标未返回后续记录")
             for raw in raw_items:
                 if not isinstance(raw, dict):
                     raise TransferNotReady("阿里云盘目录条目格式无法确认")
                 expected_drive = payload.get("drive_id")
+                if raw.get("parent_file_id", payload["parent_file_id"]) != payload["parent_file_id"]:
+                    raise TransferNotReady("阿里云盘文件不属于请求的父目录")
                 if expected_drive and raw.get("drive_id") not in (None, expected_drive):
                     raise TransferNotReady("阿里云盘目录返回了其它网盘的对象")
                 if session and raw.get("share_id") not in (None, session.share_id):
@@ -498,7 +510,9 @@ class AlipanDrive(MountedDrive):
         task_id = _identifier(task_id)
         deadline = min(time.monotonic() + config.TRANSFER_TIMEOUT,
                        getattr(_request_context, "deadline", None) or float("inf"))
-        while time.monotonic() < deadline:
+        for _ in range(180):
+            if time.monotonic() >= deadline:
+                break
             result = self._request("/v2/async_task/get", {"async_task_id": task_id})
             if result.get("async_task_id") != task_id:
                 raise TransferNotReady("阿里云盘任务响应身份不一致")
@@ -545,9 +559,15 @@ class AlipanDrive(MountedDrive):
         matches = [row for row in self.list_folder(parent) if row["fid"] == ident]
         if len(matches) != 1 or matches[0]["is_dir"]:
             raise TransferNotReady("阿里云盘删除对象不是精确单文件")
-        self._request("/v2/recyclebin/trash", {
+        result = self._request("/v2/recyclebin/trash", {
             "drive_id": self._native_drive_id, "file_id": ident,
         }, mutation=True)
+        # A synchronous trash can return {}. Only the subsequent inventory
+        # can prove disappearance, and contradictory receipts stop here.
+        if (result.get("file_id", ident) != ident or result.get("async_task_id")
+                or result.get("drive_id", self._native_drive_id) != self._native_drive_id
+                or result.get("failed_file_count", 0) != 0):
+            raise TransferNotReady("阿里云盘回收结果与目标文件不一致")
         if any(row["fid"] == ident for row in self.list_folder(parent)):
             raise TransferNotReady("阿里云盘尚未确认删除精确文件")
         return True
@@ -560,6 +580,8 @@ class AlipanDrive(MountedDrive):
             "drive_id": self._native_drive_id, "file_id": _identifier(ident),
             "name": name, "check_name_mode": "refuse",
         }, mutation=True)
-        if result.get("file_id") != ident or result.get("name") != name:
+        if (result.get("file_id") != ident or result.get("name") != name
+                or result.get("drive_id", self._native_drive_id) != self._native_drive_id
+                or result.get("async_task_id")):
             raise TransferNotReady("阿里云盘未确认精确文件重命名")
         return True

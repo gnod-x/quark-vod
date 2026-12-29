@@ -68,7 +68,7 @@ class _Messages(HTMLParser):
 
 
 def telegram_rows(text, keyword, source):
-    from quark_vod.engine.search.panshare_matrix import extract_drive_links_and_pwd
+    from quark_vod.engine.search.search_runtime import extract_drive_links_and_pwd
     parser = _Messages()
     parser.feed(text)
     result = []
@@ -84,7 +84,7 @@ def telegram_rows(text, keyword, source):
 
 
 def fetch_tg_web(node, keyword, limit, max_pages):
-    from quark_vod.engine.search.panshare_matrix import _fetch_html, _start_task, _error_class, _error_status
+    from quark_vod.engine.search.search_runtime import _fetch_html, _start_task, _error_class, _error_status
     channels = node.get("channels") or DEFAULT_TG_CHANNELS
     deadline = min(time.monotonic() + min(22.0, max(.1, node.get("timeout", 4)) * 3),
                    node.get("_request_deadline", float("inf")))
@@ -151,7 +151,7 @@ def _blocked_pansou_item(value):
 def pansou_rows(body, keyword, source, limit):
     """Accept merged_by_type, results[].links and compatible items shapes."""
     from quark_vod.infrastructure.drives.catalogue import canonical_share
-    from quark_vod.engine.search.panshare_matrix import extract_drive_links_and_pwd
+    from quark_vod.engine.search.search_runtime import extract_drive_links_and_pwd
     if not isinstance(body, dict):
         raise ValueError("invalid provider response")
     if body.get("code") not in (None, 0, 200, "0", "200"):
@@ -187,7 +187,7 @@ def pansou_rows(body, keyword, source, limit):
 
 
 def fetch_pansou(node, keyword, limit, max_pages):
-    from quark_vod.engine.search.panshare_matrix import _http_request
+    from quark_vod.engine.search.search_runtime import _http_request
     from quark_vod.domain.shares import DriveError
     from quark_vod.engine.drives.admission import require_capability
     from quark_vod.infrastructure.drives import catalogue
@@ -236,7 +236,7 @@ def _fongmi_search_url(node, params):
 
 
 def _fongmi_rows_to_shares(rows, source, fallback_names=None):
-    from quark_vod.engine.search.panshare_matrix import extract_drive_links_and_pwd
+    from quark_vod.engine.search.search_runtime import extract_drive_links_and_pwd
     fallback_names = fallback_names or {}
     result = []
     for row in rows:
@@ -259,7 +259,7 @@ def _fongmi_rows_to_shares(rows, source, fallback_names=None):
 
 def fetch_fongmi(node, keyword, limit, max_pages):
     """Search a FongMi type-1 JSON API without executing remote Spider code."""
-    from quark_vod.engine.search.panshare_matrix import ProviderRateLimited, _error_class, _error_status, _http_request, _soft_block
+    from quark_vod.engine.search.search_runtime import ProviderRateLimited, _error_class, _error_status, _http_request, _soft_block
 
     started = time.monotonic()
     timeout = max(.1, float(node.get("timeout", 4)))

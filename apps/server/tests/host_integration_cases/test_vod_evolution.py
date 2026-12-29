@@ -14,9 +14,9 @@ from unittest.mock import Mock, patch
 TEMP = tempfile.TemporaryDirectory(prefix='vod-evolution-')
 os.environ.update(HOMETHEATER_BASE_DIR=TEMP.name, VOD_BASE_DIR=TEMP.name,
     VOD_DATA_DIR=TEMP.name+'/data', VOD_STATE_DB=TEMP.name+'/data/state.db', AI_PARSE_ENABLED='0')
-from quark_vod.integrations.hometheater import vod_automation as automation
-from quark_vod.integrations.hometheater import wishlist_bot as bot
-from quark_vod.integrations.hometheater import douban_watchlist_sync as douban
+from quark_vod.application.automation import vod_automation as automation
+from quark_vod.workers.automation import wishlist_bot as bot
+from quark_vod.workers.automation import douban_watchlist_sync as douban
 from quark_vod.integrations.hometheater import skip_manager as skip
 from quark_vod.infrastructure.config import config
 from quark_vod.infrastructure.database import db
@@ -56,7 +56,7 @@ class AutomationTests(unittest.TestCase):
     def test_share_failure_keeps_missing_episode_unknown(self):
         report={'configured':True,'partial':False,'results':[self.candidate()]}
         transfer=Mock();transfer.resolve_share.side_effect=TimeoutError()
-        with patch.object(search,'search_report',return_value=report),patch.object(search,'rank_candidates',return_value=report['results']),patch.object(db,'save_source_audit') as save:
+        with patch.object(search,'search_report',return_value=report),patch("quark_vod.engine.search.ranking.rank_candidates",return_value=report['results']),patch.object(db,'save_source_audit') as save:
             result=automation.source_evidence('剧集','样例',1,[1],transfer=transfer)
         self.assertFalse(result['complete']);save.assert_not_called()
 
@@ -155,7 +155,7 @@ class AutomationTests(unittest.TestCase):
         self.assertTrue((cinema/'cat'/'a').is_dir())
 
     def test_daily_inline_cleanup_does_not_reenter_main(self):
-        from quark_vod.integrations.hometheater import daily_update_and_prune as daily
+        from quark_vod.workers.automation import daily_update_and_prune as daily
         with patch.object(daily, 'get_protected_titles', return_value=set()) as protection, \
                 patch('quark_vod.workers.cleanup.cleanup.main') as main, \
                 patch('quark_vod.workers.cleanup.cleanup.clean_mismatched_short_dramas', return_value=0), \

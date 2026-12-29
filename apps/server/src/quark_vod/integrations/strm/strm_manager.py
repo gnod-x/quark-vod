@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-strm 生命周期管理
+STRM 文件、映射与播放路由。激活与转存修复由调用方协调。
 
 三种状态：
   pending  占位（内容指向 /pending，触发转存）
@@ -24,10 +24,7 @@ import threading
 import time
 
 from quark_vod.domain.identity import Work, media_kind, same_title
-from quark_vod.domain.transfer_state import TransferConflict, pending_save, persisted_drive_id
-from quark_vod.domain.transfer_errors import TransferNotReady
 from quark_vod.infrastructure.config import config
-from quark_vod.engine.transfer import replacement_journal
 from quark_vod.infrastructure.database import db
 from quark_vod.infrastructure.http import api_http, download_http
 
@@ -127,7 +124,7 @@ def ensure_variant(cat, title, season, episode, variant):
     work=Work(cat,title,season,episode,variant)
     if not variant:raise ValueError('必须指定版本')
     root=Path(config.CINEMA2_DIR).resolve(strict=True)
-    from quark_vod.application.library.work_metadata import library_directory
+    from quark_vod.infrastructure.library.work_metadata import library_directory
     folder = library_directory(cat, title)
     if folder is None:
         raise ValueError('片库目录身份不唯一')
@@ -146,7 +143,7 @@ def ensure_variant(cat, title, season, episode, variant):
 
 def library_search_identity(cat, title, season):
     """Recover trusted aliases from the actual, unmodified library path."""
-    from quark_vod.application.library.work_metadata import metadata
+    from quark_vod.infrastructure.library.work_metadata import metadata
 
     info = metadata(cat, title, season)
     return info.title, info.aliases
@@ -317,13 +314,13 @@ def parse_pending_params(content):
         return None
 
 
-def _atomic_write(path, content):
+def _atomic_write(path, content, *, exact=False):
     from quark_vod.infrastructure.database.coordination import strm_write_lock
     with strm_write_lock(path):
-        _atomic_write_locked(path, content)
+        _atomic_write_locked(path, content, exact=exact)
 
 
-def _atomic_write_locked(path, content):
+def _atomic_write_locked(path, content, *, exact=False):
     previous = os.stat(path) if os.path.exists(path) else None
     fd, temporary = tempfile.mkstemp(prefix='.strm-', dir=os.path.dirname(path))
     try:
@@ -331,9 +328,19 @@ def _atomic_write_locked(path, content):
         if previous and os.geteuid() == 0:
             os.fchown(fd, previous.st_uid, previous.st_gid)
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-            stream.write(content + '\n')
+            fd = None
+            stream.write(content if exact else content + '\n')
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(temporary, path)
+        directory = os.open(os.path.dirname(path) or ".", os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
     finally:
+        if fd is not None:
+            os.close(fd)
         if os.path.exists(temporary):
             os.unlink(temporary)
 
@@ -397,7 +404,7 @@ def restore_pending(path, cat, title, season, episode, *, variant=None):
 def _restore_pending_locked(path, cat, title, season, episode, *, variant=None):
     if not os.path.isfile(path):
         return False
-    from quark_vod.engine.search.search import strip_invisible
+    from quark_vod.domain.identity import strip_invisible
     safe_title = strip_invisible(title) or title
     import urllib.parse
     if variant is None:
@@ -447,51 +454,13 @@ def activation_paths(cat, title, season, episode, *, variant=""):
     return sorted(paths)
 
 
-def activate(cat, title, season, episode, direct_url, background_batch=False, *, variant=""):
-    """Activate only paths whose folder identity agrees with the requested work."""
-    opts={"variant":variant} if variant else {}
-    paths=activation_paths(cat,title,season,episode,variant=variant)
-    if not paths:raise FileNotFoundError('没有可激活的同作品 STRM')
-    remote = parse_live_remote_path(direct_url)
-    changed = False
-    for path in sorted(paths):
-        url = direct_url
-        if remote:
-            # Every new playback returns through the resolver. Deleting a leaf
-            # or expiring a save can no longer leave a permanent direct dead link.
-            rel = os.path.relpath(path, config.CINEMA2_DIR).split(os.sep)
-            query = urllib.parse.urlencode({'cat':rel[0], 't':rel[1], 's':season, 'e':episode, 'r':remote, **opts})
-            url = config.PENDING_BASE_URL + '/play?' + query
-        wrote = write_live(path, url)
-        changed = changed or wrote
-        if wrote:
-            trigger_jellyfin_refresh_item(path, throttled=background_batch)
-    primary = next((p for p in sorted(paths) if os.path.relpath(p, config.CINEMA2_DIR).split(os.sep)[0] == cat), sorted(paths)[0])
-    mapped = os.path.relpath(primary, config.CINEMA2_DIR).split(os.sep)
-    storage_title = mapped[1] if mapped[0] == cat else title
-    db.save_strm_map(cat, storage_title, season, episode, primary, **opts)
-    if remote:
-        _repair_activation(cat, title, season, episode, remote, variant)
-    return changed
-
-
-def _repair_activation(cat, title, season, episode, remote, variant):
-    """Repair an already saved, exact failed entry. Only replacement publishes staged rows."""
-    from quark_vod.engine.drives.sessions import DriveSession
-    row = db.get_transfer(cat, title, season, episode, variant=variant)
-    if not row or row["status"] != "failed" or not row["remote_path"] or pending_save(row):
-        return
-    work = Work(cat, title, season, episode, variant)
-    state = replacement_journal.read(work)
-    if state and state["candidate_id"] == row["id"]:
-        return
-    service = DriveSession.for_row(row, capability="playback")
-    if (persisted_drive_id(row) == service.drive_id and service.paths.contains(remote)
-            and service.paths.write(row["remote_path"]) == service.paths.write(remote)):
-        try:
-            db.transfers().repair_activation(work, row)
-        except TransferConflict as exc:
-            raise TransferNotReady(str(exc)) from exc
+def play_url(path, season, episode, remote, *, variant=""):
+    """Build a resolver route using the registered on-disk title, never a temporary link."""
+    parts = os.path.relpath(path, config.CINEMA2_DIR).split(os.sep)
+    params = {"cat": parts[0], "t": parts[1], "s": season, "e": episode, "r": remote}
+    if variant:
+        params["variant"] = variant
+    return config.PENDING_BASE_URL + "/play?" + urllib.parse.urlencode(params)
 
 
 def trigger_jellyfin_refresh_item(strm_path, throttled=False):
@@ -582,82 +551,3 @@ def _fuzzy_find(cat, title, season, episode, *, variant=""):
                     if os.path.isfile(fp):
                         return fp
     return None
-
-def library_work_context(cat, title, season, episode, *, variant=''):
-    """Reconstruct one coherent context, including originals and season metadata."""
-    from quark_vod.engine.matching.source_identity import WorkContext
-    from quark_vod.application.library.work_metadata import metadata
-
-    info = metadata(cat, title, season, episode=episode)
-    detail = episode_metadata(cat, title, season, episode) if episode else {}
-    return WorkContext(
-        info.title, season, episode, info.aliases, variant,
-        detail.get("aired", ""), detail.get("episode_title", ""),
-        "tv" if episode else "movie", info.tmdb_id, library_location=info.location,
-        metadata_issue=info.issue, runtime_minutes=info.runtime,
-    )
-
-
-def episode_metadata(cat, title, season, episode):
-    """Read the exact episode's local NFO without requiring earlier seasons."""
-    from itertools import islice
-    import xml.etree.ElementTree as ET
-    from quark_vod.application.library.work_metadata import library_directory
-    work = library_directory(cat, title)
-    if work is None:
-        return {}
-    directory=work/f'Season {season:02d}'
-    if directory.resolve()!=directory or not directory.is_dir():return {}
-    result = None
-    try:
-        paths = list(islice(directory.glob('*.nfo'), 1001))
-        if len(paths) > 1000:
-            return {}
-        for path in paths:
-            if path.is_symlink() or path.stat().st_size>128*1024:
-                continue
-            with path.open('rb') as stream:
-                raw = stream.read(128*1024+1)
-            if len(raw)>128*1024:
-                continue
-            doc=ET.fromstring(raw)
-            if (doc.tag!='episodedetails' or int(doc.findtext('season','-1'))!=season
-                    or int(doc.findtext('episode','-1'))!=episode):
-                continue
-            from quark_vod.engine.matching.episode_rules import air_date_markers
-            dates = air_date_markers(doc.findtext('aired',''))
-            value = {'aired': dates[0][1] if len(dates)==1 else '',
-                     'episode_title': doc.findtext('title','')[:500]}
-            if result is not None and value != result:
-                return {}
-            result = value
-    except (OSError,ValueError,ET.ParseError):
-        return {}
-    return result or {}
-
-
-def episode_context(cat, title, season, episode):
-    """Incomplete previous seasons disable only the absolute-numbering offset."""
-    import xml.etree.ElementTree as ET
-    aired = episode_metadata(cat, title, season, episode).get('aired', '')
-    from quark_vod.application.library.work_metadata import library_directory
-    work = library_directory(cat, title)
-    if work is None or not work.is_dir():
-        return 0, aired
-    offset=0
-    for number in range(1,season):
-        directory=work/f'Season {number:02d}'
-        try:
-            if directory.resolve() != directory:
-                return 0, aired
-            episodes=set()
-            for path in list(directory.glob('*.nfo'))[:1001]:
-                if path.is_symlink() or path.stat().st_size>128*1024:continue
-                doc=ET.fromstring(path.read_bytes())
-                if doc.tag!='episodedetails':continue
-                if int(doc.findtext('season','-1'))==number:
-                    episodes.add(int(doc.findtext('episode','-1')))
-            if not episodes or episodes!=set(range(1,max(episodes)+1)):return 0,aired
-            offset+=len(episodes)
-        except (OSError,ValueError,ET.ParseError):return 0,aired
-    return offset,aired

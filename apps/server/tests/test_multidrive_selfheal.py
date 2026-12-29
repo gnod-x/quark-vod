@@ -26,6 +26,10 @@ class MultiDriveSelfhealTests(unittest.TestCase):
     def setUp(self):
         self.connection = sqlite3.connect(":memory:")
         self.connection.row_factory = sqlite3.Row
+        self.connection.execute("CREATE TABLE cleanup_queue (transfer_id INTEGER, cleaned INTEGER)")
+        self.connection.execute(
+            "CREATE TABLE replacement_commits (candidate_id INTEGER PRIMARY KEY, old_transfer_id INTEGER)"
+        )
         self.connection.execute(
             "CREATE TABLE transfers (id INTEGER PRIMARY KEY,pan_type TEXT,"
             "remote_path TEXT,status TEXT,error TEXT,updated_at INTEGER)"

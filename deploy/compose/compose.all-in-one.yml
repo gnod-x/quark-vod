@@ -15,7 +15,8 @@ services:
   init-volumes:
     image: *vod-image
     user: "0:0"
-    entrypoint: ["python", "-IB", "-m", "quark_vod.infrastructure.database.init_volumes"]
+    # Also shipped by the original 4.0.0 image. Keep this path stable across source moves.
+    entrypoint: ["python", "-IB", "-m", "quark_vod.init_volumes"]
     network_mode: none
     read_only: true
     cap_drop: [ALL]

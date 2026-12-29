@@ -1,0 +1,36 @@
+{
+  "valid": {
+    "ContractError": [
+      { "code": "device_unauthorized", "recovery_action": "reauthenticate", "retryable": false },
+      { "code": "scope_changed", "recovery_action": "reauthenticate", "retryable": false },
+      { "code": "invalid_cursor", "recovery_action": "refresh_selection", "retryable": false },
+      { "code": "library_stale", "recovery_action": "refresh_selection", "retryable": false },
+      { "code": "selection_stale", "recovery_action": "refresh_selection", "retryable": false },
+      {
+        "code": "save_intent_unconfirmed",
+        "recovery_action": "inspect_operation",
+        "retryable": false
+      },
+      { "code": "server_unavailable", "recovery_action": "retry_later", "retryable": true },
+      { "code": "inventory_incomplete", "recovery_action": "retry_later", "retryable": true },
+      { "code": "operation_conflict", "recovery_action": "stop_conflict", "retryable": false },
+      { "code": "target_changed", "recovery_action": "stop_conflict", "retryable": false },
+      { "code": "client_api_unavailable", "recovery_action": "fail_closed", "retryable": false },
+      { "code": "exact_choice_unavailable", "recovery_action": "fail_closed", "retryable": false },
+      { "code": "library_unavailable", "recovery_action": "fail_closed", "retryable": false },
+      { "code": "invalid_offset", "recovery_action": "fail_closed", "retryable": false },
+      { "code": "invalid_operation", "recovery_action": "fail_closed", "retryable": false },
+      { "code": "invalid_response", "recovery_action": "fail_closed", "retryable": false },
+      { "code": "journal_invalid", "recovery_action": "fail_closed", "retryable": false },
+      { "code": "unknown_operation", "recovery_action": "fail_closed", "retryable": false }
+    ]
+  },
+  "legacy-compat": {
+    "DeviceErrorResponse": [
+      { "detail": "device_unauthorized" },
+      { "detail": "invalid_cursor" },
+      { "detail": "invalid_offset" },
+      { "detail": "library_unavailable" }
+    ]
+  }
+}

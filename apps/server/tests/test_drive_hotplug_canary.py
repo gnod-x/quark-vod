@@ -32,7 +32,7 @@ from quark_vod.infrastructure.drives import runtime as drive_runtime
 from quark_vod.engine.drives import drive_owners, drive_plugins
 from quark_vod.engine.drives.sessions import DriveSession
 from quark_vod.engine.drives.drive_common import MountedDrive
-from quark_vod.integrations.hometheater import daily_update_and_prune as daily
+from quark_vod.workers.automation import daily_update_and_prune as daily
 from quark_vod.engine.transfer.transfer import TransferService
 
 SETTINGS = {

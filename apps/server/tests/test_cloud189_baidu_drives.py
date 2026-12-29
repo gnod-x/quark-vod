@@ -112,6 +112,19 @@ class Cloud189ContractTests(unittest.TestCase):
         with self.assertRaises(TransferNotReady):
             self.drive.list_folder("root")
 
+    def test_page_budget_and_explicit_terminal_evidence(self):
+        for page in (cloud_page(totalCount=1), cloud_page(hasMore=True),
+                     cloud_page([cloud_item(size=False)]),
+                     cloud_page([cloud_item(str(i+1)) for i in range(101)])):
+            self.transport.handlers["/api/open/file/listFiles.action"] = page
+            with self.assertRaises(TransferNotReady):
+                self.drive.list_folder("root")
+        self.transport.handlers["/api/open/batch/checkBatchTask.action"] = {
+            "res_code": 0, "taskId": "other", "taskStatus": 4, "failedCount": 0,
+        }
+        with self.assertRaises(TransferNotReady):
+            self.drive.wait_task("cloud189:DELETE:job")
+
     def test_pagination_reads_final_page_and_rejects_repeated_ids(self):
         self.transport.handlers["/api/open/file/listFiles.action"] = cloud_page([
             cloud_item(str(i), "Video"+str(i)+".mkv") for i in range(1, 101)
@@ -444,6 +457,20 @@ class BaiduContractTests(unittest.TestCase):
         self.transport.handlers["/api/filemanager"] = delete
         self.assertTrue(self.drive.remove_file("21", "/Films"))
         self.assertEqual(len(self.transport.writes("/api/filemanager")), 1)
+
+    def test_inconsistent_page_task_and_partial_mutation_evidence(self):
+        for update in ({"total": 2}, {"has_more": 1}, {"has_more": None},
+                       {"list": [baidu_item(21, "/Films/one"), baidu_item(22, "/Films/one")]}):
+            self.transport.handlers["/api/list"] = {"errno": 0, "list": [], **update}
+            with self.assertRaises(TransferNotReady):
+                self.drive.list_folder("/Films")
+        for info in ([], [{}], None, [{"errno": 0}, {"errno": 0}]):
+            self.transport.handlers["/api/filemanager"] = {"errno": 0, "info": info}
+            with self.assertRaises(TransferNotReady):
+                self.drive._filemanager("delete", ["/Films/one"])
+        self.transport.handlers["/share/taskquery"] = {"errno": 0, "taskid": "other", "status": "success"}
+        with self.assertRaises(TransferNotReady):
+            self.drive.wait_task("baidu:share:job")
 
     def test_rename_uses_recorded_native_path_and_reads_back(self):
         current = [baidu_item(path="/Films/original.dat")]

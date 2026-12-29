@@ -53,6 +53,40 @@ class AutomationTests(unittest.TestCase):
         value = s.get_settings()
         return {key:value[key] for key in ('revision','enabled','timezone','ai','tasks')}
 
+    def test_staging_without_facade_uses_local_gate_and_source_evidence(self):
+        from quark_vod.application.automation import staging, vod_automation
+        from quark_vod.engine.search import search
+        from quark_vod.infrastructure.database import db
+
+        db.close()
+        self.stack.enter_context(patch.object(config, "STATE_DB", self.root / "state.db"))
+        self.stack.enter_context(patch.object(config, "CINEMA2_DIR", self.root / "cinema"))
+        self.stack.callback(db.close)
+        row = staging.stage({"id": 73}, {"id": 73}, "movie", "Fixture", "movie")
+        report = {"configured": True, "partial": False, "results": []}
+        with patch.object(vod_automation, "gate_media", side_effect=AssertionError("facade gate")), \
+                patch.object(vod_automation, "source_evidence", side_effect=AssertionError("facade search")), \
+                patch.object(search, "search_report", return_value=report), \
+                patch.object(search, "deep_search_allowed", return_value=False):
+            result = staging.publish_staged(row)
+        self.assertEqual(result["published"], 0)
+        self.assertEqual(db.get_source_audit("movie", "Fixture")["check_status"], "no_source")
+        self.assertEqual(db.list_staging_media()[0]["retry_count"], 1)
+
+    def test_standalone_jobs_need_no_callback_arguments(self):
+        from quark_vod.application.automation import airing, ghost_retirement, quality_upgrade, staging
+        from quark_vod.infrastructure.database import coordination, db
+        from quark_vod.infrastructure.library import protection
+
+        with patch.object(config, "CINEMA2_DIR", self.root), \
+                patch.object(coordination, "ensure_idle"), \
+                patch.object(protection, "pruning_titles", return_value=set()), \
+                patch.object(db, "list_airing_calendar", return_value=[]):
+            self.assertEqual(ghost_retirement.retire_ghosts()["checked"], 0)
+            self.assertEqual(quality_upgrade.quality_upgrade(limit=0)["checked"], 0)
+            self.assertEqual(staging.run_staging(limit=0)["checked"], 0)
+            self.assertEqual(airing._chase()["checked"], 0)
+
     def test_defaults_no_ai_no_execution_and_disabled_manual(self):
         value = s.get_settings()
         self.assertFalse(value['enabled'])
@@ -203,7 +237,7 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(r.runs()['worker']['status'],'stopped')
 
     def test_episode_entry_requires_valid_matching_nfo(self):
-        from quark_vod.integrations.hometheater.vod_automation import _episode_nfo_present
+        from quark_vod.application.automation.vod_automation import _episode_nfo_present
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'episode.nfo'
             self.assertFalse(_episode_nfo_present(path, 1, 2))
@@ -217,7 +251,8 @@ class AutomationTests(unittest.TestCase):
             self.assertFalse(_episode_nfo_present(path, 1, 2))
 
     def test_publish_staged_repairs_missing_nfo_on_live_strm_without_entry_conflict(self):
-        from quark_vod.integrations.hometheater import vod_automation as va, tmdb_populate as tm
+        from quark_vod.application.automation import vod_automation as va
+        from quark_vod.integrations.hometheater import tmdb_populate as tm
         from quark_vod.infrastructure.config import config
         from quark_vod.infrastructure.database import db
         from quark_vod.engine.matching import source_selection
@@ -265,7 +300,8 @@ class AutomationTests(unittest.TestCase):
             self.assertTrue(va._episode_nfo_present(strm_path.with_suffix('.nfo'), 1, 1))
 
     def test_airing_chase_nfo_recovery_still_triggers_refresh_and_preheat(self):
-        from quark_vod.integrations.hometheater import vod_automation as va, tmdb_populate as tm
+        from quark_vod.application.automation import vod_automation as va
+        from quark_vod.integrations.hometheater import tmdb_populate as tm
         from quark_vod.infrastructure.config import config
         from quark_vod.infrastructure.database import db
         lib_dir = self.root / 'cinema2'

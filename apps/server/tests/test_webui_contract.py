@@ -7,7 +7,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'))
 from quark_vod.api.admin import admin_assets
 from quark_vod.workers.scheduler import automation_runner
-from quark_vod.application.library import workbench_features, workbench_settings
+from quark_vod.application.library import workbench_features
+from quark_vod.infrastructure.config import workbench_settings
 
 
 class WebUIContractTests(unittest.TestCase):

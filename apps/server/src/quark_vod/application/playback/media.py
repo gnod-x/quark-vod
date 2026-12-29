@@ -102,7 +102,8 @@ class MediaStreams:
     def __init__(self, heal_remote):
         self.stream_slots = threading.BoundedSemaphore(32)
         self._lock = threading.Lock()
-        self._access_lock = threading.Lock()
+        self._idle = threading.Condition(self._lock)
+        self._recording = set()
         self._access = OrderedDict()
         self._recent = OrderedDict()
         self._heal_remote = heal_remote
@@ -110,11 +111,15 @@ class MediaStreams:
         self._capacity = threading.BoundedSemaphore(16)
         self._closed = False
         self._epoch = 0
+        self._settings = config.playback_settings()
         self.cache = RangeCache(on_unavailable=partial(self.request_repair, epoch=self._epoch))
 
     def generation(self):
         with self._lock:
-            return StreamGeneration(self._epoch, config.playback_settings())
+            current = config.playback_settings()
+            if not self._closed and current != self._settings:
+                self._invalidate(current)
+            return StreamGeneration(self._epoch, current)
 
     def require_generation(self, generation):
         with self._lock:
@@ -124,20 +129,38 @@ class MediaStreams:
     def record_access(self, transfer_id):
         key = config.STATE_DB, transfer_id
         now = time.monotonic()
-        with self._access_lock:
-            if now - self._access.get(key, -1e9) < 120:
+        with self._lock:
+            if self._closed or key in self._recording or now - self._access.get(key, -1e9) < 120:
                 return
+            self._recording.add(key)
+        try:
             db.record_access(transfer_id)
-            self._access[key] = now
-            self._access.move_to_end(key)
-            if len(self._access) > 4096:
-                self._access.popitem(last=False)
+            with self._lock:
+                if not self._closed:
+                    self._access[key] = now
+                    self._access.move_to_end(key)
+                    if len(self._access) > 4096:
+                        self._access.popitem(last=False)
+        finally:
+            with self._idle:
+                self._recording.remove(key)
+                if not self._recording:
+                    self._idle.notify_all()
 
     def reset(self):
         with self._lock:
-            self._epoch += 1
-            self._recent.clear()
-            self.cache.invalidate(on_unavailable=partial(self.request_repair, epoch=self._epoch))
+            if self._closed:
+                return
+            self._invalidate(config.playback_settings())
+
+    def _invalidate(self, settings):
+        self._settings = settings
+        self._epoch += 1
+        self._recent.clear()
+        self.cache.invalidate(on_unavailable=partial(self.request_repair, epoch=self._epoch))
+
+    def _accepts_repair(self, epoch):
+        return not self._closed and epoch == self._epoch and self._settings == config.playback_settings()
 
     def request_repair(self, raw_url, *, epoch):
         if self._heal_remote is None:
@@ -148,7 +171,7 @@ class MediaStreams:
                 return
             with self._lock:
                 now = time.monotonic()
-                if self._closed or epoch != self._epoch or self._recent.get(remote, -1e9) > now - 600:
+                if not self._accepts_repair(epoch) or self._recent.get(remote, -1e9) > now - 600:
                     return
                 if not self._capacity.acquire(blocking=False):
                     return
@@ -168,7 +191,7 @@ class MediaStreams:
     def _repair(self, remote, epoch):
         try:
             with self._lock:
-                if epoch != self._epoch:
+                if not self._accepts_repair(epoch):
                     return
             self._heal_remote(remote)
         except Exception as exc:
@@ -177,12 +200,21 @@ class MediaStreams:
             self._capacity.release()
             db.close()
 
-    def close(self):
+    def stop(self):
         with self._lock:
+            if self._closed:
+                return
             self._closed = True
+            self._settings = None
+            self._epoch += 1
             self._recent.clear()
-        with self._access_lock:
             self._access.clear()
+            self.cache.stop()
+
+    def close(self):
+        self.stop()
+        with self._idle:
+            self._idle.wait_for(lambda: not self._recording)
         try:
             self.cache.close()
         finally:

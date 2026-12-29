@@ -8,10 +8,10 @@ import json
 import os
 from pathlib import Path
 import re
-import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from quark_vod.infrastructure.config import config
+from quark_vod.infrastructure.config.douban_feed import validate_feed
 from quark_vod.infrastructure.database import db
 from quark_vod.infrastructure.database.coordination import file_lock
 
@@ -20,15 +20,6 @@ class FeedRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         validate_feed(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-def validate_feed(url):
-    parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme != 'https' or parsed.hostname != 'www.douban.com' or parsed.port not in (None, 443):
-        raise ValueError('only official public Douban RSS URLs are allowed')
-    if parsed.username or parsed.password or not re.fullmatch(r'/feed/people/[A-Za-z0-9_-]{1,100}/interests/?', parsed.path):
-        raise ValueError('invalid public Douban wishlist RSS path')
-    return url
 
 
 def parse_wishlist(content):
@@ -48,7 +39,7 @@ def parse_wishlist(content):
 
 
 def run_sync():
-    from quark_vod.application.library.workbench_settings import effective_value
+    from quark_vod.infrastructure.config.workbench_settings import effective_value
     raw = effective_value('DOUBAN_WATCHLIST_RSS', '').strip()
     if not raw:
         return {'configured': False, 'imported': 0, 'errors': 0}
@@ -60,7 +51,7 @@ def run_sync():
         seen = set(json.loads(path.read_text()).get('seen', [])) if path.exists() else set()
         imported = errors = 0
         opener = urllib.request.build_opener(FeedRedirects())
-        from quark_vod.integrations.hometheater.wishlist_bot import ingest_message
+        from quark_vod.workers.automation.wishlist_bot import ingest_message
         for url in urls:
             validate_feed(url)
             try:

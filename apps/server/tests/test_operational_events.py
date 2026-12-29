@@ -31,6 +31,21 @@ class OperationalEventTests(unittest.TestCase):
     def setUp(self):
         self.runtime = self.enterContext(coordinator.Playback())
 
+    def test_delivery_is_wired_without_startup_and_failures_are_redacted(self):
+        from quark_vod.application.automation import notifier
+
+        self.assertIs(operational_events.notifier, notifier)
+        with patch.object(operational_events._executor, "submit", side_effect=lambda fn: fn()), \
+                patch.object(notifier, "notify", side_effect=[
+                    RuntimeError("sensitive detail"), {"configured": True, "failed_channels": ["synthetic"]},
+                ]) as send, self.assertLogs(operational_events.__name__, "WARNING") as warnings:
+            for _ in range(2):
+                self.assertTrue(operational_events.emit("main_cookie_invalid"))
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(len(warnings.output), 2)
+        self.assertNotIn("sensitive detail", str(warnings.output))
+        self.assertNotIn("synthetic", str(warnings.output))
+
     def test_all_events_only_deliver_fixed_text_and_exception_class(self):
         with patch.object(operational_events._executor,'submit',side_effect=lambda fn:fn()),patch.object(
                 operational_events.notifier,'notify',return_value={}) as notify:

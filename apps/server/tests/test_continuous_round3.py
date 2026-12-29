@@ -37,7 +37,7 @@ from quark_vod.api.media import media_api
 from quark_vod.infrastructure.cache import media_cache
 from quark_vod.workers.maintenance import quark_owner_backfill as owners# noqa: E402
 from quark_vod.engine.quality import share_profile# noqa: E402
-from quark_vod.integrations.hometheater import daily_update_and_prune as daily  # noqa: E402
+from quark_vod.workers.automation import daily_update_and_prune as daily# noqa: E402
 from quark_vod.application.cinema import catalog, library  # noqa: E402
 
 
