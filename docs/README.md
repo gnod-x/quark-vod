@@ -25,6 +25,7 @@
 | 网盘与账号 | [公共流程](domains/multi-drive.md) · [驱动插件](drive-plugins.md) · [阿里](providers/alipan.md) · [115](providers/p115.md) · [天翼](providers/cloud189.md) · [百度](providers/baidu.md) |
 | 转存与播放 | [换源发布](architecture/storage.md#安全换源) · [转存账本](architecture/storage.md#转存账本) · [转存恢复](domains/transfer-recovery.md) · [播放与媒体读取](architecture/playback.md) |
 | 片库、追更与任务 | [统一影院](domains/unified-cinema.md) · [自动化](domains/automation.md) · [综艺](domains/variety.md) |
+| Android TV 独立首发 | [独立电视主线与里程碑](roadmap/cross-platform.md) · [设备验收](roadmap/devices.md) · [SDK 现状](../packages/sdk/README.md) · [Rust 模块现状](../core/README.md) |
 | 设备与跨语言接口 | [公共契约](../contracts/README.md) · [客户端 SDK](../packages/sdk/README.md) · [Rust 模块现状](../core/README.md) |
 | 开发验证 | [架构决策](development/decisions.md) · [构建、回归和发布](../CONTRIBUTING.md) · [Spider 基准](development/spider-benchmark.md) · [样本格式](development/spider-benchmark-intake.md) |
 

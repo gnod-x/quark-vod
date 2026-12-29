@@ -1,5 +1,7 @@
 # Python 服务端
 
+Python 仍是当前生产点播执行端，但 Android TV 首发目标是不依赖 Python 服务端的独立运行。服务端改动继续保证现有 Web/worker/API 正常；电视本地引擎迁移按[独立电视主线](../../docs/roadmap/cross-platform.md)逐模块对照，不把远程 API 当成独立版默认实现。
+
 从 [服务端入口](README.md) 定位代码。下表是任务索引，不是通读清单。命令在仓库根目录、已安装测试依赖的环境中执行。
 
 | 任务 | 现行依据 | 针对性回归（位于 tests/） |

@@ -1,5 +1,7 @@
 # 客户端 SDK
 
+首发 Android TV 的产品目标是独立运行，不依赖 Python 服务端。SDK 先固定平台无关的用例、契约和意图恢复；远程 Python 适配器是可选运行模式，本地引擎适配器和 Android 绑定需要按独立电视主线逐步实现。当前 SDK 的真实能力与测试边界见下文，不能把测试引擎或只读适配器当成已完成的本地点播能力。
+
 [SDK 源码](src/) 是平台无关的 TypeScript SDK，[电视](../../apps/tv/)、[移动](../../apps/mobile/)和[桌面](../../apps/desktop/)各自保留独立的应用目录。当前只有公共层可运行，没有应用安装包。SDK 不依赖 React Native、Android、浏览器、Node、管理台或网盘运行时。
 
 应用统一从 [@quark-vod/sdk](src/index.ts) 导入。[引擎边界](src/engine/index.ts)引用[公共契约](../../contracts/v1/engine.ts)，[用例](src/usecases/)只依赖引擎和[宿主接口](src/ports/)；[远程适配器](src/adapters/remote/)与[本地适配器](src/adapters/local/)由宿主按模式装配。[设备状态](src/state/)与服务端数据库分开。[播放器接口](../player/src/index.ts)和[共享样式](../ui/src/index.ts)由应用装配，不是 SDK 的依赖。
