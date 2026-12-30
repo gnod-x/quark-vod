@@ -24,11 +24,11 @@ wheel 与 sdist 分别安装至全新环境，各通过 19 项安装检查和 36
 
 ## 本机上线与验证
 
-2026-12-24 本机部署到 `4.0.0-cinema-history-20261224`，对应提交 `ef8e14533fadcd79219ade6764fa91003c5fdfb6` 和已通过的 [GitHub CI](https://github.com/gnod-x/quark-vod/actions/runs/51477918513)。部署只更新影院前端的搜索、详情和浏览器历史交互。匹配器 4、SQLite schema 4 与 drive-runtime schema 2 保持不变。实际切换和回归见[WebUI本机部署记录](web-ui-acceptance.md#2026-12-24-本机部署)。
+2026-12-24 宿主机本地部署到 `4.0.0-cinema-history-20261224`，对应提交 `ef8e14533fadcd79219ade6764fa91003c5fdfb6` 和已通过的 [GitHub CI](https://github.com/gnod-x/quark-vod/actions/runs/51477918513)。部署只更新影院前端的搜索、详情和浏览器历史交互。匹配器 4、SQLite schema 4 与 drive-runtime schema 2 保持不变。实际切换和回归见[WebUI本机部署记录](web-ui-acceptance.md#2026-12-24-本机部署)。
 
 ### 2026-12-23 匹配器 4 上线（历史）
 
-2026-12-23 18:25（上海时间）本机已启用 `4.0.0-identity-v4-20261223`。部署使用 [dev 提交 be5f3d6](https://github.com/gnod-x/quark-vod/commit/be5f3d68dc6e88d93eb4d4704cfa3bf602a0d043)，其 [CI](https://github.com/gnod-x/quark-vod/actions/runs/51277566540) 通过。应用与测试代码与下文的本地分支验收版本相同。
+2026-12-23 18:25（上海时间）宿主机本地已启用 `4.0.0-identity-v4-20261223`。部署使用 [dev 提交 be5f3d6](https://github.com/gnod-x/quark-vod/commit/be5f3d68dc6e88d93eb4d4704cfa3bf602a0d043)，其 [CI](https://github.com/gnod-x/quark-vod/actions/runs/51277566540) 通过。应用与测试代码与下文的本地分支验收版本相同。
 
 | 验证范围 | 结果 |
 | --- | --- |
@@ -50,7 +50,7 @@ wheel 与 sdist 分别安装至全新环境，各通过 19 项安装检查和 36
 - 以只读 SQLite 查询、现有分享缓存和片库 NFO 还原输入，禁用网络、模型和写入。按分类与实际目录名去重为 2,102 个作品目录。227 个目录的比较名与物理名不同，两个入口现在都能读到相同的 TMDB ID 与作品资料，221 个包含可提取别名。119 个全角冒号目录中有 115 个带别名。全角斜杠只参与比较，不拼作目录分隔符。
 - 《生化危机：爆发夜》（2026）使用同一批 10 份完整清单、12 条视频记录。修复前模拟影院匹配 2 条，转存侧匹配 1 条。修复后两个入口均匹配相同的 11 条，其中 8 条使用相同的 AC3 声道写法。没有片名的“2.0版本”仍待明确确认。该比例只描述这批文件名，不能推算全库准确率。
 - 原包中标注 2160p 的文件尺寸为 3832×1600。默认版本可确认身份，现有画质规则显示 2K，指定 4K HDR 时拒绝。片长偏差仅提示核对。
-- 只读核对时本机已有 6 条解析器 1 或 2 的确认记录。它们在版本 3 已失效，本轮未改写或删除。升级到版本 4 后，旧确认须重新预览。
+- 只读核对时宿主机本地已有 6 条解析器 1 或 2 的确认记录。它们在版本 3 已失效，本轮未改写或删除。升级到版本 4 后，旧确认须重新预览。
 
 ### 合成场景和交付检查
 
@@ -100,7 +100,7 @@ Escape/焦点返回、零溢出、零浏览器异常、零 token 持久化、零
 冻结的 433 个源码文件摘要为
 `bbb62f7a2ced3844604a5d76833290bdcc45313193d3e9f9ed5c3bd4b189ca46`。
 最终 sdist 解包后独立运行 76 套离线回归，1069 项 unittest 和文件名解析的 39 项自定义
-断言全部通过。该结果覆盖本轮最后修复，不复用修复前的全量日志。本机验证 Python 3.12；
+断言全部通过。该结果覆盖本轮最后修复，不复用修复前的全量日志。宿主机本地验证 Python 3.12；
 随后该实现提交的[云端 CI](https://github.com/gnod-x/quark-vod/actions/runs/48099734540)
 frontend、Python 3.11/3.12/3.13、container 五个 job 也全部成功。
 
@@ -119,7 +119,7 @@ wheel SHA-256：`79b8ca0d0162178f74016a03d27a17a2c88abbe25834b79632d95001b48ccf7
 
 sdist SHA-256：`ffb8306c15d902a04b549e194db458cddfaf4407485932d2ee7dc7ede41e3953`。
 
-当时的日志、安装与容器收据、浏览器汇总和截图曾保存在 `source-identity-latest`。本轮核对时旧报告已不在原位置。历史部署过程见下节。清理报告使用固定路径 `/home/dong/.local/state/ai-artifact-retention/latest.json`。
+当时的日志、安装与容器收据、浏览器汇总和截图曾保存在 `source-identity-latest`。本轮核对时旧报告已不在原位置。历史部署过程见下节。清理报告保存在本地保留报告中。
 
 ### 当时的本机部署
 
@@ -131,8 +131,8 @@ backup API 快照、切换 API，healthy 后启动新发行唯一 worker。切�
 新增转存 0。直连/Hub 各 10 个资源、Bearer 401/200、正式分集资料及 8 组桌面/手机浅深
 浏览器检查通过；浏览器只读、无存储令牌、无异常和溢出，海报使用本地占位，不验外网图片。
 实际 API 和 worker 已加载新身份模块；指定应用回滚为 `3.7.0-variety-match-20261208`，
-只回退应用，保留数据库和后续用户活动。完整本机收据和边界见
-部署记录（仓库外：`/home/dong/projects/hometheater/docs/quark-source-identity-deployment.md`）。
+只回退应用，保留数据库和后续用户活动。完整宿主机本地收据和边界见
+宿主机本地部署记录。
 
 新 API 随后重新枚举真实分享：76 集各且仅命中独立对应文件，实际查包 handler 76 次与
 精确文件身份一致；五文件分享仍缺 E01，2015 美版及错年份均拒绝。主库摘要保持。
@@ -154,7 +154,7 @@ backup API 快照、切换 API，healthy 后启动新发行唯一 worker。切�
 
 ## Ticket B 离线验收（2026-12-22）
 
-- Python：35 个受影响 unittest 文件、683 项全部通过；另运行 `test_name_parser.py` 的 39 项断言，全部通过。使用隔离临时 venv、当前工作树源码及本机既有依赖，命令入口为 `python3 -BI -m unittest discover -s tests -p <文件名>`，不连接真实网盘。
+- Python：35 个受影响 unittest 文件、683 项全部通过；另运行 `test_name_parser.py` 的 39 项断言，全部通过。使用隔离临时 venv、当前工作树源码及宿主机本地既有依赖，命令入口为 `python3 -BI -m unittest discover -s tests -p <文件名>`，不连接真实网盘。
 - 前端：Node 22 `--network none` 容器按顺序执行 typecheck、lint-format、完整 Vitest、build、check，13 个文件 / 217 项全部通过；构建校验仍为 10 个 SHA-256 哈希资源，CSP 与零内联脚本契约未改变。
 - 补齐回归覆盖两个拆包 E01–E04、四个粘性源、后台轮转无跳过、高清主包保留；标题链路覆盖门户检查、精确 fid 选择、resolve 与 replace。深搜覆盖快搜命中零升级、空结果和失败救回、预算限制、分享 scope 去重及 UI 迟到响应。
 - `git diff --check` 通过。未修改两项 schema，未运行全局保留扫描，未提交或部署；本任务临时环境及新建 Python 缓存在收尾时回收。以上是离线验证，不代表真实云写或设备播放验收。

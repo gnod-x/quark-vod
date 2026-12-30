@@ -2,7 +2,7 @@
 
 > 历史记录，仅供追溯。文中的版本、路径和验证结果均以记录当时为准。[返回现行文档](../../README.md)。
 
-日期：2026-12-23，Asia/Shanghai。范围：在 `dev / 0872436` 上修复 [12 月 22 日审计](ui-style-audit-20261222.md) 的十项问题，并处理回归实际暴露的同类缺陷。本文记录工作区源码与合成环境验证，部署事实仍由部署记录维护。
+日期：2026-12-23，Asia/Shanghai。范围：在 `dev / 0872436` 上修复 12 月 22 日 UI 审计列出的十项问题，并处理回归实际暴露的同类缺陷。本文记录工作区源码与合成环境验证，部署事实仍由部署记录维护。
 
 ## 最终实现
 
@@ -95,7 +95,7 @@ PYTHONPATH=app:tests VOD_UI_EVIDENCE=<任务目录>/phase2 python3 -B tests/e2e/
 
 本轮不是实体 iOS/Android、屏幕阅读器语音、真实网盘转存、真实媒体位图清晰度或用户终端播放验收。没有修改后端业务协议、数据库或生产服务；未提交、推送、部署。
 
-首轮完整证据保留在固定归档 `/home/dong/.agent-context/verification/quark-vod-workbench/ui-style-fix-latest/initial`：包含各专项矩阵 JSON、构建/测试日志、关键截图、当时报告、源码/资源指纹与摘要清单。`landscape-debug.*` 为首轮修复前横屏诊断，`mobile-harness-failure.log` 为字号注入时序失败记录；首轮通过结果以对应矩阵和 `*-checks.log` 为准。
+首轮完整证据保留在本地验收归档的 `initial/`：包含各专项矩阵 JSON、构建/测试日志、关键截图、当时报告、源码/资源指纹与摘要清单。`landscape-debug.*` 为首轮修复前横屏诊断，`mobile-harness-failure.log` 为字号注入时序失败记录；首轮通过结果以对应矩阵和 `*-checks.log` 为准。
 
 ## 搜索复位补修验证
 

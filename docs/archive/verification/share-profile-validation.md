@@ -29,11 +29,11 @@
 | 浏览器边界 | 页面和弹窗无横向溢出，桌面 36px/触屏 44px，零内联资源、持久凭据、控制台/页面/HTTP 错误；只读树、Escape 与焦点返回正常 |
 | 源码与文档核对 | Python AST、相对引用、`git diff --check`、类型与内联资源边界通过；schema 3，仓库无 `node_modules` |
 
-后端使用指定解释器 `/home/dong/releases/quark-vod/3.7.0-search-spider-opt-20261206/venv/bin/python -B`，`PYTHONPATH` 首项为本仓库 `app`，按逐文件隔离进程执行全部 `tests/test_*.py`（仅排除 `test_portal_vod.py`、`test_probe_wrapper.py`），并执行 `verify_cinema_wiring.py`。现役解释器缺少可选 cryptography 测试依赖，仅在任务目录只读链接本机既有包并追加至测试 `PYTHONPATH`；未安装或改写现役 venv。
+后端使用指定解释器 `<本地发行目录>/venv/bin/python -B`，`PYTHONPATH` 首项为本仓库 `app`，按逐文件隔离进程执行全部 `tests/test_*.py`（仅排除 `test_portal_vod.py`、`test_probe_wrapper.py`），并执行 `verify_cinema_wiring.py`。现役解释器缺少可选 cryptography 测试依赖，仅在任务目录只读链接宿主机本地既有包并追加至测试 `PYTHONPATH`；未安装或改写现役 venv。
 
 全量执行原始记录为 72 个脚本通过、`test_web_build.py` 因临时 Node 桥接环境失败。修复临时依赖目录名称和 Vite 临时目录写权限后，只定向复测该文件，3/3 通过且没有跳过。桥接实际在 Node 22 容器运行原有 `--check`，仓库只读、任务内依赖可写，断言生成资源前后字节不变。最终汇总按该复测替换失败脚本结果，不重复累计测试数；原始失败日志保留。
 
-前端门禁使用当前 UID/GID、1.5 GiB 内存与 2 CPU 的 Node 22 容器；`node_modules` 和 npm 缓存挂载自任务目录。浏览器回归脚本为 [verify_share_profile_ui.py](../../../tests/e2e/verify_share_profile_ui.py)，复用本机既有 Playwright/Chromium 和只读运行库，通过任务内字体配置加载既有中文字体，没有向宿主安装依赖。
+前端门禁使用当前 UID/GID、1.5 GiB 内存与 2 CPU 的 Node 22 容器；`node_modules` 和 npm 缓存挂载自任务目录。浏览器回归脚本为 [verify_share_profile_ui.py](../../../tests/e2e/verify_share_profile_ui.py)，复用宿主机本地既有 Playwright/Chromium 和只读运行库，通过任务内字体配置加载既有中文字体，没有向宿主安装依赖。
 
 ### 独立复核与收尾
 
@@ -61,23 +61,23 @@ AGY 已独立复核以下内容并确认通过：
 - 按顶层脚本输出统计，unittest 登记 1000 项：999 项通过、1 项条件跳过；宿主子套件由其包装测试另外覆盖。
 - `test_name_parser.py` 的独立脚本输出 39 项 PASS；影院 wiring 的 5 个业务检查通过。
 - 新增 `test_share_profile_and_recursion.py`：46/46 项通过。
-- 唯一条件跳过：`test_web_build.py::test_frontend_check_does_not_write`；本机没有 Node/Vite 源码构建依赖，按原有 `skipUnless(BUILD_READY)` 执行。其余静态 manifest/hash/引用闭包检查通过；没有把跳过计作执行通过。
+- 唯一条件跳过：`test_web_build.py::test_frontend_check_does_not_write`；宿主机本地没有 Node/Vite 源码构建依赖，按原有 `skipUnless(BUILD_READY)` 执行。其余静态 manifest/hash/引用闭包检查通过；没有把跳过计作执行通过。
 - 本轮全量耗时 44.31 秒（3 个独立进程并发执行测试文件，各文件保持进程隔离）。
 
 实际解释器及源码导入路径：
 
 ```text
-/home/dong/releases/quark-vod/3.7.0-search-spider-opt-20261206/venv/bin/python
-/home/dong/projects/quark-vod-workbench/app/quark_vod/__init__.py
+<本地发行目录>/venv/bin/python
+<源码工作树>/app/quark_vod/__init__.py
 ```
 
-所有源码测试使用 `-B`，未使用 `-I`。指定现役解释器缺少可选的 cryptography 测试依赖；本轮在任务临时目录只读链接本机已有 cryptography 和对应 `_cffi_backend`，仅把该目录追加至测试 `PYTHONPATH`，未向现役 venv 安装或改写依赖。测试数据、账号字符串及媒体身份均为合成 fixture，不访问真实 Quark/TMDB/AI 账号；本地回环 HTTP fixture 不属于外网请求。
+所有源码测试使用 `-B`，未使用 `-I`。指定现役解释器缺少可选的 cryptography 测试依赖；本轮在任务临时目录只读链接宿主机本地已有 cryptography 和对应 `_cffi_backend`，仅把该目录追加至测试 `PYTHONPATH`，未向现役 venv 安装或改写依赖。测试数据、账号字符串及媒体身份均为合成 fixture，不访问真实 Quark/TMDB/AI 账号；本地回环 HTTP fixture 不属于外网请求。
 
 复跑方式（`TEST_DEPS` 指向隔离的离线测试依赖目录；临时依赖和日志在收尾后回收）：
 
 ```sh
-PY=/home/dong/releases/quark-vod/3.7.0-search-spider-opt-20261206/venv/bin/python
-export PYTHONPATH=/home/dong/projects/quark-vod-workbench/app:"$TEST_DEPS"
+PY=<本地发行目录>/venv/bin/python
+export PYTHONPATH=<源码工作树>/app:"$TEST_DEPS"
 export PYTHONDONTWRITEBYTECODE=1
 "$PY" -B -c 'import quark_vod; print(quark_vod.__file__)'
 for file in tests/test_*.py; do
@@ -167,7 +167,7 @@ done
 
 ### 发行包与容器检查
 
-- 在隔离源码副本中，使用本机既有 wheelhouse、`--no-index` 和 `build --no-isolation` 构建 wheel/sdist；仓库未产生 build/dist/egg-info 中间目录。
+- 在隔离源码副本中，使用宿主机本地既有 wheelhouse、`--no-index` 和 `build --no-isolation` 构建 wheel/sdist；仓库未产生 build/dist/egg-info 中间目录。
 - wheel、sdist 分别安装到仓库外新建的 `venv --copies` 环境；没有 editable 安装。两个环境均运行 `tests/integration/verify_installed.py`，各通过 14 项检查，包括安装来源、CLI、HTTP、鉴权、共享状态、worker 演练和包内 wrapper。安装态检查依照仓库契约使用 `-BI`，与源码测试的导入方式区分。
 - 受限容器以本地既有 3.7.0 镜像提供运行依赖，只读挂载本轮新 wheel 的独立安装目录并验证导入来源；`--pull never`、`--network none`、UID/GID 10001、只读根、256 MiB、128 PID、cap-drop ALL、no-new-privileges。12 项检查通过，包括新接口鉴权/边界、原生 4K、0600 缓存、无副作用读取及 schema 3。
 - 没有构建或替换生产镜像、重启现役服务或挂载现役数据。
@@ -185,5 +185,5 @@ done
 - 统一保留服务已于 2026-12-06 完成 apply；本任务 `stage1-generated` 临时目录已回收，删除前占用 224194560 字节，包含构建副本、发行包、隔离安装、测试依赖与原始测试日志。最终实现及逐文件验收结果保存在本仓库。
 - 本轮新增的 pip wheel 缓存经 SHA-256 和 origin URL 双重核对后定点移除；未清理其他 pip 缓存，未改写现役 venv。
 - 用户原始 `stage1-backend-spec.md` 和 `stage1-codex-output.txt` 保留。统一报告发现的 `live-ro-data` 等未登记项原样保留，没有下钻或删除未知数据。
-- 历史镜像 `quark-vod-a4-current-image` 因 `image_has_child_reference` 被安全跳过；既有恢复组身份变化、恢复版本超限及未登记项告警仍在，没有强制删除或修改生产回滚配置。固定结果见 `/home/dong/.local/state/ai-artifact-retention/latest.json`。
+- 历史现役镜像因 `image_has_child_reference` 被安全跳过；既有恢复组身份变化、恢复版本超限及未登记项告警仍在，没有强制删除或修改生产回滚配置。固定结果见本地保留报告。
 - 最后核对分支仍为 `dev`，共 17 个修改或新增文件；Python AST、文档相对链接及 `git diff --check` 通过。未执行 git commit/push。

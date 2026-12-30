@@ -7,7 +7,7 @@
 | 服务端拆分 | [转存账本](audits/architecture-round-1.md) · [私密状态](audits/architecture-round-2.md) · [播放生命周期](audits/architecture-round-3.md) | [架构总览](../architecture.md) |
 | 选片规则的演变 | [早期方案](plans/source-identity-resolution-plan.md) · [匹配设计](plans/source-matching-design.md) · [验收](verification/source-identity-validation.md) | [资源身份](../domains/source-identity.md) |
 | 旧工作台、界面修订 | [原型](plans/one-preview.md) · [视觉参考](../design-references/) · [浏览器验收](verification/web-ui-acceptance.md) | [Web 设计](../../DESIGN.md) · [页面行为](../web/page-behavior.md) |
-| 上线与回滚记录 | [4.0 重构记录](verification/refactor-4.0.md) · [2026-12-27 本机记录](verification/deployment-20261227.md) | [升级与备份](../quickstart.md#升级备份与回滚) |
+| 上线与回滚记录 | [4.0 重构记录](verification/refactor-4.0.md) | [升级与备份](../quickstart.md#升级备份与回滚) |
 
 按原始资料查找：[审计与修复](audits/) · [已结束的方案](plans/) · [验收与部署](verification/) · [历史复现脚本](../audit_repros/) · [发行说明](../releases/)。
 
